@@ -98,9 +98,7 @@ class TestActions:
 
     @pytest.mark.asyncio
     async def test_send_input_reaches_a_task_waiting_on_stdin(self):
-        await BashTool().execute(
-            BashParams(command="read answer; echo got:$answer", wait_ms=100)
-        )
+        await BashTool().execute(BashParams(command="read answer; echo got:$answer", wait_ms=100))
         await asyncio.sleep(0.3)
         result = await BashTool().execute(
             BashParams(action="send_input", task_id="j1", command="yes")

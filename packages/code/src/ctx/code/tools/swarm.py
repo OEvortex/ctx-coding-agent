@@ -30,19 +30,14 @@ ChannelOp = Literal["create", "list", "subscribe", "unsubscribe", "archive"]
 
 
 class SwarmParams(BaseModel):
-    action: Action = Field(
-        description="add | status | models | model | kill | title | channel (a work area)"
-    )
+    action: Action = Field(description="channel makes a work area")
     name: str = Field(default="", description="Roster name for add/kill/model: short, lowercase")
     brief: str = Field(
         default="",
-        description=(
-            "For add: the whole assignment — it sees nothing of this chat. Public. Say what "
-            "it owns and what done looks like."
-        ),
+        description=("For add: the whole assignment; it sees nothing of this chat. Public."),
     )
     model: str | None = Field(
-        default=None, description="For add/model: the model to pin (defaults to yours)"
+        default=None, description="For add/model: pin a model (default: yours)"
     )
     tasks: list[str] | None = Field(
         default=None, description="For add: one slice per worker, spawning <name>-1..k"
@@ -51,62 +46,47 @@ class SwarmParams(BaseModel):
     title: str = Field(default="", description="For title: a short name for the swarm")
     role: str = Field(
         default="worker",
-        description="For add: worker | verifier (reports, does not fix) | narrator/monitor",
+        description="For add: worker | verifier (reports, doesn't fix) | narrator",
     )
     channels: list[str] | None = Field(
         default=None,
-        description="For add: extra channels besides #main; the brief posts in the first",
+        description="For add: extra channels besides #main; the brief lands in the first",
     )
     workspace: Literal["inherit", "share", "branch"] = Field(
         default="inherit",
-        description=(
-            "For add: inherit (default) | share (own worktree) | branch (clone); kill deletes it"
-        ),
+        description=("For add: share = own worktree, branch = clone; kill deletes it"),
     )
-    fork: str = Field(
-        default="",
-        description='For add: member name or "coordinator" to start from, instead of cold',
-    )
-    all: bool = Field(default=False, description="For models: the whole catalog, not one page")
-    channel: str = Field(default="", description="For channel: the channel name, e.g. parser")
-    op: ChannelOp = Field(
-        default="list",
-        description="For channel: create | list | subscribe | unsubscribe | archive",
-    )
-    topic: str = Field(default="", description="For channel create: what the area owns")
+    fork: str = Field(default="", description='For add: member or "coordinator" to resume from')
+    all: bool = Field(default=False, description="For models: the whole catalog")
+    channel: str = Field(default="", description="For channel: e.g. parser")
+    op: ChannelOp = Field(default="list", description="For channel")
+    topic: str = Field(default="", description="For channel create: what it owns")
 
 
 class BoardParams(BaseModel):
     """The board's three verbs. Each one reads the fields it needs and ignores the rest."""
 
     action: Literal["post", "read", "wait"] = Field(
-        description="post (needs text) | read (needs since) | wait (needs since; parks the turn)"
+        description="read and wait need `since`; wait parks the turn until a post concerns you"
     )
-    text: str = Field(
-        default="",
-        description="For post. `@name` / `@#channel` / `@all` wakes them; no @ wakes nobody",
-    )
+    text: str = Field(default="", description="For post; no @ wakes nobody")
     since: int = Field(
         default=0,
         description=(
-            "For read and wait: only posts after this one. Pass the last you read, not the "
-            "head, so nothing posted while you worked is slept through."
+            "For read/wait: only posts after this number; pass the last you read, so nothing "
+            "posted while you worked is slept through."
         ),
     )
     channel: str = Field(
-        default="",
-        description=(
-            "For post and read: one channel, `*` for all; empty is your own post area, or "
-            "your own view when reading"
-        ),
+        default="", description=("For post/read: one channel, `*` for all; empty is yours")
     )
-    limit: int = Field(default=50, description="For read: newest N posts after `since`")
+    limit: int = Field(default=50, description="For read: newest N after `since`")
     mentions_only: bool = Field(
         default=True,
-        description="For wait: only @you/@your channel/@all (default); false wakes for anything",
+        description="For wait: only posts naming you (default); false wakes for anything",
     )
     timeout: int = Field(
-        default=0, description="For wait: give up after this many seconds (0 waits until woken)"
+        default=0, description="For wait: give up after N seconds (0 waits until woken)"
     )
 
 
@@ -141,16 +121,9 @@ class SwarmTool(_SwarmTool):
     params = SwarmParams
     tool_icon = "⬡"
     description = (
-        "Run a swarm: several real agents working in parallel on one task, each in its own "
-        "conversation, coordinating through a shared message board you own. Use it when the "
-        "user asks for a swarm, several agents at once, or work that splits cleanly. "
-        "Actions: add spawns a worker (pinning "
-        "a model, workspace and channels) and posts its brief as `@name <brief>`; status lists "
-        "who is waiting, working, stopped or killed; models lists what add accepts; model "
-        "switches a member's model; kill ends a worker for good; title names the swarm; channel "
-        "creates/ lists/ subscribes/ archives work areas so unrelated work stops waking other "
-        "workers. With the swarm started, hand out work on the `board` (@name, @#channel, "
-        '@all), read it, and park with `board{action:"wait"}` instead of polling.'
+        "Run a swarm: several real agents in parallel on one task, each in its own "
+        "conversation, on a shared board you own. Use it when the user asks for several agents "
+        "or work that splits cleanly. Start with `add`, then assign work on `board`."
     )
 
     def format_call(self, params: SwarmParams) -> str:
@@ -260,12 +233,10 @@ class BoardTool(_SwarmTool):
     params = BoardParams
     tool_icon = "☰"
     description = (
-        "The swarm board: one numbered, append-only conversation shared by you and every "
-        "worker. `post` assigns work and answers workers (`@name` wakes that worker, `@#area` "
-        "wakes a channel, `@all` wakes everyone); `read` returns posts after a sequence "
-        "number; `wait` parks until somebody posts something that concerns you, which is free "
-        "— polling `read` in a loop is not. Posts are kept: refer to earlier ones by `#seq` "
-        "instead of repeating them."
+        "The swarm board: one numbered, append-only conversation you and every worker share. "
+        "`post` assigns work and answers workers (`@name` wakes that one, `@#area` a channel, "
+        "`@all` everyone); `read` after a sequence number; `wait` parks until a post concerns "
+        "you, which is free — polling `read` in a loop is not."
     )
 
     def format_call(self, params: BoardParams) -> str:
