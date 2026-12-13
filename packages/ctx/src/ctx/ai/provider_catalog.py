@@ -198,15 +198,10 @@ def _freepi_headers() -> dict[str, str]:
     allowance unless it looks like the pi SDK, which is why ``particle`` and
     the other "Free Unlimited" models were billing credits from CTX.
     """
-    headers = {"x-client-version": "0.6.30", "x-session-id": "ctx"}
-    try:
-        from ctx.ai.oauth.freepi import CLIENT_VERSION, freepi_user_agent
-
-        headers["x-client-version"] = CLIENT_VERSION
-        headers["User-Agent"] = freepi_user_agent()
-    except Exception:  # noqa: BLE001
-        headers["User-Agent"] = "pi"
-    return headers
+    # The ``ctx.ai.oauth.freepi`` module this used to read was removed with the
+    # desktop-app integration, leaving an import that could only fail, so the
+    # version and user agent are stated here.
+    return {"x-client-version": "0.6.30", "x-session-id": "ctx", "User-Agent": "pi"}
 
 
 def _get_builtin_oauth_providers() -> dict[str, ProviderInfo]:
