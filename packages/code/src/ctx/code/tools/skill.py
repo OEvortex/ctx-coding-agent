@@ -33,6 +33,11 @@ MAX_SIBLINGS = 10
 #: Characters of each description in a ``list`` reply, so a big install stays small.
 LIST_DESCRIPTION_CHARS = 110
 
+#: Characters of a SKILL.md body returned in one call. `read` caps a page at
+#: 2000 lines and bash at 50 KB; a skill had no cap at all, so one oversized
+#: SKILL.md could put tens of thousands of tokens into a single tool result.
+MAX_CONTENT_CHARS = 12000
+
 
 class SkillParams(BaseModel):
     action: Literal["load", "list"] = Field(
@@ -61,12 +66,13 @@ def _normalize_name(name: str) -> str:
     return text.rsplit("/", 1)[-1].strip().casefold()
 
 
-def find_skill(name: str, cwd: str) -> Skill | None:
+def find_skill(name: str, cwd: str, skills: list[Skill] | None = None) -> Skill | None:
     """The loadable skill by that name, matched loosely enough for real calls."""
     wanted = _normalize_name(name)
     if not wanted:
         return None
-    skills = loadable_skills(cwd)
+    if skills is None:
+        skills = loadable_skills(cwd)
     for skill in skills:
         if skill.name.casefold() == wanted:
             return skill
@@ -76,9 +82,11 @@ def find_skill(name: str, cwd: str) -> Skill | None:
     return None
 
 
-def _unknown_skill(name: str, cwd: str) -> str:
+def _unknown_skill(name: str, cwd: str, skills: list[Skill] | None = None) -> str:
     """Say what can be loaded instead of leaving the model to guess again."""
-    names = sorted({skill.name for skill in loadable_skills(cwd)})
+    if skills is None:
+        skills = loadable_skills(cwd)
+    names = sorted({skill.name for skill in skills})
     hint = difflib.get_close_matches(name.strip(), names, n=3, cutoff=0.5)
     if not names:
         return f"No skill named {name!r}: no skills are installed here."
@@ -132,9 +140,10 @@ class SkillTool(BaseTool):
                 success=False,
                 result='skill needs a name, or action="list" to see the loadable skills.',
             )
-        skill = find_skill(params.name, cwd)
+        skills = loadable_skills(cwd)
+        skill = find_skill(params.name, cwd, skills)
         if skill is None:
-            return ToolResult(success=False, result=_unknown_skill(params.name, cwd))
+            return ToolResult(success=False, result=_unknown_skill(params.name, cwd, skills))
 
         skill_path = Path(skill.path)
         skill_file = skill_path
@@ -153,10 +162,20 @@ class SkillTool(BaseTool):
         except OSError as exc:
             return ToolResult(success=False, result=f"Could not read {skill_file.name}: {exc}")
 
+        body = body.strip()
+        truncated = ""
+        if len(body) > MAX_CONTENT_CHARS:
+            dropped = len(body) - MAX_CONTENT_CHARS
+            body = body[:MAX_CONTENT_CHARS].rstrip()
+            next_line = body.count("\n") + 1
+            truncated = (
+                f"\n\n[truncated: {dropped} characters left out — continue with "
+                f'read(path="{skill_file}", start_line={next_line})]'
+            )
         lines = [
             f'<skill_content name="{skill.name}">',
             "",
-            body.strip(),
+            body + truncated,
             "",
             f"Base directory for this skill: {skill_path.parent}",
             "Relative paths in this skill are relative to that directory, not the working one.",
@@ -173,7 +192,9 @@ class SkillTool(BaseTool):
         if not skills:
             return ToolResult(success=True, result="No skills are installed here.")
         lines = [f'Skills ({len(skills)}) — load one with skill(action="load", name=…):', ""]
-        lines += [f"- {skill.name} — {_one_line(skill.description)}" for skill in skills]
+        for skill in skills:
+            suffix = "" if skill.include_in_prompt else " (slash command only)"
+            lines.append(f"- {skill.name}{suffix} — {_one_line(skill.description)}")
         return ToolResult(
             success=True, result="\n".join(lines), ui_summary=f"{len(skills)} skills"
         )

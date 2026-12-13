@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import Any
 
 from ctx.agent.context import Context, formatted_agent_mds, formatted_git_context, formatted_skills
+from ctx.agent.context.skills import load_builtin_cmd_skills, merge_registered_skills
 from ctx.agent.tools import BaseTool
 from ctx.core.config import config as ctx_config
 
@@ -50,10 +51,15 @@ def _section_project(env: PromptEnv) -> str | None:
 
 
 def _section_skills(env: PromptEnv) -> str | None:
-    effective = (
-        env.skills if env.skills is not None else (env.context.skills if env.context else [])
-    )
-    return formatted_skills(effective) if effective else None
+    if env.skills is not None:
+        return formatted_skills(env.skills) or None
+    discovered = list(env.context.skills) if env.context else []
+    # The skill tool resolves through ``load_skills`` *and* the skills bundled in
+    # registered packages; the catalog has to advertise the same set, or a name
+    # can be loadable and unlisted (or the reverse) whenever the on-disk copy is
+    # missing or stale.
+    effective = merge_registered_skills(discovered, load_builtin_cmd_skills().skills)
+    return formatted_skills(effective) or None
 
 
 def _section_git(env: PromptEnv) -> str | None:

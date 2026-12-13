@@ -18,7 +18,7 @@ vx's bundled skills live at `packages/code/src/ctx/code/builtin_skills/<category
 |---|---|---|---|
 | `swarm` | `meta` | `true` (`cmd_info: run several agents at once`) | The coordinator playbook for the swarm feature: how to split work, brief workers, keep the board moving, use channels, workspaces, forks, and models. See [swarm.md](swarm.md) |
 
-Because `register_cmd: true`, typing `/swarm <task>` in vx renders the skill body through `render_skill_prompt` — `$ARGUMENTS` is replaced by the typed text — and runs it as a normal turn. The skill is also listed in `<available_skills>` so the model can load it with the `skill` tool unprompted.
+Because `register_cmd: true`, typing `/swarm <task>` in vx renders the skill body through `render_skill_prompt` — `$ARGUMENTS` is replaced by the typed text — and runs it as a normal turn. The skill is also named in `<available_skills>` so the model can load it with the `skill` tool unprompted.
 
 ## How discovery works
 
@@ -38,12 +38,17 @@ Frontmatter is parsed by ctx's loader: `name`, `description` (required), `regist
 
 ## The `skill` tool
 
-vx ships its own `SkillTool` (`tools/skill.py`) rather than reusing ctx's managing version. It is deliberately smaller: **load only**.
+vx ships its own `SkillTool` (`tools/skill.py`) rather than reusing ctx's managing version. It is deliberately smaller: **load and list only**.
 
 | Parameter | Meaning |
 |---|---|
+| `action` | `load` (default) reads `name`; `list` names every skill with a one-line description |
 | `name` | Skill name as listed in `<available_skills>` |
 | `file` | Optional path inside the skill directory, instead of `SKILL.md` |
+
+The system prompt carries the **names only** (`<available_skills>a, b, c</available_skills>`), never the descriptions. Descriptions are the bulk of a catalog — 1.4k of its 2.1k tokens on a 23-skill install — and shipping them every turn invited loads on partial matches; one `skill(action="list")` call returns them, truncated to 110 chars each, so the prompt pays only for the skills a model actually chooses. The same table marks a `register_cmd: only` skill `(slash command only)`, which is the one kind the catalog omits.
+
+A loaded body is capped at 12k characters (`MAX_CONTENT_CHARS`); past that the result ends with the `read(path=…, start_line=…)` call that continues it.
 
 `find_skill` resolves a name through `load_skills(cwd)` (project + global on-disk) merged with `load_builtin_cmd_skills()` (packaged `builtin_skills/` trees, including vx's). First match wins.
 

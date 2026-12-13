@@ -7,7 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
-
+- **`skill(action="list")` is now how the model reads a description** — the
+  catalog in the system prompt ships skill **names only**
+  (`<available_skills>a, b, c</available_skills>`); `list` returns every name
+  with a one-line description, and marks a `register_cmd: only` skill
+  `(slash command only)` — the one kind the catalog leaves out, previously
+  visible in `list` with no way to have known it existed.
 - **`/login deepai` signs in through the browser** — the DeepAI entry now starts
   the same PKCE flow the desktop app uses rather than only accepting a pasted
   key: it opens `/deepai_code/desktop_auth/` with a `state`/`port`/
@@ -16,23 +21,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   like the gateway). The `state` compare is constant-time, a malformed
   `account_id` is rejected before the key is stored, a headless session gets the
   URL printed, and the pasted-key path stays in the "API key" menu.
-
 - **`/thinking` works on DeepAI models** — every DeepAI model reports
   `reasoning: true`, but the catalog published no `reasoning_options`, so
   `resolve_thinking_levels` offered only "default" and no `reasoning_effort` was
   ever sent. The tiers the upstream accepts (`none`/`low`/`medium`/`high`/
   `xhigh`/`max`) are now declared during catalog normalization, so the picker
   offers them and the wire carries the choice.
-
-### Added
-
 - **`skill` can list what is installed** — `skill(action="list")` returns every
   loadable skill with a one-line description. The catalog tells a model to fall
   back to that when it cannot find a match, and the tool had no such action, so
   the instruction was a dead end.
 
 ### Fixed
-
 - **`skill` no longer advertises an `action` field it does not have** — the
   system prompt taught `skill(action="load", name=…)`, but `SkillParams` had
   only `name` and `file`. Loading worked by luck (an unknown key is ignored),
@@ -49,33 +49,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   skill directory unchecked, so `../..` read any file on disk and returned it
   wrapped in `<skill_content>`, which reads as trusted instructions. Now a file
   outside the directory is refused by name.
-
-### Changed
-
-- **`bash` carries one payload field, not two, and no `background`** — `input`
-  existed only for `action="send_input"` and duplicated what `command` already
-  carried, so `command` is now "the command line, or with `send_input` the text
-  to send". `background` duplicated `wait_ms`, which already decides when a run
-  becomes a task (`wait_ms=1` starts one at once), so the boolean is gone with
-  its "Started jN" wording. The schema is five properties instead of seven and
-  the model-facing text drops 978 → 856 chars.
-
-- **`bash` states each rule once** — the description repeated the `cwd` advice,
-  the auto-promotion rule and the action list that the fields already carry, and
-  promised a "terminal" id the tool rejects (the sidebar's terminals are drawer
-  views of the same `jN` tasks). Description 566 → 390 chars, field text
-  648 → 588.
-
-- **`swarm` and `board` schemas stopped restating the prompt** — the `# Agents`
-  section already says when to swarm and how to brief, post and park, so the
-  descriptions now say only what each tool is and where to start, and the field
-  text no longer repeats enums the JSON Schema already sends (`create | list |
-  subscribe | …`, `inherit | share | branch`). `swarm` 674 → 496 tokens, `board`
-  410 → 342; no tool, action or field changed. The tool budget for every
-  top-level request drops 3,130 → 2,884 tokens.
-
-### Fixed
-
+- **Skill discovery is cached and the catalog no longer disagrees with the tool**
+  — `load_skills` walked every skills directory and re-parsed every frontmatter
+  on each call (58 ms cold), and the `skill` tool called it twice per lookup; it
+  now memoizes on a `(path, mtime, size)` fingerprint of every SKILL.md, which
+  still sees an add, edit or delete on the next call, at 1.3 ms warm. The prompt
+  builder now merges packaged `builtin_skills` into the catalog the same way the
+  tool resolves them, so a loadable name can no longer be unlisted.
+- **A loaded skill body is capped** — 12k characters, with the result ending in
+  the `read(path=…, start_line=…)` call that continues it. A 40k-character
+  `SKILL.md` used to land in one tool result unannounced; `read` and `bash` have
+  had caps all along.
 - **The sidebar tok/s describes now instead of the whole turn** — tool-call
   deltas were never counted, so while the model streamed a tool call (often the
   bulk of a turn) the rate sagged toward zero and jumped when `usage` arrived,
@@ -85,8 +69,41 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reports 0.0 when the model has genuinely paused, and turn end still reconciles
   against `usage.output_tokens`.
 
-### Removed
+### Changed
+- **The skill catalog stopped carrying descriptions** — they were 1,414 of its
+  2,121 tokens on a 23-skill install and competed with the task on every turn,
+  which is what pushed the old preamble to "You MUST load it … err on the side
+  of loading". Names plus `skill(action="list")` cost **204 tokens instead of
+  2,121**, and the instruction is now "when the task clearly matches, never as a
+  precaution". The catalog also says which side wins: a skill never overrides
+  `<project_guidelines>`, and the more specific of two candidates is the one to
+  load. Skills with `register_cmd: only` stay out of it, as before.
+- **`skill` routes from `# Act`, and the prompt stopped teaching `background`** —
+  `# Act` now names `skill` in its "Right tool" list, and the backgrounding
+  bullet points at `bash(command=…, wait_ms=1)` instead of the `background=true`
+  flag that was removed with its removal in b4da411, so the model no longer
+  copies a parameter the schema rejects.
+- **`bash` carries one payload field, not two, and no `background`** — `input`
+  existed only for `action="send_input"` and duplicated what `command` already
+  carried, so `command` is now "the command line, or with `send_input` the text
+  to send". `background` duplicated `wait_ms`, which already decides when a run
+  becomes a task (`wait_ms=1` starts one at once), so the boolean is gone with
+  its "Started jN" wording. The schema is five properties instead of seven and
+  the model-facing text drops 978 → 856 chars.
+- **`bash` states each rule once** — the description repeated the `cwd` advice,
+  the auto-promotion rule and the action list that the fields already carry, and
+  promised a "terminal" id the tool rejects (the sidebar's terminals are drawer
+  views of the same `jN` tasks). Description 566 → 390 chars, field text
+  648 → 588.
+- **`swarm` and `board` schemas stopped restating the prompt** — the `# Agents`
+  section already says when to swarm and how to brief, post and park, so the
+  descriptions now say only what each tool is and where to start, and the field
+  text no longer repeats enums the JSON Schema already sends (`create | list |
+  subscribe | …`, `inherit | share | branch`). `swarm` 674 → 496 tokens, `board`
+  410 → 342; no tool, action or field changed. The tool budget for every
+  top-level request drops 3,130 → 2,884 tokens.
 
+### Removed
 - **`Job.wait_ms`** — `REGISTRY.start(wait_ms=…)` stored it and nothing read it;
   the foreground wait it was named for now lives only in the tool schema.
 

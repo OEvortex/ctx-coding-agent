@@ -16,7 +16,6 @@ _EXPORTS = {
     "formatted_agent_mds": ".agent_mds",
     "formatted_git_context": ".git",
     "formatted_skills": ".skills",
-    "formatted_skills_index": ".skills",
     "load_agent_mds": ".agent_mds",
     "load_skills": ".skills",
 }
@@ -39,7 +38,6 @@ __all__ = [
     "formatted_agent_mds",
     "formatted_git_context",
     "formatted_skills",
-    "formatted_skills_index",
     "load_agent_mds",
     "load_skills",
 ]

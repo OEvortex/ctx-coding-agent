@@ -47,3 +47,36 @@ def test_a_directory_without_skill_md_is_not_a_skill(tmp_path):
     skill, warnings = _load_skill_from_dir(empty)
     assert skill is None
     assert warnings == []
+
+
+class TestDiscoveryCache:
+    def test_a_rewritten_skill_is_read_again(self, tmp_path, monkeypatch):
+        from ctx.agent.context import skills as skills_mod
+
+        monkeypatch.setattr(skills_mod, "_project_skill_dirs", lambda cwd: [tmp_path / "skills"])
+        monkeypatch.setattr(skills_mod, "get_user_skills_dir", lambda: tmp_path / "no-user")
+        monkeypatch.setattr(skills_mod, "get_ctx_config_dir", lambda: tmp_path / "no-ctx")
+
+        skill_dir = _write_skill(tmp_path, "demo", "one", "description: first\n")
+        first = skills_mod.load_skills(str(tmp_path))
+        assert [s.description for s in first.skills] == ["first"]
+
+        (skill_dir / "SKILL.md").write_text("---\nname: demo\ndescription: second\n---\ntwo\n")
+        second = skills_mod.load_skills(str(tmp_path))
+        assert [s.description for s in second.skills] == ["second"]
+
+    def test_a_new_skill_directory_is_picked_up(self, tmp_path, monkeypatch):
+        from ctx.agent.context import skills as skills_mod
+
+        monkeypatch.setattr(skills_mod, "_project_skill_dirs", lambda cwd: [tmp_path / "skills"])
+        monkeypatch.setattr(skills_mod, "get_user_skills_dir", lambda: tmp_path / "no-user")
+        monkeypatch.setattr(skills_mod, "get_ctx_config_dir", lambda: tmp_path / "no-ctx")
+
+        _write_skill(tmp_path, "one", "body", "description: one\n")
+        assert [s.name for s in skills_mod.load_skills(str(tmp_path)).skills] == ["one"]
+
+        _write_skill(tmp_path, "two", "body", "description: two\n")
+        assert sorted(s.name for s in skills_mod.load_skills(str(tmp_path)).skills) == [
+            "one",
+            "two",
+        ]

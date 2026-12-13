@@ -8,6 +8,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`load_skills` caches its discovery** — every caller (prompt builder, skill
+  tool, `/skills`, `/reload`) re-walked each skills directory and re-parsed every
+  frontmatter: 58 ms cold, and the tool called it twice per lookup. Results are
+  now memoized on a `(path, mtime, size)` fingerprint of every SKILL.md, so an
+  added, edited or deleted skill is still picked up on the next call, at 1.3 ms
+  warm.
+
+### Changed
+
+- **The skill catalog is names only** — `formatted_skills` shipped every
+  description into the system prompt (1,414 of its 2,121 tokens on a 23-skill
+  install) and told upstream models they "MUST load" on partial relevance. It now
+  emits `<available_skills>name, name, …</available_skills>` with the two calls
+  that turn a name into context (`list`, then `load`), states that skills never
+  override `<project_guidelines>`, and costs 204 tokens for the same 23 skills.
+  The unused `formatted_skills_index` and its budget/round-robin helpers are
+  gone; `formatted_skills` was the only catalog and the only trigger policy.
+
+
 - **Browser sign-in for the DeepAI provider** — `deepai_login` runs the desktop
   app's PKCE flow (loopback callback on `127.0.0.1`, constant-time `state`
   compare, `exchange/v2` with a legacy fallback and the gateway's retry rules

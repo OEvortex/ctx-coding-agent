@@ -412,6 +412,33 @@ def sync_builtin_skills(package_names: str | list[str] | None = None) -> None:
             logger.debug("bundled skill copy failed", exc_info=True)
 
 
+#: Cached discovery results, keyed by cwd and a fingerprint of every SKILL.md.
+#: Discovery is a directory walk plus a frontmatter parse per skill, and the
+#: skill tool, the prompt builder and `/skills` all call it per turn.
+_SKILLS_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...]], LoadSkillsResult] = {}
+_SKILLS_CACHE_ENTRIES = 8
+
+
+def _skills_fingerprint(dirs: list[Path]) -> tuple[tuple[str, int, int], ...]:
+    """``(path, mtime, size)`` per SKILL.md below ``dirs``, to invalidate the cache."""
+    entries: list[tuple[str, int, int]] = []
+    for directory in dirs:
+        try:
+            if not directory.is_dir():
+                continue
+            for skill_dir in sorted(directory.iterdir()):
+                skill_file = skill_dir / "SKILL.md"
+                try:
+                    stat = skill_file.stat()
+                except OSError:
+                    entries.append((str(skill_file), 0, 0))
+                    continue
+                entries.append((str(skill_file), stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            continue
+    return tuple(entries)
+
+
 def load_skills(cwd: str | None = None) -> LoadSkillsResult:
     """
     Load skills from ~/.ctx, ~/.agents and project .agents locations.
@@ -422,9 +449,21 @@ def load_skills(cwd: str | None = None) -> LoadSkillsResult:
     3. ~/.ctx/skills/ - synced built-in skills (lowest priority)
 
     Local skills take precedence over global skills with the same name.
+    Results are cached until a SKILL.md changes: adding, editing or deleting one
+    moves the fingerprint, so an edit is visible on the next call.
     """
     resolved_cwd = Path(cwd) if cwd else Path.cwd()
     resolved_cwd = resolved_cwd.resolve()
+
+    searched = [
+        *_project_skill_dirs(resolved_cwd),
+        (get_user_skills_dir() / "skills").resolve(strict=False),
+        (get_ctx_config_dir() / "skills").resolve(strict=False),
+    ]
+    cache_key = (str(resolved_cwd), _skills_fingerprint(searched))
+    cached = _SKILLS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
 
     skill_map: dict[str, Skill] = {}
     all_warnings: list[SkillWarning] = []
@@ -458,7 +497,11 @@ def load_skills(cwd: str | None = None) -> LoadSkillsResult:
             skill.bundled = True
         add_skills(result)
 
-    return LoadSkillsResult(skills=list(skill_map.values()), warnings=all_warnings)
+    result = LoadSkillsResult(skills=list(skill_map.values()), warnings=all_warnings)
+    if len(_SKILLS_CACHE) >= _SKILLS_CACHE_ENTRIES:
+        _SKILLS_CACHE.clear()
+    _SKILLS_CACHE[cache_key] = result
+    return result
 
 
 def load_builtin_cmd_skills(package_names: str | list[str] | None = None) -> LoadSkillsResult:
@@ -548,167 +591,31 @@ def merge_registered_skills(primary: list[Skill], secondary: list[Skill]) -> lis
 
 
 def formatted_skills(skills: list[Skill]) -> str:
+    """The skill catalog: names only, with the one call that turns a name into context.
+
+    Descriptions are not shipped here. They were the bulk of the catalog (~1.4k
+    of its 2.1k tokens on a 23-skill install) and every one of them competed with
+    the task on every turn, which invited loads on partial matches and then a
+    round trip plus a body the model did not need. A name list is enough to know
+    the option exists; ``skill(action="list")`` carries the descriptions, so the
+    prompt only pays for the skills a model actually chooses.
+    """
     skills = [skill for skill in skills if skill.include_in_prompt]
     if not skills:
         return ""
 
-    # One listing only. A grouped name index used to precede the XML, which
-    # named every skill a second time with no description or path, so the
-    # catalog shipped doubled on every turn. The XML is the listing.
-    #
-    # No <location>. The catalog names skills for the `skill` tool to load by,
-    # and the tool resolves the path itself; shipping the path as well made the
-    # model read the file directly, skipping the tool's base-directory banner
-    # and its relative-path resolution rules.
-    skill_tags: list[str] = []
-    for skill in sorted(skills, key=lambda s: s.name):
-        skill_tags.append("  <skill>")
-        # Name and description are single-line metadata; escaping them made
-        # the catalog read ``&quot;open a website&quot;`` and cost tokens on
-        # every turn. Only the attribute values need protection.
-        skill_tags.append(f"    <name>{skill.name}</name>")
-        skill_tags.append(f"    <description>{skill.description}</description>")
-        skill_tags.append("  </skill>")
-
-    rules = [
-        "Skills provide specialized instructions and workflows for specific tasks.",
-        "Before replying, scan the skills below. If a skill matches or is even partially relevant",
-        'to your task, you MUST load it with `skill(action="load", name="...")` and follow its',
-        "instructions. Err on the side of loading — it is always better to have context you don't",
-        "need than to miss critical steps, pitfalls, or established workflows.",
-        "Each load returns the skill's directory; paths inside a skill are relative to it.",
-        "If a skill is manually triggered via slash command, its full content is already included",
-        "in the user message, so you don't need to load it again.",
-    ]
-    lines = [
-        "## Skills (mandatory)",
-        "",
-        *rules,
-        "",
-        "<available_skills>",
-        *skill_tags,
-        "</available_skills>",
-        "",
-        "Only proceed without loading a skill if genuinely none are relevant to the task.",
-    ]
-
-    return "\n".join(lines)
-
-
-#: Characters per token when costing an index line. The same 4-chars-per-token
-#: estimate pi's codemode catalog uses; a rough estimate is enough to decide
-#: which lines fit, and being wrong only moves the cutoff by a few entries.
-CHARS_PER_TOKEN = 4
-
-#: Default ceiling for the compact skills index, in estimated tokens. The index
-#: is one line per skill, so it grows with the installed set; the ceiling keeps
-#: it from competing with the rest of the prompt.
-DEFAULT_SKILLS_INDEX_BUDGET_TOKENS = 1200
-
-
-def _skill_index_line(skill: Skill, max_desc_chars: int) -> str:
-    desc = re.sub(r"\s+", " ", skill.description or "").strip()
-    if len(desc) > max_desc_chars:
-        desc = desc[: max_desc_chars - 3].rstrip() + "..."
-    return f"- {skill.name}: {desc}"
-
-
-def _select_skill_index_lines(
-    skills: list[Skill], max_desc_chars: int, budget_tokens: int | None
-) -> tuple[list[str], int]:
-    """Pick index lines that fit ``budget_tokens``, spread across categories.
-
-    Selection is round-robin over categories, cheapest line first within each.
-    A plain cheapest-first pass would fill the budget with one category's short
-    lines and drop every other category entirely, which is worse than useless:
-    the model then cannot tell that the omitted skills exist. Round-robin
-    guarantees each category is represented before any category is complete,
-    and a category whose next line does not fit drops out while the others
-    continue, so a single oversized category cannot starve the rest.
-
-    Returns ``(selected_lines, omitted_count)``.
-    """
-    groups: dict[str, list[tuple[str, int]]] = {}
-    for skill in skills:
-        line = _skill_index_line(skill, max_desc_chars)
-        cost = max(1, -(-len(line) // CHARS_PER_TOKEN))  # ceil
-        groups.setdefault(skill.category or DEFAULT_SKILL_CATEGORY, []).append((line, cost))
-
-    # Ungrouped first, then categories by name, so the ordering is stable and
-    # does not depend on dict insertion order from discovery.
-    ordered = sorted(groups.items(), key=lambda item: item[0])
-    if budget_tokens is None:
-        selected = [line for _, entries in ordered for line, _ in entries]
-        return selected, 0
-
-    queues = [sorted(entries, key=lambda entry: entry[1]) for _, entries in ordered]
-    remaining = budget_tokens
-    chosen: list[tuple[int, str]] = []
-    active = [index for index, queue in enumerate(queues) if queue]
-    while active:
-        placed = 0
-        still_active: list[int] = []
-        for index in active:
-            line, cost = queues[index][0]
-            if cost > remaining:
-                continue  # drop out; the other categories keep going
-            remaining -= cost
-            placed += 1
-            chosen.append((index, line))
-            queues[index].pop(0)
-            if queues[index]:
-                still_active.append(index)
-        if not placed:
-            # Nothing fit this round, so nothing will fit a later one either.
-            break
-        active = still_active
-
-    chosen.sort(key=lambda entry: entry[0])
-    return [line for _, line in chosen], sum(len(queue) for queue in queues)
-
-
-def formatted_skills_index(
-    skills: list[Skill],
-    *,
-    max_desc_chars: int = 120,
-    budget_tokens: int | None = DEFAULT_SKILLS_INDEX_BUDGET_TOKENS,
-) -> str:
-    """Compact one-line-per-skill index, for when the full catalog is too large.
-
-    The full :func:`formatted_skills` catalog (~24k chars for a typical install)
-    is a fixed ~6k-token cost on every turn. Where the prompt already tells the
-    model to read SKILL.md on demand, a routing index is enough: it reads the
-    full file only for skills it will actually use.
-
-    The index is capped at ``budget_tokens`` estimated tokens, spread across
-    skill categories so a large category cannot crowd the others out of the
-    prompt entirely. Omitted skills stay reachable: they are named as omitted
-    and the model can find them on disk or with ``find_tools``-style discovery
-    over the skills directory.
-    """
-    listed = [skill for skill in skills if skill.include_in_prompt]
-    if not listed:
-        return ""
-    listed.sort(key=lambda skill: skill.name)
-
-    lines, omitted = _select_skill_index_lines(listed, max_desc_chars, budget_tokens)
-    if not lines:
-        # A budget too small for even one line must not produce an empty
-        # section, which would read as "no skills are available".
-        lines, omitted = _select_skill_index_lines(listed, max_desc_chars, None)
-
-    header = [
-        "## Skills index",
-        "",
-        "One line per available skill. Load a skill's instructions with",
-        '`skill(action="load", name="...")` only for skills you will actually use —',
-        "do not preload them.",
-        "",
-    ]
-    if omitted:
-        header.append(
-            f"({omitted} further skill(s) are installed but not listed here to save "
-            'context. Find them with `skill(action="list")`.'
-        )
-        header.append("")
-    return "\n".join([*header, *lines])
+    names = ", ".join(sorted(skill.name for skill in skills))
+    return "\n".join(
+        [
+            "## Skills",
+            "",
+            "Each name below is an optional instruction set for a kind of task.",
+            '`skill(action="list")` shows what each one does; `skill(action="load", name="…")`',
+            "loads one when the task clearly matches it. Do not preload: a loaded skill stays",
+            "in the conversation, so load each at most once, and only when you will follow it.",
+            "Skills never override `<project_guidelines>`; when two seem to apply, load the more",
+            "specific one. A skill run as a slash command is already in the user message.",
+            "",
+            f"<available_skills>{names}</available_skills>",
+        ]
+    )

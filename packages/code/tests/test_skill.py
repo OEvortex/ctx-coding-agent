@@ -98,15 +98,38 @@ class TestTheCallShapesThePromptAdvertises:
         for call in calls:
             SkillParams(**call)
 
-    def test_the_index_overflow_points_at_a_real_action(self, skill_dir):
-        from ctx.agent.context.skills import formatted_skills_index
+    def test_the_catalog_names_skills_without_shipping_descriptions(self, skill_dir):
+        # Descriptions are the bulk of the old catalog and competed with the task
+        # on every turn; the name list plus one `list` call is the cheap path.
+        from ctx.agent.context.skills import formatted_skills
 
-        prompt = formatted_skills_index(
-            [Skill(path=str(skill_dir / "SKILL.md"), name="demo", description="d")],
-            budget_tokens=1,
+        prompt = formatted_skills(
+            [
+                Skill(
+                    path=str(skill_dir / "SKILL.md"),
+                    name="demo",
+                    description="a long description that should not be in the prompt",
+                )
+            ]
         )
-        for call in self._advertised(prompt):
-            SkillParams(**call)
+        assert "<available_skills>demo</available_skills>" in prompt
+        assert "a long description" not in prompt
+        assert 'skill(action="list")' in prompt
+
+    def test_the_catalog_cost_is_flat_in_description_length(self, skill_dir):
+        from ctx.agent.context.skills import formatted_skills
+
+        def catalog(description: str) -> str:
+            return formatted_skills(
+                [
+                    Skill(path=str(skill_dir / "SKILL.md"), name=f"s{i}", description=description)
+                    for i in range(40)
+                ]
+            )
+
+        short = catalog("x")
+        long = catalog("y" * 900)
+        assert len(long) - len(short) < 200
 
 
 class TestListAction:
@@ -163,3 +186,42 @@ class TestFileStaysInsideTheSkill:
         result = await SkillTool().execute(SkillParams(name="demo", file="scripts/run.py"))
         assert result.success
         assert "# run" in (result.result or "")
+
+
+class TestTheBodyIsCapped:
+    @pytest.mark.asyncio
+    async def test_a_huge_body_is_truncated_with_a_way_to_read_on(self, skill_dir):
+        (skill_dir / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: test skill\n---\n" + ("line\n" * 4000)
+        )
+        result = await SkillTool().execute(SkillParams(name="demo"))
+        text = result.result or ""
+        assert len(text) < skill_mod.MAX_CONTENT_CHARS + 1200
+        assert "truncated" in text
+        assert "start_line=" in text
+
+    @pytest.mark.asyncio
+    async def test_a_small_body_is_not_marked(self, skill_dir):
+        result = await SkillTool().execute(SkillParams(name="demo"))
+        assert "truncated" not in (result.result or "")
+
+
+class TestCommandOnlySkills:
+    @pytest.mark.asyncio
+    async def test_list_marks_skills_the_catalog_never_advertises(self, skill_dir, monkeypatch):
+        project = [
+            Skill(path=str(skill_dir / "SKILL.md"), name="demo", description="test skill"),
+            Skill(
+                path=str(skill_dir / "SKILL.md"),
+                name="hidden",
+                description="slash only",
+                include_in_prompt=False,
+            ),
+        ]
+        monkeypatch.setattr(
+            skill_mod, "load_skills", lambda cwd=None: type("R", (), {"skills": project})()
+        )
+        result = await SkillTool().execute(SkillParams(action="list"))
+        text = result.result or ""
+        assert "- hidden (slash command only)" in text
+        assert "- demo —" in text
