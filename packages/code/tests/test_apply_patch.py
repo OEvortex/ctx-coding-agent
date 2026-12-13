@@ -211,6 +211,29 @@ class TestExecute:
         assert not result.success
 
     @pytest.mark.asyncio
+    async def test_create_then_edit_keeps_the_whole_diff(self, tmp_path):
+        target = tmp_path / "f.py"
+        result = await ApplyPatchTool().execute(
+            ApplyPatchParams.model_validate(
+                {
+                    "ops": [
+                        {"op": "create", "path": str(target), "new_file_content": "alpha\nbeta\n"},
+                        {
+                            "op": "replace",
+                            "path": str(target),
+                            "old_str": "beta",
+                            "new_str": "BETA",
+                        },
+                    ]
+                }
+            )
+        )
+        assert result.success
+        groups = (result.ui_data or {}).get("diff_groups", [])
+        assert len(groups) == 1
+        assert groups[0]["lines"] == [["+", "1", "alpha"], ["+", "2", "BETA"]]
+
+    @pytest.mark.asyncio
     async def test_multiple_ops_one_file_one_diff(self, tmp_path):
         target = tmp_path / "f.py"
         target.write_text("a\nb\nc\n")

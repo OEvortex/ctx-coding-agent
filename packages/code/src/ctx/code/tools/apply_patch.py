@@ -351,9 +351,13 @@ class ApplyPatchTool(BaseTool):
         before: dict[str, str] = {}
 
         for op in params.ops:
-            if not isinstance(op, CreateOp) and op.path not in before:
-                with suppress(OSError):
+            if op.path not in before:
+                try:
                     before[op.path] = _read_for_edit(Path(op.path))[0]
+                except FileNotFoundError:
+                    before[op.path] = ""
+                except OSError:
+                    pass
             try:
                 result, changes, diff_lines = await self._apply_op(op)
                 if changes:

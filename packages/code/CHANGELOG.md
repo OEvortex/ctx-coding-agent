@@ -78,6 +78,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the untruncated output a result points at was written with one unchecked
   `os.write`, and nothing ever removed those files. It is written whole now,
   and yesterday's logs are swept on first use.
+- **`apply_patch` could omit a created file's earlier changes from its diff** —
+  when a patch created a file and then edited it again, the original empty state
+  was not captured, so the final UI diff could show only the last operation.
+  Missing files now use an empty baseline, and the diff reflects the final file
+  content.
 
 ### Removed
 - **The sponsor banner row** — `ctx.code.tui.ad` drew a FreePi card whose gate
