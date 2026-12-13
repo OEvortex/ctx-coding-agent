@@ -36,6 +36,7 @@ Module map::
     machine.py     OS machine fingerprint (+ persisted identity)
     credentials.py credential store (env / CTX cache)
     http.py        transport, apply headers, lane/relay process state
+    signin.py      browser sign-in (PKCE + loopback callback)
     lane.py        lane probing and upstream lane observation
     proof.py       X-DeepAI-Code-Proof (in-process modes)
     checkin.py     /theos check-in state machine and quota probes
@@ -140,6 +141,16 @@ from .machine import (
     new_machine_uuid,
 )
 from .proof import build_call_proof, call_proof_request, check_in_proof_request, proof_mode
+from .signin import (
+    LOGIN_TIMEOUT,
+    LoginError,
+    LoginResult,
+    exchange_code,
+    login,
+    new_pkce,
+    sign_in_origin,
+    sign_in_url,
+)
 
 __all__ = [
     "APP_VERSION",
@@ -176,6 +187,7 @@ __all__ = [
     "HEADER_MACHINE",
     "HEADER_PROOF",
     "LANE_VERSION",
+    "LOGIN_TIMEOUT",
     "MAX_JSON_BYTES",
     "MODELS_TIMEOUT",
     "MODEL_BASE",
@@ -196,6 +208,8 @@ __all__ = [
     "CheckInOutcome",
     "DeepAICredentials",
     "DeepAIHTTPError",
+    "LoginError",
+    "LoginResult",
     "_detect_machine_raw",
     "acknowledge_check_in",
     "build_call_proof",
@@ -208,6 +222,7 @@ __all__ = [
     "detect_lane",
     "ensure_check_in",
     "ensure_system_message",
+    "exchange_code",
     "find_service",
     "get_deepai_auth_path",
     "get_deepai_machine_path",
@@ -223,14 +238,18 @@ __all__ = [
     "list_deepai_models_sync",
     "load_deepai_credentials",
     "lock_check_in",
+    "login",
     "machine_fingerprint",
     "mark_relay",
     "needs_check_in",
     "new_machine_uuid",
+    "new_pkce",
     "proof_mode",
     "register_deepai_headers_listener",
     "register_deepai_model_limits",
     "save_deepai_credentials",
+    "sign_in_origin",
+    "sign_in_url",
     "theos",
     "upstream_lane_version",
     "usage_summary",

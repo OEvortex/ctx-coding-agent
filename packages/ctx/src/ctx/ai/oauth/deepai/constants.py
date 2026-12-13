@@ -15,6 +15,8 @@ LANE_VERSION = "9"
 APP_VERSION = "0.3.59"
 
 ORIGIN = "https://api.deepai.org"
+#: Alternate production host the desktop app may request through (0.3.50+).
+ALTERNATE_ORIGIN = "https://api2.deepai.org"
 MODEL_BASE = "/deepai_code"
 
 # Upstream paths (relative to ``MODEL_BASE``; ``PATH_USAGE_SUMMARY`` is a
@@ -26,6 +28,15 @@ PATH_THEOS = "/theos"
 PATH_WEB_SEARCH = "/web_search"
 PATH_FIND_SERVICE = "/find_service"
 PATH_USAGE_SUMMARY = "/get_usage_summary"
+PATH_SIGN_IN = "/desktop_auth/"
+PATH_EXCHANGE = "/desktop_auth/exchange/"
+PATH_EXCHANGE_V2 = "/desktop_auth/exchange/v2/"
+
+# PKCE (RFC 7636) parameter names, as the desktop client sends them.
+PKCE_PARAM_CHALLENGE = "code_challenge"
+PKCE_PARAM_VERIFIER = "code_verifier"
+PKCE_METHOD_PARAM = "code_challenge_method"
+PKCE_METHOD_S256 = "S256"
 
 # Request header names.
 HEADER_KEY_NAME = "Api-Key"

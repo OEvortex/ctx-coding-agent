@@ -99,6 +99,7 @@ _SOURCES = (
 _ALIASES = {
     "clear_copilot_credentials": ("ctx.ai.oauth", "clear_credentials"),
     "copilot_login": ("ctx.ai.oauth", "login"),
+    "deepai_login": ("ctx.ai.oauth", "deepai_login"),
     "get_copilot_token": ("ctx.ai.oauth", "get_valid_token"),
     "get_provider_info": ("ctx.ai.provider_catalog", "get"),
     "load_copilot_credentials": ("ctx.ai.oauth", "load_credentials"),
@@ -144,6 +145,7 @@ __all__ = [
     "cline_login",
     "codex_login",
     "copilot_login",
+    "deepai_login",
     "detect_provider_from_env",
     "find_dynamic_model",
     "get_all_models",

@@ -20,6 +20,7 @@ from ctx.ai import (
     cline_login,
     codex_login,
     copilot_login,
+    deepai_login,
     get_dynamic_api_key,
     get_provider_info,
     get_provider_status,
@@ -257,6 +258,7 @@ class AuthCommands(CommandSupport):
             "codex": codex_login,
             "cline": cline_login,
             "junie": junie_login,
+            "deepai": deepai_login,
         }
         flow = flows.get(provider_id)
         if flow is None:
@@ -271,7 +273,7 @@ class AuthCommands(CommandSupport):
             self._fail(f"{provider_id} sign-in failed: {exc}", topic="login")
             return
         url = _first_url(result)
-        if url:
+        if url and not getattr(result, "handled_browser", False):
             self._notice(
                 f"open this URL to authorize:\n{url}",
                 topic="login",

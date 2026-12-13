@@ -45,6 +45,7 @@ from ctx.ai.oauth.deepai import (
     load_deepai_credentials,
     save_deepai_credentials,
 )
+from ctx.ai.oauth.deepai import login as deepai_login
 from ctx.ai.oauth.devin import (
     DevinCredentials,
     get_devin_auth_path,
@@ -101,6 +102,7 @@ __all__ = [
     "clear_junie_credentials",
     "cline_login",
     "codex_login",
+    "deepai_login",
     "devin_login",
     "devin_logout",
     "get_base_url_from_token",
