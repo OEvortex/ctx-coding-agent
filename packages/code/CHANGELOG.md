@@ -33,6 +33,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the instruction was a dead end.
 
 ### Fixed
+- **The sidebar tok/s measured the network, not the model** — DeepAI's lane
+  buffers a response: a live turn of 2m28s delivered **zero** deltas, then
+  flushed the whole answer in a few milliseconds, and the meter divided the
+  turn's characters by that flush span. A ~200 tok/s model read as **34.1k
+  tok/s**. The meter now recognises a flush (median gap under 10ms across the
+  window) and reports the call's average instead, measures a window over a 0.2s
+  floor so a two-delta burst cannot read as thousands, and quotes no windowed
+  rate before four samples exist. Turn end costs a buffered turn from the
+  request, not from the first token, which for a flush is the same millisecond.
 - **`skill` no longer advertises an `action` field it does not have** — the
   system prompt taught `skill(action="load", name=…)`, but `SkillParams` had
   only `name` and `file`. Loading worked by luck (an unknown key is ignored),
