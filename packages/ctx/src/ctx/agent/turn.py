@@ -25,6 +25,7 @@ Cancellation handling:
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
@@ -286,6 +287,21 @@ def _finalize_tool_call_data(tool_call_data: dict, tools: list[BaseTool]) -> Pen
     )
 
 
+def _accepted_kwargs(execute_fn: Any) -> set[str]:
+    """The keyword names ``execute`` accepts, so optional ones are only passed.
+
+    A ``**kwargs`` signature accepts everything, so the caller's whole set is
+    kept for it.
+    """
+    try:
+        params = inspect.signature(execute_fn).parameters
+    except (TypeError, ValueError):
+        return {"cancel_event", "tool_call_id", "on_output"}
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return {"cancel_event", "tool_call_id", "on_output"}
+    return set(params)
+
+
 async def _execute_tool(
     tool_call: ToolCall,
     tool: BaseTool | None,
@@ -311,20 +327,14 @@ async def _execute_tool(
         if on_output is not None:
             call_kwargs["on_output"] = on_output
 
-        import inspect
-
-        sig = inspect.signature(execute_fn)
-        filtered_kwargs = {k: v for k, v in call_kwargs.items() if k in sig.parameters}
-
-        try:
-            result = await execute_fn(params, **filtered_kwargs)
-        except TypeError:
-            try:
-                result = await execute_fn(
-                    params, cancel_event=cancel_event, tool_call_id=tool_call.id
-                )
-            except TypeError:
-                result = await execute_fn(params, cancel_event=cancel_event)
+        # Bind once against the tool's own signature. Retrying the call on
+        # TypeError used to re-run the tool body up to three times whenever the
+        # tool itself raised one -- a duplicated write, command or request, with
+        # the last failure reported as if it were the first.
+        filtered_kwargs = {
+            k: v for k, v in call_kwargs.items() if k in _accepted_kwargs(execute_fn)
+        }
+        result = await execute_fn(params, **filtered_kwargs)
 
         content: list[TextContent | ImageContent] = []
         if result.result:

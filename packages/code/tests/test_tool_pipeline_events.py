@@ -234,3 +234,27 @@ async def test_agent_request_handler_error_does_not_become_a_provider_retry():
     end = last_turn_end(events)
     assert end.stop_reason == StopReason.STOP
     assert end.assistant_message is not None
+
+
+@pytest.mark.asyncio
+async def test_a_tool_that_raises_type_error_runs_exactly_once():
+    """A TypeError from the tool body used to re-run it, side effects and all."""
+    calls: list[dict] = []
+
+    async def explode(args, ctx=None):
+        calls.append(dict(args))
+        raise TypeError("boom inside the tool")
+
+    tool = define_tool(
+        name="explode",
+        description="Always raises.",
+        parameters=ECHO_PARAMETERS,
+        execute=explode,
+        mutating=False,
+    )
+    events = await run_turn(EchoToolProvider(tool_name="explode"), [tool], None)
+
+    assert len(calls) == 1
+    result = last_turn_end(events).tool_results[0]
+    assert result.is_error
+    assert "boom inside the tool" in str(result.content)
