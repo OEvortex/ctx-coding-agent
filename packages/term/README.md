@@ -191,7 +191,7 @@ short, run from the repository root:
 ```bash
 uv run ruff format .
 uv run ruff check .
-uvx ty check .
+uv run ty check .
 uv run python -m pytest packages/term/tests/test_<area>.py
 ```
 

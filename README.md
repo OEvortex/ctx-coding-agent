@@ -124,7 +124,7 @@ resolved by the composition, not by a constant. Agent profiles load from
 ```bash
 uv run ruff format .
 uv run ruff check .
-uvx ty check .
+uv run ty check .
 uv run python -m pytest path/to/test_file.py    # one file, not the full suite
 ```
 

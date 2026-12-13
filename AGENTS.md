@@ -27,7 +27,7 @@
 - If the user asks to push code, run these checks first, in this order, one at a time:
   1. `uv run ruff format .`
   2. `uv run ruff check .`
-  3. `uvx ty check .`
+  3. `uv run ty check .`
   4. `uv run python -m pytest <paths for the test files relevant to the staged changes>`
 - Never run the full test suite as part of a push check. Target only the test files that cover what changed; if you cannot tell which tests apply, ask the user.
 - If any step fails, stop and report the warnings/errors back to the user, then ask for next steps. Only push when every step passes without issues.

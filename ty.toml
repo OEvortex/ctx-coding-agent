@@ -1,3 +1,7 @@
+# Requires ty >= 1.0: earlier releases ignore this file, and then every
+# ``ctx.term``/``ctx.code`` import resolves to nothing. Use ``uv run ty check .``
+# (ty is pinned in the dev group) rather than a system ``ty``.
+#
 # ``ctx`` is a shared namespace package (``pkgutil.extend_path``) spread
 # across the three workspace members, each contributing disjoint
 # subpackages: ``ctx.agent``/``ctx.ai``/... from packages/ctx/src,
