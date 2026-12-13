@@ -31,7 +31,7 @@ from ctx.code import prefs, titles
 from ctx.code.atpath import expand_paths, list_candidates, parse_at
 from ctx.code.brand import VERSION
 from ctx.code.permissions import BUILTIN_MODES, PermissionRuntime
-from ctx.code.tui import blocks, ext, footer, panels, sidebar
+from ctx.code.tui import blocks, ext, footer, panels, sidebar, tps
 from ctx.code.tui.viewport import Viewport
 from ctx.term import ansi, chrome, theme
 from ctx.term.canvas import Painter
@@ -277,7 +277,7 @@ class VxApp(_CommandBase):
         # monotonic: ttft is request->first token, tps is output/decode time.
         self._tel_turn_start: float | None = None
         self._tel_first_token: float | None = None
-        self._tel_out_chars = 0
+        self._tps_meter = tps.TpsMeter()
         self._tel_tps_now = 0.0
         self._tps_history: deque[float] = deque(maxlen=12)
         self._cache_history: deque[float] = deque(maxlen=12)
@@ -2336,7 +2336,7 @@ class VxApp(_CommandBase):
             # describe this request, not the last one.
             self._tel_turn_start = time.monotonic()
             self._tel_first_token = None
-            self._tel_out_chars = 0
+            self._tps_meter.reset()
             self._tel_tps_now = 0.0
             return
         if isinstance(ev, ThinkingStartEvent):
@@ -2408,6 +2408,9 @@ class VxApp(_CommandBase):
             self._run_label = f"running {ev.tool_name}"
             return
         if isinstance(ev, ToolArgsDeltaEvent):
+            delta = getattr(ev, "delta", "")
+            if isinstance(delta, str):
+                self._tel_note_output(delta)
             block = self._tool_blocks.get(ev.tool_call_id)
             if block is not None:
                 snapshot = (
@@ -2839,23 +2842,23 @@ class VxApp(_CommandBase):
     # -- live telemetry ----------------------------------------------------
 
     def _tel_note_output(self, text: str) -> None:
-        """Stamp the first token and keep the within-turn tps estimate warm."""
+        """Count model output as it streams (text, thinking, tool arguments).
+
+        Every kind has to be counted: a tool call can carry thousands of tokens
+        of JSON, and leaving it out made the live rate sag to zero exactly when
+        the model was emitting most.
+        """
         now = time.monotonic()
         if self._tel_first_token is None:
             self._tel_first_token = now
-        self._tel_out_chars += len(text)
-        elapsed = now - self._tel_first_token
-        if elapsed > 0.05:
-            # ~4 chars per token: a live estimate until the provider reports
-            # real output tokens at turn end, which overwrites it.
-            self._tel_tps_now = (self._tel_out_chars / 4) / elapsed
+        self._tps_meter.note(len(text), now)
 
     def _tel_finish_turn(self, usage: Any) -> None:
         """Fold the turn's tps and cache hit into the rolling history."""
         now = time.monotonic()
         if self._tel_turn_start is not None and self._tel_first_token is not None:
             decode = now - self._tel_first_token
-            out = usage.output_tokens if usage and usage.output_tokens else self._tel_out_chars / 4
+            out = usage.output_tokens if usage and usage.output_tokens else self._tps_meter.tokens
             if decode > 0.05 and out:
                 self._tel_tps_now = out / decode
                 self._tps_history.append(self._tel_tps_now)
@@ -2872,18 +2875,19 @@ class VxApp(_CommandBase):
                 self._cache_history.append(cached / total)
         self._tel_turn_start = None
         self._tel_first_token = None
-        self._tel_out_chars = 0
+        self._tps_meter.reset()
 
     def _stats_snapshot(self) -> sidebar.Stats:
         """The live STATS view: current turn while running, last turn when idle."""
         live = self._is_running
-        if live and self._tel_tps_now:
-            tps: float | None = self._tel_tps_now
+        current = self._tps_meter.rate(time.monotonic()) if live else None
+        if current is not None:
+            tps: float | None = current
         else:
             tps = self._tps_history[-1] if self._tps_history else None
         series = list(self._tps_history)
-        if live and self._tel_tps_now:
-            series = [*series, self._tel_tps_now][-12:]
+        if current is not None:
+            series = [*series, current][-12:]
         cache = self._cache_history[-1] if self._cache_history else None
         return sidebar.Stats(tps=tps, cache=cache, live=live, tps_series=series)
 
