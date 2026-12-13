@@ -616,6 +616,10 @@ class Session:
         preserved_from_id: str | None = None,
         preserved_tokens: int = 0,
     ) -> str:
+        # An empty summary replaces every earlier message with nothing, so a
+        # summarizer that failed must not be able to reach the store.
+        if not summary.strip():
+            raise ValueError("compaction summary is empty; keeping history")
         entry = CompactionEntry(
             id=self._generate_entry_id(),
             parent_id=self._leaf_id,

@@ -19,12 +19,18 @@ from ctx.protocol.abc import BaseProvider
 from ctx.protocol.types import (
     ImageContent,
     Message,
+    StreamError,
     TextContent,
     TextPart,
     ToolResultMessage,
     Usage,
     UserMessage,
 )
+
+
+class CompactionError(RuntimeError):
+    """A summary that cannot be used; callers abort the compaction and keep history."""
+
 
 SUMMARIZATION_PROMPT = """You are producing a HANDOFF document for a coding session that is \
 about to run out of context. The bulk of the conversation is about to be deleted. \
@@ -398,7 +404,14 @@ async def generate_summary(
     text_parts: list[str] = []
     chars = 0
     sections: list[tuple[int, str]] = []
+    failure = ""
     async for part in stream:
+        # Providers report a failed request as a part, not an exception. Ignoring
+        # it made generate_summary return "" and the caller replace the whole
+        # conversation with an empty summary: history gone, nothing said.
+        if isinstance(part, StreamError):
+            failure = part.error or "provider stream failed"
+            continue
         if isinstance(part, TextPart):
             text_parts.append(part.text)
             if on_delta is None:
@@ -413,4 +426,7 @@ async def generate_summary(
                     sections = found
             on_delta(SummaryProgress(chars=chars, sections_started=sections))
 
-    return _strip_analysis("".join(text_parts))
+    summary = _strip_analysis("".join(text_parts))
+    if not summary.strip():
+        raise CompactionError(failure or "the summarizer returned no text")
+    return summary

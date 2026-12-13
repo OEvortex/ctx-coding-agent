@@ -2,9 +2,11 @@
 
 import asyncio
 
+import pytest
 from ctx.agent.session import Session
 from ctx.core.compaction import (
     CLEARED_TOOL_RESULT,
+    CompactionError,
     estimate_messages_tokens,
     generate_summary,
     prepare_summary_messages,
@@ -12,7 +14,14 @@ from ctx.core.compaction import (
     select_preserved_tail,
 )
 from ctx.core.harness_config import get_harness_config
-from ctx.protocol.types import ImageContent, TextContent, TextPart, ToolResultMessage, UserMessage
+from ctx.protocol.types import (
+    ImageContent,
+    StreamError,
+    TextContent,
+    TextPart,
+    ToolResultMessage,
+    UserMessage,
+)
 
 
 def user(text: str) -> UserMessage:
@@ -105,14 +114,16 @@ class TestSessionPreservedTail:
 class _FakeProvider:
     name = "fake"
 
-    def __init__(self):
+    def __init__(self, parts: tuple | None = None):
         self.max_tokens = None
+        self._parts = parts or (TextPart(text="ok"),)
 
     async def stream(self, messages, **kwargs):
         self.max_tokens = kwargs.get("max_tokens")
 
         async def gen():
-            yield TextPart(text="ok")
+            for part in self._parts:
+                yield part
 
         return gen()
 
@@ -123,3 +134,25 @@ class TestSummaryBudget:
         out = asyncio.run(generate_summary([user("hi")], provider, max_tokens=17_000))
         assert out == "ok"
         assert provider.max_tokens == 17_000
+
+
+class TestSummaryFailure:
+    """A summarizer that failed must abort the compaction, not erase history."""
+
+    def test_stream_error_raises(self):
+        provider = _FakeProvider(parts=(StreamError(error="Overloaded"),))
+        with pytest.raises(CompactionError, match="Overloaded"):
+            asyncio.run(generate_summary([user("hi")], provider))
+
+    def test_empty_summary_raises(self):
+        provider = _FakeProvider(parts=(TextPart(text="  \n"),))
+        with pytest.raises(CompactionError):
+            asyncio.run(generate_summary([user("hi")], provider))
+
+    def test_session_refuses_an_empty_summary(self):
+        session = Session("s1", "/tmp", persist=False)
+        session.append_message(user("first"))
+        with pytest.raises(ValueError):
+            session.append_compaction(
+                summary="   ", first_kept_entry_id=session.leaf_id or "", tokens_before=1
+            )
