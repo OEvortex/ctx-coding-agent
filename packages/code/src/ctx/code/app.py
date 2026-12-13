@@ -274,6 +274,8 @@ class VxApp(_CommandBase):
         #: The compaction card currently being written, if any. Settled
         #: cards stay in the transcript; this just points at the live one.
         self._compaction_card: blocks.CompactionCard | None = None
+        #: Last ticker repaint of the live card (see _touch_live_compaction).
+        self._compaction_touch_at = 0.0
         self._tool_started: dict[str, float] = {}
         self._tool_groups: dict[str, blocks.ToolGroup] = {}
         #: The group the running turn is still adding calls to. vx groups a
@@ -2953,6 +2955,23 @@ class VxApp(_CommandBase):
             )
         self.viewport.touch()
 
+    def _touch_live_compaction(self) -> None:
+        """Repaint a writing compaction card between progress events, at 4fps.
+
+        The summarizer's first token can be a long time coming (it is
+        reading the whole window), and progress events are coalesced to
+        four times a second at best: without this the card's spinner and elapsed clock
+        freeze on the cached rows and a busy compaction reads as hung.
+        """
+        card = self._compaction_card
+        if card is None or not card.compacting:
+            return
+        now = time.monotonic()
+        if now - self._compaction_touch_at < 0.25:
+            return
+        self._compaction_touch_at = now
+        self.viewport.touch()
+
     def _finish_compaction(
         self,
         *,
@@ -3427,6 +3446,7 @@ class VxApp(_CommandBase):
                     self._watch_swarm_idle()
                     ext.tick(self._facts())
                     self._drain_events()
+                    self._touch_live_compaction()
                     self._refresh_stats()
                     self._maybe_recap()
                     # Keys held for a split sequence (lone ESC, partial UTF-8)

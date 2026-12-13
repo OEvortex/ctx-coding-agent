@@ -3,7 +3,7 @@
 import asyncio
 import time
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 from ctx.code.app import VxApp, _graft_commands
 from ctx.code.commands import CommandsMixin
@@ -15,7 +15,7 @@ from ctx.core.events import (
     CompactionStartEvent,
     InterruptedEvent,
 )
-from ctx.protocol.types import AssistantMessage, StopReason, TextContent, UserMessage
+from ctx.protocol.types import AssistantMessage, StopReason, TextContent, TextPart, UserMessage
 from ctx.term import ansi
 from ctx.term.terminal import Terminal
 
@@ -78,6 +78,18 @@ class TestCardRows:
         assert "194.2k tokens in context · 1,234 chars written" in text
         assert "194,250 / 200,000 used · 97% of window" in text
         assert out[-1].startswith("╰─ 1/3 sections")
+
+    def test_compacting_foot_carries_elapsed_while_waiting(self):
+        card = blocks.CompactionCard(
+            compacting=True,
+            started=time.monotonic() - 65,
+            before=1000,
+            sections=SECTIONS,
+            sections_started=SECTIONS[:1],
+        )
+        foot = stripped(card)[-1]
+        assert "1/3 sections" in foot
+        assert any(f"· {s}s" in foot for s in (64, 65, 66))
 
     def test_finished_shows_the_summary_with_gaps_and_final_figures(self):
         card = blocks.CompactionCard(
@@ -192,6 +204,20 @@ class TestAutoCompactionEvents:
         cards = [b for b in app.viewport.blocks if isinstance(b, blocks.CompactionCard)]
         assert len(cards) == 1 and cards[0].aborted and cards[0].reason == "boom"
 
+    def test_ticker_touch_keeps_a_waiting_card_repainting(self):
+        app = make_app()
+        app._handle_event(
+            CompactionStartEvent(tokens_before=1000, context_window=200_000, trigger="overflow")
+        )
+        app.viewport.lines(80)  # settle the dirty flag from the start event
+        assert not app.viewport._dirty
+        app._compaction_touch_at = 0.0
+        app._touch_live_compaction()
+        assert app.viewport._dirty  # spinner/elapsed repaint between progress events
+        app.viewport.lines(80)
+        app._touch_live_compaction()  # throttled: no repaint within 0.25s
+        assert not app.viewport._dirty
+
     def test_interrupting_mid_compaction_settles_the_card(self):
         app = make_app()
         app._handle_event(
@@ -205,9 +231,8 @@ class TestAutoCompactionEvents:
 
 
 class TestManualCompactCommand:
-    def _fake_runtime(self, app: VxApp) -> None:
+    def _fake_runtime(self, app: VxApp) -> list[str]:
         seen: list[str] = []
-        app._seen_progress_texts = seen  # type: ignore[attr-defined]
 
         async def compact_now(instructions=None, on_progress=None):
             if on_progress is not None:
@@ -229,7 +254,7 @@ class TestManualCompactCommand:
             return SimpleNamespace(tokens_before=100_000, tokens_after=12_000, summary=SUMMARY)
 
         app.runtime = cast(
-            object,
+            Any,
             SimpleNamespace(
                 session=SimpleNamespace(all_messages=[object()]), compact_now=compact_now
             ),
@@ -237,10 +262,11 @@ class TestManualCompactCommand:
         app._context_used = 99_999
         app._context_total = 200_000
         app._refresh_stats = lambda force=False: None  # type: ignore[method-assign]
+        return seen
 
     def test_do_compact_settles_a_manual_card(self):
         app = make_app()
-        self._fake_runtime(app)
+        seen = self._fake_runtime(app)
         asyncio.run(app._do_compact(""))
         cards = [b for b in app.viewport.blocks if isinstance(b, blocks.CompactionCard)]
         assert len(cards) == 1
@@ -249,15 +275,62 @@ class TestManualCompactCommand:
         assert card.trigger == "manual"
         assert card.chars == 42 and len(card.sections_started) == 2
         # Both delta pieces reached the card while it was still writing.
-        assert app._seen_progress_texts == [  # type: ignore[attr-defined]
-            "## 1. Objective & Constraints\n\n- Finish the thi"
-        ]
+        assert seen == ["## 1. Objective & Constraints\n\n- Finish the thi"]
         text = "\n".join(stripped(card))
         assert "manual · /compact" not in text.splitlines()[0]  # settled: freed figure instead
         assert "-88.0k tokens" in card.rows(80)[0] or card.before - (card.after or 0) == 88_000
         assert "12,000 / 200,000 used" in text
         notices = [b.body for b in app.viewport.blocks if isinstance(b, blocks.Notice)]
         assert not any("compacted" in body or "compacting the context" in body for body in notices)
+
+    def test_manual_compact_streams_text_as_the_provider_returns_it(self):
+        # The real chain: generate_summary's per-token on_delta -> the
+        # _do_compact callback's accumulation -> the card, mid-flight.
+        app = make_app()
+        pieces = [
+            "## 1. Objective & Constraints\n\n",
+            "- Finish the thi",
+            'ng in `x.py`.\n\n## 2. All User Messages\n\n- "go"',
+        ]
+        seen: list[str] = []
+
+        class Provider:
+            name = "fake"
+
+            async def stream(self, messages, **kwargs):
+                async def gen():
+                    for piece in pieces:
+                        seen.append(app._compaction_card.text if app._compaction_card else "")
+                        yield TextPart(text=piece)
+                        await asyncio.sleep(0.35)
+
+                return gen()
+
+        async def compact_now(instructions=None, on_progress=None):
+            from ctx.core.compaction import generate_summary
+
+            summary = await generate_summary(
+                [UserMessage(content="hi")], Provider(), on_delta=on_progress
+            )
+            return SimpleNamespace(tokens_before=100_000, tokens_after=12_000, summary=summary)
+
+        app.runtime = cast(
+            Any,
+            SimpleNamespace(
+                session=SimpleNamespace(all_messages=[object()]), compact_now=compact_now
+            ),
+        )
+        app._context_used = 99_999
+        app._context_total = 200_000
+        app._refresh_stats = lambda force=False: None  # type: ignore[method-assign]
+        asyncio.run(app._do_compact(""))
+        # Before the first piece, after piece 1, after piece 2: the card
+        # already held the accumulated text while the provider streamed.
+        assert seen[0] == ""
+        assert seen[1] == pieces[0]
+        assert seen[2] == pieces[0] + pieces[1]
+        cards = [b for b in app.viewport.blocks if isinstance(b, blocks.CompactionCard)]
+        assert cards and cards[0].text == "".join(pieces) and not cards[0].compacting
 
     def test_the_slash_command_needs_no_notice_to_open_the_card(self):
         app = make_app()

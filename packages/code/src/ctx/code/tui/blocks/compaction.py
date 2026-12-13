@@ -196,6 +196,10 @@ class CompactionCard(RecapCard):
             total = len(self.sections)
             done = len(self.sections_started)
             foot = f"{done}/{total} sections" if total else "writing summary…"
+            if self.started:
+                # Tick with the repaint the ticker drives: a summarizer
+                # still waiting on its first token reads as working, not hung.
+                foot += f" · {max(0.0, time.monotonic() - self.started):.0f}s"
         elif not self.aborted and self.elapsed is not None:
             foot = f"compacted in {self.elapsed:.1f}s"
         else:
