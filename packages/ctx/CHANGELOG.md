@@ -6,6 +6,41 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Browser sign-in for the DeepAI provider** — `deepai_login` runs the desktop
+  app's PKCE flow (loopback callback on `127.0.0.1`, constant-time `state`
+  compare, `exchange/v2` with a legacy fallback and the gateway's retry rules
+  for `409`/`5xx`) and writes the resulting key to `~/.ctx/deepai_auth.json`.
+  The sign-in origin is pinned to `api.deepai.org`, a malformed `account_id` or
+  `legacy_account_ids` in the response is rejected before storage, and headless
+  sessions get the URL printed instead of a browser.
+
+- **DeepAI reasoning-effort tiers in the catalog** — models report
+  `reasoning: true` but published no `reasoning_options`, so no
+  `reasoning_effort` was ever sent and `/thinking` had nothing to offer. Tiers
+  (`none`/`low`/`medium`/`high`/`xhigh`/`max`) are now declared during
+  normalization. Catalogs carry `CATALOG_SCHEMA_VERSION`, so a snapshot written
+  by an older build is refetched instead of serving the missing capabilities for
+  the full 6h TTL.
+
+- **`ctx.core.openurl`** — launching a browser detached from the TUI in one
+  place (no hijacked tty, no leaked file descriptors), re-exported by
+  `ctx.code.browser`.
+
+### Changed
+
+- **The DeepAI provider is a package and no longer needs DeepAI Code
+  installed** — the 1,698-line `ctx/ai/oauth/deepai.py` is now
+  `ctx/ai/oauth/deepai/` (constants, errors, machine, credentials, http, lane,
+  proof, checkin, endpoints, chatbody, catalog, hooks) with the public surface
+  unchanged. Proof is generated in-process (`DEEPAI_PROOF=off|random`; `helper`
+  mode degrades to `off`), the desktop secrets import and
+  `get_deepai_native_path` are gone, and credentials come only from
+  `DEEPAI_API_KEY` or `~/.ctx/deepai_auth.json`. The beacon app version moves to
+  0.3.59 (lane stays 9); wire protocol, check-in cadence and the error taxonomy
+  are unchanged.
+
 ## [2.0.4] - 2026-12-10
 
 ### Fixed

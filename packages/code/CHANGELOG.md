@@ -6,6 +6,64 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`/login deepai` signs in through the browser** — the DeepAI entry now starts
+  the same PKCE flow the desktop app uses rather than only accepting a pasted
+  key: it opens `/deepai_code/desktop_auth/` with a `state`/`port`/
+  `code_challenge`, takes the one-time code on `127.0.0.1:<port>/auth-callback`,
+  and exchanges it at `exchange/v2` (legacy path on 404, `409`/`5xx` retried
+  like the gateway). The `state` compare is constant-time, a malformed
+  `account_id` is rejected before the key is stored, a headless session gets the
+  URL printed, and the pasted-key path stays in the "API key" menu.
+
+- **`/thinking` works on DeepAI models** — every DeepAI model reports
+  `reasoning: true`, but the catalog published no `reasoning_options`, so
+  `resolve_thinking_levels` offered only "default" and no `reasoning_effort` was
+  ever sent. The tiers the upstream accepts (`none`/`low`/`medium`/`high`/
+  `xhigh`/`max`) are now declared during catalog normalization, so the picker
+  offers them and the wire carries the choice.
+
+### Changed
+
+- **`bash` carries one payload field, not two, and no `background`** — `input`
+  existed only for `action="send_input"` and duplicated what `command` already
+  carried, so `command` is now "the command line, or with `send_input` the text
+  to send". `background` duplicated `wait_ms`, which already decides when a run
+  becomes a task (`wait_ms=1` starts one at once), so the boolean is gone with
+  its "Started jN" wording. The schema is five properties instead of seven and
+  the model-facing text drops 978 → 856 chars.
+
+- **`bash` states each rule once** — the description repeated the `cwd` advice,
+  the auto-promotion rule and the action list that the fields already carry, and
+  promised a "terminal" id the tool rejects (the sidebar's terminals are drawer
+  views of the same `jN` tasks). Description 566 → 390 chars, field text
+  648 → 588.
+
+- **`swarm` and `board` schemas stopped restating the prompt** — the `# Agents`
+  section already says when to swarm and how to brief, post and park, so the
+  descriptions now say only what each tool is and where to start, and the field
+  text no longer repeats enums the JSON Schema already sends (`create | list |
+  subscribe | …`, `inherit | share | branch`). `swarm` 674 → 496 tokens, `board`
+  410 → 342; no tool, action or field changed. The tool budget for every
+  top-level request drops 3,130 → 2,884 tokens.
+
+### Fixed
+
+- **The sidebar tok/s describes now instead of the whole turn** — tool-call
+  deltas were never counted, so while the model streamed a tool call (often the
+  bulk of a turn) the rate sagged toward zero and jumped when `usage` arrived,
+  and the figure itself was `chars / 4 / seconds since first token` — a
+  cumulative average that lagged every speed change and diluted bursts. A
+  two-second sliding window over emitted text, thinking and tool arguments now
+  reports 0.0 when the model has genuinely paused, and turn end still reconciles
+  against `usage.output_tokens`.
+
+### Removed
+
+- **`Job.wait_ms`** — `REGISTRY.start(wait_ms=…)` stored it and nothing read it;
+  the foreground wait it was named for now lives only in the tool schema.
+
 ## [2.0.3] - 2026-12-10
 
 ### Added
