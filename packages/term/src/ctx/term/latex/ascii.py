@@ -108,8 +108,35 @@ _LOCAL_ASCII = {
     "⫋": "subset!=",
     "⫌": "supset!=",
 }
+#: Typography, not maths: a dumb terminal should show a dash and a quote, not
+#: the ``?`` an unmapped punctuation mark fell through to.
+_PUNCT_ASCII = {
+    "\u2010": "-",
+    "\u2011": "-",
+    "\u2012": "-",
+    "\u2013": "-",
+    "\u2014": "-",
+    "\u2015": "-",
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201a": "'",
+    "\u201b": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u201e": '"',
+    "\u00a0": " ",
+    "\u2007": " ",
+    "\u2009": " ",
+    "\u200a": " ",
+    "\u202f": " ",
+    "\u200b": "",
+    "\u200c": "",
+    "\u200d": "",
+    "\u2026": "...",
+}
+
 # Dedupe: _ASCII_REPL wins on conflicts.
-_ASCII = {**_LOCAL_ASCII, **{k: v for k, v in _ASCII_REPL.items() if len(k) == 1}}
+_ASCII = {**_PUNCT_ASCII, **_LOCAL_ASCII, **{k: v for k, v in _ASCII_REPL.items() if len(k) == 1}}
 _ASCII_TABLE = {ord(k): v for k, v in _ASCII.items()}
 
 
@@ -139,7 +166,16 @@ def _script_ascii(run: str, base: dict, mark: str) -> str:
 
 
 def _ascii_fallback(text: str) -> str:
-    """Downgrade Unicode math output to ASCII for limited terminals."""
+    """Downgrade Unicode *math* output to ASCII for limited terminals.
+
+    Only maths is degraded. This runs over a whole message part, so mapping
+    every unknown character to ``?`` turned ordinary prose into noise on a
+    dumb terminal ("Café, 日本語" became "Cafe, ???"); letters that have no
+    ASCII form are now left as they are, and the fast path returns an ASCII
+    part untouched instead of running three passes over it.
+    """
+    if text.isascii():
+        return text
     # Strip ANSI styling injected by other renderers; fallback must be plain.
     if "\x1b" in text:
         text = _ANSI_RE.sub("", text)
@@ -183,6 +219,9 @@ def _ascii_fallback(text: str) -> str:
             decomp = "".join(c for c in decomp if not 0x0300 <= ord(c) <= 0x036F)
             if decomp and all(ord(c) < 128 for c in decomp):
                 out.append(decomp)
+            elif unicodedata.category(ch).startswith("L"):
+                # Prose, not maths: keep the letter, do not shred the sentence.
+                out.append(ch)
             else:
                 out.append("?")
     return "".join(out)

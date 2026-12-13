@@ -508,7 +508,7 @@ def _wrap_paragraph(paragraph: str, limit: int) -> list[str]:
             flush()
             i += 1
             continue
-        cw = char_width(ch)
+        cw = TAB_CELLS - ((cur_w + word_w) % TAB_CELLS) if ch == "\t" else char_width(ch)
         if cw and cur_w + word_w + cw > limit and word_w == 0 and cur_w:
             # No room left on this row for the first unit of a word.
             flush()
@@ -533,11 +533,13 @@ def hard_wrap(text: str, limit: int) -> list[str]:
             cur = []
             cur_w = 0
             continue
-        cw = char_width(ch)
+        cw = TAB_CELLS - (cur_w % TAB_CELLS) if ch == "\t" else char_width(ch)
         if cw and cur_w + cw > limit:
             rows.append("".join(cur))
             cur = []
             cur_w = 0
+            if ch == "\t":
+                cw = TAB_CELLS
         cur.append(ch)
         cur_w += cw
     rows.append("".join(cur))

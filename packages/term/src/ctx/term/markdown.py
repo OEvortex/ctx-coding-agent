@@ -980,7 +980,9 @@ def render(text: str, cols: int, *, streaming: bool = False) -> list[str]:
 
         bm = _BULLET_RE.match(line)
 
-        if bm and (len(bm.group(1)) < 4 or True):
+        # Indented four or more, a bullet is code: the `or True` that used to sit
+        # here threw the guard away and reformatted indented code as a list.
+        if bm and len(bm.group(1)) < 4:
             flush_paragraph()
             indent = min(len(bm.group(1)), 8)
             task = _TASK_RE.match(bm.group(3))
