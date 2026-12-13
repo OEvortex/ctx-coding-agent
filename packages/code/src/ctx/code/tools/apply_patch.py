@@ -4,12 +4,13 @@ import ast
 import asyncio
 import difflib
 import json
+import os
+import tempfile
 import warnings
 from contextlib import suppress
 from pathlib import Path
 from typing import Literal
 
-import aiofiles
 from pydantic import BaseModel, Field, field_validator
 
 from ctx.agent.tools.base import BaseTool, ToolResult
@@ -31,6 +32,52 @@ def generate_diff(old: str, new: str) -> tuple[str, int, int]:
 
 #: Context lines kept around each change; longer runs collapse to a marker.
 DIFF_CONTEXT = 3
+
+
+def _read_for_edit(path: Path) -> tuple[str, str]:
+    """The file as LF text, plus the newline it was written with.
+
+    ``Path.read_text`` uses the locale encoding and translates newlines, so a
+    CRLF file came back as LF and was written back as LF: one edited line
+    rewrote every line in the file, and a UTF-8 file on a cp1252 locale either
+    failed to decode or was re-encoded. Reading bytes and decoding UTF-8 (with
+    ``surrogateescape`` so undecodable bytes round-trip) keeps both intact.
+    """
+    data = path.read_bytes()
+    newline = "\r\n" if b"\r\n" in data else "\n"
+    text = data.decode("utf-8", errors="surrogateescape")
+    if newline == "\r\n":
+        text = text.replace("\r\n", "\n")
+    return text, newline
+
+
+def _write_atomic(path: Path, text: str, newline: str = "\n") -> None:
+    """Replace ``path`` through a temp file, keeping its mode and newlines.
+
+    A crash or a full disk mid-write must not leave the user's file truncated,
+    which is what writing straight to the target path does.
+    """
+    if newline != "\n":
+        text = text.replace("\n", newline)
+    data = text.encode("utf-8", errors="surrogateescape")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = None
+    with suppress(OSError):
+        mode = path.stat().st_mode
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if mode is not None:
+            with suppress(OSError):
+                os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(tmp_name)
+        raise
 
 
 def generate_diff_preview(
@@ -232,9 +279,7 @@ class ApplyPatchTool(BaseTool):
 
         # Create new file
         if isinstance(op, CreateOp):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            async with aiofiles.open(path, "w") as f:
-                await f.write(op.new_file_content)
+            _write_atomic(path, op.new_file_content)
             diff_lines = generate_diff_preview("", op.new_file_content)
             return (
                 f"Created {path}",
@@ -248,14 +293,14 @@ class ApplyPatchTool(BaseTool):
         if isinstance(op, InsertOp):
             if not path.exists():
                 return f"File not found: {path}", None, []
-            old_content = path.read_text()
+            old_content, newline = _read_for_edit(path)
             lines = old_content.splitlines(True)
             insert_idx = min(op.insert_line, len(lines))
             lines.insert(
                 insert_idx, op.new_str if op.new_str.endswith("\n") else op.new_str + "\n"
             )
             new_content = "".join(lines)
-            path.write_text(new_content)
+            _write_atomic(path, new_content, newline)
             added = len(op.new_str.splitlines())
             diff_lines = generate_diff_preview(old_content, new_content)
             return (
@@ -268,7 +313,7 @@ class ApplyPatchTool(BaseTool):
         assert isinstance(op, ReplaceOp)
         if not path.exists():
             return f"File not found: {path}", None, []
-        old_content = path.read_text()
+        old_content, newline = _read_for_edit(path)
         if op.old_str not in old_content:
             # Try to find close match for better error message
             return (
@@ -277,7 +322,7 @@ class ApplyPatchTool(BaseTool):
                 [],
             )
         new_content = old_content.replace(op.old_str, op.new_str, 1)
-        path.write_text(new_content)
+        _write_atomic(path, new_content, newline)
         old_line_count = op.old_str.count("\n") + 1 if op.old_str else 0
         new_line_count = op.new_str.count("\n") + 1 if op.new_str else 0
         diff_lines = generate_diff_preview(old_content, new_content)
@@ -308,7 +353,7 @@ class ApplyPatchTool(BaseTool):
         for op in params.ops:
             if not isinstance(op, CreateOp) and op.path not in before:
                 with suppress(OSError):
-                    before[op.path] = Path(op.path).read_text()
+                    before[op.path] = _read_for_edit(Path(op.path))[0]
             try:
                 result, changes, diff_lines = await self._apply_op(op)
                 if changes:
@@ -339,7 +384,7 @@ class ApplyPatchTool(BaseTool):
 
         for path, start in before.items():
             try:
-                end = Path(path).read_text()
+                end = _read_for_edit(Path(path))[0]
             except OSError:
                 continue
             if path in diff_by_path and end != start:

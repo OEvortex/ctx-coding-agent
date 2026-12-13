@@ -279,3 +279,49 @@ class TestUnreadableOps:
         assert "new_file_content" in text
         assert "old_str" in text
         assert "unbalanced" in text
+
+
+class TestFileFidelity:
+    """Edits must not rewrite a file's encoding, newlines or permissions."""
+
+    @pytest.mark.asyncio
+    async def test_crlf_file_keeps_its_newlines(self, tmp_path):
+        target = tmp_path / "win.py"
+        target.write_bytes(b"one\r\ntwo\r\nthree\r\n")
+        params = ApplyPatchParams.model_validate(
+            {"ops": [{"op": "replace", "path": str(target), "old_str": "two", "new_str": "TWO"}]}
+        )
+        result = await ApplyPatchTool().execute(params)
+        assert result.success
+        assert target.read_bytes() == b"one\r\nTWO\r\nthree\r\n"
+
+    @pytest.mark.asyncio
+    async def test_undecodable_bytes_survive(self, tmp_path):
+        target = tmp_path / "latin.txt"
+        target.write_bytes(b"caf\xe9\nsecond\n")
+        params = ApplyPatchParams.model_validate(
+            {
+                "ops": [
+                    {
+                        "op": "replace",
+                        "path": str(target),
+                        "old_str": "second",
+                        "new_str": "SECOND",
+                    }
+                ]
+            }
+        )
+        result = await ApplyPatchTool().execute(params)
+        assert result.success
+        assert target.read_bytes() == b"caf\xe9\nSECOND\n"
+
+    @pytest.mark.asyncio
+    async def test_the_file_mode_is_kept(self, tmp_path):
+        target = tmp_path / "run.sh"
+        target.write_text("#!/bin/sh\necho one\n")
+        target.chmod(0o755)
+        params = ApplyPatchParams.model_validate(
+            {"ops": [{"op": "replace", "path": str(target), "old_str": "one", "new_str": "two"}]}
+        )
+        assert (await ApplyPatchTool().execute(params)).success
+        assert target.stat().st_mode & 0o777 == 0o755
