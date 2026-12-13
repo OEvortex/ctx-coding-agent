@@ -77,7 +77,7 @@ class TestCardRows:
         assert "· 2. All User Messages" in text
         assert "194.2k tokens in context · 1,234 chars written" in text
         assert "194,250 / 200,000 used · 97% of window" in text
-        assert out[-1].startswith("╰─ 1/3 sections")
+        assert "sections" not in out[-1]
 
     def test_compacting_foot_carries_elapsed_while_waiting(self):
         card = blocks.CompactionCard(
@@ -88,8 +88,8 @@ class TestCardRows:
             sections_started=SECTIONS[:1],
         )
         foot = stripped(card)[-1]
-        assert "1/3 sections" in foot
-        assert any(f"· {s}s" in foot for s in (64, 65, 66))
+        assert "sections" not in foot
+        assert any(f"{s}s" in foot for s in (64, 65, 66))
 
     def test_finished_shows_the_summary_with_gaps_and_final_figures(self):
         card = blocks.CompactionCard(
@@ -177,7 +177,7 @@ class TestAutoCompactionEvents:
         assert len(card.sections_started) == 2
         assert card.text == "## 1. Objective & Constraints\n\n- Finish the thi"
         streamed = "\n".join(stripped(card))
-        assert "2/12 sections" in streamed
+        assert "sections" not in streamed
         # The arriving text itself streams in the body, caret and all,
         # instead of the checklist.
         assert "Finish the thi" in streamed
