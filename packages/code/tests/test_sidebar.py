@@ -597,7 +597,7 @@ def test_stats_footer_is_absent_without_data():
 def test_the_panel_opens_for_live_stats_without_a_plan():
     app = make_app(100, 26)
     app._is_running = True
-    app._tel_tps_now = 150.0
+    app._tps_history.append(150.0)
     app._draw(force=True)
     assert app._show_sidebar
     assert any("tok/s" in ansi.strip_ansi(row) for row in app._frame)

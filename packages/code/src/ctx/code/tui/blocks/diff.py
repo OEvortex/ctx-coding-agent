@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -218,6 +219,15 @@ def _split_pairs(
     return pairs
 
 
+#: C0 and C1 controls except tab: file content is painted to the terminal here.
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
 def _escape_text(text: str) -> str:
-    """Strip trailing whitespace and control chars from diff text."""
-    return text.rstrip()
+    """Strip control characters and trailing whitespace from diff text.
+
+    A diff is the one transcript row that paints a file's own bytes, so a file
+    containing ``ESC[2J`` or an OSC title would otherwise clear the screen or
+    spoof it -- and every width measurement counts those bytes as zero cells.
+    """
+    return _CONTROL_RE.sub("", text).rstrip()

@@ -8,8 +8,7 @@ Rows may also *contribute* to the frame: ``ctx.tui`` carries a frame-rows
 contributor, a statusline segment and a ticker, and this module asks for all
 three by handing over a :class:`ctx.code.tui.ext.Frame` — what model is in use,
 how much room there is, what the person last said. Nothing provider-specific is
-decided here; the composition decides. ``ads`` and ``credits`` are the rows that
-use it, and removing them removes the panel.
+decided here; the composition decides.
 """
 
 from __future__ import annotations
@@ -278,12 +277,15 @@ class VxApp(_CommandBase):
         self._tel_turn_start: float | None = None
         self._tel_first_token: float | None = None
         self._tps_meter = tps.TpsMeter()
-        self._tel_tps_now = 0.0
         self._tps_history: deque[float] = deque(maxlen=12)
         self._cache_history: deque[float] = deque(maxlen=12)
 
         # Overlays
         self._approval: dict[str, Any] | None = None
+        #: Prompted calls that arrived while one was on screen. Parallel tool
+        #: batches ask concurrently, and dropping the older prompt left its
+        #: future unresolved: that call hung until the whole turn was stopped.
+        self._approval_queue: list[dict[str, Any]] = []
         self._ask: dict[str, Any] | None = None
         self._menu: dict[str, Any] | None = None
         self._permissions_panel_scroll = 0
@@ -501,12 +503,22 @@ class VxApp(_CommandBase):
         bus = ExtensionBus(host.hub) if host is not None else None
 
         registry = AgentRegistry()
-        with suppress(Exception):
-            loaded_agents, agent_errors = load_all_agents(cwd=self.cwd)
-            registry.agents = loaded_agents
-            registry.errors = agent_errors
-            for err in agent_errors:
-                self._notice(f"agent error: {err}", tone="warning")
+        # `--agent`, `--agent-file` and `--no-agents` were parsed and then only
+        # honoured by the headless path: a TUI start with `--agent reviewer`
+        # quietly ran without one.
+        args = self._boot_args
+        agent_files = list(getattr(args, "agent_files", None) or [])
+        discover = not getattr(args, "no_agents", False)
+        if discover or agent_files:
+            with suppress(Exception):
+                loaded_agents, agent_errors = load_all_agents(cwd=self.cwd, configured=agent_files)
+                registry.agents = loaded_agents
+                registry.errors = agent_errors
+                for err in agent_errors:
+                    self._notice(f"agent error: {err}", tone="warning")
+        requested_agent = getattr(args, "agent", None) or None
+        if requested_agent and registry.set_active(requested_agent) is None:
+            self._notice(f"agent {requested_agent!r} not found", tone="warning")
 
         self.runtime = ConversationRuntime(
             cwd=self.cwd,
@@ -665,13 +677,6 @@ class VxApp(_CommandBase):
                     _apply_exit_status(block, msg)
                 if isinstance(block, blocks.SearchToolStatus):
                     _apply_search(block, msg)
-
-    def _render_history_message(self, msg: Any) -> None:
-        self._render_history_messages([msg])
-
-    # ==================================================================
-    # input
-    # ==================================================================
 
     def _on_stdin(self) -> None:
         if self.term.eof:
@@ -1761,6 +1766,24 @@ class VxApp(_CommandBase):
                 blocks.set_expanded(not blocks.expanded())
                 self.viewport.touch()
             return
+        if kind == "mode":
+            # The mode picker carries a ModePickerView, not a row list, so its
+            # own navigation has to run before the generic up/down below --
+            # those call _menu_view(), which wants menu["items"] and raised
+            # KeyError (swallowed per key, so the arrows just did nothing).
+            if key in ("enter", "right"):
+                self._menu_choose_mode()
+                return
+            view = menu.get("view")
+            if key in ("up", "down"):
+                if view:
+                    step = -1 if key == "up" else 1
+                    menu["selected"] = (menu["selected"] + step) % len(view.modes)
+                return
+            if key == "ctrl+o":
+                blocks.set_expanded(not blocks.expanded())
+                self.viewport.touch()
+            return
         if key == "up":
             menu["selected"] = (menu["selected"] - 1) % max(1, len(self._menu_view()))
             return
@@ -1772,25 +1795,6 @@ class VxApp(_CommandBase):
             return
         if kind == "atpath" and key == "tab":
             self._menu_choose()
-            return
-        if kind == "mode":
-            # Mode picker has its own navigation
-            if key in ("enter", "right"):
-                self._menu_choose_mode()
-                return
-            if key == "up":
-                view = menu.get("view")
-                if view:
-                    menu["selected"] = (menu["selected"] - 1) % len(view.modes)
-                return
-            if key == "down":
-                view = menu.get("view")
-                if view:
-                    menu["selected"] = (menu["selected"] + 1) % len(view.modes)
-                return
-            if key == "ctrl+o":
-                blocks.set_expanded(not blocks.expanded())
-                self.viewport.touch()
             return
         # prime-agent's effort cycling: ←/→ adjust the highlighted model's
         # pending thinking level. When the model has no cyclable levels the
@@ -1931,10 +1935,7 @@ class VxApp(_CommandBase):
             "view": footer.PermissionsView(
                 mode_name=mode.name if mode else self._permission_runtime.mode,
                 description=mode.description if mode else "",
-                grants=[
-                    f"{grant.tool_name} {grant.target_path}"
-                    for grant in self._permission_runtime.grants
-                ],
+                grants=[],
                 rules=[],
             ),
         }
@@ -2031,16 +2032,6 @@ class VxApp(_CommandBase):
         _graft_commands(type(self), CommandsMixin)
         return CommandsMixin.handle_slash(self, text)
 
-    async def _compact(self) -> None:
-        rt = self.runtime
-        if rt is None:
-            return
-        try:
-            await rt.compact_now()
-            self._notice("context compacted")
-        except Exception as e:  # noqa: BLE001
-            self._notice(f"compact failed: {e}", tone="error")
-
     def _handle_shell(self, text: str) -> None:
         send_to_llm = text.startswith("!!")
         command = (text[2:] if send_to_llm else text[1:]).strip()
@@ -2049,9 +2040,6 @@ class VxApp(_CommandBase):
         block = blocks.ShellRun(command=command, send_to_llm=send_to_llm)
         self._break_group()
         self.viewport.add(block)
-        self._is_running = True
-        self._run_label = "running command"
-        self._run_started = time.monotonic()
         asyncio.get_running_loop().create_task(self._run_shell(block, command, send_to_llm))
 
     async def _run_shell(self, block: blocks.ShellRun, command: str, send_to_llm: bool) -> None:
@@ -2062,10 +2050,17 @@ class VxApp(_CommandBase):
             block.output = "no bash tool registered"
             block.success = False
             block.done = True
-            self._is_running = False
             return
+        # A shell command is not an agent turn. It takes the run state only when
+        # no turn holds it, so Esc still stops the model and the turn that is
+        # still streaming keeps its own cancel event.
         cancel = asyncio.Event()
-        self._cancel_event = cancel
+        owns_run = not self._is_running
+        if owns_run:
+            self._is_running = True
+            self._run_label = "running command"
+            self._run_started = time.monotonic()
+            self._cancel_event = cancel
         try:
             params = bash.params(command=command)
             result = await bash.execute(params, cancel_event=cancel)
@@ -2095,8 +2090,11 @@ class VxApp(_CommandBase):
             block.success = False
             block.done = True
         finally:
-            self._is_running = False
-            self._cancel_event = None
+            if owns_run:
+                self._is_running = False
+                self._cancel_event = None
+            self.viewport.touch()
+            self._draw()
 
     # ==================================================================
     # agent runs
@@ -2119,11 +2117,6 @@ class VxApp(_CommandBase):
             self._notice("agent not initialized", tone="error")
             self._is_running = False
             return
-        # Reuse one hook per run; prepare_for_run may return the same Agent.
-        from ctx.code.hook import VxPermissionHook
-
-        agent._hooks[:] = [hook for hook in agent._hooks if not isinstance(hook, VxPermissionHook)]
-        agent._hooks.append(VxPermissionHook(self._permission_runtime))
         # Sync vx's permission mode to ctx config so check_permission() respects it
         try:
             from ctx.core.config import config as ctx_config
@@ -2337,7 +2330,6 @@ class VxApp(_CommandBase):
             self._tel_turn_start = time.monotonic()
             self._tel_first_token = None
             self._tps_meter.begin(self._tel_turn_start)
-            self._tel_tps_now = 0.0
             return
         if isinstance(ev, ThinkingStartEvent):
             self._break_group()
@@ -2865,8 +2857,7 @@ class VxApp(_CommandBase):
                 decode = now - self._tel_first_token
             out = usage.output_tokens if usage and usage.output_tokens else self._tps_meter.tokens
             if decode > 0.05 and out:
-                self._tel_tps_now = out / decode
-                self._tps_history.append(self._tel_tps_now)
+                self._tps_history.append(out / decode)
         if usage:
             uncached = usage.input_tokens
             cached = usage.cache_read_tokens
@@ -2950,13 +2941,26 @@ class VxApp(_CommandBase):
             self._swarm_asks.append(("coordinator", str(ev.tool_name or "tool"), display, ev))
             self._pump_swarm_asks()
             return
-        self._approval = {
+        entry = {
             "label": ev.tool_name,
             "target": display,
             "reason": "This action needs your approval before vx continues.",
             "selected": 0,
             "future": ev.future,
         }
+        if self._approval is not None:
+            self._approval_queue.append(entry)
+            self._notice(f"{len(self._approval_queue)} more waiting")
+            return
+        self._approval = entry
+        self.viewport.touch()
+        self._draw()
+
+    def _promote_approval(self) -> None:
+        """Put the next queued prompt on screen once the current one is answered."""
+        if self._approval is not None or not self._approval_queue:
+            return
+        self._approval = self._approval_queue.pop(0)
         self.viewport.touch()
         self._draw()
 
@@ -2967,12 +2971,12 @@ class VxApp(_CommandBase):
         if ap is None:
             return
         if key in ("up", "tab"):
-            ap["selected"] = (ap["selected"] - 1) % 3
+            ap["selected"] = (ap["selected"] - 1) % 2
             return
         if key == "down":
-            ap["selected"] = (ap["selected"] + 1) % 3
+            ap["selected"] = (ap["selected"] + 1) % 2
             return
-        if key in ("1", "2", "3"):
+        if key in ("1", "2"):
             ap["selected"] = int(key) - 1
             self._resolve_approval()
             return
@@ -2986,6 +2990,7 @@ class VxApp(_CommandBase):
         if key in ("esc", "n"):
             ap["future"].set_result(ApprovalResponse.DENY)
             self._approval = None
+            self._promote_approval()
 
     def _resolve_approval(self) -> None:
         from ctx.core import ApprovalResponse
@@ -2993,9 +2998,10 @@ class VxApp(_CommandBase):
         ap = self._approval
         if ap is None:
             return
-        approved = ap["selected"] in (0, 1)
+        approved = ap["selected"] == 0
         ap["future"].set_result(ApprovalResponse.APPROVE if approved else ApprovalResponse.DENY)
         self._approval = None
+        self._promote_approval()
 
     # ==================================================================
     # ask_user
@@ -3269,7 +3275,7 @@ class VxApp(_CommandBase):
                 label=ap["label"],
                 target=ap["target"],
                 reason=ap["reason"],
-                choices=["1. Yes", "2. Yes, and don't ask again", "3. No"],
+                choices=["1. Approve", "2. Deny"],
                 selected=ap["selected"],
             )
             return [chrome.rule(cols), *view.panel(cols)[:7], view.hint(cols)], None
