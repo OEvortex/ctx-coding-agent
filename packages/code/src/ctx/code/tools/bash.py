@@ -3,7 +3,7 @@
 Three ways to run something, all of them fresh processes, none with a timeout:
 
 * ``bash(command=..., wait_ms=N)`` — foreground for N ms, then a background task.
-* ``bash(command=..., background=True)`` — a background task at once.
+* ``bash(command=..., wait_ms=1)`` — returns the task almost at once.
 * ``bash(command=..., wait_ms=0)`` — foreground until it exits.
 
 And four actions on those jobs, in agy's vocabulary: ``status``, ``list``,
@@ -255,36 +255,32 @@ class BashParams(BaseModel):
     action: str = Field(
         default="",
         description=(
-            "Empty runs `command`. 'status' polls a task, 'list' names them, 'send_input' "
-            "feeds stdin, 'kill' stops it."
+            "Empty runs `command`. 'status' polls a task, 'list' names them, "
+            "'send_input' feeds it `command`, 'kill' stops it."
         ),
     )
     command: str = Field(
-        default="", description="The command line. Required unless `action` is set."
+        default="",
+        description=(
+            "The command line; with action='send_input', the text to send. "
+            "Required except for list/status."
+        ),
     )
     cwd: str = Field(
         default="",
-        description=(
-            "Directory to run in; a relative path resolves against the session cwd. "
-            "Use this instead of `cd …`."
-        ),
+        description=("Directory to run in (relative to the session cwd); use instead of `cd …`."),
     )
     wait_ms: int = Field(
         default=DEFAULT_WAIT_MS,
         description=(
-            f"Foreground wait in ms (default {DEFAULT_WAIT_MS}); the command keeps running as a "
-            "task after it. 0 waits for exit. With action='status', how long to wait for output."
+            f"Foreground wait in ms (default {DEFAULT_WAIT_MS}); a run still going then carries "
+            "on as a task. 0 waits for exit; with status, how long to await output."
         ),
-    )
-    background: bool = Field(
-        default=False,
-        description="Start as a task at once and return its id. Overrides `wait_ms`.",
     )
     task_id: str = Field(
         default="",
         description="Task id (j1, j2…) that `action` acts on; omit for the latest running task.",
     )
-    input: str = Field(default="", description="Text sent to the task's stdin by send_input.")
 
     def resolved_action(self) -> str:
         """The action, normalized; empty means run ``command``."""
@@ -300,9 +296,9 @@ class BashTool(BaseTool):
     params = BashParams
     mutating = True
     description = (
-        "Run a shell command (builds, tests, git, package managers) in a fresh process: cd and "
-        "exports do not persist between calls. A run that outlives wait_ms continues as a task "
-        "you can poll, feed or kill; action manages tasks. Output keeps the last "
+        "Run a shell command in a fresh process (builds, tests, git, package managers; cd and "
+        "exports don't persist between calls). A run that outlives wait_ms becomes a task you "
+        "can poll, feed or kill. Output keeps the last "
         f"{MAX_OUTPUT_LINES} lines/{MAX_OUTPUT_BYTES // 1024}KB and returns the full log path. "
         "Not for reading, searching or editing files, or fetching URLs — use read, search, "
         "apply_patch, web."
@@ -313,12 +309,11 @@ class BashTool(BaseTool):
         if action == "list":
             return "tasks"
         if action:
-            extra = f" · {params.input}" if params.input else ""
+            extra = f" · {params.command}" if params.command else ""
             return f"{action} {params.target()}{extra}".strip()
-        prefix = "background: " if params.background else ""
         suffix = f" · wait {params.wait_ms}ms" if params.wait_ms != DEFAULT_WAIT_MS else ""
         where = f" · in {params.cwd}" if params.cwd.strip() else ""
-        return f"{prefix}{params.command}{where}{suffix}"
+        return f"{params.command}{where}{suffix}"
 
     # -- entry --------------------------------------------------------------
 
@@ -332,8 +327,6 @@ class BashTool(BaseTool):
         action = params.resolved_action()
         if action:
             return await self._dispatch(action, params)
-        if params.background:
-            return await self._start_task(params)
         if params.wait_ms > 0:
             return await self._run_with_promotion(params, cancel_event=cancel_event)
         return await self._run_foreground(
@@ -347,8 +340,8 @@ class BashTool(BaseTool):
             return self._list()
         if action not in ("status", "kill", "send_input"):
             return self._fail(f"Unknown action “{action}”; use status, list, send_input or kill")
-        if action == "send_input" and not params.input:
-            return self._fail("send_input needs input")
+        if action == "send_input" and not params.command.strip():
+            return self._fail("send_input needs input: pass it as `command`")
         from ctx.code.jobs import REGISTRY
 
         # Omitting task_id acts on the most recent *running* task -- the one a
@@ -401,7 +394,7 @@ class BashTool(BaseTool):
                 success=True, result=self._with_notices(body), ui_summary=f"[yellow]{msg}[/yellow]"
             )
         if action == "send_input":
-            if not job.send_input(params.input):
+            if not job.send_input(params.command):
                 return self._fail(f"Task “{job.id}” is not running, so it cannot take input")
             msg = f'Input sent to task "{job.id}".'
             return ToolResult(
@@ -521,25 +514,6 @@ class BashTool(BaseTool):
         if not target.is_dir():
             return self._fail(f"Working directory does not exist: {target}")
         return target
-
-    async def _start_task(self, params: BashParams) -> ToolResult:
-        started = await self._start_job(params)
-        if isinstance(started, ToolResult):
-            return started
-        job = started
-        kind = "Task"
-        result = (
-            f"Started {job.id}: {params.command}\n"
-            f"Log: {job.log_path}\n"
-            f'Read it with bash(action="status", task_id="{job.id}"), answer it with '
-            f'bash(action="send_input", task_id="{job.id}", input="..."), stop it with '
-            f'bash(action="kill", task_id="{job.id}").'
-        )
-        return ToolResult(
-            success=True,
-            result=self._with_notices(result),
-            ui_summary=f"[green]{kind} {job.id}[/green]",
-        )
 
     async def _run_foreground(
         self,

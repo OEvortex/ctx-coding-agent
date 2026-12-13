@@ -36,7 +36,7 @@ Use the `# Env` block instead of guessing about the machine.
   the screen. Batch independent calls.
 - Long-lived work goes in the background: `bash(background=true)` returns a task
   id (j1, j2, ...), `bash(action="status", task_id="j1")` reads what it said
-  since last time, `bash(action="send_input", task_id="j1", input="y")` answers
+  since last time, `bash(action="send_input", task_id="j1", command="y")` answers
   a prompt it is stuck on, and `bash(action="kill", task_id="j1")` stops it.
   `bash(action="list")` is the inventory. A dev server or a watch loop never
   blocks a turn, and you are told when one finishes rather than polling it.

@@ -67,15 +67,15 @@ class TestActions:
         assert "No task" in (result.result or "")
 
     @pytest.mark.asyncio
-    async def test_background_start_returns_a_task_and_a_log(self):
-        result = await BashTool().execute(BashParams(command="sleep 5", background=True))
+    async def test_a_slow_run_becomes_a_task_with_a_log(self):
+        result = await BashTool().execute(BashParams(command="sleep 5", wait_ms=100))
         assert result.success
-        assert "Started j1" in (result.result or "")
+        assert "Task: j1" in (result.result or "")
         assert "Log:" in (result.result or "")
 
     @pytest.mark.asyncio
     async def test_status_reports_agy_shape(self):
-        await BashTool().execute(BashParams(command="sleep 5", background=True))
+        await BashTool().execute(BashParams(command="sleep 5", wait_ms=100))
         result = await BashTool().execute(BashParams(action="status", task_id="j1"))
         text = result.result or ""
         assert text.startswith("Task: j1")
@@ -84,13 +84,13 @@ class TestActions:
 
     @pytest.mark.asyncio
     async def test_list_reports_the_running_task(self):
-        await BashTool().execute(BashParams(command="sleep 5", background=True))
+        await BashTool().execute(BashParams(command="sleep 5", wait_ms=100))
         result = await BashTool().execute(BashParams(action="list"))
         assert "Task: j1" in (result.result or "")
 
     @pytest.mark.asyncio
     async def test_kill_uses_agy_wording_and_stops_it(self):
-        await BashTool().execute(BashParams(command="sleep 30", background=True))
+        await BashTool().execute(BashParams(command="sleep 30", wait_ms=100))
         result = await BashTool().execute(BashParams(action="kill", task_id="j1"))
         assert 'Task "j1" cancelled.' in (result.result or "")
         job = REGISTRY.get("j1")
@@ -99,11 +99,11 @@ class TestActions:
     @pytest.mark.asyncio
     async def test_send_input_reaches_a_task_waiting_on_stdin(self):
         await BashTool().execute(
-            BashParams(command="read answer; echo got:$answer", background=True)
+            BashParams(command="read answer; echo got:$answer", wait_ms=100)
         )
         await asyncio.sleep(0.3)
         result = await BashTool().execute(
-            BashParams(action="send_input", task_id="j1", input="yes")
+            BashParams(action="send_input", task_id="j1", command="yes")
         )
         assert result.success
         assert 'Input sent to task "j1".' in (result.result or "")
@@ -113,14 +113,14 @@ class TestActions:
 
     @pytest.mark.asyncio
     async def test_send_input_needs_text(self):
-        await BashTool().execute(BashParams(command="sleep 5", background=True))
+        await BashTool().execute(BashParams(command="sleep 5", wait_ms=100))
         result = await BashTool().execute(BashParams(action="send_input", task_id="j1"))
         assert not result.success
         assert "needs input" in (result.result or "")
 
     @pytest.mark.asyncio
     async def test_status_and_kill_actions(self):
-        await BashTool().execute(BashParams(command="sleep 5", background=True))
+        await BashTool().execute(BashParams(command="sleep 5", wait_ms=100))
         status = await BashTool().execute(BashParams(action="status", task_id="j1"))
         assert "Task: j1" in (status.result or "")
         killed = await BashTool().execute(BashParams(action="kill", task_id="j1"))
@@ -128,14 +128,14 @@ class TestActions:
 
     @pytest.mark.asyncio
     async def test_status_without_task_id_reads_the_latest_running(self):
-        await BashTool().execute(BashParams(command="sleep 5", background=True))
+        await BashTool().execute(BashParams(command="sleep 5", wait_ms=100))
         result = await BashTool().execute(BashParams(action="status"))
         assert (result.result or "").startswith("Task: j1")
         assert "Status: RUNNING" in (result.result or "")
 
     @pytest.mark.asyncio
     async def test_kill_without_task_id_stops_the_latest_running(self):
-        await BashTool().execute(BashParams(command="sleep 30", background=True))
+        await BashTool().execute(BashParams(command="sleep 30", wait_ms=100))
         result = await BashTool().execute(BashParams(action="kill"))
         assert 'Task "j1" cancelled.' in (result.result or "")
         job = REGISTRY.get("j1")
@@ -187,8 +187,8 @@ class TestPromotion:
 class TestNotices:
     @pytest.mark.asyncio
     async def test_a_finished_task_is_announced_on_the_next_result(self):
-        await BashTool().execute(BashParams(command="echo done-now", background=True))
-        await asyncio.sleep(0.5)
+        await BashTool().execute(BashParams(command="sleep 0.3; echo done-now", wait_ms=50))
+        await asyncio.sleep(1.0)
         result = await BashTool().execute(BashParams(action="list"))
         text = result.result or ""
         assert '<job-notification job="j1" kind="finished">' in text
@@ -196,7 +196,7 @@ class TestNotices:
     @pytest.mark.asyncio
     async def test_a_prompt_is_announced_once(self):
         await BashTool().execute(
-            BashParams(command="printf 'Password: '; read x", background=True)
+            BashParams(command="sleep 0.2; printf 'Password: '; read x", wait_ms=50)
         )
         await asyncio.sleep(0.5)
         first = await BashTool().execute(BashParams(action="list"))

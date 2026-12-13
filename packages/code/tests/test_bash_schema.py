@@ -48,13 +48,22 @@ class TestMinimalButAccurate:
         assert "30000" in fields["wait_ms"]["description"]
 
     def test_the_two_wait_modes_are_disambiguated(self):
+        # One number, two readings: a foreground wait that promotes, and 0
+        # meaning "block until exit". No second boolean to contradict it.
         _, fields = _schema()
-        assert "overrides" in fields["background"]["description"].lower()
         assert "0 waits for exit" in fields["wait_ms"]["description"]
+        assert "carries on as a task" in fields["wait_ms"]["description"]
+
+    def test_send_input_reuses_command_instead_of_a_second_payload_field(self):
+        _, fields = _schema()
+        assert "background" not in fields
+        assert "input" not in fields
+        assert "send_input" in fields["command"]["description"]
+        assert "send_input" in fields["action"]["description"]
 
     def test_the_command_requirement_is_stated(self):
         _, fields = _schema()
-        assert "required unless" in fields["command"]["description"].lower()
+        assert "required except" in fields["command"]["description"].lower()
 
     def test_the_routing_hint_survives(self):
         description, _ = _schema()
@@ -64,7 +73,7 @@ class TestMinimalButAccurate:
     def test_the_whole_definition_stays_small(self):
         description, fields = _schema()
         size = len(description) + len(json.dumps(fields))
-        assert size <= 1400, f"bash schema grew to {size} chars"
+        assert size <= 1200, f"bash schema grew to {size} chars"
 
 
 class TestNoDeadPlumbing:

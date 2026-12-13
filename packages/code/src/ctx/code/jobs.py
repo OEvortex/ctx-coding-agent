@@ -181,7 +181,7 @@ class Job:
                 text=(
                     f"Task {self.id} is waiting for input: {hint}\n"
                     f'Answer it with bash(action="send_input", task_id="{self.id}", '
-                    f'input="..."), or stop it with action="kill".'
+                    f'command="..."), or stop it with action="kill".'
                 ),
             )
         )
