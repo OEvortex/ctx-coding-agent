@@ -1,10 +1,11 @@
-"""Permission modes and runtime for vx.
+"""Permission modes for vx.
 
-Two modes control how tool calls are handled:
-- **ask** — every mutating tool call prompts the user for approval
-- **auto** — bypass all checks, everything runs freely
-
-Session grants let the user allow a tool+path combination for the entire session.
+Two modes decide how tool calls are handled, and both are enforced by the
+harness: ``ask`` writes ``permissions.mode: prompt`` into ctx config, so
+``ctx.core.permissions`` prompts before a mutating tool runs, and ``auto``
+writes ``auto``. This module only holds the mode the UI is showing and the
+vocabulary to switch it -- there is no second gate here, because a gate that
+nothing consults reads as enforcement and is not.
 """
 
 from __future__ import annotations
@@ -20,15 +21,12 @@ class PermissionMode(Enum):
 
 @dataclass(frozen=True)
 class ModeSpec:
-    """One permission mode: id, display name, description, and tool policy."""
+    """One permission mode: id, display name, and description."""
 
     id: str
     name: str
     description: str = ""
     permission_mode: PermissionMode = PermissionMode.ask
-    #: Which tools are exposed to the model.
-    tool_policy: str = "full"  # "full" | "read_only"
-    tool_policy_denial_message: str = ""
 
 
 #: The two built-in modes.
@@ -44,57 +42,17 @@ BUILTIN_MODES: list[ModeSpec] = [
         name="Auto",
         description="Bypass all checks — everything runs freely",
         permission_mode=PermissionMode.auto,
-        tool_policy="full",
     ),
 ]
 
 DEFAULT_MODE = "auto"
 
 
-@dataclass(frozen=True)
-class PermissionGrant:
-    """A session-scoped grant: allow a tool on a target path without asking again."""
-
-    tool_name: str
-    target_path: str
-
-
-# -- read-only tool names ----------------------------------------------------
-
-#: Tools that never mutate state; always allowed without a prompt.
-READ_ONLY_TOOLS = frozenset({"read", "grep", "web", "web_search", "web_fetch"})
-
-
-# -- decision ----------------------------------------------------------------
-
-
-class RuleDecision(Enum):
-    allow = "allow"
-    deny = "deny"
-    permission_required = "permission_required"
-
-
-@dataclass
-class PermissionResult:
-    """Outcome of checking a tool call against the current mode + grants."""
-
-    decision: RuleDecision
-    reason: str = ""
-
-
-# -- runtime -----------------------------------------------------------------
-
-
 class PermissionRuntime:
-    """Manages the current permission mode, session grants, and tool admission.
-
-    Mirrors vx's permission runtime: mode switching, persistence,
-    grant tracking, and the core ``check()`` gate.
-    """
+    """The session's permission mode."""
 
     def __init__(self) -> None:
         self._mode: str = DEFAULT_MODE
-        self._grants: list[PermissionGrant] = []
 
     @property
     def mode(self) -> str:
@@ -105,12 +63,6 @@ class PermissionRuntime:
         spec = mode_spec(self._mode)
         return spec.permission_mode if spec else PermissionMode.ask
 
-    @property
-    def grants(self) -> list[PermissionGrant]:
-        return list(self._grants)
-
-    # -- mode switching ----------------------------------------------------
-
     def set_mode(self, mode_id: str) -> bool:
         """Change mode for the current session. Returns ``False`` if invalid."""
         if mode_spec(mode_id) is None:
@@ -118,62 +70,9 @@ class PermissionRuntime:
         self._mode = mode_id
         return True
 
-    def toggle_mode(self) -> str:
-        """Cycle: ask → auto → ask …"""
-        order = [m.id for m in BUILTIN_MODES]
-        idx = order.index(self._mode) if self._mode in order else 0
-        self._mode = order[(idx + 1) % len(order)]
-        return self._mode
-
     def reset(self) -> None:
-        """Reset to ``ask`` mode and clear all session grants."""
+        """Back to ``ask``, the mode that actually asks before it writes."""
         self._mode = "ask"
-        self._grants.clear()
-
-    # -- grants ------------------------------------------------------------
-
-    def add_grant(self, tool_name: str, target_path: str) -> None:
-        """Record a session grant so the same tool+path won't ask again."""
-        grant = PermissionGrant(tool_name=tool_name, target_path=target_path)
-        if grant not in self._grants:
-            self._grants.append(grant)
-
-    def _is_granted(self, tool_name: str, target_path: str) -> bool:
-        for g in self._grants:
-            if g.tool_name == tool_name and (
-                g.target_path == target_path or target_path.startswith(g.target_path)
-            ):
-                return True
-        return False
-
-    # -- permission gate ---------------------------------------------------
-
-    def check(self, tool_name: str, target_path: str = "") -> PermissionResult:
-        """Decide whether a tool call should proceed, be reviewed, or prompt.
-
-        Mirrors vx's permission gate.
-        """
-        pm = self.permission_mode
-
-        # auto → always allow (bypass all checks)
-        if pm == PermissionMode.auto:
-            return PermissionResult(RuleDecision.allow)
-
-        # read-only tools → always allow
-        if tool_name in READ_ONLY_TOOLS:
-            return PermissionResult(RuleDecision.allow)
-
-        # check session grants
-        if target_path and self._is_granted(tool_name, target_path):
-            return PermissionResult(RuleDecision.allow)
-
-        # ask mode → always prompt for mutating tools
-        return PermissionResult(
-            RuleDecision.permission_required, reason=f"Please confirm: {tool_name}"
-        )
-
-
-# -- lookups -----------------------------------------------------------------
 
 
 def mode_spec(mode_id: str) -> ModeSpec | None:
@@ -182,18 +81,3 @@ def mode_spec(mode_id: str) -> ModeSpec | None:
         if spec.id == mode_id:
             return spec
     return None
-
-
-def mode_label(mode_id: str) -> str:
-    """Short display label for the hint row."""
-    spec = mode_spec(mode_id)
-    return spec.name if spec else mode_id
-
-
-def mode_description(mode_id: str) -> str:
-    """One-line description for picker metadata."""
-    spec = mode_spec(mode_id)
-    return spec.description if spec else ""
-
-
-# -- ctx agent hook integration --------------------------------------------

@@ -9,6 +9,7 @@ stderr, so ``vx -p ... > file`` is pipeable.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import sys
 from collections.abc import AsyncIterator
@@ -195,6 +196,20 @@ async def run_headless(
         global_path=get_config_dir() / "hooks.yml",
     )
     await hook_bridge.load()
+
+    # There is no dialog to answer a prompt here, and ctx's default mode raises
+    # one for every mutating tool -- which is why `vx -p "fix the test"` used to
+    # deny every edit and every command without saying so. A headless run is
+    # itself an explicit grant, so it runs in auto mode and says so.
+    try:
+        from ctx.core.config import config as ctx_config
+
+        perms = getattr(ctx_config, "permissions", None)
+        if perms is not None and getattr(perms, "mode", "auto") != "auto":
+            perms.mode = "auto"
+            print("note: headless run uses auto permission mode", file=sys.stderr)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).debug("permission mode override failed", exc_info=True)
 
     init = runtime.initialize()
     if init.provider_error:
