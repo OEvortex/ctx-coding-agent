@@ -79,11 +79,6 @@ class TestLadder:
         assert not any("skip.py" in path for path in paths(result))
         assert len(result.ui_data["rows"]) == 3
 
-    def test_ignored_dirs_come_back_with_no_ignore(self, tree: Path, monkeypatch):
-        monkeypatch.setattr(search, "_which", lambda name: None)
-        result = find(pattern="needle", path=str(tree), no_ignore=True)
-        assert any("skip.py" in path for path in paths(result))
-
     def test_files_mode_uses_fd(self, tree: Path):
         if search._which("fd") is None:
             pytest.skip("fd not installed")
@@ -152,11 +147,6 @@ class TestAnswers:
         assert "No matches" in result.result
         assert "in 3 files" in result.result
 
-    def test_empty_result_mentions_the_ignore_hint(self, tree: Path):
-        assert "no_ignore" in find(pattern="zzznotpresent", path=str(tree)).result
-        quiet = find(pattern="zzznotpresent", path=str(tree), no_ignore=True)
-        assert "no_ignore" not in quiet.result
-
     def test_hits_are_path_line_text(self, tree: Path):
         result = find(pattern="needle_fn", path=str(tree))
         assert result.result.splitlines()[1].endswith("sub/gamma.py:1:def needle_fn():")
@@ -164,12 +154,6 @@ class TestAnswers:
     def test_glob_narrows_content(self, tree: Path):
         result = find(pattern="needle", path=str(tree), glob="*.md")
         assert paths(result) == [str(tree / "beta.md")]
-
-    def test_case_sensitivity(self, tree: Path):
-        (tree / "upper.py").write_text("Needle\n")
-        loose = find(pattern="needle", path=str(tree))
-        strict = find(pattern="needle", path=str(tree), case_sensitive=True)
-        assert len(strict.ui_data["rows"]) == len(loose.ui_data["rows"]) - 1
 
     def test_literal_mode_does_not_read_regex(self, tree: Path):
         assert len(find(pattern="ne..le", path=str(tree)).ui_data["rows"]) == 3
@@ -183,24 +167,6 @@ class TestAnswers:
     def test_a_single_file_is_a_scope(self, tree: Path):
         result = find(pattern="needle", path=str(tree / "alpha.py"))
         assert paths(result) == [str(tree / "alpha.py")]
-
-
-class TestCaps:
-    def test_max_results_caps_the_rows_and_says_so(self, tree: Path):
-        result = find(pattern="needle", path=str(tree), max_results=2)
-        assert len(result.ui_data["rows"]) == 2
-        assert result.ui_data["truncated"] is True
-        assert result.ui_data["total"] == 3
-        assert "showing 2 of 3" in result.result
-
-    def test_max_results_is_capped_at_the_hard_limit(self):
-        assert SearchParams(pattern="x", max_results=10_000).limit() == search.MAX_RESULTS
-        assert SearchParams(pattern="x", max_results=0).limit() == search.DEFAULT_RESULTS
-
-    def test_files_mode_caps_and_counts(self, tree: Path):
-        result = find(mode="files", pattern="*.py", path=str(tree), max_results=1)
-        assert len(result.ui_data["files"]) == 1
-        assert result.ui_data["total"] == 2
 
 
 class TestAlternatives:
@@ -281,8 +247,11 @@ class TestParameters:
     def test_scope_defaults_to_the_cwd(self):
         assert SearchParams(pattern="x").scope() == Path.cwd()
 
-    def test_context_is_clamped(self):
-        assert SearchParams(pattern="x", context_lines=99).context() == 5
+    def test_model_schema_omits_fixed_search_options(self):
+        properties = SearchParams.model_json_schema()["properties"]
+        assert not {"case_sensitive", "context_lines", "max_results", "no_ignore"} & set(
+            properties
+        )
 
 
 class TestProcess:

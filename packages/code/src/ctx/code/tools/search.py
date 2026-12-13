@@ -162,15 +162,7 @@ class SearchParams(BaseModel):
     )
     path: str = Field(default="", description="Where to search; defaults to the cwd")
     glob: str = Field(default="", description="Only files matching this glob, e.g. `*.py`")
-    case_sensitive: bool = Field(default=False, description="Match case exactly")
     literal: bool = Field(default=False, description="Plain text, not a regex")
-    context_lines: int = Field(default=0, description="Lines of context per match (0-5)")
-    max_results: int = Field(
-        default=DEFAULT_RESULTS, description=f"Stop after this many hits (max {MAX_RESULTS})"
-    )
-    no_ignore: bool = Field(
-        default=False, description="Also search ignored files (node_modules, .venv, gitignored)"
-    )
 
     @model_validator(mode="before")
     @classmethod
@@ -244,11 +236,19 @@ class SearchParams(BaseModel):
     def scope(self) -> Path:
         return Path(self.path).expanduser() if self.path else Path.cwd()
 
+    @property
+    def case_sensitive(self) -> bool:
+        return False
+
+    @property
+    def no_ignore(self) -> bool:
+        return False
+
     def limit(self) -> int:
-        return max(1, min(MAX_RESULTS, int(self.max_results or DEFAULT_RESULTS)))
+        return DEFAULT_RESULTS
 
     def context(self) -> int:
-        return max(0, min(5, int(self.context_lines or 0)))
+        return 0
 
     def alternatives(self) -> list[str]:
         """The top-level alternatives of the pattern, or [] if it is one thing.
