@@ -127,9 +127,6 @@ class CommandSupport:
             "on_select": on_select,
         }
 
-    def _close_menu(self) -> None:
-        self._menu = None
-
     def _choice_items(
         self,
         choices: Sequence[str],

@@ -63,15 +63,6 @@ def _percent(ratio: float) -> str:
     return f"{max(0.01, pct):.2f}%"
 
 
-def _token_count(used: int) -> str:
-    """``940``, ``10.7k``, ``940k``: enough digits to move every turn."""
-    if used < 1000:
-        return str(used)
-    if used < 100_000:
-        return f"{used / 1000:.1f}k"
-    return f"{used // 1000}k"
-
-
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
@@ -459,56 +450,6 @@ class QuestionOption:
 
 
 @dataclass
-class QuestionView:
-    question: str = ""
-    options: list[QuestionOption] = field(default_factory=list)
-    selected: int = 0
-    index: int = 0
-    total: int = 1
-    draft: str = ""
-
-    def panel(self, cols: int) -> list[str]:
-        t = _theme.current()
-        rows: list[str] = []
-        question = self.question.strip() or "Question"
-        for line in ansi.wrap_cached(question, max(1, cols - 2)):
-            rows.append(f"  {ansi.BOLD}{line}{ansi.DIM_OFF}")
-        rows.append("")
-        for index, option in enumerate(self.options):
-            selected = index == self.selected
-            style = t.selected_completion_style if selected else t.dim_style
-            label = f"{index + 1}) {option.label}"
-            row = f"    {style}{label}{ansi.RESET}"
-            if option.description:
-                desc_col = min(cols, max(ansi.width(label) + 8, cols // 2))
-                row = ansi.pad(row, desc_col)
-                detail = ansi.clip_ellipsis(option.description, max(1, cols - desc_col))
-                row += f"{t.dim_style}{detail}{ansi.RESET}"
-            rows.append(ansi.clip(row, cols))
-        if self.draft:
-            style = (
-                t.selected_completion_style
-                if self.selected >= len(self.options)
-                else t.system_notice_text_style
-            )
-            draft = ansi.clip_ellipsis(self.draft, max(1, cols - 6))
-            rows.append(f"    {style}{draft}{ansi.RESET}")
-        rows.append("")
-        return [ansi.clip(r, cols) if r else "" for r in rows]
-
-    def hint(self, cols: int) -> str:
-        t = _theme.current()
-        progress = f"{self.index + 1}/{self.total} · " if self.total > 1 else ""
-        variants = (
-            f"{progress}↑↓ options    type to answer    enter confirm    esc skip",
-            f"{progress}enter confirm    esc skip",
-        )
-        for candidate in variants:
-            if ansi.width(candidate) <= cols:
-                return f"{t.dim_style}{candidate}{ansi.RESET}"
-        return f"{t.dim_style}{variants[-1]}{ansi.RESET}"
-
-
 @dataclass
 class PermissionsView:
     mode_name: str

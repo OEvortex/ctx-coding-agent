@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 from ctx.agent.tools import get_tool
-from ctx.core.paths import get_config_dir
 
 MAX_RESULT_LINES = 10
 
@@ -197,10 +196,6 @@ def _esc(text: str) -> str:
 
 def _safe_cwd(cwd: str) -> str:
     return cwd.replace("/", "-").replace("\\", "-").strip("-")
-
-
-def _get_sessions_dir(cwd: str) -> Path:
-    return get_config_dir() / "sessions" / _safe_cwd(cwd)
 
 
 def _resolve_session_file(cwd: str, session_id: str) -> Path:

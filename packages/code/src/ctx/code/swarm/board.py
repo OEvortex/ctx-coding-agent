@@ -260,13 +260,6 @@ class Board:
             out = out[-limit:]
         return out
 
-    def after_tail(self, limit: int = 10) -> list[Post]:
-        """The newest ``limit`` posts."""
-        self.refresh()
-        return self._posts[-limit:] if limit > 0 else []
-
-    # -- roster --------------------------------------------------------
-
     def load(self) -> None:
         """Read the roster (and title) from disk."""
         if self._loaded:

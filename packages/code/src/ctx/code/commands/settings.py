@@ -234,41 +234,6 @@ class SettingsCommands(CommandSupport):
             return
         rt.set_thinking_level(level)
 
-    def _thinking_note(self) -> str:
-        """Say what the levels apply to, as ctx-code's picker footer does."""
-        rt = self.runtime
-        if rt is None:
-            return ""
-        levels = self._thinking_levels()
-        model = rt.model or "the current model"
-        detail = ""
-        try:
-            from ctx.ai.models import get_model
-            from ctx.ai.thinking import get_supported_thinking_levels
-
-            info = get_model(rt.model, rt.model_provider)
-            if info is None:
-                detail = " (catalog entry not found)"
-            elif not info.supports_thinking:
-                detail = " (model has no reasoning support)"
-            elif info.thinking_level_map:
-                advertised = get_supported_thinking_levels(
-                    reasoning=True, thinking_level_map=info.thinking_level_map
-                )
-                offered = set(levels)
-                missing = [
-                    "none" if level == "off" else level
-                    for level in advertised
-                    if ("none" if level == "off" else level) not in offered
-                ]
-                if missing:
-                    detail = f" (not offered: {', '.join(missing)})"
-        except Exception:  # noqa: BLE001
-            detail = ""
-        return f"effort for {model} — {len(levels)} levels available{detail}"
-
-    # -- /themes ---------------------------------------------------------
-
     def _handle_themes_command(self, args: str) -> None:
         requested = args.strip()
         if requested:

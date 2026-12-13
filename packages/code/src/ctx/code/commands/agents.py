@@ -128,13 +128,3 @@ class AgentCommands(CommandSupport):
             self._fail(f"agent {name!r} not found")
             return
         self._ok(f"agent: {new.definition.name}" if new else "agent deactivated", topic="agent")
-
-    def _cycle_agent(self) -> None:
-        rt = self.runtime
-        if rt is None:
-            return
-        new = rt.cycle_active_agent()
-        self._ok(f"agent: {new.definition.name}" if new else "agent deactivated", topic="agent")
-
-    def _handle_switch_command(self, args: str) -> None:
-        self._handle_agent_command(args.strip())
