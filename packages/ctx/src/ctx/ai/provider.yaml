@@ -106,12 +106,12 @@ providers:
     model_parser:
       cooldown_minutes: 60
 
-  - slug: opengateway
-    display_name: Gitlawb Opengateway
+  - slug: twigpine
+    display_name: Twigpine
     description: Smart gateway routing Xiaomi MiMo and partner models.
     family: openai_compat
-    base_url: https://opengateway.gitlawb.com/v1
-    api_key_env: OPENGATEWAY_API_KEY
+    base_url: https://api.twigpine.com/v1
+    api_key_env: TWIGPINE_API_KEY
     openmodelendpoint: true
     fetch_models: true
     models_endpoint: /models
@@ -677,17 +677,6 @@ providers:
     family: openai_compat
     base_url: https://api.clarifai.com/v2/ext/openai/v1
     api_key_env: CLARIFAI_API_KEY
-    fetch_models: true
-    models_endpoint: /models
-    model_parser:
-      cooldown_minutes: 10
-
-  - slug: zyloo
-    display_name: Zyloo
-    description: Zyloo AI gateway.
-    family: openai_compat
-    base_url: https://api.zyloo.io/v1
-    api_key_env: ZYLOO_API_KEY
     fetch_models: true
     models_endpoint: /models
     model_parser:

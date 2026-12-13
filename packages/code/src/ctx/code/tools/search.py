@@ -152,13 +152,13 @@ class SearchParams(BaseModel):
     pattern: str | list[str] = Field(
         default="",
         description=(
-            "Regex (content mode) or filename glob (files mode). A list or `a|b` searches "
-            "several at once."
+            "Search regex in content mode; filename glob (e.g. `*.md`) in files mode. "
+            "Use a list for multiple patterns; `a|b` is regex OR, not glob OR."
         ),
     )
 
     mode: Literal["content", "files"] = Field(
-        default="content", description="content: matching lines; files: matching paths"
+        default="content", description="content searches text; files finds paths."
     )
     path: str = Field(default="", description="Where to search; defaults to the cwd")
     glob: str = Field(default="", description="Only files matching this glob, e.g. `*.py`")
@@ -1014,8 +1014,8 @@ class SearchTool(BaseTool[SearchParams]):
     name = "search"
     params = SearchParams
     description = (
-        "Search file contents (mode='content') or file paths (mode='files'). "
-        "Respects ignore files; `a|b|c` searches several patterns in one call."
+        "Search file text or find filenames. Set mode='content' for regex text search; "
+        "mode='files' for filename globs. Use a list for multiple patterns."
     )
     mutating = False
     parallel_safe = True

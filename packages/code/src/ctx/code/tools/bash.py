@@ -263,7 +263,7 @@ class BashParams(BaseModel):
         default="",
         description=(
             "The command line; with action='send_input', the text to send. "
-            "Required except for list/status."
+            "Required except for list/status. Do not prefix with `cd ...`; pass `cwd` instead."
         ),
     )
     cwd: str = Field(
@@ -296,9 +296,9 @@ class BashTool(BaseTool):
     params = BashParams
     mutating = True
     description = (
-        "Run a shell command in a fresh process (builds, tests, git, package managers; cd and "
-        "exports don't persist between calls). A run that outlives wait_ms becomes a task you "
-        "can poll, feed or kill. Output keeps the last "
+        "Run a shell command in a fresh process (builds, tests, git, package managers; exports "
+        "don't persist between calls, and pass `cwd` instead of using `cd`). A run that outlives "
+        "wait_ms becomes a task you can poll, feed or kill. Output keeps the last "
         f"{MAX_OUTPUT_LINES} lines/{MAX_OUTPUT_BYTES // 1024}KB and returns the full log path. "
         "Not for reading, searching or editing files, or fetching URLs — use read, search, "
         "apply_patch, web."
