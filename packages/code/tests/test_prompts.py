@@ -69,7 +69,7 @@ class TestSections:
     def test_the_core_stays_within_its_budget(self):
         # A regression guard, not a target: growth is allowed only with a
         # deletion that pays for it.
-        assert len(prompts.render_blocks(prompts.VX_CORE, SWARM_TOOLS)) <= 4_730
+        assert len(prompts.render_blocks(prompts.VX_CORE, SWARM_TOOLS)) <= 4_560
         assert len(prompts.render_blocks(prompts.VX_LITE_BLOCKS, SWARM_TOOLS)) <= 1_200
 
     def test_it_makes_no_capability_claim_the_harness_cannot_keep(self):
@@ -92,7 +92,7 @@ class TestLazyRules:
         body = next(block.body for block in prompts.VX_CORE if block.name == "edits")
         rungs = (
             "1. Nothing:",
-            "2. What the codebase already has",
+            "2. Something already in this codebase",
             "3. Standard library or platform feature",
             "4. An installed dependency",
             "5. One line a reader gets at a glance",
@@ -115,7 +115,7 @@ class TestLazyRules:
     def test_done_asks_for_a_check_and_ends_on_the_risk(self):
         body = next(block.body for block in prompts.VX_CORE if block.name == "done")
         assert "one small test" in body and "Trivial changes need none." in body
-        assert body.rstrip().endswith("check, with its risk.")
+        assert body.rstrip().endswith("and the risk it carries.")
 
 
 class TestToolDependentBlocks:
