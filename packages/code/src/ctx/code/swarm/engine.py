@@ -1116,12 +1116,7 @@ class SwarmEngine:
 
         tools = worker_tools(self, member.name)
         system_prompt = build_system_prompt(
-            member.cwd or parent.cwd,
-            context=None,
-            tools=tools,
-            extra_instructions=WORKER_PROMPT,
-            model=model,
-            model_provider=getattr(parent, "model_provider", None),
+            member.cwd or parent.cwd, context=None, tools=tools, extra_instructions=WORKER_PROMPT
         )
 
         member.row.model = model

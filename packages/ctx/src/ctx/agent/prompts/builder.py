@@ -6,9 +6,9 @@ product-specific sections are contributed through
 :mod:`ctx.agent.prompts.registry` — the coding agent registers its identity,
 ponytail mode, and friends from ``ctx.code.prompts``.
 
-Built-in sections (model overlay, tooling, project files, skills, git, env) are
-registered below at import time; products may ``replace=True`` any of them or
-add their own via :func:`register_prompt_section`.
+Built-in sections (tooling, project files, skills, git, env) are registered
+below at import time; products may ``replace=True`` any of them or add their
+own via :func:`register_prompt_section`.
 """
 
 from __future__ import annotations
@@ -21,13 +21,19 @@ from ctx.agent.tools import BaseTool
 from ctx.core.config import config as ctx_config
 
 from .env import build_env_section
-from .model import build_model_overlay_section
-from .registry import PromptEnv, base_prompt, prompt_sections, register_prompt_section
+from .registry import (
+    TIER_FULL,
+    TIER_LITE,
+    PromptEnv,
+    base_prompt,
+    prompt_sections,
+    register_prompt_section,
+)
 from .tooling import build_tool_guidelines_section
 
 
 def _resolve_base(override: str | None, env: PromptEnv) -> str:
-    """Caller override > registered provider (which may vary by model)."""
+    """Caller override > registered provider (which renders for the tier)."""
     if override is not None:
         return override
     return base_prompt(env)
@@ -37,6 +43,19 @@ def _resolve_git_flag(include_git: bool | None) -> bool:
     if include_git is not None:
         return include_git
     return ctx_config.llm.system_prompt.git_context
+
+
+def _resolve_tier(prompt_tier: str | None) -> str:
+    """Explicit argument > ``llm.system_prompt.prompt_tier`` > ``full``.
+
+    One prompt is the default for every model; ``lite`` is opt-in because it
+    trades doctrine for brevity and nobody can know in advance whether a given
+    model needs that trade.
+    """
+    if prompt_tier is not None:
+        return TIER_LITE if prompt_tier == TIER_LITE else TIER_FULL
+    configured = getattr(ctx_config.llm.system_prompt, "prompt_tier", TIER_FULL)
+    return TIER_LITE if configured == TIER_LITE else TIER_FULL
 
 
 def _resolve_ponytail_flag(include_ponytail: bool | None) -> bool:
@@ -73,27 +92,6 @@ def _section_env(env: PromptEnv) -> str:
     return build_env_section(env.cwd)
 
 
-def _resolve_context_window(
-    model: str | None, provider: str | None, explicit: int | None
-) -> int | None:
-    """The model's context window, from the catalog unless the caller knows it.
-
-    A lookup failure is not a prompt failure: an unknown model keeps the
-    neutral full prompt.
-    """
-    if explicit is not None:
-        return explicit
-    if not model:
-        return None
-    try:
-        from ctx.ai.models import get_model
-
-        info = get_model(model, provider)
-    except Exception:  # noqa: BLE001
-        return None
-    return info.context_window if info is not None else None
-
-
 #: Sections whose content churns on its own (live git status, wall-clock
 #: time). When the caller passes a shared ``section_snapshot`` dict, these
 #: render once and are replayed verbatim on later rebuilds of the same
@@ -104,7 +102,6 @@ _VOLATILE_SECTIONS = frozenset({"git", "env"})
 
 
 # Built-in sections, in prompt order. Products slot in via ``order``.
-register_prompt_section("model_overlay", build_model_overlay_section, order=15)
 register_prompt_section(
     "tooling", lambda env: build_tool_guidelines_section(env.tools) or None, order=20
 )
@@ -126,9 +123,7 @@ def build_system_prompt(
     extra_instructions_mode: str = "append",
     skills: list[Any] | None = None,
     section_snapshot: dict[str, str] | None = None,
-    model: str | None = None,
-    model_provider: str | None = None,
-    model_context_window: int | None = None,
+    prompt_tier: str | None = None,
 ) -> str:
     """Compose the final system prompt for the agent.
 
@@ -151,11 +146,9 @@ def build_system_prompt(
             sections at first render; pass the same dict on every rebuild
             of a session and clear it at session boundaries. ``None``
             renders every section fresh, as before.
-        model: Id of the model the prompt is for. Selects the LITE tier and
-            the per-family overlay; ``None`` keeps the neutral full prompt.
-        model_provider: Provider label, used only as a family fallback.
-        model_context_window: The model's window when the caller already knows
-            it; otherwise resolved from the catalog for ``model``.
+        prompt_tier: ``"lite"`` for the short body. ``None`` reads
+            ``llm.system_prompt.prompt_tier``, which defaults to ``"full"``:
+            the same prompt text for every model.
     """
     if context is None:
         context = Context.load(cwd)
@@ -168,9 +161,7 @@ def build_system_prompt(
         include_git_context=_resolve_git_flag(include_git_context),
         include_ponytail=_resolve_ponytail_flag(include_ponytail),
         section_snapshot=section_snapshot if section_snapshot is not None else {},
-        model=model,
-        model_provider=model_provider,
-        model_context_window=_resolve_context_window(model, model_provider, model_context_window),
+        prompt_tier=_resolve_tier(prompt_tier),
     )
 
     base = _resolve_base(base_content, env)

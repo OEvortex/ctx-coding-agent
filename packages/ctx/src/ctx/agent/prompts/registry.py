@@ -17,6 +17,11 @@ if TYPE_CHECKING:
     from ctx.agent.context import Context
     from ctx.agent.tools import BaseTool
 
+#: The one prompt, for every model.
+TIER_FULL = "full"
+#: The short body, only when ``llm.system_prompt.prompt_tier`` asks for it.
+TIER_LITE = "lite"
+
 
 @dataclass(frozen=True)
 class PromptEnv:
@@ -34,14 +39,10 @@ class PromptEnv:
     #: prompt prefix. Owned by the caller (the runtime); cleared at session
     #: boundaries.
     section_snapshot: dict[str, str] = field(default_factory=dict)
-    #: Model the prompt is being built for. The runtime knows it; sections use
-    #: it to pick a family overlay or the LITE tier. ``None`` means "unknown",
-    #: which must render the neutral full prompt rather than guess.
-    model: str | None = None
-    model_provider: str | None = None
-    #: Resolved by the builder from the model catalog when the caller did not
-    #: pass it. ``None`` when the catalog has no entry.
-    model_context_window: int | None = None
+    #: Which body the base provider should render: ``TIER_FULL`` (the default
+    #: for every model) or ``TIER_LITE``, which only a user who sets
+    #: ``llm.system_prompt.prompt_tier`` gets.
+    prompt_tier: str = TIER_FULL
 
     def tool_names(self) -> set[str] | None:
         """Names of the active tools, or ``None`` when the set is unknown.
