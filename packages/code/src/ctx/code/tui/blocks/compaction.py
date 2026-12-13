@@ -46,8 +46,7 @@ class CompactionCard(RecapCard):
 
     ``before``/``window`` arrive with the start event (or the app's context
     counters for ``/compact``); ``after`` and ``text`` land with the end
-    event. A zero ``before`` (a card replayed from a resumed session, where
-    the entry's token counts are not in the message list) suppresses the
+    event. When token counts are unavailable, the card suppresses the
     metrics and usage rows rather than inventing figures.
     """
 

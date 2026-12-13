@@ -282,7 +282,6 @@ class VxApp(_CommandBase):
         #: run of calls, so anything else in the transcript ends it.
         self._live_group: blocks.ToolGroup | None = None
         #: The calls the running turn ran and finished, which its recap sums up.
-        self._turn_calls: list[blocks.ToolStatusBlock] = []
         self._finished = 0
         #: Rows the last frame gave the transcript, which bounds scrolling.
         self._body_rows = 0
@@ -2534,7 +2533,6 @@ class VxApp(_CommandBase):
                 # started.
                 self._finished += 1
                 block.finished = self._finished
-                self._turn_calls.append(block)
                 # For apply_patch, populate diff stats from file_changes
                 if ev.file_changes and isinstance(block, blocks.ApplyPatchToolStatus):
                     block.added = sum(f.added for f in ev.file_changes)
@@ -2621,7 +2619,6 @@ class VxApp(_CommandBase):
             return
         if isinstance(ev, AgentEndEvent):
             self._finish_live()
-            self._add_turn_summary()
             self._schedule_title()
             # The quiet clock starts when the turn ends, not when it began.
             self._idle_since = time.monotonic()
@@ -3025,19 +3022,6 @@ class VxApp(_CommandBase):
         else:
             self.viewport.add(detail)
         self.viewport.touch()
-
-    def _add_turn_summary(self) -> None:
-        """vx's recap under a turn: what it did, and how long it took."""
-        edits = [call for call in self._turn_calls if call.category in ("edit", "write")]
-        self._session_files += len(edits)
-        self._session_added += sum(getattr(call, "added", 0) for call in edits)
-        self._session_removed += sum(getattr(call, "removed", 0) for call in edits)
-        recap = _turn_recap(self._turn_calls)
-        seconds = max(0.0, time.monotonic() - self._run_started) if self._run_started else 0.0
-        self._turn_calls = []
-        if not recap:
-            return
-        self.viewport.add(blocks.TurnSummary(recap=recap, seconds=seconds))
 
     def _thinking_elapsed(self) -> float | None:
         """Seconds the thought ran, for the folded header. None when unknown."""
@@ -4109,30 +4093,6 @@ def _result_lines(result: Any) -> list[str]:
         if text:
             lines.extend(str(text).replace("\r", "").rstrip("\n").split("\n"))
     return [line for line in lines if line.strip()]
-
-
-def _turn_recap(calls: list[blocks.ToolStatusBlock]) -> str:
-    """vx's recap of a turn: files changed, then the commands it ran."""
-    edits = [call for call in calls if call.category in ("edit", "write")]
-    commands = [call for call in calls if call.category == "command"]
-    parts: list[str] = []
-    if edits:
-        added = sum(getattr(call, "added", 0) for call in edits)
-        removed = sum(getattr(call, "removed", 0) for call in edits)
-        text = f"{len(edits)} file{'s' if len(edits) > 1 else ''} changed"
-        if added or removed:
-            text += f" +{added} -{removed}"
-        parts.append(text)
-    if commands:
-        parts.append(f"ran {len(commands)} command{'s' if len(commands) > 1 else ''}")
-    if not parts:
-        reads = [call for call in calls if call.category == "read"]
-        if reads:
-            parts.append(f"explored {len(reads)} file{'s' if len(reads) > 1 else ''}")
-    if not parts:
-        return ""
-    recap = " · ".join(parts)
-    return recap[:1].upper() + recap[1:]
 
 
 #: A streaming patch stops at this many rows: the block is a preview of what is
