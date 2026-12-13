@@ -255,39 +255,36 @@ class BashParams(BaseModel):
     action: str = Field(
         default="",
         description=(
-            "Empty runs `command`. 'status' reads a task, 'list' names them, 'send_input' "
-            "answers a waiting one, 'kill' stops it."
+            "Empty runs `command`. 'status' polls a task, 'list' names them, 'send_input' "
+            "feeds stdin, 'kill' stops it."
         ),
     )
-    command: str = Field(default="", description="The command line; required unless action is set")
+    command: str = Field(
+        default="", description="The command line. Required unless `action` is set."
+    )
     cwd: str = Field(
         default="",
         description=(
-            "Working directory for the command. Use this instead of prefixing the command "
-            "with `cd ...`; relative paths resolve against the session cwd, empty uses it."
+            "Directory to run in; a relative path resolves against the session cwd. "
+            "Use this instead of `cd …`."
         ),
     )
     wait_ms: int = Field(
         default=DEFAULT_WAIT_MS,
         description=(
-            f"Foreground wait in ms (default {DEFAULT_WAIT_MS}); then auto-backgrounds as a "
-            "task. 0 blocks until exit. For status: wait for output."
+            f"Foreground wait in ms (default {DEFAULT_WAIT_MS}); the command keeps running as a "
+            "task after it. 0 waits for exit. With action='status', how long to wait for output."
         ),
     )
     background: bool = Field(
         default=False,
-        description=(
-            "Start as a task (j1, j2…) and return at once: dev servers, watchers, anything slow."
-        ),
+        description="Start as a task at once and return its id. Overrides `wait_ms`.",
     )
     task_id: str = Field(
         default="",
-        description=(
-            "Task or terminal id status/kill/send_input act on; omit to use the "
-            "latest running task"
-        ),
+        description="Task id (j1, j2…) that `action` acts on; omit for the latest running task.",
     )
-    input: str = Field(default="", description="Text to deliver to that task or terminal.")
+    input: str = Field(default="", description="Text sent to the task's stdin by send_input.")
 
     def resolved_action(self) -> str:
         """The action, normalized; empty means run ``command``."""
@@ -303,15 +300,12 @@ class BashTool(BaseTool):
     params = BashParams
     mutating = True
     description = (
-        "Run a shell command in the cwd (builds, tests, git, package managers), each in a "
-        "fresh process: cd and exports do not survive between calls. Pass cwd= to run in "
-        "another directory instead of prefixing `cd …`. "
-        f"Output truncated to last {MAX_OUTPUT_LINES} lines/{MAX_OUTPUT_BYTES // 1024}KB "
-        "(full saved to a log). Not for reading/listing (use read), searching "
-        "(use search), editing (use apply_patch), or fetching URLs (use web). "
-        "No timeout: wait_ms keeps a run foreground (default 30s), then it "
-        "auto-backgrounds as a task; background=true backgrounds at once. "
-        "action=status/send_input/kill/list manage tasks."
+        "Run a shell command (builds, tests, git, package managers) in a fresh process: cd and "
+        "exports do not persist between calls. A run that outlives wait_ms continues as a task "
+        "you can poll, feed or kill; action manages tasks. Output keeps the last "
+        f"{MAX_OUTPUT_LINES} lines/{MAX_OUTPUT_BYTES // 1024}KB and returns the full log path. "
+        "Not for reading, searching or editing files, or fetching URLs — use read, search, "
+        "apply_patch, web."
     )
 
     def format_call(self, params: BashParams) -> str:
@@ -510,7 +504,7 @@ class BashTool(BaseTool):
         workdir = self._resolve_cwd(params)
         if isinstance(workdir, ToolResult):
             return workdir
-        job = await REGISTRY.start(params.command, wait_ms=params.wait_ms, cwd=workdir)
+        job = await REGISTRY.start(params.command, cwd=workdir)
         if job is None:
             return self._fail("No shell to run the command in")
         return job

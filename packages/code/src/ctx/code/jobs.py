@@ -84,8 +84,6 @@ class Job:
     #: Where the full output goes, and the handle writing it.
     log_path: Path | None = None
     _log: Any = None
-    #: How this job was started, so a status reply can say what it ran under.
-    wait_ms: int = 0
     #: Set once the job has been reported as waiting for input.
     asked_for_input: str | None = None
     #: The raw tail of everything the streams said, for the prompt heuristic.
@@ -262,7 +260,7 @@ class JobRegistry:
     # -- lifecycle -----------------------------------------------------------
 
     async def start(
-        self, command: str, owner: str = "", *, wait_ms: int = 0, cwd: Path | str | None = None
+        self, command: str, owner: str = "", *, cwd: Path | str | None = None
     ) -> Job | None:
         """Spawn ``command`` as a job. None when the shell could not be found."""
         job_id = self.new_id()
@@ -285,7 +283,6 @@ class JobRegistry:
             proc=proc,
             group=None if _IS_WINDOWS else proc.pid,
             owner=owner,
-            wait_ms=wait_ms,
         )
         job.open_log(LOG_DIR / f"{job_id}.log")
         self.jobs[job_id] = job
