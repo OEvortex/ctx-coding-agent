@@ -69,7 +69,7 @@ class TestSections:
     def test_the_core_stays_within_its_budget(self):
         # A regression guard, not a target: growth is allowed only with a
         # deletion that pays for it.
-        assert len(prompts.render_blocks(prompts.VX_CORE, SWARM_TOOLS)) <= 4_400
+        assert len(prompts.render_blocks(prompts.VX_CORE, SWARM_TOOLS)) <= 4_560
         assert len(prompts.render_blocks(prompts.VX_LITE_BLOCKS, SWARM_TOOLS)) <= 1_200
 
     def test_it_makes_no_capability_claim_the_harness_cannot_keep(self):
@@ -83,6 +83,39 @@ class TestSections:
         text = prompts.VX_BASE.lower()
         for family in ("claude", "anthropic", "openai", "gpt-", "gemini", "google"):
             assert family not in text, family
+
+
+class TestLazyRules:
+    def test_the_ladder_runs_in_order(self):
+        # The order is the rule: take the first rung that fully works, so a
+        # reordering changes behaviour rather than the wording.
+        body = next(block.body for block in prompts.VX_CORE if block.name == "edits")
+        rungs = (
+            "1. Nothing:",
+            "2. Something already in this codebase",
+            "3. Standard library or platform feature",
+            "4. An installed dependency",
+            "5. One line a reader gets at a glance",
+            "6. Otherwise the minimum code that works",
+        )
+        positions = [body.index(rung) for rung in rungs]
+        assert positions == sorted(positions)
+
+    def test_the_rungs_stop_short_of_the_things_never_cut(self):
+        body = " ".join(next(b.body for b in prompts.VX_CORE if b.name == "edits").split())
+        for part in (
+            "validation at trust boundaries",
+            "error handling that prevents data loss",
+            "security",
+            "accessibility",
+        ):
+            assert part in body, part
+        assert "shortcut: <the limit>, <when to" in body
+
+    def test_done_asks_for_a_check_and_ends_on_the_risk(self):
+        body = next(block.body for block in prompts.VX_CORE if block.name == "done")
+        assert "one small test" in body and "Trivial changes need none." in body
+        assert body.rstrip().endswith("and the risk it carries.")
 
 
 class TestToolDependentBlocks:

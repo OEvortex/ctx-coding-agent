@@ -102,7 +102,7 @@ Three modules, in order:
 
 `context_governance.py` (`prepare_for_model(messages)`) sits in front of every model call. It is a pure function with no I/O: it drops `ToolResultMessage` entries whose `tool_call_id` no preceding assistant tool call matches (orphans from cancelled turns) and truncates any tool result over the per-result budget, replacing the body with a summary so the model keeps a pointer without carrying all of it.
 
-`prompts/builder.py` (`build_system_prompt(cwd, context, tools, *, base_content, include_git_context, include_ponytail, extra_instructions, extra_instructions_mode, skills)`) assembles the prompt from the section modules `identity`, `tooling`, `env` and `ponytail`. `context/` holds the pieces it reads: AGENTS.md discovery, the skills catalog, and the git snapshot.
+`prompts/builder.py` (`build_system_prompt(cwd, context, tools, *, base_content, include_git_context, extra_instructions, extra_instructions_mode, skills)`) assembles the prompt from the section modules `identity`, `tooling` and `env`. `context/` holds the pieces it reads: AGENTS.md discovery, the skills catalog, and the git snapshot.
 
 ## Tools
 

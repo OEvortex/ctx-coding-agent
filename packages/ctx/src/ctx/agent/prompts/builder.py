@@ -3,8 +3,8 @@
 The composer joins the base identity with registered prompt sections in
 order. ``ctx.agent.prompts`` owns only the mechanism: the persona and any
 product-specific sections are contributed through
-:mod:`ctx.agent.prompts.registry` — the coding agent registers its identity,
-ponytail mode, and friends from ``ctx.code.prompts``.
+:mod:`ctx.agent.prompts.registry` — the coding agent registers its identity
+and rules from ``ctx.code.prompts``.
 
 Built-in sections (tooling, project files, skills, git, env) are registered
 below at import time; products may ``replace=True`` any of them or add their
@@ -56,12 +56,6 @@ def _resolve_tier(prompt_tier: str | None) -> str:
         return TIER_LITE if prompt_tier == TIER_LITE else TIER_FULL
     configured = getattr(ctx_config.llm.system_prompt, "prompt_tier", TIER_FULL)
     return TIER_LITE if configured == TIER_LITE else TIER_FULL
-
-
-def _resolve_ponytail_flag(include_ponytail: bool | None) -> bool:
-    if include_ponytail is not None:
-        return include_ponytail
-    return getattr(ctx_config.llm.system_prompt, "ponytail", False)
 
 
 def _section_project(env: PromptEnv) -> str | None:
@@ -118,7 +112,6 @@ def build_system_prompt(
     *,
     base_content: str | None = None,
     include_git_context: bool | None = None,
-    include_ponytail: bool | None = None,
     extra_instructions: str | None = None,
     extra_instructions_mode: str = "append",
     skills: list[Any] | None = None,
@@ -135,7 +128,6 @@ def build_system_prompt(
             ``None`` the registered base-prompt provider is used.
         include_git_context: Force the git section on/off. When ``None``
             the value is read from config.
-        include_ponytail: Forwarded to registered sections via ``PromptEnv``.
         extra_instructions: Optional extra instructions appended to (or
             replacing) the base identity block.
         extra_instructions_mode: ``"append"`` (default) inserts the extra
@@ -159,7 +151,6 @@ def build_system_prompt(
         tools=tools,
         skills=skills,
         include_git_context=_resolve_git_flag(include_git_context),
-        include_ponytail=_resolve_ponytail_flag(include_ponytail),
         section_snapshot=section_snapshot if section_snapshot is not None else {},
         prompt_tier=_resolve_tier(prompt_tier),
     )

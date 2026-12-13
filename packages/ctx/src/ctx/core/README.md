@@ -70,7 +70,7 @@ config.permissions.mode  # 'auto' - the proxy reads through
 - `Config` is the validated wrapper. Its properties are `llm`, `ui`, `compaction`, `agent`, `permissions`, `notifications`, `recap`, `binaries`, `extensions`, `agents`, `task`; `deep_merge` and `merge_with_defaults` are static.
 - `AVAILABLE_BINARIES: set[str]` is detected once at import. `update_available_binaries()` re-detects - needed if you installed a binary after startup. `Config.binaries` wraps the set with `.rg`, `.fd`, `.gh` properties and `.has()`.
 - `CURRENT_CONFIG_VERSION` is `16`. Sixteen `_migrate_v*_to_v*` functions, from `v0_to_v1` through `v15_to_v16`, are chained by `_migrate_config_data()` to bring older files forward.
-- Setters all return the reloaded `Config`: `set_theme`, `set_permissions_mode`, `set_thinking_lines`, `set_git_context`, `set_ponytail`, `set_colored_tool_badge`, `set_notifications_enabled`, `set_show_welcome_shortcuts`, `set_model_provider_filter`.
+- Setters all return the reloaded `Config`: `set_theme`, `set_permissions_mode`, `set_thinking_lines`, `set_git_context`, `set_colored_tool_badge`, `set_notifications_enabled`, `set_show_welcome_shortcuts`, `set_model_provider_filter`.
 - Recency: `set_last_selected(...)`, `get_last_selected()`, `add_recent_model(provider, model_id)`, `get_recent_models()`.
 - Also `reset_config()`, `consume_config_warnings()`, and re-exports of `get_config_dir()` / `get_agents_dir()` / `apply_harness_settings`.
 
