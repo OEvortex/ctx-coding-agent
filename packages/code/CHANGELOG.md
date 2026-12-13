@@ -33,6 +33,71 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the instruction was a dead end.
 
 ### Fixed
+- **`vx -p` could not edit or run anything** — a headless run answered every
+  `ToolApprovalEvent` with DENY, and ctx's default `permissions.mode: prompt`
+  raises one for `bash` and `apply_patch`, so `vx -p "fix the failing test"`
+  silently refused every mutating call. A headless run now uses auto mode and
+  says so on stderr, because there is no dialog to answer.
+- **"Yes, and don't ask again" granted nothing** — the second approval choice
+  mapped to approve and called nothing else, so the same call re-prompted
+  forever and `/permissions` always listed no grants. The prompt now offers the
+  two choices it can honour: approve, or deny.
+- **A second approval prompt orphaned the first** — parallel tool batches ask
+  concurrently and each event overwrote `self._approval`, so the earlier
+  future was never resolved and that tool hung until the whole turn was
+  interrupted. Prompts now queue and the next one appears when the current is
+  answered.
+- **`/mode` ignored the arrow keys** — `_menu_key` handled up/down through
+  `_menu_view()` before the `kind == "mode"` branch, and the mode picker
+  carries a `ModePickerView` rather than `items`, so every press raised
+  `KeyError` into a per-key `suppress`. The mode branch runs first now.
+- **`!cmd` during a turn broke the run state** — `_handle_shell` took
+  `_is_running`, `_run_started` and `_cancel_event` unconditionally, so Esc
+  stopped the shell instead of the model and the next Enter started a second
+  turn on the same session. A shell command now only takes the run state when
+  no turn holds it.
+- **`--agent`, `--agent-file` and `--no-agents` were ignored by the TUI** —
+  all three were parsed and only the headless path read them, so
+  `vx --agent reviewer` quietly started without one.
+- **`apply_patch` rewrote a file's encoding and newlines** — `read_text()` /
+  `write_text()` use the locale encoding and translate newlines, so editing one
+  line of a CRLF file converted every line, a UTF-8 file on a cp1252 locale
+  failed to decode, and a crash mid-write truncated the file. Edits now read
+  bytes, decode UTF-8 (surrogate-escaping the rest), keep the file's newlines
+  and mode, and land through a temp file plus `os.replace`.
+- **`search` spent 20s and answered "no hits"** — once `rg` had produced more
+  than the 8MB cap, `drain()` returned and left the process writing into a pipe
+  nobody read, so it blocked until the deadline and the rung reported
+  `timed_out` with an empty result. The cap now kills the backend and returns
+  the matches it collected, marked `byte_capped`.
+- **A diff could paint a file's escape sequences into the terminal** —
+  `_escape_text` promised to strip control characters and only called
+  `rstrip()`, so a file containing `ESC[2J` or an OSC title cleared or spoofed
+  the screen while the width maths counted those bytes as zero cells.
+- **`bash` left a temp log per truncated call, and could write half of it** —
+  the untruncated output a result points at was written with one unchecked
+  `os.write`, and nothing ever removed those files. It is written whole now,
+  and yesterday's logs are swept on first use.
+
+### Removed
+- **The sponsor banner row** — `ctx.code.tui.ad` drew a FreePi card whose gate
+  returned `False` and whose fetch had been deleted, so the row published a
+  service nothing could ever paint, and its 23 tests could not even be
+  imported (`ImportError: cannot import name 'freepi'`). Gone with
+  `tui/poll.py`, `tui-ad`'s test module, `ADS_ROW_ID` and the docs section that
+  described it.
+- **`ctx.code.hook`** — the `VxPermissionHook` bridge computed a `check()`,
+  discarded the result, and was the only thing that made `PermissionRuntime`
+  look like a gate. The mode still reaches ctx config, which is the real gate.
+- **`PermissionRuntime`'s grant store, `check()`, `RuleDecision`,
+  `PermissionResult`, `toggle_mode`, `mode_label`, `mode_description`** — a
+  second permission system with no caller and no enforcement.
+- **Dead helpers** — `app._compact` (duplicate of `/compact`),
+  `_render_history_message`, `_cycle_agent`, `_handle_switch_command`,
+  `_close_menu`, `_thinking_note`, `_get_sessions_dir`, `footer._token_count`,
+  `footer.QuestionView`, `board.after_tail`, the duplicate `TUI_ROW_ID`
+  definition, and `bash`'s ANSI-preserving colour copy that no caller read.
+
 - **The sidebar tok/s measured the network, not the model** — DeepAI's lane
   buffers a response: a live turn of 2m28s delivered **zero** deltas, then
   flushed the whole answer in a few milliseconds, and the meter divided the
