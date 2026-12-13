@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import logging
 from collections import defaultdict
 from collections.abc import Callable
 from enum import StrEnum
@@ -25,6 +26,8 @@ from typing import Any
 from ctx.plugins.errors import EventModeError
 
 Handler = Callable[..., Any]
+
+log = logging.getLogger("ctx.plugins.events")
 
 
 class DispatchMode(StrEnum):
@@ -224,7 +227,15 @@ class EventHub:
                     index + 1, new_args if new_args else current, {**extra, **new_kwargs}
                 )
 
-            return await self._invoke(handler, current, extra, next_=next_)
+            # A raising handler is an extension bug, not a failed turn: the
+            # bus face isolates it, and the waterfall call sites (tools_pre/
+            # post_execute, agent_pre_step) do not, so a handler that throws
+            # used to tear down a turn whose tool side effects had landed.
+            try:
+                return await self._invoke(handler, current, extra, next_=next_)
+            except Exception:
+                log.exception("waterfall handler for %s raised; continuing", handler)
+                return await chain(index + 1, current, extra)
 
         return await chain(0, args, kwargs)
 

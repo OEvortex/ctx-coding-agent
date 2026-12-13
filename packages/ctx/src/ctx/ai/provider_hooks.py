@@ -22,6 +22,7 @@ rows via ``ctx.on("before_provider_headers", ...)`` /
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import logging
 from collections.abc import Callable
@@ -70,7 +71,10 @@ def reset_listeners() -> None:
     _error_listeners.clear()
 
 
+#: The bus the bridge listeners were installed against, and the listeners
+#: themselves so a new composition can swap them instead of stacking.
 _bridge_bus: Any = None
+_bridge_listeners: tuple[Any, Any] | None = None
 
 
 class ProviderRetryableError(RuntimeError):
@@ -97,12 +101,22 @@ def install_provider_bridge(bus: Any) -> None:
     mounted, so a plugin row that subscribes to ``before_provider_headers`` or
     ``before_provider_request`` reaches the transport.
     """
-    global _bridge_bus
-    if _bridge_bus is not None:
+    global _bridge_bus, _bridge_listeners
+    if _bridge_bus is bus:
         return
-    _bridge_bus = bus
 
     from ctx.plugins.event_contract import BEFORE_PROVIDER_HEADERS, BEFORE_PROVIDER_REQUEST
+
+    # ``boot()`` builds a new hub on every call, and a reload replaces it. The
+    # old bridge kept the first bus forever, so after a reload the provider
+    # hooks fired into a disposed hub and silently stopped applying.
+    if _bridge_listeners is not None:
+        old_headers, old_request = _bridge_listeners
+        with contextlib.suppress(ValueError):
+            _headers_listeners.remove(old_headers)
+        with contextlib.suppress(ValueError):
+            _request_listeners.remove(old_request)
+    _bridge_bus = bus
 
     async def on_headers(headers: dict[str, str | None], context: dict[str, Any]) -> None:
         await bus.emit(
@@ -127,6 +141,7 @@ def install_provider_bridge(bus: Any) -> None:
 
     register_headers_listener(on_headers)
     register_request_listener(on_request)
+    _bridge_listeners = (on_headers, on_request)
 
 
 async def _run(fn: Callable[..., Any], *args: Any) -> Any:
