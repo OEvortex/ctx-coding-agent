@@ -138,8 +138,15 @@ async def check_overflow(
     last_sections = 0
     progress: deque[CompactionProgressEvent] = deque()
 
+    # Every delta lands in the buffer before coalescing decides whether to
+    # emit, so a dropped snapshot never drops text: the next emitted event
+    # carries the whole summary so far.
+    text_parts: list[str] = []
+
     def _on_progress(p: SummaryProgress) -> None:
         nonlocal last_emit, last_sections
+        if p.delta:
+            text_parts.append(p.delta)
         changed = len(p.sections_started) != last_sections
         now = time.monotonic()
         if not changed and now - last_emit < COMPACTION_PROGRESS_INTERVAL:
@@ -147,7 +154,9 @@ async def check_overflow(
         last_emit = now
         last_sections = len(p.sections_started)
         progress.append(
-            CompactionProgressEvent(chars=p.chars, sections_started=list(p.sections_started))
+            CompactionProgressEvent(
+                chars=p.chars, sections_started=list(p.sections_started), text="".join(text_parts)
+            )
         )
 
     try:

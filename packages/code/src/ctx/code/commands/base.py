@@ -89,7 +89,7 @@ class CommandSupport:
         """Open the live compaction card (implemented by VxApp)."""
         raise NotImplementedError
 
-    def _progress_compaction(self, chars: int, sections_started: Any = ()) -> None:
+    def _progress_compaction(self, chars: int, sections_started: Any = (), text: str = "") -> None:
         """Fold a compaction progress snapshot into the live card (VxApp)."""
         ...
 

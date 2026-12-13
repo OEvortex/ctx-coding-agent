@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -234,8 +235,25 @@ class SessionCommands(CommandSupport):
             trigger="manual",
         )
 
+        # ``generate_summary`` reports every token; accumulate the pieces
+        # and forward coalesced (section change or 4×/s), mirroring the
+        # harness's own progress events, so the card streams the text
+        # without re-rendering per token.
+        pieces: list[str] = []
+        last_emit = 0.0
+        last_sections = 0
+
         def _on_progress(progress: Any) -> None:
-            self._progress_compaction(progress.chars, progress.sections_started)
+            nonlocal last_emit, last_sections
+            if getattr(progress, "delta", ""):
+                pieces.append(progress.delta)
+            changed = len(progress.sections_started) != last_sections
+            now = time.monotonic()
+            if not changed and now - last_emit < 0.25:
+                return
+            last_emit = now
+            last_sections = len(progress.sections_started)
+            self._progress_compaction(progress.chars, progress.sections_started, "".join(pieces))
 
         try:
             result = await rt.compact_now(instructions or None, on_progress=_on_progress)

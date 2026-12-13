@@ -205,6 +205,10 @@ class CompactionProgressEvent:
     type: Literal["compaction_progress"] = "compaction_progress"
     chars: int = 0
     sections_started: list[tuple[int, str]] = field(default_factory=list)
+    #: The summary text accumulated so far, so a UI can stream the handoff
+    #: itself instead of only counting the sections it has reached.
+    #: Empty on events from older harnesses.
+    text: str = ""
 
 
 @dataclass

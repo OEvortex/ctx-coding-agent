@@ -156,3 +156,58 @@ class TestSummaryFailure:
             session.append_compaction(
                 summary="   ", first_kept_entry_id=session.leaf_id or "", tokens_before=1
             )
+
+
+class TestProgressTextStreaming:
+    """Progress snapshots carry the arriving text, so a UI can stream it."""
+
+    PARTS = (
+        TextPart(text="## 1. Objective & Constraints\n\n- kept `x.py`."),
+        TextPart(text='\n\n## 2. All User Messages\n\n- "hi"'),
+    )
+
+    def test_generate_summary_reports_each_delta(self):
+        seen = []
+        provider = _FakeProvider(parts=self.PARTS)
+        out = asyncio.run(generate_summary([user("hi")], provider, on_delta=seen.append))
+        assert "".join(p.delta for p in seen) == out
+        assert seen[-1].chars == len(out)
+        assert [n for n, _t in seen[-1].sections_started] == [1, 2]
+
+    def test_check_overflow_progress_carries_accumulated_text(self):
+        from ctx.agent.compaction_check import check_overflow
+        from ctx.core.events import (
+            CompactionEndEvent,
+            CompactionProgressEvent,
+            CompactionStartEvent,
+        )
+
+        session = Session("s1", "/tmp", persist=False)
+        session.append_message(user("first task"))
+        session.append_message(user("second task"))
+        provider = _FakeProvider(parts=self.PARTS)
+
+        async def collect():
+            return [
+                ev
+                async for ev in check_overflow(
+                    session=session,
+                    provider=provider,
+                    system_prompt="sys",
+                    context_window=200_000,
+                    cancel_event=None,
+                    extensions=None,
+                    force=True,
+                )
+            ]
+
+        events = asyncio.run(collect())
+        assert isinstance(events[0], CompactionStartEvent)
+        assert isinstance(events[-1], CompactionEndEvent)
+        progress = [ev for ev in events if isinstance(ev, CompactionProgressEvent)]
+        assert progress, "expected at least one progress event"
+        summary = events[-1].summary
+        for ev in progress:
+            assert summary.startswith(ev.text)  # cumulative, never a dropped piece
+        assert progress[-1].text == summary
+        assert [n for n, _t in progress[-1].sections_started] == [1, 2]

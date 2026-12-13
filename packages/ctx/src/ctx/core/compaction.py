@@ -196,6 +196,10 @@ class SummaryProgress:
 
     chars: int
     sections_started: list[tuple[int, str]]
+    #: The text piece that just arrived. Callers that forward progress to a
+    #: UI accumulate these (coalescing drops whole snapshots, so a piece
+    #: must ride every snapshot or dropped ones would lose text).
+    delta: str = ""
 
 
 def is_overflow(usage: Usage, context_window: int, threshold_percent: float) -> bool:
@@ -424,7 +428,7 @@ async def generate_summary(
                 found = summary_progress("".join(text_parts))
                 if found:
                     sections = found
-            on_delta(SummaryProgress(chars=chars, sections_started=sections))
+            on_delta(SummaryProgress(chars=chars, sections_started=sections, delta=part.text))
 
     summary = _strip_analysis("".join(text_parts))
     if not summary.strip():

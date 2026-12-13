@@ -156,12 +156,21 @@ class TestAutoCompactionEvents:
 
         app._handle_event(
             CompactionProgressEvent(
-                chars=999, sections_started=[SUMMARY_SECTIONS[0], SUMMARY_SECTIONS[1]]
+                chars=999,
+                sections_started=[SUMMARY_SECTIONS[0], SUMMARY_SECTIONS[1]],
+                text="## 1. Objective & Constraints\n\n- Finish the thi",
             )
         )
         assert card.chars == 999
         assert len(card.sections_started) == 2
-        assert "2/12 sections" in "\n".join(stripped(card))
+        assert card.text == "## 1. Objective & Constraints\n\n- Finish the thi"
+        streamed = "\n".join(stripped(card))
+        assert "2/12 sections" in streamed
+        # The arriving text itself streams in the body, caret and all,
+        # instead of the checklist.
+        assert "Finish the thi" in streamed
+        assert "▏" in streamed
+        assert "· 3. Environment" not in streamed
 
         app._handle_event(
             CompactionEndEvent(tokens_before=194_250, tokens_after=24_150, summary=SUMMARY)
@@ -197,9 +206,26 @@ class TestAutoCompactionEvents:
 
 class TestManualCompactCommand:
     def _fake_runtime(self, app: VxApp) -> None:
+        seen: list[str] = []
+        app._seen_progress_texts = seen  # type: ignore[attr-defined]
+
         async def compact_now(instructions=None, on_progress=None):
             if on_progress is not None:
-                on_progress(SummaryProgress(chars=42, sections_started=[SUMMARY_SECTIONS[0]]))
+                on_progress(
+                    SummaryProgress(
+                        chars=10,
+                        sections_started=[SUMMARY_SECTIONS[0]],
+                        delta="## 1. Objective & Constraints\n\n",
+                    )
+                )
+                on_progress(
+                    SummaryProgress(
+                        chars=42,
+                        sections_started=[SUMMARY_SECTIONS[0], SUMMARY_SECTIONS[1]],
+                        delta="- Finish the thi",
+                    )
+                )
+                seen.append(app._compaction_card.text if app._compaction_card else "")
             return SimpleNamespace(tokens_before=100_000, tokens_after=12_000, summary=SUMMARY)
 
         app.runtime = cast(
@@ -221,7 +247,11 @@ class TestManualCompactCommand:
         card = cards[0]
         assert not card.compacting and not card.aborted
         assert card.trigger == "manual"
-        assert card.chars == 42 and len(card.sections_started) == 1
+        assert card.chars == 42 and len(card.sections_started) == 2
+        # Both delta pieces reached the card while it was still writing.
+        assert app._seen_progress_texts == [  # type: ignore[attr-defined]
+            "## 1. Objective & Constraints\n\n- Finish the thi"
+        ]
         text = "\n".join(stripped(card))
         assert "manual · /compact" not in text.splitlines()[0]  # settled: freed figure instead
         assert "-88.0k tokens" in card.rows(80)[0] or card.before - (card.after or 0) == 88_000

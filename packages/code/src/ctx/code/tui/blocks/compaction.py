@@ -3,11 +3,11 @@
 Both compaction paths draw here: the harness's own overflow/forced
 compaction (``CompactionStartEvent`` → ``CompactionProgressEvent`` →
 ``CompactionEndEvent``) and ``/compact`` (`compact_now` with an
-``on_progress`` callback). While the summary is being written the harness
-only reports which of the mandated sections have started and how many
-characters have landed, so the body is that checklist; when it finishes,
-the body becomes the summary itself, rendered by the same markdown engine
-a reply uses.
+``on_progress`` callback). While the summary is being written, progress
+events carry the text accumulated so far and the body streams it through
+the same markdown engine a reply uses (with the section checklist until
+the first text lands, or on a harness too old to send text); when it
+finishes, the same rendering settles as the finished handoff.
 """
 
 from __future__ import annotations
@@ -105,6 +105,11 @@ class CompactionCard(RecapCard):
                 out.append(f"{t.dim_style}· {label}{ansi.RESET}")
         return out
 
+    def _streamed_body(self, inner: int) -> list[str]:
+        """The handoff so far, caret on the line still being written."""
+        text = self.text + ("▏" if self.text and not self.text.endswith("\n") else "")
+        return markdown.render(text, inner, streaming=True)
+
     def _aborted_body(self, inner: int) -> list[str]:
         text = self.reason or "unknown error"
         return [f"{theme.current().dim_style}{row}{ansi.RESET}" for row in ansi.wrap(text, inner)]
@@ -166,7 +171,11 @@ class CompactionCard(RecapCard):
         if self.aborted:
             body = self._aborted_body(inner)
         elif self.compacting:
-            body = self._checklist(inner) or [f"{t.dim_style}writing summary…{ansi.RESET}"]
+            body = (
+                self._streamed_body(inner)
+                if self.text.strip()
+                else (self._checklist(inner) or [f"{t.dim_style}writing summary…{ansi.RESET}"])
+            )
         else:
             body = markdown.render(self.text, inner) or [
                 f"{t.dim_style}no summary text{ansi.RESET}"

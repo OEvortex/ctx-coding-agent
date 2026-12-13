@@ -2573,7 +2573,9 @@ class VxApp(_CommandBase):
             )
             return
         if isinstance(ev, CompactionProgressEvent):
-            self._progress_compaction(ev.chars, ev.sections_started)
+            # ``text`` arrived with realtime streaming; getattr keeps an
+            # older harness (no field) on the checklist-only path.
+            self._progress_compaction(ev.chars, ev.sections_started, getattr(ev, "text", ""))
             return
         if isinstance(ev, CompactionEndEvent):
             self._finish_compaction(
@@ -2937,12 +2939,14 @@ class VxApp(_CommandBase):
         self.viewport.touch()
         return card
 
-    def _progress_compaction(self, chars: int, sections_started: Any = ()) -> None:
+    def _progress_compaction(self, chars: int, sections_started: Any = (), text: str = "") -> None:
         """Fold a harness progress snapshot into the live card, if there is one."""
         card = self._compaction_card
         if card is None or not card.compacting:
             return
         card.chars = chars
+        if text:
+            card.text = text
         with suppress(Exception):
             card.sections_started = tuple(
                 (int(num), str(title)) for num, title in sections_started or ()
