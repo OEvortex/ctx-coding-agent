@@ -9,7 +9,7 @@ The built-in tools vx gives the model, from `DEFAULT_TOOLS` in `packages/code/sr
 | `bash` | Run shell commands; a run outliving `wait_ms` continues as a job managed by `status`/`list`/`send_input`/`kill` actions |
 | `web` | `mode="search"` queries the web; `mode="fetch"` reads a URL as markdown |
 | `search` | Find text or files — ripgrep, falling back through `git grep` to a Python walk, so it always answers |
-| `skill` | Load a skill's `SKILL.md` body into context by name |
+| `skill` | `action="load"` reads a skill's `SKILL.md` into context by name; `action="list"` names every loadable skill |
 | `ask_user` | Stop mid-turn and ask the user 1-4 questions with options |
 | `todo` | Publish the plan the sidebar draws |
 | `swarm` | Create and steer a swarm of parallel workers (see [swarm.md](swarm.md)) |

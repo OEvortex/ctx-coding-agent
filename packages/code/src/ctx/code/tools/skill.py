@@ -1,18 +1,20 @@
 """Load a skill's instructions: the tool the ``<available_skills>`` catalog names.
 
 ctx assembles that catalog into the system prompt and tells the model to load a
-matching entry with ``skill(action="load", ...)``. vx has to ship that tool, or
-the prompt advertises something the model cannot call — and because the catalog
-carries no paths, ``read`` cannot stand in for it.
+matching entry with ``skill(action="load", name=...)``. vx has to ship that
+shape, or the prompt advertises something the model cannot call — and because
+the catalog carries no paths, ``read`` cannot stand in for it.
 
-Choosing, not managing: one skill, by name, exactly as the catalog spells it.
+Choosing, not managing: load one skill by name, or list what is loadable.
 Creating or editing a skill is a file edit, which is what apply_patch is for.
 """
 
 from __future__ import annotations
 
 import asyncio
+import difflib
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -28,22 +30,64 @@ from ctx.agent.tools.base import BaseTool, ToolResult
 #: Files beside SKILL.md worth naming back to the model, and no more.
 MAX_SIBLINGS = 10
 
+#: Characters of each description in a ``list`` reply, so a big install stays small.
+LIST_DESCRIPTION_CHARS = 110
+
 
 class SkillParams(BaseModel):
-    name: str = Field(description="Skill name, as listed in <available_skills>")
+    action: Literal["load", "list"] = Field(
+        default="load", description="load (default) reads `name`; list names every skill"
+    )
+    name: str = Field(
+        default="", description="Skill to load, as <available_skills> spells it (case-insensitive)"
+    )
     file: str | None = Field(
-        description="A file inside the skill, instead of its SKILL.md", default=None
+        default=None, description="A file inside the skill instead of its SKILL.md"
     )
 
 
-def find_skill(name: str, cwd: str) -> Skill | None:
-    """The loadable skill by that name: project and global first, then bundled."""
+def loadable_skills(cwd: str) -> list[Skill]:
+    """Every skill the tool can load: project and global first, then bundled."""
     project = load_skills(cwd).skills
     bundled = load_builtin_cmd_skills().skills
-    for skill in merge_registered_skills(project, bundled):
-        if skill.name == name:
+    return merge_registered_skills(project, bundled)
+
+
+def _normalize_name(name: str) -> str:
+    """``meta/swarm``, ``swarm/SKILL.md`` and ``Swarm `` all mean ``swarm``."""
+    text = name.strip().strip("/\\").replace("\\", "/")
+    if text.lower().endswith("skill.md"):
+        text = text[: -len("skill.md")].rstrip("/") or text
+    return text.rsplit("/", 1)[-1].strip().casefold()
+
+
+def find_skill(name: str, cwd: str) -> Skill | None:
+    """The loadable skill by that name, matched loosely enough for real calls."""
+    wanted = _normalize_name(name)
+    if not wanted:
+        return None
+    skills = loadable_skills(cwd)
+    for skill in skills:
+        if skill.name.casefold() == wanted:
+            return skill
+    for skill in skills:
+        if Path(skill.path).parent.name.casefold() == wanted:
             return skill
     return None
+
+
+def _unknown_skill(name: str, cwd: str) -> str:
+    """Say what can be loaded instead of leaving the model to guess again."""
+    names = sorted({skill.name for skill in loadable_skills(cwd)})
+    hint = difflib.get_close_matches(name.strip(), names, n=3, cutoff=0.5)
+    if not names:
+        return f"No skill named {name!r}: no skills are installed here."
+    if hint:
+        return (
+            f"No skill named {name!r}. Did you mean {', '.join(hint)}? "
+            f"Loadable: {', '.join(names)}"
+        )
+    return f"No skill named {name!r}. Loadable: {', '.join(names)}"
 
 
 def _siblings(skill_path: Path) -> list[str]:
@@ -59,29 +103,51 @@ def _siblings(skill_path: Path) -> list[str]:
     return found[:MAX_SIBLINGS]
 
 
+def _one_line(description: str, limit: int = LIST_DESCRIPTION_CHARS) -> str:
+    text = " ".join(description.split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
 class SkillTool(BaseTool):
     name = "skill"
     tool_icon = "⚙"
     params = SkillParams
+    parallel_safe = True
     description = (
-        "Load a skill's instructions into context: the name from <available_skills>, "
-        "optionally a file inside the skill instead of its SKILL.md."
+        "Load a skill's instructions by name from <available_skills>, or name them all with "
+        'action="list".'
     )
 
     def format_call(self, params: SkillParams) -> str:
-        return params.name
+        return "list" if params.action == "list" else params.name or "load"
 
     async def execute(
         self, params: SkillParams, cancel_event: asyncio.Event | None = None
     ) -> ToolResult:
-        name = params.name.strip()
-        skill = find_skill(name, str(Path.cwd()))
+        cwd = str(Path.cwd())
+        if params.action == "list":
+            return self._list(cwd)
+        if not params.name.strip():
+            return ToolResult(
+                success=False,
+                result='skill needs a name, or action="list" to see the loadable skills.',
+            )
+        skill = find_skill(params.name, cwd)
         if skill is None:
-            return ToolResult(success=False, result=f"No skill named {name!r}.")
+            return ToolResult(success=False, result=_unknown_skill(params.name, cwd))
 
-        skill_file = Path(skill.path)
+        skill_path = Path(skill.path)
+        skill_file = skill_path
         if params.file:
-            skill_file = skill_file.parent / params.file
+            skill_file = (skill_path.parent / params.file).resolve()
+            if not skill_file.is_relative_to(skill_path.parent.resolve()):
+                return ToolResult(
+                    success=False,
+                    result=(
+                        f"{params.file!r} is outside the {skill.name} directory "
+                        f"({skill_path.parent}); pass a path inside it."
+                    ),
+                )
         try:
             body = strip_frontmatter(skill_file.read_text(encoding="utf-8"))
         except OSError as exc:
@@ -92,12 +158,22 @@ class SkillTool(BaseTool):
             "",
             body.strip(),
             "",
-            f"Base directory for this skill: {skill_file.parent}",
+            f"Base directory for this skill: {skill_path.parent}",
             "Relative paths in this skill are relative to that directory, not the working one.",
         ]
-        siblings = _siblings(Path(skill.path))
+        siblings = _siblings(skill_path)
         if siblings:
             lines += ["", "Files in this skill directory:"]
             lines += [f"- {name}" for name in siblings]
         lines.append("</skill_content>")
         return ToolResult(success=True, result="\n".join(lines))
+
+    def _list(self, cwd: str) -> ToolResult:
+        skills = sorted(loadable_skills(cwd), key=lambda skill: skill.name)
+        if not skills:
+            return ToolResult(success=True, result="No skills are installed here.")
+        lines = [f'Skills ({len(skills)}) — load one with skill(action="load", name=…):', ""]
+        lines += [f"- {skill.name} — {_one_line(skill.description)}" for skill in skills]
+        return ToolResult(
+            success=True, result="\n".join(lines), ui_summary=f"{len(skills)} skills"
+        )

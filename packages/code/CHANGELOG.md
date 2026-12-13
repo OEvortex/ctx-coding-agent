@@ -24,6 +24,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `xhigh`/`max`) are now declared during catalog normalization, so the picker
   offers them and the wire carries the choice.
 
+### Added
+
+- **`skill` can list what is installed** — `skill(action="list")` returns every
+  loadable skill with a one-line description. The catalog tells a model to fall
+  back to that when it cannot find a match, and the tool had no such action, so
+  the instruction was a dead end.
+
+### Fixed
+
+- **`skill` no longer advertises an `action` field it does not have** — the
+  system prompt taught `skill(action="load", name=…)`, but `SkillParams` had
+  only `name` and `file`. Loading worked by luck (an unknown key is ignored),
+  while anything else the model inferred from the prompt — `list`, `search` —
+  failed validation and was retried blind. `action` is now real: `load` by
+  default, `list` for the catalog.
+- **`skill` accepts the name a model actually writes** — lookup was an exact,
+  case-sensitive comparison, so `Swarm`, ` demo `, `skills/demo` and
+  `demo/SKILL.md` all returned "No skill named …" with no way forward. Names are
+  now matched case-insensitively, trailing slashes and `SKILL.md` stripped, and
+  the skill directory's basename also accepted; a miss answers with the closest
+  matches and everything that is loadable.
+- **`skill(file=…)` stays inside the skill** — the path was joined onto the
+  skill directory unchecked, so `../..` read any file on disk and returned it
+  wrapped in `<skill_content>`, which reads as trusted instructions. Now a file
+  outside the directory is refused by name.
+
 ### Changed
 
 - **`bash` carries one payload field, not two, and no `background`** — `input`
