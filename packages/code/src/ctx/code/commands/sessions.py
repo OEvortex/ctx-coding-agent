@@ -218,7 +218,6 @@ class SessionCommands(CommandSupport):
             return
         if not self._require_idle("compact"):
             return
-        self._notice("compacting the context window…", topic="compact")
         self._spawn(self._do_compact(args.strip()))
 
     async def _do_compact(self, instructions: str) -> None:
@@ -226,18 +225,31 @@ class SessionCommands(CommandSupport):
         if rt is None or rt.session is None:
             return
         self._activity = "compacting…"
+        # The card the harness's own compaction draws, opened here because
+        # /compact bypasses the event stream: compact_now's on_progress
+        # fills its checklist exactly as CompactionProgressEvent would.
+        card = self._start_compaction(
+            before=getattr(self, "_context_used", 0) or 0,
+            window=getattr(self, "_context_total", 0) or 0,
+            trigger="manual",
+        )
+
+        def _on_progress(progress: Any) -> None:
+            self._progress_compaction(progress.chars, progress.sections_started)
+
         try:
-            result = await rt.compact_now(instructions or None)
+            result = await rt.compact_now(instructions or None, on_progress=_on_progress)
         except Exception as exc:  # noqa: BLE001
-            self._fail(f"compaction failed: {exc}", topic="compact")
+            self._finish_compaction(aborted=True, reason=str(exc), card=card)
             return
         finally:
             self._activity = ""
-        self._ok(
-            f"compacted {result.tokens_before:,} → {result.tokens_after:,} tokens", topic="compact"
+        self._finish_compaction(
+            before=result.tokens_before,
+            after=result.tokens_after,
+            summary=result.summary,
+            card=card,
         )
-        if result.summary:
-            self._notice(result.summary, topic="summary")
         self._refresh_stats(force=True)
 
     # -- /export and /copy -----------------------------------------------

@@ -83,6 +83,29 @@ class CommandSupport:
         """Redraw the current session's messages into a fresh transcript."""
         ...
 
+    def _start_compaction(
+        self, before: int = 0, window: int = 0, trigger: str = ""
+    ) -> blocks.CompactionCard:
+        """Open the live compaction card (implemented by VxApp)."""
+        raise NotImplementedError
+
+    def _progress_compaction(self, chars: int, sections_started: Any = ()) -> None:
+        """Fold a compaction progress snapshot into the live card (VxApp)."""
+        ...
+
+    def _finish_compaction(
+        self,
+        *,
+        before: int | None = None,
+        after: int = 0,
+        summary: str = "",
+        aborted: bool = False,
+        reason: str = "",
+        card: blocks.CompactionCard | None = None,
+    ) -> blocks.CompactionCard:
+        """Settle the live compaction card with its outcome (VxApp)."""
+        raise NotImplementedError
+
     # -- transcript ------------------------------------------------------
 
     def _report(

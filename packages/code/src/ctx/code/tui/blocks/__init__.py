@@ -22,6 +22,7 @@ from ctx.code.tui.blocks.base import (
     spacing,
     thinking_line_budget,
 )
+from ctx.code.tui.blocks.compaction import CompactionCard
 from ctx.code.tui.blocks.diff import DIFF_PREVIEW_ROWS, DiffOutput
 from ctx.code.tui.blocks.recap import RecapCard
 from ctx.code.tui.blocks.tools import (
@@ -52,6 +53,7 @@ __all__ = [
     "Assistant",
     "BashToolStatus",
     "Block",
+    "CompactionCard",
     "DiffOutput",
     "GrepToolStatus",
     "HistoryFold",

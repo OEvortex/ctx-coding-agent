@@ -1,0 +1,265 @@
+"""The compaction card: live on both compact paths, settled in the transcript."""
+
+import asyncio
+import time
+from types import SimpleNamespace
+from typing import cast
+
+from ctx.code.app import VxApp, _graft_commands
+from ctx.code.commands import CommandsMixin
+from ctx.code.tui import blocks
+from ctx.core.compaction import SUMMARY_SECTIONS, SummaryProgress
+from ctx.core.events import (
+    CompactionEndEvent,
+    CompactionProgressEvent,
+    CompactionStartEvent,
+    InterruptedEvent,
+)
+from ctx.protocol.types import AssistantMessage, StopReason, TextContent, UserMessage
+from ctx.term import ansi
+from ctx.term.terminal import Terminal
+
+SECTIONS = SUMMARY_SECTIONS[:3]
+SUMMARY = (
+    "## 1. Objective & Constraints\n\n- Finish the thing in `x.py`.\n\n"
+    '## 2. All User Messages\n\n- "Finish the thing."'
+)
+
+
+def stripped(card: blocks.CompactionCard, width: int = 80) -> list[str]:
+    return [ansi.strip_ansi(row) for row in card.rows(width)]
+
+
+class StubTerminal:
+    _fd = -1
+
+    def size(self) -> tuple[int, int]:
+        return 24, 100
+
+    def write(self, data: str) -> None:
+        pass
+
+    def enter(self) -> None:
+        pass
+
+    def exit(self) -> None:
+        pass
+
+
+def make_app() -> VxApp:
+    # Slash commands graft onto VxApp on the first "/" in production; the
+    # manual-compact tests call them directly, so graft up front.
+    _graft_commands(VxApp, CommandsMixin)
+    app = VxApp(cwd="/tmp", terminal=cast(Terminal, StubTerminal()))
+    app._ready = asyncio.Event()
+    app._ready.set()
+    app._draw = lambda *args, **kwargs: None
+    return app
+
+
+class TestCardRows:
+    def test_compacting_shows_the_section_checklist_and_live_figures(self):
+        card = blocks.CompactionCard(
+            compacting=True,
+            started=time.monotonic(),
+            before=194_250,
+            window=200_000,
+            chars=1_234,
+            sections=SECTIONS,
+            sections_started=SECTIONS[:1],
+            trigger="overflow",
+        )
+        out = stripped(card)
+        text = "\n".join(out)
+        assert "SUMMARY: COMPACTED CONTEXT" in out[0]
+        assert "auto · overflow" in out[0]
+        assert "✓ 1. Objective & Constraints" in text
+        assert "· 2. All User Messages" in text
+        assert "194.2k tokens in context · 1,234 chars written" in text
+        assert "194,250 / 200,000 used · 97% of window" in text
+        assert out[-1].startswith("╰─ 1/3 sections")
+
+    def test_finished_shows_the_summary_with_gaps_and_final_figures(self):
+        card = blocks.CompactionCard(
+            text=SUMMARY,
+            compacting=False,
+            before=194_250,
+            after=24_150,
+            window=200_000,
+            elapsed=7.3,
+            sections=SECTIONS,
+        )
+        out = stripped(card)
+        text = "\n".join(out)
+        assert "-170.1k tokens" in out[0]
+        assert "1. Objective & Constraints" in text
+        assert "• Finish the thing in x.py." in text
+        first = next(i for i, row in enumerate(out) if row.startswith("│ 1."))
+        second = next(i for i, row in enumerate(out) if row.startswith("│ 2."))
+        assert any(not row.strip("│ ") for row in out[first + 1 : second])  # the gap row
+        assert "194.2k → 24.1k tokens (12.4% retained · 87.6% reduction)" in text
+        assert "24,150 / 200,000 used · 12% of window" in text
+        assert out[-1].startswith("╰─ compacted in 7.3s")
+
+    def test_aborted_shows_only_the_reason(self):
+        card = blocks.CompactionCard(
+            compacting=False, aborted=True, reason="provider exploded", before=1000
+        )
+        out = stripped(card)
+        text = "\n".join(out)
+        assert "aborted" in out[0]
+        assert "provider exploded" in text
+        assert "Metrics:" not in text
+        assert "Usage:" not in text
+
+    def test_a_replayed_card_without_counts_invents_no_figures(self):
+        card = blocks.CompactionCard(text=SUMMARY, compacting=False, before=0, after=None)
+        text = "\n".join(stripped(card))
+        assert "Metrics:" not in text
+        assert "Usage:" not in text
+        assert "tokens" not in text.splitlines()[0]
+
+    def test_rows_fit_the_box_at_every_width(self):
+        cards = [
+            blocks.CompactionCard(
+                compacting=True,
+                started=time.monotonic(),
+                before=194_250,
+                window=200_000,
+                chars=50_000,
+                sections=SUMMARY_SECTIONS,
+                sections_started=SUMMARY_SECTIONS[:5],
+                trigger="overflow",
+            ),
+            blocks.CompactionCard(
+                text=SUMMARY, compacting=False, before=194_250, after=24_150, window=200_000
+            ),
+            blocks.CompactionCard(compacting=False, aborted=True, reason="x" * 200, before=10),
+            blocks.CompactionCard(text=SUMMARY, compacting=False, before=0, after=None),
+        ]
+        for card in cards:
+            for width in range(40, 130, 10):
+                for row in card.rows(width):
+                    assert ansi.width(row) <= width - 2, (width, ansi.strip_ansi(row))
+
+
+class TestAutoCompactionEvents:
+    def test_start_progress_end_draws_one_settled_card(self):
+        app = make_app()
+        app._handle_event(
+            CompactionStartEvent(tokens_before=194_250, context_window=200_000, trigger="overflow")
+        )
+        card = app._compaction_card
+        assert card is not None and card.compacting
+        assert card in app.viewport.blocks
+        assert card.sections == SUMMARY_SECTIONS
+
+        app._handle_event(
+            CompactionProgressEvent(
+                chars=999, sections_started=[SUMMARY_SECTIONS[0], SUMMARY_SECTIONS[1]]
+            )
+        )
+        assert card.chars == 999
+        assert len(card.sections_started) == 2
+        assert "2/12 sections" in "\n".join(stripped(card))
+
+        app._handle_event(
+            CompactionEndEvent(tokens_before=194_250, tokens_after=24_150, summary=SUMMARY)
+        )
+        assert app._compaction_card is None
+        assert card in app.viewport.blocks and not card.compacting and not card.aborted
+        assert card.after == 24_150 and card.text == SUMMARY
+        text = "\n".join(stripped(card))
+        assert "12.4% retained" in text
+        # The old one-line notices are gone: the card is the record now.
+        assert not any(
+            isinstance(b, blocks.Notice) and "context compacted" in b.body
+            for b in app.viewport.blocks
+        )
+
+    def test_an_aborted_end_without_a_start_still_leaves_a_card(self):
+        app = make_app()
+        app._handle_event(CompactionEndEvent(tokens_before=1000, aborted=True, reason="boom"))
+        cards = [b for b in app.viewport.blocks if isinstance(b, blocks.CompactionCard)]
+        assert len(cards) == 1 and cards[0].aborted and cards[0].reason == "boom"
+
+    def test_interrupting_mid_compaction_settles_the_card(self):
+        app = make_app()
+        app._handle_event(
+            CompactionStartEvent(tokens_before=1000, context_window=200_000, trigger="overflow")
+        )
+        app._handle_event(InterruptedEvent())
+        card = app._compaction_card
+        assert card is None or not card.compacting
+        settled = [b for b in app.viewport.blocks if isinstance(b, blocks.CompactionCard)]
+        assert settled and settled[0].aborted and settled[0].reason == "interrupted"
+
+
+class TestManualCompactCommand:
+    def _fake_runtime(self, app: VxApp) -> None:
+        async def compact_now(instructions=None, on_progress=None):
+            if on_progress is not None:
+                on_progress(SummaryProgress(chars=42, sections_started=[SUMMARY_SECTIONS[0]]))
+            return SimpleNamespace(tokens_before=100_000, tokens_after=12_000, summary=SUMMARY)
+
+        app.runtime = cast(
+            object,
+            SimpleNamespace(
+                session=SimpleNamespace(all_messages=[object()]), compact_now=compact_now
+            ),
+        )
+        app._context_used = 99_999
+        app._context_total = 200_000
+        app._refresh_stats = lambda force=False: None  # type: ignore[method-assign]
+
+    def test_do_compact_settles_a_manual_card(self):
+        app = make_app()
+        self._fake_runtime(app)
+        asyncio.run(app._do_compact(""))
+        cards = [b for b in app.viewport.blocks if isinstance(b, blocks.CompactionCard)]
+        assert len(cards) == 1
+        card = cards[0]
+        assert not card.compacting and not card.aborted
+        assert card.trigger == "manual"
+        assert card.chars == 42 and len(card.sections_started) == 1
+        text = "\n".join(stripped(card))
+        assert "manual · /compact" not in text.splitlines()[0]  # settled: freed figure instead
+        assert "-88.0k tokens" in card.rows(80)[0] or card.before - (card.after or 0) == 88_000
+        assert "12,000 / 200,000 used" in text
+        notices = [b.body for b in app.viewport.blocks if isinstance(b, blocks.Notice)]
+        assert not any("compacted" in body or "compacting the context" in body for body in notices)
+
+    def test_the_slash_command_needs_no_notice_to_open_the_card(self):
+        app = make_app()
+        self._fake_runtime(app)
+
+        async def run_command() -> None:
+            app._handle_compact_command("")
+            await asyncio.sleep(0.05)
+
+        asyncio.run(run_command())
+        cards = [b for b in app.viewport.blocks if isinstance(b, blocks.CompactionCard)]
+        assert cards and not cards[0].compacting
+
+
+class TestHistoryReplay:
+    def test_the_compacted_pair_replays_as_a_card(self):
+        app = make_app()
+        framing = (
+            "[Context compacted — conversation history summarized above."
+            " Continue working on the task.]"
+        )
+        app._render_history_messages(
+            [
+                UserMessage(content=framing),
+                AssistantMessage(content=[TextContent(text=SUMMARY)], stop_reason=StopReason.STOP),
+                UserMessage(content="next question"),
+            ]
+        )
+        cards = [b for b in app.viewport.blocks if isinstance(b, blocks.CompactionCard)]
+        assert len(cards) == 1 and cards[0].text == SUMMARY and not cards[0].compacting
+        turns = [b for b in app.viewport.blocks if isinstance(b, blocks.UserTurn)]
+        assert [t.text for t in turns] == ["next question"]
+        assert not any(
+            isinstance(b, blocks.Assistant) and "Objective" in b.text for b in app.viewport.blocks
+        )

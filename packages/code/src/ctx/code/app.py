@@ -271,6 +271,9 @@ class VxApp(_CommandBase):
             self._sidebar.stats_open = stats_open
         #: The diff drawn under a patch that is still being written.
         self._stream_diffs: dict[str, blocks.DiffOutput] = {}
+        #: The compaction card currently being written, if any. Settled
+        #: cards stay in the transcript; this just points at the live one.
+        self._compaction_card: blocks.CompactionCard | None = None
         self._tool_started: dict[str, float] = {}
         self._tool_groups: dict[str, blocks.ToolGroup] = {}
         #: The group the running turn is still adding calls to. vx groups a
@@ -630,6 +633,15 @@ class VxApp(_CommandBase):
         """
         group: blocks.ToolGroup | None = None
         by_call_id: dict[str, blocks.ToolStatusBlock] = {}
+        # ``Session.messages`` presents a compaction as a synthetic framing
+        # user message followed by the summary as an assistant reply. On
+        # replay that pair is the card it was drawn as live, not a prompt
+        # and a reply: fold it back into a (figure-less) CompactionCard.
+        framing = (
+            "[Context compacted — conversation history summarized above."
+            " Continue working on the task.]"
+        )
+        compacted_pending = False
         from ctx.protocol.types import (
             AssistantMessage,
             TextContent,
@@ -649,15 +661,28 @@ class VxApp(_CommandBase):
                 else:
                     text = " ".join(p.text for p in content if isinstance(p, TextContent))
                     images = sum(1 for p in content if type(p).__name__ == "ImageContent")
+                if text.strip() == framing:
+                    compacted_pending = True
+                    continue
+                compacted_pending = False
                 if text.strip() or images:
                     chip = f"{images} image{'s' if images != 1 else ''}" if images else ""
                     self.viewport.add(blocks.UserTurn(text=text, attachments=chip))
                 continue
             if isinstance(msg, AssistantMessage):
+                pending_card = compacted_pending
+                compacted_pending = False
                 thinking = "".join(
                     p.thinking for p in msg.content if isinstance(p, ThinkingContent)
                 )
                 text = "".join(p.text for p in msg.content if isinstance(p, TextContent))
+                calls = [p for p in msg.content if isinstance(p, ToolCall)]
+                if pending_card and text.strip() and not thinking.strip() and not calls:
+                    self.viewport.add(
+                        blocks.CompactionCard(text=text, compacting=False, before=0, after=None)
+                    )
+                    group = None
+                    continue
                 # ctx replays thinking above the reply; keeping it means a
                 # resumed session still carries the reasoning, not just the
                 # answer (ctrl+o prints it).
@@ -668,7 +693,7 @@ class VxApp(_CommandBase):
                 if text.strip():
                     self.viewport.add(blocks.Assistant(text=text))
                     group = None
-                for call in (p for p in msg.content if isinstance(p, ToolCall)):
+                for call in calls:
                     block = _make_tool_status_block(call.name)
                     _populate_tool_block_args(block, call.name, call.arguments)
                     if call.name == "apply_patch":
@@ -684,6 +709,7 @@ class VxApp(_CommandBase):
                     by_call_id[call.id] = block
                 continue
             if isinstance(msg, ToolResultMessage):
+                compacted_pending = False
                 self._note_result(msg, msg.file_changes)
                 block = by_call_id.get(msg.tool_call_id)
                 if block is None:
@@ -2344,6 +2370,7 @@ class VxApp(_CommandBase):
             AskUserEvent,
             BackgroundTaskCompletedEvent,
             CompactionEndEvent,
+            CompactionProgressEvent,
             CompactionStartEvent,
             ErrorEvent,
             HostNoticeEvent,
@@ -2541,13 +2568,21 @@ class VxApp(_CommandBase):
             self._request_ask_user(ev)
             return
         if isinstance(ev, CompactionStartEvent):
-            self._notice(f"compacting context ({ev.tokens_before} tokens)")
+            self._start_compaction(
+                before=ev.tokens_before, window=ev.context_window, trigger=ev.trigger
+            )
+            return
+        if isinstance(ev, CompactionProgressEvent):
+            self._progress_compaction(ev.chars, ev.sections_started)
             return
         if isinstance(ev, CompactionEndEvent):
-            if ev.aborted:
-                self._notice(f"compaction aborted: {ev.reason}", tone="warning")
-            else:
-                self._notice(f"context compacted → {ev.tokens_after} tokens")
+            self._finish_compaction(
+                before=ev.tokens_before or None,
+                after=ev.tokens_after,
+                summary=ev.summary,
+                aborted=ev.aborted,
+                reason=ev.reason,
+            )
             return
         if isinstance(ev, RetryEvent):
             self._notice(
@@ -2869,6 +2904,95 @@ class VxApp(_CommandBase):
         # rebuild happened to touch the viewport.
         self.viewport.remove(diff)
 
+    # -- compaction card ---------------------------------------------------
+
+    def _start_compaction(
+        self, before: int = 0, window: int = 0, trigger: str = ""
+    ) -> blocks.CompactionCard:
+        """Open the card a compaction is writing into, live in the transcript."""
+        live = self._compaction_card
+        if live is not None and live.compacting:
+            # A second start while one is still writing (interrupt raced the
+            # harness): settle the old card instead of stranding its spinner.
+            live.compacting = False
+            live.aborted = True
+            live.reason = "interrupted"
+        sections: tuple[tuple[int, str], ...] = ()
+        with suppress(Exception):
+            from ctx.core.compaction import SUMMARY_SECTIONS
+
+            sections = tuple(SUMMARY_SECTIONS)
+        self._break_group()
+        card = blocks.CompactionCard(
+            text="",
+            compacting=True,
+            started=time.monotonic(),
+            before=before,
+            window=window or 0,
+            sections=sections,
+            trigger=trigger,
+        )
+        self._compaction_card = card
+        self.viewport.add(card)
+        self.viewport.touch()
+        return card
+
+    def _progress_compaction(self, chars: int, sections_started: Any = ()) -> None:
+        """Fold a harness progress snapshot into the live card, if there is one."""
+        card = self._compaction_card
+        if card is None or not card.compacting:
+            return
+        card.chars = chars
+        with suppress(Exception):
+            card.sections_started = tuple(
+                (int(num), str(title)) for num, title in sections_started or ()
+            )
+        self.viewport.touch()
+
+    def _finish_compaction(
+        self,
+        *,
+        before: int | None = None,
+        after: int = 0,
+        summary: str = "",
+        aborted: bool = False,
+        reason: str = "",
+        card: blocks.CompactionCard | None = None,
+    ) -> blocks.CompactionCard:
+        """Settle the live card with the outcome; create one if the start was missed."""
+        card = card if card is not None else self._compaction_card
+        if card is None:
+            # The end arrived without a start we saw (a resumed runtime, a
+            # forced compaction between turns): the summary still deserves
+            # its card, with no elapsed to claim.
+            card = blocks.CompactionCard(
+                text="",
+                compacting=True,
+                started=0.0,
+                before=before or 0,
+                window=self._context_total or 0,
+            )
+            self._break_group()
+            self.viewport.add(card)
+        if not card.compacting:
+            return card
+        card.compacting = False
+        card.aborted = aborted
+        card.reason = reason
+        if before:
+            card.before = before
+        card.after = after
+        if summary:
+            card.text = summary
+        if not card.window:
+            card.window = self._context_total or 0
+        if card.started:
+            card.elapsed = max(0.0, time.monotonic() - card.started)
+        if self._compaction_card is card:
+            self._compaction_card = None
+        self.viewport.touch()
+        return card
+
     def _place_detail(self, tool_call_id: str, detail: blocks.Block) -> None:
         """Put a call's detail under its group, or after the call when alone."""
         group = self._tool_groups.get(tool_call_id)
@@ -2971,6 +3095,10 @@ class VxApp(_CommandBase):
         self._live_group = None
         for call_id in list(self._stream_diffs):
             self._end_stream_patch(call_id)
+        if self._compaction_card is not None and self._compaction_card.compacting:
+            # Interrupted mid-compaction: settle the card aborted rather
+            # than leaving its spinner turning over a finished turn.
+            self._finish_compaction(aborted=True, reason="interrupted")
         self._tool_blocks.clear()
         self._tool_started.clear()
         self._tool_groups.clear()
