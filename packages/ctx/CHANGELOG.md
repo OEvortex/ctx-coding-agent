@@ -28,6 +28,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   place (no hijacked tty, no leaked file descriptors), re-exported by
   `ctx.code.browser`.
 
+### Fixed
+
+- **A skill with no frontmatter `description` is no longer dropped** — discovery
+  returned `None` for it, so the skill vanished from the prompt catalog, from
+  `/skills` and from the `skill` tool with no explanation, which is exactly the
+  case where an author needs one. It now loads, with a description taken from
+  the first line of its body (or its name when the body is empty) and a warning
+  that says why.
+
 ### Changed
 
 - **The DeepAI provider is a package and no longer needs DeepAI Code

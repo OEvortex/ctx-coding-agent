@@ -180,6 +180,15 @@ def _validate_skill(
     return warnings
 
 
+def _first_body_line(content: str, limit: int = MAX_DESCRIPTION_LENGTH) -> str:
+    """A usable description for a SKILL.md whose frontmatter omits one."""
+    for line in strip_frontmatter(content).splitlines():
+        text = " ".join(line.strip().lstrip("#").split())
+        if text:
+            return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    return ""
+
+
 def _load_skill_from_dir(skill_dir: Path) -> tuple[Skill | None, list[SkillWarning]]:
     skill_file = skill_dir / "SKILL.md"
     if not skill_file.is_file():
@@ -204,7 +213,14 @@ def _load_skill_from_dir(skill_dir: Path) -> tuple[Skill | None, list[SkillWarni
         )
 
         if not description or not description.strip():
-            return None, warnings
+            # Dropping the skill here made it invisible everywhere — not in the
+            # catalog, not in ``/skills``, not to the ``skill`` tool — so an
+            # author who forgot the frontmatter key could not tell why their
+            # skill did nothing. Load it with a description from the body.
+            description = _first_body_line(content) or name
+            warnings.append(
+                SkillWarning(file_path, "no description in frontmatter; using the first body line")
+            )
 
         # register_cmd is opt-in, as documented (AGENTS.md, docs/skills.md):
         # a skill is context for the agent, and only becomes a user-facing
