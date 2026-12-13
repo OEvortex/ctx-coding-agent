@@ -9,6 +9,8 @@ override, so the transport has to be told which defaults to leave out.
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 
 import pytest
 from ctx.ai.provider_hooks import prepare_request, register_headers_listener, reset_listeners
@@ -185,13 +187,13 @@ class TestDeepAI:
         from ctx.ai.oauth import deepai
 
         monkeypatch.setattr(
-            deepai,
+            deepai.hooks,
             "load_deepai_credentials",
             lambda: deepai.DeepAICredentials(api_key="KEY", machine_id="fp"),
         )
         # The listener now completes the /theos check-in before inference;
         # keep the unit test off the network.
-        monkeypatch.setattr(deepai, "ensure_check_in", lambda creds, **kw: None)
+        monkeypatch.setattr(deepai.hooks, "ensure_check_in", lambda creds, **kw: None)
         deepai.register_deepai_headers_listener()
 
         drop: set[str] = set()
@@ -217,11 +219,11 @@ class TestDeepAI:
         from ctx.ai.oauth import deepai
 
         monkeypatch.setattr(
-            deepai,
+            deepai.hooks,
             "load_deepai_credentials",
             lambda: deepai.DeepAICredentials(api_key="KEY", machine_id="fp"),
         )
-        monkeypatch.setattr(deepai, "ensure_check_in", lambda creds, **kw: None)
+        monkeypatch.setattr(deepai.hooks, "ensure_check_in", lambda creds, **kw: None)
         deepai.register_deepai_headers_listener()
 
         seen = set()
@@ -254,20 +256,20 @@ class TestDeepAI:
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
 
-        monkeypatch.setattr(deepai, "_MACHINE_IDENTITY", None)
+        monkeypatch.setattr(deepai.machine, "_MACHINE_IDENTITY", None)
         machine_id, machine_uuid = deepai.get_machine_identity()
         assert machine_id == deepai.get_machine_id()
         stored = deepai.get_deepai_machine_path()
         assert stored.exists()
-        assert deepai.json.loads(stored.read_text())["machine_id"] == machine_id
-        assert deepai.json.loads(stored.read_text())["machine_uuid"] == machine_uuid
+        assert json.loads(stored.read_text())["machine_id"] == machine_id
+        assert json.loads(stored.read_text())["machine_uuid"] == machine_uuid
 
     def test_the_beacon_rides_only_on_theos_and_reports_the_relay(self, listeners, monkeypatch):
         from ctx.ai.oauth import deepai
 
-        # Keep the proof helper out of unit tests; it is optional by design.
-        monkeypatch.setattr(deepai, "_attest_helper_path", lambda: None)
-        monkeypatch.setattr(deepai, "_LAST_RELAY_AT", 0.0, raising=True)
+        # Proof is off by default: no native helper is ever consulted.
+        monkeypatch.delenv("DEEPAI_PROOF", raising=False)
+        monkeypatch.setattr(deepai.http, "_LAST_RELAY_AT", 0.0, raising=True)
         creds = deepai.DeepAICredentials(api_key="KEY", machine_id="fp")
         headers = deepai.build_theos_headers(creds)
         assert headers["X-DeepAI-Code-Beacon"].startswith(f"v={deepai.APP_VERSION};")
@@ -280,6 +282,26 @@ class TestDeepAI:
 
         creds.check_in_nonce = "nonce123"
         assert deepai.build_theos_headers(creds)["X-DeepAI-Code-Check-In"] == "nonce123"
+
+    def test_proof_is_generated_in_process_never_by_the_app_helper(self, listeners, monkeypatch):
+        # The provider must work with no DeepAI Code installation: the native
+        # --attest helper is never spawned, and the header is pure Python.
+        from ctx.ai.oauth import deepai
+
+        monkeypatch.delenv("DEEPAI_PROOF", raising=False)
+        creds = deepai.DeepAICredentials(api_key="KEY", machine_id="fp", check_in_nonce="n" * 32)
+        assert deepai.proof_mode() == "off"
+        assert "X-DeepAI-Code-Proof" not in deepai.build_theos_headers(creds)
+        assert deepai.build_call_proof(creds, {"messages": []}) == ""
+
+        monkeypatch.setenv("DEEPAI_PROOF", "random")
+        value = deepai.build_theos_headers(creds)["X-DeepAI-Code-Proof"]
+        assert re.fullmatch(r"[0-9a-f]{32}", value)
+        assert re.fullmatch(r"[0-9a-f]{32}", deepai.build_call_proof(creds, {"messages": []}))
+
+        # A mode that used to mean "ask the app" now degrades to off.
+        monkeypatch.setenv("DEEPAI_PROOF", "helper")
+        assert deepai.proof_mode() == "off"
 
     def test_other_providers_keep_their_bearer(self, listeners):
         from ctx.ai.oauth import deepai
