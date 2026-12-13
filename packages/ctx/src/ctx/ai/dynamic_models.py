@@ -268,6 +268,12 @@ class DynamicModelEntry:
         )
 
 
+#: Bump when catalog parsing changes shape (capabilities, endpoints, pricing):
+#: snapshots written by an older build are refetched instead of serving stale
+#: capabilities for up to :data:`CACHE_TTL_SECONDS`.
+CATALOG_SCHEMA_VERSION = 2
+
+
 @dataclass
 class CachedCatalog:
     """Serialized snapshot of a provider's model catalog."""
@@ -280,11 +286,14 @@ class CachedCatalog:
         return {
             "provider": self.provider,
             "fetched_at": self.fetched_at,
+            "version": CATALOG_SCHEMA_VERSION,
             "models": [asdict(m) for m in self.models],
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> CachedCatalog:
+        if int(data.get("version", 1)) != CATALOG_SCHEMA_VERSION:
+            raise ValueError("catalog written by an older schema")
         models_data = data.get("models", [])
         models = [
             DynamicModelEntry.from_dict(m)
@@ -484,6 +493,13 @@ def _entry_api(raw: dict[str, Any]) -> str | None:
     return None
 
 
+#: Reasoning-effort tiers the DeepAI upstream accepts on ``reasoning_effort``.
+#: The desktop sends ``"none"`` when thinking is off and the chosen tier
+#: otherwise; the catalog itself never advertises them, so they are declared
+#: here rather than inferred from the (now absent) ``theosPerSecond`` table.
+DEEPAI_REASONING_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
+
+
 def _normalize_deepai_models(raw_models: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Transform DeepAI's API response to the standard format _parse_models expects.
 
@@ -506,6 +522,16 @@ def _normalize_deepai_models(raw_models: list[dict[str, Any]]) -> list[dict[str,
         # Map reasoning -> supports_reasoning
         if "reasoning" in entry and "supports_reasoning" not in entry:
             entry["supports_reasoning"] = entry.pop("reasoning")
+        # DeepAI's catalog never publishes reasoning_options, so every thinking
+        # model would resolve to the "default" level and no reasoning_effort
+        # would ever reach the wire — the picker would offer nothing and the
+        # model's thinking depth could not be controlled. The upstream accepts
+        # the effort tiers the desktop sends (none/low/high/xhigh/max verified
+        # against the live API; medium is the same wire field).
+        if entry.get("supports_reasoning") and "reasoning_options" not in entry:
+            entry["reasoning_options"] = [
+                {"type": "effort", "values": list(DEEPAI_REASONING_EFFORTS)}
+            ]
         # Map input list -> modalities
         if "input" in entry and isinstance(entry["input"], list):
             entry["modalities"] = {"input": entry.pop("input")}
