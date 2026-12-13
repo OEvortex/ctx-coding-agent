@@ -318,6 +318,9 @@ class Outcome:
     counts: dict[str, int] = field(default_factory=dict)
     error: str = ""
     timed_out: bool = False
+    #: The backend produced more than MAX_OUTPUT_BYTES and was killed: what is
+    #: here is real, just incomplete.
+    byte_capped: bool = False
 
     def empty(self) -> bool:
         return not self.hits and not self.files
@@ -331,6 +334,8 @@ class Run:
     err: str = ""
     code: int = 0
     timed_out: bool = False
+    #: The byte cap stopped it before the deadline, so a non-zero exit is ours.
+    capped: bool = False
 
     @property
     def failed(self) -> bool:
@@ -358,9 +363,10 @@ async def _run(argv: list[str], cwd: Path, timeout: float = TIMEOUT_SECONDS) -> 
 
     chunks: list[bytes] = []
     size = 0
+    capped = False
 
     async def drain() -> None:
-        nonlocal size
+        nonlocal size, capped
         assert proc.stdout is not None
         while True:
             try:
@@ -372,6 +378,11 @@ async def _run(argv: list[str], cwd: Path, timeout: float = TIMEOUT_SECONDS) -> 
             chunks.append(chunk)
             size += len(chunk)
             if size > MAX_OUTPUT_BYTES:
+                # Returning here left the backend writing into a pipe nobody
+                # read, so it blocked until the deadline and the rung answered
+                # "timed out" with no hits -- losing 8 MB of real matches.
+                capped = True
+                _kill(proc)
                 return
 
     async def drain_err() -> str:
@@ -410,6 +421,7 @@ async def _run(argv: list[str], cwd: Path, timeout: float = TIMEOUT_SECONDS) -> 
         err=err_text,
         code=proc.returncode if proc.returncode is not None else -1,
         timed_out=timed_out,
+        capped=capped,
     )
 
 
@@ -426,6 +438,14 @@ def _kill(proc: asyncio.subprocess.Process) -> None:
 
 def _text(data: bytes) -> str:
     return data.decode("utf-8", "replace")
+
+
+def _whole_lines(text: str, capped: bool) -> str:
+    """Drop the half-written last line a killed backend left behind."""
+    if not capped:
+        return text
+    end = text.rfind("\n")
+    return text[: end + 1] if end >= 0 else ""
 
 
 # =================================================================================================
@@ -614,14 +634,16 @@ async def _rg_search(params: SearchParams, scope: Path, cwd: Path) -> Outcome | 
     run = await _run([*args, "--", params.query(), "."], scope)
     if run.timed_out:
         return Outcome(backend="rg", timed_out=True)
-    if run.failed:
+    if run.failed and not run.capped:
         return None
-    text = _text(run.out)
+    text = _whole_lines(_text(run.out), run.capped)
     if wants_counts:
         hits, counts = _parse_json(text, scope, cwd)
     else:
         hits, counts = _parse_lines(text, scope, cwd), {}
-    return _trim(params, Outcome(hits=hits, backend="rg", counts=counts))
+    outcome = _trim(params, Outcome(hits=hits, backend="rg", counts=counts))
+    outcome.byte_capped = run.capped
+    return outcome
 
 
 def _parse_json(text: str, scope: Path, cwd: Path) -> tuple[list[Hit], dict[str, int]]:
@@ -684,12 +706,15 @@ async def _git_grep(params: SearchParams, scope: Path, cwd: Path) -> Outcome | N
     run = await _run(args, scope)
     if run.timed_out:
         return Outcome(backend="git grep", timed_out=True)
-    if run.failed:
+    if run.failed and not run.capped:
         return None
-    hits = [hit for hit in _parse_lines(_text(run.out), root, cwd)]
+    text = _whole_lines(_text(run.out), run.capped)
+    hits = [hit for hit in _parse_lines(text, root, cwd)]
     if params.glob:
         hits = [hit for hit in hits if fnmatch.fnmatch(Path(hit.path).name, params.glob)]
-    return _trim(params, Outcome(hits=hits, backend="git grep"))
+    outcome = _trim(params, Outcome(hits=hits, backend="git grep"))
+    outcome.byte_capped = run.capped
+    return outcome
 
 
 def _scan(params: SearchParams, files: list[Path], cwd: Path, backend: str) -> Outcome:
@@ -877,6 +902,7 @@ def _result(params: SearchParams, outcome: Outcome, elapsed: float) -> ToolResul
         "backend": outcome.backend,
         "scanned": outcome.scanned,
         "truncated": outcome.truncated,
+        "byte_capped": outcome.byte_capped,
         "counts": [[key, value] for key, value in outcome.counts.items()],
         "elapsed": round(elapsed, 3),
     }
@@ -927,6 +953,8 @@ def _result(params: SearchParams, outcome: Outcome, elapsed: float) -> ToolResul
         body = "\n".join(outcome.files)
         if outcome.truncated:
             body += f"\n… showing {shown} of {total}; raise max_results for more."
+        if outcome.byte_capped:
+            body += "\n… output passed the byte cap; narrow the scope or add a glob."
         return ToolResult(
             success=True,
             result=(f"{_files_word(shown)} matching {pattern!r} · {outcome.backend}\n{body}"),
@@ -959,6 +987,8 @@ def _result(params: SearchParams, outcome: Outcome, elapsed: float) -> ToolResul
         lines.append(
             f"… showing {total} of {found} matches; narrow the pattern or raise max_results."
         )
+    if outcome.byte_capped:
+        lines.append("… output passed the byte cap; narrow the pattern or add a glob.")
     lines.insert(
         0,
         (
