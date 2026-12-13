@@ -69,3 +69,50 @@ class TestTheAppCountsToolArguments:
         VxApp._tel_note_output(app, '{"path": "src/main.py"}')
         assert app._tps_meter.total_chars == len('{"path": "src/main.py"}')
         assert app._tel_first_token is not None
+
+
+class TestBufferedStreams:
+    """DeepAI's lane delivers a whole turn in one flush, microseconds apart."""
+
+    def test_a_flushed_turn_reads_as_its_average_not_the_flush_speed(self):
+        meter = TpsMeter()
+        meter.begin(0.0)
+        # 40k characters generated over a 60s call, delivered in one 20ms flush.
+        for i in range(200):
+            meter.note(200, 60.0 + i * 0.0001)
+        rate = meter.rate(60.02)
+        assert rate is not None
+        # Naive arithmetic reads 40_000 / 0.02 / 4 = 500k tok/s.
+        assert rate < 1000, rate
+        assert abs(rate - 40_000 / 60.0 / 4) < 5
+
+    def test_the_flush_is_flagged_so_the_turn_can_be_costed_the_same_way(self):
+        meter = TpsMeter()
+        meter.begin(0.0)
+        for i in range(10):
+            meter.note(50, 30.0 + i * 0.0002)
+        assert meter.buffered
+        assert abs(meter.average(30.0) - 500 / 30.0 / 4) < 1
+
+    def test_a_live_stream_is_not_mistaken_for_a_flush(self):
+        meter = TpsMeter()
+        meter.begin(0.0)
+        for i in range(40):
+            meter.note(8, i * 0.05)  # 160 tok/s, one delta every 50ms
+        assert not meter.buffered
+        assert meter.rate(2.0) is not None
+
+    def test_one_delta_still_has_something_to_say(self):
+        meter = TpsMeter()
+        meter.begin(0.0)
+        meter.note(400, 10.0)
+        rate = meter.rate(10.01)
+        assert rate is not None and abs(rate - 10) < 0.5
+
+    def test_a_two_sample_micro_burst_cannot_read_as_thousands(self):
+        meter = TpsMeter()
+        meter.begin(0.0)
+        meter.note(3000, 5.0)
+        meter.note(3000, 5.001)
+        rate = meter.rate(5.001)
+        assert rate is not None and rate < 1000, rate

@@ -2336,7 +2336,7 @@ class VxApp(_CommandBase):
             # describe this request, not the last one.
             self._tel_turn_start = time.monotonic()
             self._tel_first_token = None
-            self._tps_meter.reset()
+            self._tps_meter.begin(self._tel_turn_start)
             self._tel_tps_now = 0.0
             return
         if isinstance(ev, ThinkingStartEvent):
@@ -2857,7 +2857,12 @@ class VxApp(_CommandBase):
         """Fold the turn's tps and cache hit into the rolling history."""
         now = time.monotonic()
         if self._tel_turn_start is not None and self._tel_first_token is not None:
-            decode = now - self._tel_first_token
+            # A buffered stream has no usable first token: everything arrived at
+            # once, so the span from the request is the only real denominator.
+            if self._tps_meter.buffered:
+                decode = now - self._tel_turn_start
+            else:
+                decode = now - self._tel_first_token
             out = usage.output_tokens if usage and usage.output_tokens else self._tps_meter.tokens
             if decode > 0.05 and out:
                 self._tel_tps_now = out / decode
