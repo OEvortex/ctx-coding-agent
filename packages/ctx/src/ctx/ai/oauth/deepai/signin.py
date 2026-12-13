@@ -24,13 +24,14 @@ import secrets
 import sys
 import threading
 import time
-import webbrowser
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, ClassVar
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from ctx.core.openurl import open_url_detached
 
 from .constants import (
     ALTERNATE_ORIGIN,
@@ -310,8 +311,8 @@ def login(
 
     opened = False
     if open_browser:
-        with contextlib.suppress(webbrowser.Error, OSError):
-            opened = webbrowser.open(url)
+        with contextlib.suppress(Exception):
+            opened = open_url_detached(url)
     if not opened:
         # No browser (SSH, headless container): surface the URL so it can be
         # opened elsewhere — the callback still lands on this loopback port.

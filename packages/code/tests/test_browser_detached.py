@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 import pytest
-from ctx.code import browser
+from ctx.core import openurl as browser
 
 
 @pytest.fixture
