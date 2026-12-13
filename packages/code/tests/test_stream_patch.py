@@ -12,7 +12,13 @@ from ctx.code.app import (
     _stream_patch_sections,
 )
 from ctx.code.tui import blocks
-from ctx.core.events import TextDeltaEvent, ToolArgsDeltaEvent, ToolResultEvent, ToolStartEvent
+from ctx.core.events import (
+    InterruptedEvent,
+    TextDeltaEvent,
+    ToolArgsDeltaEvent,
+    ToolResultEvent,
+    ToolStartEvent,
+)
 from ctx.protocol.types import TextContent, ToolResultMessage
 from ctx.term import ansi
 from ctx.term.terminal import Terminal
@@ -158,6 +164,99 @@ def test_deltas_draw_a_growing_diff_and_the_result_replaces_it():
     assert diff not in app.viewport.blocks
     rendered = [ansi.strip_ansi(row) for block_ in app.viewport.blocks for row in block_.rows(100)]
     assert any("1 │+ one" in row for row in rendered)
+
+
+def test_a_failed_patch_drops_its_streaming_preview_from_the_transcript():
+    # Regression: the preview was removed from ``viewport.blocks`` directly,
+    # bypassing the viewport's dirty flag, so its cached rows (caret and all)
+    # kept painting after the tool had already failed and no finished diff
+    # replaced them.
+    app = make_app()
+    app._handle_event(ToolStartEvent(tool_call_id="call-1", tool_name="apply_patch"))
+    app._handle_event(
+        ToolArgsDeltaEvent(
+            tool_call_id="call-1",
+            delta="",
+            partial_arguments={"ops": [{"path": "a.py", "new_str": "one\ntwo\nthree\n"}]},
+        )
+    )
+    live = [ansi.strip_ansi(row) for row in app.viewport.lines(100)]
+    assert any("one" in row for row in live)
+
+    app._handle_event(
+        ToolResultEvent(
+            tool_call_id="call-1",
+            tool_name="apply_patch",
+            result=ToolResultMessage(
+                tool_call_id="call-1",
+                tool_name="apply_patch",
+                content=[TextContent(text="Search text not found in a.py")],
+                is_error=True,
+            ),
+        )
+    )
+    assert "call-1" not in app._stream_diffs
+    rendered = [ansi.strip_ansi(row) for row in app.viewport.lines(100)]
+    assert not any("one" in row or "two" in row for row in rendered)
+
+
+def test_an_interrupted_patch_drops_its_streaming_preview():
+    app = make_app()
+    app._handle_event(ToolStartEvent(tool_call_id="call-1", tool_name="apply_patch"))
+    app._handle_event(
+        ToolArgsDeltaEvent(
+            tool_call_id="call-1",
+            delta="",
+            partial_arguments={"ops": [{"path": "a.py", "new_str": "one\ntwo\nthree\n"}]},
+        )
+    )
+    assert any("one" in row for row in [ansi.strip_ansi(r) for r in app.viewport.lines(100)])
+
+    app._handle_event(InterruptedEvent())
+    rendered = [ansi.strip_ansi(row) for row in app.viewport.lines(100)]
+    assert not any("one" in row or "two" in row for row in rendered)
+
+
+def test_a_multi_file_patch_spends_one_preview_when_collapsed():
+    # Each file's diff used to print its own preview, so a patch creating
+    # several long files flooded the collapsed transcript with one preview
+    # per file. The budget is per patch: file one shows its rows, later
+    # files show their header and the hint, until ctrl+o expands them all.
+    app = make_app()
+    blocks.set_expanded(False)
+    app._handle_event(ToolStartEvent(tool_call_id="call-1", tool_name="apply_patch"))
+    groups = [
+        {"path": "a.py", "lines": [["+", str(i + 1), f"a line {i + 1}"] for i in range(30)]},
+        {"path": "b.py", "lines": [["+", str(i + 1), f"b line {i + 1}"] for i in range(30)]},
+    ]
+    app._handle_event(
+        ToolResultEvent(
+            tool_call_id="call-1",
+            tool_name="apply_patch",
+            result=ToolResultMessage(
+                tool_call_id="call-1",
+                tool_name="apply_patch",
+                content=[TextContent(text="Edited a.py, b.py")],
+                ui_data={"diff_groups": groups},
+            ),
+        )
+    )
+    rendered = [ansi.strip_ansi(row) for row in app.viewport.lines(100)]
+    text = "\n".join(rendered)
+    assert "a line 10" in text
+    assert "a line 30" not in text
+    assert "± b.py" in text
+    assert "b line 1" not in text
+    assert text.count("more rows (ctrl+o to view)") == 2
+
+    blocks.set_expanded(True)
+    try:
+        app.viewport.touch()
+        expanded = "\n".join(ansi.strip_ansi(row) for row in app.viewport.lines(100))
+    finally:
+        blocks.set_expanded(False)
+    assert "a line 30" in expanded
+    assert "b line 30" in expanded
 
 
 def test_coalescing_never_eats_a_tool_start():

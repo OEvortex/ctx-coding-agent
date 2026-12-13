@@ -98,8 +98,6 @@ _KIND_OF_CATEGORY = {
 #: The most kinds of work a header names before ", and more".
 HEADER_MAX_PARTS = 3
 
-#: Rows of diff a finished patch prints before "ctrl+o to view".
-
 
 @dataclass
 class ToolRow(Block):

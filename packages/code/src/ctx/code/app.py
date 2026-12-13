@@ -2425,7 +2425,7 @@ class VxApp(_CommandBase):
             if ev.text and not block.text:
                 block.text = ev.text
             if not block.text.strip():
-                self.viewport.blocks.remove(block)
+                self.viewport.remove(block)
             # The reply is finished: render it whole from here on.
             block.streaming = False
             self._live_assistant = None
@@ -2521,10 +2521,17 @@ class VxApp(_CommandBase):
                     if detail is not None:
                         self._place_detail(ev.tool_call_id, detail)
                 if block.name == "apply_patch" and ok and result and result.ui_data:
+                    # One collapsed preview per patch, spent in file order:
+                    # a patch creating several long files prints the first
+                    # files' rows and header-and-hint for the rest, not a
+                    # full preview under every file.
+                    budget = blocks.DIFF_PREVIEW_ROWS
                     for path, lines in _diff_sections(result.ui_data):
                         self._place_detail(
-                            ev.tool_call_id, blocks.DiffOutput(lines=lines, path=path)
+                            ev.tool_call_id,
+                            blocks.DiffOutput(lines=lines, path=path, preview_rows=budget),
                         )
+                        budget = max(0, budget - len(lines))
             return
         if isinstance(ev, ToolApprovalEvent):
             self._request_approval(ev)
@@ -2856,8 +2863,11 @@ class VxApp(_CommandBase):
         if diff is None:
             return
         diff.streaming = False
-        with suppress(ValueError):
-            self.viewport.blocks.remove(diff)
+        # ``viewport.remove``, not ``blocks.remove``: dropping the block from
+        # the list alone leaves its cached rows in the painted window, so a
+        # failed patch's preview (caret and all) kept showing until the next
+        # rebuild happened to touch the viewport.
+        self.viewport.remove(diff)
 
     def _place_detail(self, tool_call_id: str, detail: blocks.Block) -> None:
         """Put a call's detail under its group, or after the call when alone."""
@@ -3083,12 +3093,16 @@ class VxApp(_CommandBase):
         if placeholder is not None:
             group = self._tool_groups.pop(ev.tool_call_id, None)
             if group is not None:
-                if placeholder in group.calls:
-                    group.calls.remove(placeholder)
-                if not group.calls and group in self.viewport.blocks:
-                    self.viewport.blocks.remove(group)
-            elif placeholder in self.viewport.blocks:
-                self.viewport.blocks.remove(placeholder)
+                # ``viewport.remove``, not ``blocks.remove``: the list alone
+                # leaves the placeholder's cached rows in the painted window.
+                for index, call in enumerate(group.calls):
+                    if call is placeholder:
+                        del group.calls[index]
+                        break
+                if not group.calls:
+                    self.viewport.remove(group)
+            else:
+                self.viewport.remove(placeholder)
         self._break_group()
         block = blocks.AskUser(
             items=[
