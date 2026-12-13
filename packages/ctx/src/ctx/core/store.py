@@ -27,6 +27,7 @@ This module owns the single ``ctx.db`` file those become. Rules it follows:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import threading
@@ -213,10 +214,15 @@ def write() -> Generator[sqlite3.Connection]:
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn
+        # COMMIT belongs inside the guard: with isolation_level=None a failing
+        # COMMIT leaves the connection inside an open transaction, and every
+        # later write on this thread then fails with "cannot start a
+        # transaction within a transaction" until the process restarts.
+        conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        with contextlib.suppress(sqlite3.Error):
+            conn.execute("ROLLBACK")
         raise
-    conn.execute("COMMIT")
 
 
 def read() -> sqlite3.Connection:
