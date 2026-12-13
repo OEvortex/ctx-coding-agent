@@ -32,7 +32,6 @@ class PromptEnv:
     tools: list[BaseTool] | None
     skills: list[Any] | None
     include_git_context: bool
-    include_ponytail: bool
     #: Frozen volatile sections (git/env), populated by the builder on first
     #: render and reused verbatim on rebuilds within the same session, so a
     #: rebuild triggered by a tool/model change does not also churn the
