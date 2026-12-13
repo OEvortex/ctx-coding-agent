@@ -36,6 +36,7 @@ def test_a_reasoning_model_gets_the_effort_tiers():
         {"type": "effort", "values": list(DEEPAI_REASONING_EFFORTS)}
     ]
     level_map = parse_models_dev_reasoning_options(entry["reasoning_options"])
+    assert level_map is not None
     assert level_map["off"] == "none"
     for level in ("low", "medium", "high", "xhigh", "max"):
         assert level_map[level] == level
@@ -55,6 +56,7 @@ def test_an_explicit_catalog_option_block_wins():
 def test_levels_reach_the_wire_as_reasoning_effort():
     [entry] = _normalize_deepai_models([_entry()])
     level_map = parse_models_dev_reasoning_options(entry["reasoning_options"])
+    assert level_map is not None
     for level in ("none", "low", "medium", "high", "xhigh", "max"):
         assert resolve_reasoning_params("openai-completions", level, level_map=level_map) == {
             "reasoning_effort": level

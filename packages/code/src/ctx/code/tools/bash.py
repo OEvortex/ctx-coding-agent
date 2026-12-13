@@ -8,10 +8,6 @@ Three ways to run something, all of them fresh processes, none with a timeout:
 
 And four actions on those jobs, in agy's vocabulary: ``status``, ``list``,
 ``send_input``, ``kill``.
-
-Everything a job has to say before it is asked — finished, stalled on a prompt,
-or still running — arrives as a ``<job-notification>`` block at the head of the
-next tool result.
 """
 
 import asyncio
@@ -334,7 +330,9 @@ class BashTool(BaseTool):
 
     async def _dispatch(self, action: str, params: BashParams) -> ToolResult:
         if action == "list":
-            return self._list()
+            result = self._list()
+            result.result = self._with_notices(result.result or "")
+            return result
         if action not in ("status", "kill", "send_input"):
             return self._fail(f"Unknown action “{action}”; use status, list, send_input or kill")
         if action == "send_input" and not params.command.strip():
@@ -359,11 +357,11 @@ class BashTool(BaseTool):
         jobs = REGISTRY.all()
         if not jobs:
             msg = "No running tasks."
-            return ToolResult(success=True, result=self._with_notices(msg), ui_summary="no tasks")
+            return ToolResult(success=True, result=msg, ui_summary="no tasks")
         body = "\n\n".join(self._job_status_block(job, tail=0) for job in jobs)
         return ToolResult(
             success=True,
-            result=self._with_notices(body),
+            result=body,
             ui_summary=f"{len(jobs)} task{'s' if len(jobs) != 1 else ''}",
         )
 
@@ -383,20 +381,19 @@ class BashTool(BaseTool):
             tail = "\n".join(job.tail(20))
             msg = f'Task "{job.id}" cancelled.'
             body = f"{msg}\nStatus: {job.status_word()}"
+            NOTICES.forget(job.id)
             if job.exit_code is not None:
                 body += f" (exit {job.exit_code})"
             if tail:
                 body += f"\n\n{tail}"
-            return ToolResult(
-                success=True, result=self._with_notices(body), ui_summary=f"[yellow]{msg}[/yellow]"
-            )
+            return ToolResult(success=True, result=body, ui_summary=f"[yellow]{msg}[/yellow]")
         if action == "send_input":
             if not job.send_input(params.command):
                 return self._fail(f"Task “{job.id}” is not running, so it cannot take input")
+            job.asked_for_input = None
+            NOTICES.discard(job.id, "input_required")
             msg = f'Input sent to task "{job.id}".'
-            return ToolResult(
-                success=True, result=self._with_notices(msg), ui_summary=f"{job.id} · input sent"
-            )
+            return ToolResult(success=True, result=msg, ui_summary=f"{job.id} · input sent")
         return await self._job_status(job, params)
 
     async def _job_status(self, job, params: BashParams) -> ToolResult:
@@ -416,6 +413,8 @@ class BashTool(BaseTool):
         if not body:
             body = "(no new output)"
         result = self._job_status_block(job, tail=0, body=body)
+        if job.status != "running":
+            NOTICES.discard(job.id, FINISHED)
         summary = f"{job.id} · {job.status_word().lower()} · {job.elapsed():.0f}s"
         if job.unread():
             summary += f" · {job.unread()} unread"
@@ -459,9 +458,6 @@ class BashTool(BaseTool):
         # Past the wait: the job lives on in the registry either way.
         exit_code = None if job.status == "running" else job.exit_code
         job.cursor = job.total
-        if exit_code is not None:
-            # This result is the notification: no duplicate `finished` block.
-            NOTICES.discard(job.id, FINISHED)
         body, cut = _agy_body("\n".join(job.lines))
         if cut:
             body += f"\n\nFull output: {job.log_path}"
@@ -470,15 +466,18 @@ class BashTool(BaseTool):
                 f"Background command is still running after {params.wait_ms / 1000:.0f}s: "
                 f"{params.command}\n"
                 f"Task: {job.id}\nLog: {job.log_path}\nOutput so far:\n{body}\n"
-                f'Read it with bash(action="status", task_id="{job.id}"), stop it with '
-                f'bash(action="kill", task_id="{job.id}").'
+                f"Vx resumes with output on completion. For progress use "
+                f'bash(action="status", task_id="{job.id}"); use bash(action="kill") to stop.'
             )
             return ToolResult(
                 success=True,
                 result=self._with_notices(result),
                 ui_summary=f"{job.id} · still running",
+                ui_data={"background_task_id": job.id},
             )
         result = _exit_block(exit_code, body)
+        NOTICES.discard(job.id, FINISHED)
+        REGISTRY.forget(job)
         return ToolResult(
             success=exit_code == 0,
             result=self._with_notices(result),
@@ -686,8 +685,5 @@ class BashTool(BaseTool):
 
     @staticmethod
     def _with_notices(text: str) -> str:
-        """Anything a job said while this call was being built comes first."""
         notices = drain_text()
-        if not notices:
-            return text
-        return f"{notices}\n\n{text}"
+        return f"{notices}\n\n{text}" if notices else text

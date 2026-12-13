@@ -8,6 +8,7 @@ while the model was emitting JSON and then jumped when the turn ended.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any, cast
 
 from ctx.code.app import VxApp
 from ctx.code.tui.tps import TpsMeter
@@ -66,7 +67,7 @@ class TestTpsMeter:
 class TestTheAppCountsToolArguments:
     def test_a_tool_argument_delta_reaches_the_meter(self):
         app = SimpleNamespace(_tel_first_token=None, _tps_meter=TpsMeter())
-        VxApp._tel_note_output(app, '{"path": "src/main.py"}')
+        VxApp._tel_note_output(cast(Any, app), '{"path": "src/main.py"}')
         assert app._tps_meter.total_chars == len('{"path": "src/main.py"}')
         assert app._tel_first_token is not None
 

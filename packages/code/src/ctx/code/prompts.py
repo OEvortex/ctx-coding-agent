@@ -86,8 +86,8 @@ another call's output.""",
 - Start now. Don't describe a plan instead of doing it.
 - Ask only when the choice is the user's and a wrong guess is expensive to undo;
   otherwise take the obvious default and say which one you took.
-- Servers and watchers keep running in the background; never block on a process
-  that does not exit.
+- For a background bash task, end the turn; vx resumes with output on completion.
+  Poll `status` only for interim output.
 - Read a tool error and change the approach. After three failures on the same
   target, stop and ask.""",
     ),

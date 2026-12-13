@@ -144,6 +144,11 @@ class TestToolRouting:
         text = " ".join(prompts.VX_BASE.split())
         assert "Never read, search or edit with it." in text
 
+    def test_long_background_task_waits_for_completion_instead_of_polling(self):
+        text = prompts.VX_BASE.lower()
+        assert "vx resumes with output on completion" in text
+        assert "poll `status`" in text
+
 
 class TestSkillsAreOptional:
     def test_the_prompt_does_not_command_a_load(self):

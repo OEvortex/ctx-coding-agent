@@ -84,9 +84,9 @@ class Job:
     #: Where the full output goes, and the handle writing it.
     log_path: Path | None = None
     _log: Any = None
-    #: Set once the job has been reported as waiting for input.
+    #: Set once the output appears to be waiting for user input.
     asked_for_input: str | None = None
-    #: The raw tail of everything the streams said, for the prompt heuristic.
+    #: The raw tail used to recognize prompts that may not end with a newline.
     _recent: str = ""
 
     # -- what every view asks ------------------------------------------------
@@ -162,12 +162,7 @@ class Job:
         self._note_input_request()
 
     def _note_input_request(self) -> None:
-        """One notice, ever, when the job's output turns into a question.
-
-        Scanned over the raw tail rather than over complete lines: a prompt asks
-        its question and then waits, so the line carrying it is precisely the
-        one that never gets its newline.
-        """
+        """One model notice when the job's output turns into a question."""
         if self.status != "running" or self.asked_for_input is not None:
             return
         hint = looks_like_a_prompt(self._recent)
@@ -180,8 +175,8 @@ class Job:
                 job_id=self.id,
                 text=(
                     f"Task {self.id} is waiting for input: {hint}\n"
-                    f'Answer it with bash(action="send_input", task_id="{self.id}", '
-                    f'command="..."), or stop it with action="kill".'
+                    f'bash(action="send_input", task_id="{self.id}", command="...") '
+                    "sends the response; action=kill stops it."
                 ),
             )
         )
@@ -324,7 +319,7 @@ class JobRegistry:
                     text=(
                         f"Task {job.id} finished with status {job.status_word()} "
                         f"(exit {job.exit_code}) after {job.elapsed():.0f}s: {job.command}\n"
-                        f"Log: {job.log_path}\n" + "\n".join(job.tail(5))
+                        f"Log: {job.log_path}\n" + "\n".join(job.tail(20))
                     ).rstrip(),
                 )
             )
@@ -390,6 +385,12 @@ class JobRegistry:
             if time.monotonic() >= deadline:
                 return False
             await asyncio.sleep(_POLL_SECONDS)
+
+    def forget(self, job: Job) -> None:
+        """Remove a finished task after its output has been delivered."""
+        if job.status != "running":
+            self.jobs.pop(job.id, None)
+            self._watchers.pop(job.id, None)
 
 
 #: One registry per process: the panel, the drawer and the tool all read it.

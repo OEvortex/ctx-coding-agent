@@ -2,14 +2,10 @@
 
 A background job that finishes, stalls on a password prompt, or simply outlives
 the turn is information the model needs *during* the run, not as a paragraph it
-reads on the next tool call. agy solves this with four server-side notifications
-(``Background command is still running after %ds: %s``, output-stabilised,
-input-required, task-finished). This module is the same four, as one queue.
+reads on the next tool call. Notices are delivered to the agent or at the head
+of the next bash tool result. They are not rendered as separate TUI notices.
 
-Each notice is delivered once: the queue deduplicates on ``(job_id, kind)``, so a
-watcher that fires every poll cannot turn into a wall of duplicates. Delivery is
-the caller's business — :mod:`ctx.code.app` drains into the live agent, the bash tool
-drains at the head of its own result.
+Each notice is delivered once: the queue deduplicates on ``(job_id, kind)``.
 """
 
 from __future__ import annotations
@@ -22,9 +18,7 @@ OUTPUT_SETTLED = "output_settled"
 
 TAG = "job-notification"
 
-#: What a shell prints when it is waiting for a human. Narrow on purpose: a
-#: false positive interrupts the model to say "it is asking you something" about
-#: a log line that merely contains the word "password".
+#: Narrow on purpose: a false positive should not wake the model for irrelevant output.
 INPUT_HINTS = (
     "password:",
     "passphrase",
@@ -66,7 +60,7 @@ class JobNotice:
 
 
 def format_notice(notice: JobNotice) -> str:
-    """The message body delivered to the model, agy's tag style."""
+    """The message body delivered to the model."""
     return f'<{TAG} job="{notice.job_id}" kind="{notice.kind}">\n{notice.text}\n</{TAG}>'
 
 
@@ -101,11 +95,7 @@ class NoticeQueue:
         self._seen = {key for key in self._seen if key[0] != job_id}
 
     def discard(self, job_id: str, kind: str) -> None:
-        """Drop one notice: the caller just said the same thing itself.
-
-        A sync call that waited for the command and reported its exit code does
-        not also need a ``finished`` notice about that same command.
-        """
+        """Drop one notice: the caller just said the same thing itself."""
         self._pending = [n for n in self._pending if (n.job_id, n.kind) != (job_id, kind)]
         self._seen.discard((job_id, kind))
 
@@ -114,7 +104,6 @@ class NoticeQueue:
         self._seen = set()
 
 
-#: One queue per process, like the job registry.
 NOTICES = NoticeQueue()
 
 

@@ -54,6 +54,19 @@ class TestBuffer:
         job.write("out", "".join(f"{i}\n" for i in range(10)))
         assert job.take_unread()[-1] == "9"
 
+    def test_password_prompt_queues_model_notice_not_ui_notice(self):
+        from ctx.code.notifications import NOTICES
+
+        NOTICES.clear()
+        job = make_job()
+        job.write("out", "Password: ")
+        assert job.asked_for_input == "Password:"
+        notices = NOTICES.drain()
+        assert len(notices) == 1
+        assert notices[0].kind == "input_required"
+        assert notices[0].job_id == "j1"
+        NOTICES.clear()
+
 
 class TestLabels:
     def test_running_shows_only_time(self):

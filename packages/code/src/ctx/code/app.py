@@ -87,6 +87,20 @@ _PLAN_LINGER_SECONDS = 6.0
 #: readable, then drops, and with no jobs left the section hides on its own.
 _TERMINAL_LINGER_SECONDS = 6.0
 
+
+def _completed_job_prompt(jobs: list[Any]) -> str:
+    details = "\n\n".join(
+        f"Task {job.id}: {job.status_word()} (exit {job.exit_code})\n"
+        f"Command: {job.command}\nLog: {job.log_path}\n" + "\n".join(job.tail(20))
+        for job in jobs
+    )
+    return (
+        "Background task(s) finished:\n\n"
+        + details
+        + "\n\nContinue the interrupted work using the completed task output."
+    )
+
+
 #: Bound in ``run``: importing asyncio before the first frame would put ~85 ms
 #: of module loading in front of the keyboard.
 asyncio: Any = None
@@ -192,6 +206,9 @@ class VxApp(_CommandBase):
         self._pending_queue: deque[str] = deque()
         #: The running agent, so a steer can reach this turn's next model call.
         self._live_agent: Any = None
+        self._waiting_for_jobs = False
+        self._waiting_job_ids: set[str] = set()
+        self._input_woken_job_ids: set[str] = set()
         #: Whether the queued-prompts summary is expanded (alt+q).
         self._queue_open = False
         #: Filled in ``run``: asyncio costs ~85 ms and none of it is needed to
@@ -2175,7 +2192,7 @@ class VxApp(_CommandBase):
         trace("turn task started")
         self._interrupt_noticed = False
         self._live_agent = agent
-        pump = asyncio.get_running_loop().create_task(self._pump_notices(agent))
+        pump = asyncio.get_running_loop().create_task(self._pump_swarm_mentions(agent))
         try:
             async for event in agent.run(
                 prompt, images=images or None, cancel_event=self._cancel_event, steer_event=None
@@ -2194,20 +2211,14 @@ class VxApp(_CommandBase):
             self._live_agent = None
             self._events.put_nowait(_RunDone())
 
-    async def _pump_notices(self, agent: Any) -> None:
-        """Hand a background job's news to the model while the turn runs.
-
-        The bash tool drains the same queue at the head of its own result, so a
-        notice is never lost to a race: whichever gets there first delivers it,
-        and the queue delivers each one once.
-        """
+    async def _pump_swarm_mentions(self, agent: Any) -> None:
+        """Deliver model-facing task notices and worker mentions during a turn."""
         from ctx.code.notifications import NOTICES, format_notice
 
         while True:
             for notice in NOTICES.drain():
                 with suppress(Exception):
                     agent.interject(format_notice(notice))
-                self._notice(f"{notice.job_id}: {notice.kind.replace('_', ' ')}", topic="tasks")
             for post in self._take_swarm_mentions():
                 # A worker named the coordinator while it was mid-turn. There is
                 # no parked ``board.wait`` to hand the post back through, so it
@@ -2271,6 +2282,47 @@ class VxApp(_CommandBase):
             self._handle_event(ev)
         if pending:
             self.viewport.touch()
+        if self._waiting_for_jobs and not self._is_running:
+            from ctx.code.jobs import REGISTRY
+
+            waiting = [REGISTRY.get(job_id) for job_id in self._waiting_job_ids]
+            if waiting and all(job is not None and job.status != "running" for job in waiting):
+                completed = [job for job in waiting if job is not None]
+                if not self._exiting:
+                    self._waiting_for_jobs = False
+                    self._waiting_job_ids.clear()
+                    self._input_woken_job_ids.clear()
+                    prompt = _completed_job_prompt(completed)
+                    from ctx.code.notifications import NOTICES
+
+                    for job in completed:
+                        NOTICES.forget(job.id)
+                        REGISTRY.forget(job)
+                    self._enqueue_or_run(prompt)
+            else:
+                waiting_for_input = [
+                    job
+                    for job in waiting
+                    if job is not None
+                    and job.status == "running"
+                    and job.asked_for_input
+                    and job.id not in self._input_woken_job_ids
+                ]
+                if waiting_for_input and not self._exiting:
+                    job = waiting_for_input[0]
+                    self._input_woken_job_ids.add(job.id)
+                    from ctx.code.notifications import NOTICES
+
+                    NOTICES.forget(job.id)
+                    self._enqueue_or_run(
+                        f"Background task {job.id} is waiting for input: "
+                        f"{job.asked_for_input}\nCommand: {job.command}\n"
+                        f"Log: {job.log_path}\n"
+                        + "\n".join(job.tail(20))
+                        + f'\n\nRespond with bash(action="send_input", task_id="{job.id}", '
+                        'command="...") if appropriate, or ask the user. '
+                        "Do not poll status; the task will wake you when it completes."
+                    )
 
     def _assistant_block(self) -> blocks.Assistant:
         if self._live_assistant is None:
@@ -2437,6 +2489,11 @@ class VxApp(_CommandBase):
             ok = True
             if result is not None:
                 ok = not result.is_error
+                ui_data = getattr(result, "ui_data", None)
+                task_id = ui_data.get("background_task_id") if isinstance(ui_data, dict) else None
+                if isinstance(task_id, str) and task_id:
+                    self._waiting_for_jobs = True
+                    self._waiting_job_ids.add(task_id)
             self._note_result(result, ev.file_changes)
             if block is not None:
                 block.status = "ok" if ok else "error"
@@ -2507,7 +2564,7 @@ class VxApp(_CommandBase):
             self._notice(str(ev.text))
             return
         if isinstance(ev, BackgroundTaskCompletedEvent):
-            self._notice(f"background task “{ev.description}” {ev.status}")
+            # This completion is for the harness/UI event stream, not a user-facing TUI notice.
             return
         if isinstance(ev, TurnEndEvent):
             usage = ev.assistant_message.usage if ev.assistant_message else None

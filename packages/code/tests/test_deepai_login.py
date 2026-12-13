@@ -11,7 +11,9 @@ import base64
 import hashlib
 import json
 import threading
+import urllib.error
 import urllib.request
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -128,7 +130,7 @@ class TestLoopbackLogin:
             seen["url"] = url
             ready.set()
 
-        outcome: dict[str, object] = {}
+        outcome: dict[str, Any] = {}
 
         def run() -> None:
             try:

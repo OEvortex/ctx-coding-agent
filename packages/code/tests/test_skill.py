@@ -96,7 +96,7 @@ class TestTheCallShapesThePromptAdvertises:
         calls = self._advertised(prompt)
         assert calls, "the catalog should tell the model how to load a skill"
         for call in calls:
-            SkillParams(**call)
+            SkillParams.model_validate(call)
 
     def test_the_catalog_names_skills_without_shipping_descriptions(self, skill_dir):
         # Descriptions are the bulk of the old catalog and competed with the task
