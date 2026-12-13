@@ -94,28 +94,6 @@ def _sanitize_output(text: str) -> str:
     return text
 
 
-_ANSI_SEQ_RE = re.compile(
-    r"\x1b\[[0-9;?]*[a-zA-Z]"
-    r"|\x1b\][^\x07]*\x07"
-    r"|\x1b[()][AB012]"
-    r"|\x1b[^\x1b]"
-)
-
-
-def _keep_sgr(match) -> str:
-    seq = match.group(0)
-    if seq.startswith("\x1b[") and seq.endswith("m"):
-        return seq
-    return ""
-
-
-def _sanitize_color_output(text: str) -> str:
-    text = text.replace("\r\n", "\n").replace("\r", "")
-    text = _ANSI_SEQ_RE.sub(_keep_sgr, text)
-    text = "".join(c for c in text if c >= " " or c in "\t\n" or c == "\x1b")
-    return text
-
-
 class TruncationResult:
     def __init__(self, content: str, truncated: bool, lines_kept: int, total_lines: int):
         self.content = content
@@ -237,12 +215,34 @@ async def _drain_comm(comm_task: asyncio.Task) -> None:
             await comm_task
 
 
+#: One sweep per process is enough; the logs are only read by the model.
+_SWEPT_TEMP_LOGS = False
+
+
+def _sweep_temp_logs() -> None:
+    """Drop yesterday's full-output logs: nothing else ever removes them."""
+    global _SWEPT_TEMP_LOGS
+    if _SWEPT_TEMP_LOGS:
+        return
+    _SWEPT_TEMP_LOGS = True
+    cutoff = time.time() - 24 * 3600
+    with contextlib.suppress(OSError):
+        for old in Path(tempfile.gettempdir()).glob("vx-bash-*.log"):
+            with contextlib.suppress(OSError):
+                if old.stat().st_mtime < cutoff:
+                    old.unlink()
+
+
 def _write_full_output_to_temp(output: str) -> str:
+    """Keep the untruncated output where the model can read it later.
+
+    ``os.write`` can return short, so the pointer a truncated result hands the
+    model could name a file with the tail missing.
+    """
+    _sweep_temp_logs()
     fd, path = tempfile.mkstemp(prefix="vx-bash-", suffix=".log")
-    try:
-        os.write(fd, output.encode("utf-8"))
-    finally:
-        os.close(fd)
+    with os.fdopen(fd, "wb") as f:
+        f.write(output.encode("utf-8"))
     return path
 
 
@@ -321,7 +321,6 @@ class BashTool(BaseTool):
         self,
         params: BashParams,
         cancel_event: asyncio.Event | None = None,
-        inline_output: bool = False,
         on_output: Callable[[str], None] | None = None,
     ) -> ToolResult:
         action = params.resolved_action()
@@ -329,9 +328,7 @@ class BashTool(BaseTool):
             return await self._dispatch(action, params)
         if params.wait_ms > 0:
             return await self._run_with_promotion(params, cancel_event=cancel_event)
-        return await self._run_foreground(
-            params, cancel_event=cancel_event, inline_output=inline_output, on_output=on_output
-        )
+        return await self._run_foreground(params, cancel_event=cancel_event, on_output=on_output)
 
     # -- actions ------------------------------------------------------------
 
@@ -520,7 +517,6 @@ class BashTool(BaseTool):
         params: BashParams,
         *,
         cancel_event: asyncio.Event | None,
-        inline_output: bool,
         on_output: Callable[[str], None] | None,
     ) -> ToolResult:
         if not params.command.strip():
@@ -535,30 +531,29 @@ class BashTool(BaseTool):
         #: The child's process group, kept from before it could exit.
         group: int | None = None
         try:
-            if True:
-                spawn_argv = _get_spawn_argv(command)
-                if spawn_argv is None:
-                    proc = await asyncio.create_subprocess_shell(
-                        command,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        stdin=asyncio.subprocess.DEVNULL,
-                        env=_get_env(),
-                        cwd=str(workdir),
-                        start_new_session=not _IS_WINDOWS,
-                        limit=_STREAM_LIMIT_BYTES,
-                    )
-                else:
-                    proc = await asyncio.create_subprocess_exec(
-                        *spawn_argv,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        stdin=asyncio.subprocess.DEVNULL,
-                        env=_get_env(),
-                        cwd=str(workdir),
-                        start_new_session=not _IS_WINDOWS,
-                        limit=_STREAM_LIMIT_BYTES,
-                    )
+            spawn_argv = _get_spawn_argv(command)
+            if spawn_argv is None:
+                proc = await asyncio.create_subprocess_shell(
+                    command,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    env=_get_env(),
+                    cwd=str(workdir),
+                    start_new_session=not _IS_WINDOWS,
+                    limit=_STREAM_LIMIT_BYTES,
+                )
+            else:
+                proc = await asyncio.create_subprocess_exec(
+                    *spawn_argv,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    env=_get_env(),
+                    cwd=str(workdir),
+                    start_new_session=not _IS_WINDOWS,
+                    limit=_STREAM_LIMIT_BYTES,
+                )
 
             # The child leads its own group, so the group outlives the child and
             # can be cleaned up even when the child exited first.
@@ -641,8 +636,6 @@ class BashTool(BaseTool):
             stderr_raw = stderr_bytes.decode("utf-8", errors="replace")
             stdout = _sanitize_output(stdout_raw)
             stderr = _sanitize_output(stderr_raw)
-            stdout_color = _sanitize_color_output(stdout_raw)
-            stderr_color = _sanitize_color_output(stderr_raw)
 
             def _merge(so: str, se: str) -> str:
                 if not so and not se:
@@ -656,19 +649,10 @@ class BashTool(BaseTool):
                 return result.rstrip()
 
             full_output = _merge(stdout, stderr)
-            full_output_color = _merge(stdout_color, stderr_color)
 
             body, cut = _agy_body(full_output)
-            body_lines = len(body.split("\n"))
-            color_lines = full_output_color.split("\n")
-            color_tail = "\n".join(color_lines[-body_lines:]) if full_output_color else ""
             if cut:
-                marker = f"\n\nFull output: {_write_full_output_to_temp(full_output)}"
-                if inline_output:
-                    marker = "]"
-                body += marker
-                if color_tail:
-                    color_tail += marker
+                body += f"\n\nFull output: {_write_full_output_to_temp(full_output)}"
 
             result_text = _exit_block(proc.returncode, body)
 

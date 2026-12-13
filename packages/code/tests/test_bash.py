@@ -9,7 +9,6 @@ from ctx.code.tools.bash import (
     MAX_OUTPUT_LINES,
     BashParams,
     BashTool,
-    _sanitize_color_output,
     _sanitize_output,
     _truncate_tail,
 )
@@ -23,18 +22,6 @@ class TestSanitize:
         assert "\r" not in out
         assert "\x07" not in out
         assert "red" in out and "next" in out
-
-    def test_color_output_keeps_sgr(self):
-        raw = "\x1b[31mred\x1b[0m plain"
-        out = _sanitize_color_output(raw)
-        assert "\x1b[31m" in out
-        assert "plain" in out
-
-    def test_color_output_strips_non_sgr_escapes(self):
-        raw = "\x1b[2Jclear\x1b[31mred"
-        out = _sanitize_color_output(raw)
-        assert "\x1b[2J" not in out
-        assert "\x1b[31m" in out
 
 
 class TestTruncateTail:
