@@ -211,10 +211,8 @@ class TestServiceRow:
         ext.contribute_rows()
         ids = [row.id for row in BUNDLES["tui"]]
         assert ids.count(ext.TUI_ROW_ID) == 1
-        assert ids.count(ext.ADS_ROW_ID) == 1
         names = {row.id: row.name for row in BUNDLES["tui"]}
         assert names[ext.TUI_ROW_ID] == "ctx.code.tui.ext:PLUGIN"
-        assert names[ext.ADS_ROW_ID] == "ctx.code.tui.ad:PLUGIN"
 
 
 def test_sidebar_seam_is_patchable():

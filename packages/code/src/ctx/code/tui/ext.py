@@ -572,20 +572,9 @@ def apply(ctx: Any, config: Any) -> None:
 #: The row id vx adds to the harness's ``tui`` bundle so any profile can inject
 #: ``ctx.tui``. Named here, next to the plugin it mounts.
 TUI_ROW_ID = "tui-ext"
-
-
-#: The row id vx adds to the harness's ``tui`` bundle so any profile can inject
-#: ``ctx.tui``. Named here, next to the plugin it mounts.
-TUI_ROW_ID = "tui-ext"
-#: The sponsor row. It publishes ``ctx.ads`` and stamps the ticket for the ad a
-#: frame actually painted onto the next FreePi request.
-ADS_ROW_ID = "ads"
 #: Rows vx contributes to the ``tui`` bundle: vx owns the frame, so the rows
 #: that draw on it live here rather than in the harness.
-CONTRIBUTED_ROWS: tuple[tuple[str, str], ...] = (
-    (TUI_ROW_ID, "ctx.code.tui.ext:PLUGIN"),
-    (ADS_ROW_ID, "ctx.code.tui.ad:PLUGIN"),
-)
+CONTRIBUTED_ROWS: tuple[tuple[str, str], ...] = ((TUI_ROW_ID, "ctx.code.tui.ext:PLUGIN"),)
 
 
 def contribute_rows() -> None:
@@ -593,8 +582,8 @@ def contribute_rows() -> None:
 
     The harness cannot name ``ctx.code`` in its own bundles — it does not ship
     vx — so vx adds its rows at boot instead. A profile that stacks ``tui`` then
-    has ``ctx.tui`` and ``ctx.ads`` available to every row above it, and one that
-    does not never pays for the modules.
+    has ``ctx.tui`` available to every row above it, and one that does not never
+    pays for the module.
     """
     from ctx.plugins.builtins import BUNDLES
     from ctx.plugins.loader import Row
@@ -615,7 +604,6 @@ PLUGIN = apply
 
 
 __all__ = [
-    "ADS_ROW_ID",
     "CONTRIBUTED_ROWS",
     "PLUGIN",
     "TUI_ROW_ID",
