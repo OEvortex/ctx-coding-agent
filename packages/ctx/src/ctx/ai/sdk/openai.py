@@ -657,9 +657,9 @@ class OpenAISDK(BaseLLMSDK):
         before a single token arrived. Retrying happens only while nothing has
         been read, so no output is ever duplicated.
         """
+        tried: set[str] = set()
         for attempt in range(_MAX_PARAM_FALLBACKS + 1):
             current = body
-            tried: set[str] = set()
 
             async def _open(current: dict[str, Any] = current) -> aiohttp.ClientResponse:
                 return await stack.enter_async_context(self._post_stream(url, current, headers))
@@ -676,9 +676,9 @@ class OpenAISDK(BaseLLMSDK):
     async def _request_completion(
         self, url: str, body: dict[str, Any], headers: dict[str, str]
     ) -> dict[str, Any]:
+        tried: set[str] = set()
         for attempt in range(_MAX_PARAM_FALLBACKS + 1):
             current = body
-            tried: set[str] = set()
 
             async def _do_generate(current: dict[str, Any] = current) -> dict[str, Any]:
                 async with self.client.post(url, json=current, headers=headers) as resp:

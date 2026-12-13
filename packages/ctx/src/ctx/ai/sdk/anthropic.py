@@ -375,10 +375,23 @@ def _parse_anthropic_response(data: dict[str, Any], model: str) -> GenerationRes
 
 
 class AnthropicSDK(BaseLLMSDK):
-    def __init__(self, api_key: str, base_url: str | None = None, **_: Any):
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str | None = None,
+        rate_limit_hook: Any = None,
+        provider_slug: str | None = None,
+        default_headers: dict[str, str] | None = None,
+    ):
+        # These used to land in ``**_`` and vanish: an ``anthropic_compat``
+        # provider then ran with the stock slug, so its slug-keyed hooks
+        # (headers, retries) never fired, and its own default headers were lost.
         url: str = base_url or ANTHROPIC_API_ROOT
         super().__init__(api_key, url)
         self._client: aiohttp.ClientSession | None = None
+        self._rate_limit_hook = rate_limit_hook
+        self._provider_slug = (provider_slug or "").lower() or None
+        self._default_headers = default_headers
 
     @property
     def client(self) -> aiohttp.ClientSession:  # pyright: ignore[reportIncompatibleMethodOverride]
@@ -394,6 +407,7 @@ class AnthropicSDK(BaseLLMSDK):
                     "x-api-key": self.api_key,
                     "anthropic-version": ANTHROPIC_VERSION,
                     "content-type": "application/json",
+                    **(self._default_headers or {}),
                 },
             )
         return self._client
@@ -516,11 +530,13 @@ class AnthropicSDK(BaseLLMSDK):
         tools: list[dict[str, Any]] | None = None,
     ) -> GenerationResponse:
         payload = self._build_payload(messages, config, tools)
-        extra_headers, payload = await prepare_request(provider="anthropic", payload=payload)
+        extra_headers, payload = await prepare_request(
+            provider=self._provider_slug or "anthropic", payload=payload
+        )
         model = payload["model"]
+        tried: set[str] = set()
         for attempt in range(_MAX_PARAM_FALLBACKS + 1):
             current = payload
-            tried: set[str] = set()
 
             async def _do(current: dict[str, Any] = current) -> dict[str, Any]:
                 async with self.client.post(
@@ -555,7 +571,9 @@ class AnthropicSDK(BaseLLMSDK):
     ) -> AsyncGenerator[dict[str, Any], None]:
         payload = self._build_payload(messages, config, tools)
         payload["stream"] = True
-        extra_headers, payload = await prepare_request(provider="anthropic", payload=payload)
+        extra_headers, payload = await prepare_request(
+            provider=self._provider_slug or "anthropic", payload=payload
+        )
         stack = AsyncExitStack()
         state = SSEState()
         terminal = False
@@ -600,9 +618,9 @@ class AnthropicSDK(BaseLLMSDK):
     async def _open_stream(
         self, stack: AsyncExitStack, payload: dict[str, Any], headers: dict[str, str] | None
     ) -> aiohttp.ClientResponse:
+        tried: set[str] = set()
         for attempt in range(_MAX_PARAM_FALLBACKS + 1):
             current = payload
-            tried: set[str] = set()
 
             async def _open(current: dict[str, Any] = current) -> aiohttp.ClientResponse:
                 return await stack.enter_async_context(self._post_stream(current, headers))

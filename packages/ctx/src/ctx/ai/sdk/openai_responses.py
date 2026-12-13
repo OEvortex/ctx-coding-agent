@@ -698,9 +698,9 @@ class OpenAIResponsesSDK(BaseLLMSDK):
         self, body: dict[str, Any], headers: dict[str, str]
     ) -> aiohttp.ClientResponse:
         """Open the streaming response, shedding optional params the gateway rejects."""
+        tried: set[str] = set()
         for attempt in range(_MAX_PARAM_FALLBACKS + 1):
             current = body
-            tried: set[str] = set()
 
             async def _open(current: dict[str, Any] = current) -> aiohttp.ClientResponse:
                 response = await self.client.post(

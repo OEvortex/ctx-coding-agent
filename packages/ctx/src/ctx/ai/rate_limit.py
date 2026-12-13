@@ -28,7 +28,11 @@ logger = logging.getLogger(__name__)
 # Configuration
 # ---------------------------------------------------------------------------
 
-DEFAULT_MAX_RETRIES = 5
+#: Retries this layer adds on top of the transport's own (``_MAX_RETRIES`` in
+#: ``ai/sdk/openai.py``, 3 attempts). The two used to stack into 18 HTTP
+#: attempts for one rate-limited turn, with minutes of sleeping before the user
+#: saw an error; two here keeps a rate limit worth waiting out, not a storm.
+DEFAULT_MAX_RETRIES = 2
 DEFAULT_BASE_DELAY = 1.0  # seconds
 DEFAULT_MAX_DELAY = 60.0  # seconds
 JITTER_RANGE = 0.5  # ±50 % of computed delay
