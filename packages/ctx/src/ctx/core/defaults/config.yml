@@ -19,6 +19,7 @@ llm:
   system_prompt:
     git_context: true
     ponytail: false
+    prompt_tier: full
 
 compaction:
   on_overflow: "continue"

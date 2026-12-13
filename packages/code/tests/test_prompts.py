@@ -1,12 +1,35 @@
-"""Prompt registration: idempotent install of vx's base persona."""
+"""Prompt shape: one text per model, one block per job.
 
+The prompt is a tuple of blocks, each with one job. These tests hold the shape
+rather than the wording: required blocks appear exactly once in the assembled
+prompt, no block repeats another block's sentences, a block that describes an
+optional tool disappears with the tool, and nothing in the text varies by model
+or carries a per-family correction.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from ctx.agent.prompts import builder
+from ctx.agent.prompts.registry import TIER_LITE
 from ctx.code import prompts
+
+SWARM_TOOLS = (SimpleNamespace(name="swarm"), SimpleNamespace(name="board"))
+PLAIN_TOOLS = (SimpleNamespace(name="read"), SimpleNamespace(name="bash"))
+
+
+@pytest.fixture(autouse=True)
+def _vx_registered():
+    """The product registers its persona at startup; tests do it per module."""
+    prompts._registered = False
+    prompts.register()
 
 
 class TestRegister:
     def test_registers_once(self, monkeypatch):
         calls = []
-        # ctx.code.prompts binds the function at import time, so patch it there.
         monkeypatch.setattr(prompts, "register_base_prompt", lambda fn: calls.append(fn))
         prompts._registered = False
         try:
@@ -15,28 +38,78 @@ class TestRegister:
         finally:
             prompts._registered = False
         assert len(calls) == 1
-        # The registered factory returns vx's persona.
-        assert "vx" in calls[0]()
 
-    def test_base_prompt_content(self):
-        assert "You are vx" in prompts.VX_BASE
-        assert "apply_patch" in prompts.VX_BASE
+    def test_the_registered_provider_returns_vx(self):
+        assert "You are vx" in prompts.vx_prompt()
 
-    def test_laziness_is_scoped_to_implementation(self):
-        assert "Laziness governs what you write, never how you read" in prompts.VX_BASE
-        assert "Laziness is for the diff, not the investigation." in prompts.VX_BASE
+
+class TestSections:
+    #: One heading per job: identity, tool choice, the work loop, edits,
+    #: definition of done, optional swarm coordination, voice, safety.
+    REQUIRED = ("# You", "# Tools", "# Work loop", "# Edits", "# Done", "# Output", "# Safety")
+
+    def test_each_required_section_appears_exactly_once(self, tmp_path):
+        prompt = builder.build_system_prompt(str(tmp_path), include_git_context=False)
+        for heading in self.REQUIRED:
+            assert prompt.count(heading) == 1, heading
+
+    def test_no_block_repeats_another_block_line(self):
+        # The cheap guard against re-bloating: content that belongs to one job
+        # must not be restated in another, because the second copy is the one
+        # that drifts.
+        lines: dict[str, str] = {}
+        for block in prompts.VX_CORE:
+            for line in block.body.splitlines():
+                text = line.strip().lstrip("- ").strip()
+                if len(text) < 40:
+                    continue
+                assert text not in lines, f"{block.name} repeats {lines[text]}: {text}"
+                lines[text] = block.name
+
+    def test_the_core_stays_within_its_budget(self):
+        # A regression guard, not a target: growth is allowed only with a
+        # deletion that pays for it.
+        assert len(prompts.render_blocks(prompts.VX_CORE, SWARM_TOOLS)) <= 4_400
+        assert len(prompts.render_blocks(prompts.VX_LITE_BLOCKS, SWARM_TOOLS)) <= 1_200
+
+    def test_it_makes_no_capability_claim_the_harness_cannot_keep(self):
+        text = prompts.VX_BASE.lower()
+        for claim in ("sandbox", "verified", "automatic"):
+            assert claim not in text, claim
+
+    def test_it_names_no_model_family(self):
+        # One prompt, identical for every model: no vendor text, no family
+        # correction, nothing a swap would make stale.
+        text = prompts.VX_BASE.lower()
+        for family in ("claude", "anthropic", "openai", "gpt-", "gemini", "google"):
+            assert family not in text, family
+
+
+class TestToolDependentBlocks:
+    def test_the_swarm_block_renders_when_the_tools_are_there(self):
+        text = prompts.render_blocks(prompts.VX_CORE, SWARM_TOOLS)
+        assert "# Swarm" in text
+        for call in ('swarm{action:"add"}', 'board{action:"post"', 'board{action:"wait"'):
+            assert call in text, call
+
+    def test_the_swarm_block_is_absent_without_them(self):
+        # Workers and subagents do not get swarm/board, so the procedure would
+        # be a description of a tool they cannot call.
+        text = prompts.render_blocks(prompts.VX_CORE, PLAIN_TOOLS)
+        assert "# Swarm" not in text
+        assert len(text) < len(prompts.render_blocks(prompts.VX_CORE))
 
 
 class TestToolRouting:
     def test_every_tool_the_prompt_routes_has_a_bullet(self):
-        # A stale routing line costs a malformed call per turn: the `# Act`
-        # bullets are what the model copies into its arguments.
+        # A stale routing line costs a malformed call per turn: the `# Tools`
+        # block is what the model copies into its arguments.
         for tool in ("read", "search", "apply_patch", "web", "skill", "bash", "ask_user", "todo"):
             assert f"`{tool}`" in prompts.VX_BASE, tool
 
-    def test_it_does_not_teach_a_bash_parameter_that_was_removed(self):
-        assert "background=true" not in prompts.VX_BASE
-        assert "wait_ms=1" in prompts.VX_BASE
+    def test_the_shell_is_scoped_to_commands(self):
+        text = " ".join(prompts.VX_BASE.split())
+        assert "Never read, search or edit with it." in text
 
 
 class TestSkillsAreOptional:
@@ -46,3 +119,18 @@ class TestSkillsAreOptional:
         text = prompts.VX_BASE.lower()
         assert "must load" not in text
         assert "err on the side of loading" not in text
+
+
+class TestLiteIsOptIn:
+    def test_the_default_prompt_is_the_same_for_every_session(self, tmp_path):
+        first = builder.build_system_prompt(str(tmp_path), include_git_context=False)
+        second = builder.build_system_prompt(str(tmp_path), include_git_context=False)
+        assert first == second
+        assert "# Work loop" in first
+
+    def test_lite_is_only_what_the_flag_asks_for(self, tmp_path):
+        lite = builder.build_system_prompt(
+            str(tmp_path), include_git_context=False, prompt_tier=TIER_LITE
+        )
+        assert "# Rules" in lite and "# Rules" not in prompts.VX_BASE
+        assert len(lite) < len(prompts.VX_BASE)

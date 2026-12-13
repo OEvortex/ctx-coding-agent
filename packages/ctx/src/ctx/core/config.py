@@ -122,6 +122,9 @@ class SystemPromptConfig(BaseModel):
     git_context: bool = False
     ponytail: bool = False
     todo_context: bool = False
+    #: ``full`` is the one prompt every model gets. ``lite`` opts into the
+    #: shorter body; it is never selected from the model id.
+    prompt_tier: Literal["full", "lite"] = "full"
 
 
 class AuthConfig(BaseModel):

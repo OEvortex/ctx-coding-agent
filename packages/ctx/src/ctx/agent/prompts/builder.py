@@ -21,21 +21,41 @@ from ctx.agent.tools import BaseTool
 from ctx.core.config import config as ctx_config
 
 from .env import build_env_section
-from .registry import PromptEnv, base_prompt, prompt_sections, register_prompt_section
+from .registry import (
+    TIER_FULL,
+    TIER_LITE,
+    PromptEnv,
+    base_prompt,
+    prompt_sections,
+    register_prompt_section,
+)
 from .tooling import build_tool_guidelines_section
 
 
-def _resolve_base(override: str | None) -> str:
-    """Caller override > extra-instructions replace > registered provider."""
+def _resolve_base(override: str | None, env: PromptEnv) -> str:
+    """Caller override > registered provider (which renders for the tier)."""
     if override is not None:
         return override
-    return base_prompt()
+    return base_prompt(env)
 
 
 def _resolve_git_flag(include_git: bool | None) -> bool:
     if include_git is not None:
         return include_git
     return ctx_config.llm.system_prompt.git_context
+
+
+def _resolve_tier(prompt_tier: str | None) -> str:
+    """Explicit argument > ``llm.system_prompt.prompt_tier`` > ``full``.
+
+    One prompt is the default for every model; ``lite`` is opt-in because it
+    trades doctrine for brevity and nobody can know in advance whether a given
+    model needs that trade.
+    """
+    if prompt_tier is not None:
+        return TIER_LITE if prompt_tier == TIER_LITE else TIER_FULL
+    configured = getattr(ctx_config.llm.system_prompt, "prompt_tier", TIER_FULL)
+    return TIER_LITE if configured == TIER_LITE else TIER_FULL
 
 
 def _resolve_ponytail_flag(include_ponytail: bool | None) -> bool:
@@ -103,6 +123,7 @@ def build_system_prompt(
     extra_instructions_mode: str = "append",
     skills: list[Any] | None = None,
     section_snapshot: dict[str, str] | None = None,
+    prompt_tier: str | None = None,
 ) -> str:
     """Compose the final system prompt for the agent.
 
@@ -125,17 +146,12 @@ def build_system_prompt(
             sections at first render; pass the same dict on every rebuild
             of a session and clear it at session boundaries. ``None``
             renders every section fresh, as before.
+        prompt_tier: ``"lite"`` for the short body. ``None`` reads
+            ``llm.system_prompt.prompt_tier``, which defaults to ``"full"``:
+            the same prompt text for every model.
     """
     if context is None:
         context = Context.load(cwd)
-
-    base = _resolve_base(base_content)
-    if extra_instructions and extra_instructions_mode == "replace":
-        base = extra_instructions
-    sections: list[str] = [base] if base else []
-
-    if extra_instructions and extra_instructions_mode == "append":
-        sections.append(extra_instructions)
 
     env = PromptEnv(
         cwd=cwd,
@@ -145,7 +161,17 @@ def build_system_prompt(
         include_git_context=_resolve_git_flag(include_git_context),
         include_ponytail=_resolve_ponytail_flag(include_ponytail),
         section_snapshot=section_snapshot if section_snapshot is not None else {},
+        prompt_tier=_resolve_tier(prompt_tier),
     )
+
+    base = _resolve_base(base_content, env)
+    if extra_instructions and extra_instructions_mode == "replace":
+        base = extra_instructions
+    sections: list[str] = [base] if base else []
+
+    if extra_instructions and extra_instructions_mode == "append":
+        sections.append(extra_instructions)
+
     for section in prompt_sections():
         if section.name in _VOLATILE_SECTIONS and section.name in env.section_snapshot:
             text = env.section_snapshot[section.name] or None
