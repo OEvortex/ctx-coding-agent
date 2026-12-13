@@ -479,6 +479,8 @@ class ConversationRuntime:
                 extra_instructions_mode=mode,
                 skills=agent_skills,
                 section_snapshot=self._prompt_section_snapshot,
+                model=self.model,
+                model_provider=self.model_provider,
             )
         else:
             new_prompt = prompts.build(
@@ -488,6 +490,8 @@ class ConversationRuntime:
                 extra_instructions=extra,
                 extra_instructions_mode=mode,
                 skills=agent_skills,
+                model=self.model,
+                model_provider=self.model_provider,
             )
         # Agent._system_prompt is intentionally a private attribute we
         # rebuild on activation; the type checker doesn't know that.
@@ -675,6 +679,8 @@ class ConversationRuntime:
                 extra_instructions_mode=mode,
                 skills=skills,
                 section_snapshot=self._prompt_section_snapshot,
+                model=self.model,
+                model_provider=self.model_provider,
             )
         else:
             built = prompts.build(
@@ -684,6 +690,8 @@ class ConversationRuntime:
                 extra_instructions=extra,
                 extra_instructions_mode=mode,
                 skills=skills,
+                model=self.model,
+                model_provider=self.model_provider,
             )
         # An active agent's instructions are per-session state, so a cached
         # prompt from a different agent would be wrong; without one, the session
