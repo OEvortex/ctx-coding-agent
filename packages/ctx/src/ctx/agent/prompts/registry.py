@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from inspect import signature
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -33,6 +34,24 @@ class PromptEnv:
     #: prompt prefix. Owned by the caller (the runtime); cleared at session
     #: boundaries.
     section_snapshot: dict[str, str] = field(default_factory=dict)
+    #: Model the prompt is being built for. The runtime knows it; sections use
+    #: it to pick a family overlay or the LITE tier. ``None`` means "unknown",
+    #: which must render the neutral full prompt rather than guess.
+    model: str | None = None
+    model_provider: str | None = None
+    #: Resolved by the builder from the model catalog when the caller did not
+    #: pass it. ``None`` when the catalog has no entry.
+    model_context_window: int | None = None
+
+    def tool_names(self) -> set[str] | None:
+        """Names of the active tools, or ``None`` when the set is unknown.
+
+        Sections that describe an optional tool read this so they can stay out
+        of the prompt when the tool is not there.
+        """
+        if self.tools is None:
+            return None
+        return {tool.name for tool in self.tools}
 
 
 @dataclass(frozen=True)
@@ -44,25 +63,50 @@ class PromptSection:
     render: Callable[[PromptEnv], str | None]
 
 
-_base_provider: Callable[[], str] | None = None
+_base_provider: Callable[[PromptEnv | None], str] | None = None
 _sections: dict[str, PromptSection] = {}
 
 
-def register_base_prompt(provider: Callable[[], str], *, replace: bool = False) -> None:
+def _call_provider(provider: Callable[..., str], env: PromptEnv | None) -> str:
+    """Call a base provider that may or may not want the ``PromptEnv``.
+
+    Providers written before ``PromptEnv`` existed take no arguments; keeping
+    them working costs one ``signature`` read per prompt build, and a product
+    that wants the model id or tier does not have to be registered differently.
+    """
+    try:
+        params = [
+            p
+            for p in signature(provider).parameters.values()
+            if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL)
+        ]
+    except (TypeError, ValueError):
+        return provider(env)
+    if not params:
+        return provider()
+    return provider(env)
+
+
+def register_base_prompt(
+    provider: Callable[[PromptEnv | None], str], *, replace: bool = False
+) -> None:
     """Set the default base-identity provider.
 
-    ``provider()`` returns the persona/rules string used when the caller does
-    not pass ``base_content``. ``replace=True`` overwrites an existing
-    provider; otherwise the first registration wins.
+    ``provider(env)`` returns the persona/rules string used when the caller
+    does not pass ``base_content``; the ``env`` lets it vary by model tier. A
+    zero-argument callable is accepted for compatibility. ``replace=True``
+    overwrites an existing provider; otherwise the first registration wins.
     """
     global _base_provider
     if replace or _base_provider is None:
         _base_provider = provider
 
 
-def base_prompt() -> str:
+def base_prompt(env: PromptEnv | None = None) -> str:
     """The registered base prompt, or ``""`` when no product provides one."""
-    return _base_provider() if _base_provider is not None else ""
+    if _base_provider is None:
+        return ""
+    return _call_provider(_base_provider, env)
 
 
 def register_prompt_section(
