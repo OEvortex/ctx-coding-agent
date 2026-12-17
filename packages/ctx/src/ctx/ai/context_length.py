@@ -14,7 +14,6 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 logger = logging.getLogger(__name__)
@@ -173,7 +172,11 @@ class ContextLengthManager:
                     self._save_to_cache(data)
                 self._stale = False
                 logger.info("Loaded model limits from models.dev")
-        except (URLError, Exception) as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            # Deliberately broad: this runs on a daemon thread that the model
+            # picker reads from, and a parse or transport failure of any kind
+            # must leave the cached limits in place rather than kill the
+            # refresh for the life of the process.
             logger.debug("Failed to fetch model limits: %s", exc)
 
     def _parse_limits(self, data: dict[str, Any]) -> None:

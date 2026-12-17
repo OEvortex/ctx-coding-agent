@@ -106,8 +106,8 @@ class CustomMessageEntry(EntryBase):
 
 #: Custom entry whose content is model-facing rather than audit-only.
 #:
-#: Most custom entries (revert records, snapshots, handoff links) exist for the
-#: transcript and must never reach the provider. A refinement notice was the
+#: Most custom entries (handoff links, audit records) exist for the transcript
+#: and must never reach the provider. A refinement notice was the
 #: exception -- the model was meant to read it, so `Session.messages` converted
 #: it back into a conversation message. Nothing writes one any more, but the
 #: read path stays so a session recorded before the harness was removed still
@@ -480,8 +480,14 @@ class Session:
             isinstance(entry, CustomMessageEntry)
             and entry.custom_type == SUBAGENT_USAGE_CUSTOM_TYPE
         )
+        # ``_flushed`` means a session row already exists on disk (a leaf, a
+        # checkpoint, or an earlier assistant turn put it there). Past that
+        # point every append has to land: skipping one used to leave the in-
+        # memory branch longer than the stored one, so a reload came back with
+        # a different leaf and silently lost the turn.
         if (
             not has_assistant
+            and not self._flushed
             and not isinstance(entry, RuntimeCheckpointEntry)
             and not is_usage_charge
         ):
