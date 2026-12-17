@@ -1,5 +1,5 @@
 """Session lifecycle: /new, /clear, /session, /handoff,
-/compact, /export, /copy, /undo, /redo, /usage and /recap."""
+/compact, /export, /copy, /usage and /recap."""
 
 from __future__ import annotations
 
@@ -308,91 +308,6 @@ class SessionCommands(CommandSupport):
             self._fail(f"could not copy: {exc}")
             return
         self._ok(f"copied the last answer ({len(text):,} chars) to the clipboard")
-
-    # -- /undo and /redo -------------------------------------------------
-
-    def _handle_undo_command(self) -> None:
-        from ctx.agent import revert as rv
-
-        rt = self.runtime
-        if rt is None or rt.session is None:
-            self._fail("no active session")
-            return
-        if not self._require_idle("undo"):
-            return
-        target = rv.previous_boundary(rt.session)
-        if target is None:
-            self._warn("nothing left to undo")
-            return
-        try:
-            state = rv.stage(rt.session, target, cwd=self.cwd)
-        except rv.RevertError as exc:
-            self._fail(str(exc))
-            return
-        self.viewport.clear()
-        self._welcome()
-        self._render_session_history()
-        self._render_revert_state(state)
-        self._refresh_stats(force=True)
-
-    def _handle_redo_command(self) -> None:
-        from ctx.agent import revert as rv
-
-        rt = self.runtime
-        if rt is None or rt.session is None:
-            self._fail("no active session")
-            return
-        if not self._require_idle("redo"):
-            return
-        if rv.current_state(rt.session) is None:
-            self._warn("nothing to redo — no revert is in effect")
-            return
-        target = rv.next_boundary(rt.session)
-        if target is None:
-            changed = rv.unrevert(rt.session, cwd=self.cwd)
-            detail = f", {changed} files restored" if changed else ""
-            self._ok(f"redone — back at the newest turn{detail}")
-            return
-        try:
-            state = rv.stage(rt.session, target, cwd=self.cwd)
-        except rv.RevertError as exc:
-            self._fail(str(exc))
-            return
-        self.viewport.clear()
-        self._welcome()
-        self._render_session_history()
-        self._render_revert_state(state, direction="forward")
-        self._refresh_stats(force=True)
-
-    def _render_revert_state(self, state: Any, *, direction: str = "back") -> None:
-        from ctx.agent import revert
-
-        summary = revert.describe(state)
-        for prefix in ("Rewound", "Reverted"):
-            if summary.startswith(prefix):
-                summary = ("Moved" if direction == "forward" else prefix) + summary[len(prefix) :]
-                break
-        self._notice(summary, tone="information")
-        files = getattr(state, "files", []) or []
-        if files:
-            rows = []
-            for diff in files[:8]:
-                mark = {"added": "A", "deleted": "D"}.get(diff.status, "M")
-                delta = (
-                    f"+{diff.additions} -{diff.deletions}"
-                    if (diff.additions or diff.deletions)
-                    else ""
-                )
-                rows.append((diff.path, f"{mark} {delta}".strip()))
-            self._report(
-                "Files restored",
-                [("changed", rows)],
-                detail="/redo to step forward again"
-                if len(files) <= 8
-                else f"… {len(files) - 8} more; /redo to step forward",
-            )
-        else:
-            self._notice("/redo to step forward again")
 
     # -- /handoff --------------------------------------------------------
 

@@ -11,8 +11,8 @@ working rather than breaking every caller.
 
 The re-exports are lazy: importing this package used to mount the whole plugin
 kernel, so reaching any leaf like ``ctx.agent.context.skills`` through it cost
-~550ms the leaf does not use. Submodule imports (``from ctx.agent import
-revert``) are unaffected — they fall through to the real submodule.
+~550ms the leaf does not use. Submodule imports are unaffected — they fall
+through to the real submodule.
 """
 
 import importlib

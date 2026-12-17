@@ -9,7 +9,7 @@ picker, or the composer used as a one-line prompt.
   /notifications
 - models.py   — /model, /provider
 - sessions.py — /new, /clear, /session, /handoff, /compact,
-  /export, /copy, /undo, /redo, /usage, /recap
+  /export, /copy, /usage, /recap
 - agents.py   — /agent, /switch
 - auth.py     — /login, /logout
 - system.py   — /skills, /tools, /reload, /update
@@ -47,8 +47,6 @@ SLASH_COMMANDS: list[tuple[str, str, str]] = [
     ("/clear", "clear the transcript, keep the session", "Session"),
     ("/attach", "attach an image to the next prompt", "Session"),
     ("/compact", "summarise the context window", "Session"),
-    ("/undo", "rewind the last turn and its files", "Session"),
-    ("/redo", "step forward again", "Session"),
     ("/session", "switch to another session", "Session"),
     ("/usage", "token usage for this session and overall", "Session"),
     ("/export", "write the session to an HTML file", "Session"),
@@ -125,8 +123,6 @@ NEEDS_RUNTIME = frozenset(
         "new",
         "clear",
         "compact",
-        "undo",
-        "redo",
         "session",
         "usage",
         "export",
@@ -184,8 +180,6 @@ class CommandsMixin(
             "clear": self._handle_clear_command,
             "attach": lambda: self._handle_attach_command(args),
             "compact": lambda: self._handle_compact_command(args),
-            "undo": self._handle_undo_command,
-            "redo": self._handle_redo_command,
             "session": self._handle_session_command,
             "usage": self._handle_usage_command,
             "export": self._handle_export_command,

@@ -65,15 +65,13 @@ OAuth providers open a browser and print the authorization URL. API keys are ent
 | `/session` | | Session picker: saved sessions for this directory as a tree (handoff children nested under parents), with message counts and age. Filterable |
 | `/compact` | `[focus]` | Summarize the context window now; text steers the summary |
 | `/handoff` | `<query>` | Create a handoff session seeded with this conversation and pre-fill the composer with `<query>`; press enter to send |
-| `/undo` | | Rewind the last turn: restores the agent's file edits and stages the boundary, reporting files with A/M/D marks |
-| `/redo` | | Step forward again, or clear the revert at the newest turn |
 | `/usage` | | Token usage: this session, rolling month, and lifetime over a year heatmap. Runs in a worker thread because it reads every session log |
 | `/export` | | Write the session to an HTML file in the working directory |
 | `/copy` | | Copy the last assistant message to the clipboard |
 | `/recap` | | Draft a "where you left off" summary into the composer box |
 | `/attach` | `[path]` | Attach an image to the next prompt. No argument lists pending attachments; `clear`, `none`, `off` drops them. Same list ctrl+v fills |
 
-`/new`, `/clear`, `/compact`, `/undo`, `/redo`, `/session`, and `/handoff` refuse while a turn is running (`cannot <verb> while the agent is running — press esc to interrupt`).
+`/new`, `/clear`, `/compact`, `/session`, and `/handoff` refuse while a turn is running (`cannot <verb> while the agent is running — press esc to interrupt`).
 
 ## Agents
 
