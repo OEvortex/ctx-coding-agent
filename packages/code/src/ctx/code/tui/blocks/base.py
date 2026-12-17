@@ -198,7 +198,7 @@ class Assistant(Block):
     _genui_uis: list = field(default_factory=list, repr=False, compare=False)
     _genui_spans: list[tuple[int, int]] = field(default_factory=list, repr=False, compare=False)
 
-    def _sync_genui(self) -> list[tuple[str, object, bool]]:
+    def _sync_genui(self) -> list[tuple[str, str, bool]]:
         """Split the reply into prose and genui programs, reusing ``GenUI``."""
         from ctx.term import genui as _genui
 

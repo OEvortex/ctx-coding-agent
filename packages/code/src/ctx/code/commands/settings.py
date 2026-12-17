@@ -275,6 +275,50 @@ class SettingsCommands(CommandSupport):
         self._ok(f"theme changed to {applied.name}", topic="theme")
         self._draw(force=True)
 
+    # -- /diff -----------------------------------------------------------
+
+    def _current_diff_style(self) -> str:
+        from ctx.code.tui.blocks import diff as diff_block
+
+        return diff_block.diff_style()
+
+    def _handle_diff_command(self, args: str) -> None:
+        from ctx.code.tui.blocks import diff as diff_block
+
+        requested = args.strip().lower()
+        if requested:
+            self._select_diff_style(requested)
+            return
+        current = diff_block.diff_style()
+        items = [
+            footer.MenuItem(
+                label=f"{name} ✓" if name == current else name,
+                detail=diff_block.DIFF_STYLE_LABELS.get(name, ""),
+                metadata="current" if name == current else "",
+                value=name,
+            )
+            for name in diff_block.DIFF_STYLES
+        ]
+        index = next((i for i, name in enumerate(diff_block.DIFF_STYLES) if name == current), 0)
+        self._open_menu(
+            items,
+            noun="Diff UI",
+            on_select=lambda item: self._select_diff_style(item.value or item.label),
+            selected=index,
+            filterable=False,
+        )
+
+    def _select_diff_style(self, name: str) -> None:
+        from ctx.code.tui.blocks import diff as diff_block
+
+        try:
+            applied = diff_block.set_diff_style(name)
+        except ValueError as exc:
+            self._fail(str(exc))
+            return
+        self._ok(f"diff style changed to {applied}", topic="diff")
+        self._draw(force=True)
+
     # -- /notifications --------------------------------------------------
 
     def _handle_notifications_command(self, args: str) -> None:
@@ -341,6 +385,7 @@ class SettingsCommands(CommandSupport):
                 label="permissions", detail=config.permissions.mode, value="permissions"
             ),
             footer.MenuItem(label="themes", detail=theme_module.current().name, value="themes"),
+            footer.MenuItem(label="diff-ui", detail=self._current_diff_style(), value="diff-ui"),
             footer.MenuItem(label="thinking", detail=thinking, value="thinking"),
             footer.MenuItem(
                 label="thinking-lines",
@@ -401,6 +446,9 @@ class SettingsCommands(CommandSupport):
             self._warn("git context applies to new conversations (/new) or after a restart")
         elif value == "themes":
             self._handle_themes_command("")
+            return
+        elif value == "diff-ui":
+            self._handle_diff_command("")
             return
         elif value == "thinking":
             self._handle_thinking_command("")
