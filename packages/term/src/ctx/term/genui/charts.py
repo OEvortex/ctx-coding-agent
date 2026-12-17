@@ -77,7 +77,8 @@ def render_chart(args: list, width: int) -> list[str]:
     height_arg = _arg(args, 6)
     height = int(height_arg) if _is_number(height_arg) else None
     if chart_type in ("bar", "column"):
-        if stacked and len(series) > 1:
+        has_negative = any((_num(row.get(name)) or 0) < 0 for row in rows_data for name in series)
+        if stacked and len(series) > 1 and not has_negative:
             return _stacked_bar_chart(rows_data, x_key, series, width, fmt, height)
         return _bar_chart(rows_data, x_key, series, width, fmt, height)
     if chart_type in ("line", "area"):
@@ -196,8 +197,9 @@ def _bar_chart(
     label_w = max(ansi.width(label) for label, _n, _v in entries)
     value_texts = [_value_text(v, fmt) for _l, _n, v in entries]
     value_w = max(ansi.width(t) for t in value_texts)
-    label_w = min(label_w, max(8, width // 2))
-    bar_w = max(4, width - label_w - value_w - 3)
+    label_w = min(label_w, max(4, width // 3))
+    value_w = min(value_w, max(2, width // 4))
+    bar_w = max(1, width - label_w - value_w - 3)
     glyphs = "█▓▒░"
     rows: list[str] = []
     for (label, name, value), value_text in list(zip(entries, value_texts, strict=True))[:24]:
@@ -347,23 +349,24 @@ def _proportion_chart(
     entries: list[tuple[str, float]] = []
     for row in rows_data:
         value = _num(row.get(series[0]))
-        if value is not None:
+        if value is not None and value >= 0:
             entries.append((_cat_label(row, x_key), value))
     total = sum(v for _l, v in entries)
     if total <= 0 or not entries:
         return []
     glyphs = "█▓▒░▚▞"
-    bar_w = max(10, min(48, width - 2))
+    bar_w = max(1, min(48, width - 2))
     bar = ""
     for idx, (_label, value) in enumerate(entries):
         bar += glyphs[idx % len(glyphs)] * round(value / total * bar_w)
     rows = [ansi.clip(bar[:bar_w], width)]
     for idx, (label, value) in enumerate(entries):
         pct = 100 * value / total
-        rows.append(
+        row = (
             f"{theme.dim_style}{glyphs[idx % len(glyphs)]} {label} · "
             f"{_value_text(value, 'number')} ({pct:.0f}%){ansi.RESET}"
         )
+        rows.append(ansi.clip(row, width))
     return rows
 
 
@@ -412,8 +415,9 @@ def render_heatmap(args: list, width: int) -> list[str]:
                 width,
             )
         )
-    rows.append(
+    scale = (
         f"{theme.dim_style}scale {_value_text(lo, 'number')} \u2591\u2592\u2593\u2588 "
         f"{_value_text(hi, 'number')}{ansi.RESET}"
     )
+    rows.append(ansi.clip(scale, width))
     return rows

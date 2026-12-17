@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 from dataclasses import dataclass, field
 
 from ctx.term import ansi
@@ -78,6 +79,7 @@ class GenUI:
     _choice_indices: dict = field(default_factory=dict, repr=False)
     _buffers: dict = field(default_factory=dict, repr=False)
     _history: list = field(default_factory=list, repr=False)
+    _drag_recorded: bool = field(default=False, repr=False)
     #: A short status message from the last action ("Copied to clipboard"),
     #: painted as the last row until the host clears it or an action replaces it.
     notice: str = ""
@@ -276,7 +278,8 @@ class GenUI:
             end -= 1
         rows = rows[:end]
         if self.notice:
-            rows.append(f"{_theme.current().dim_style}{self.notice}{ansi.RESET}")
+            notice = ansi.clip_ellipsis(self.notice, width)
+            rows.append(f"{_theme.current().dim_style}{notice}{ansi.RESET}")
         self._render_key = cache_key
         self._render_cache = list(rows)
         self._focus_cache = list(ctx.focusables)
@@ -565,7 +568,7 @@ class GenUI:
                 return index
         return None
 
-    def _set_slider_col(self, item: _Focusable, col: int) -> bool:
+    def _set_slider_col(self, item: _Focusable, col: int, *, record: bool = True) -> bool:
         if item.binding is None or item.track is None:
             return False
         current = _num(self.state.get(item.binding)) or 0.0
@@ -580,8 +583,9 @@ class GenUI:
             value = low + round((value - low) / step) * step
         new_value = _tidy_number(max(low, min(high, value)))
         changed = new_value != self.state.get(item.binding)
-        if changed:
+        if changed and (record or not self._drag_recorded):
             self._push_undo()
+            self._drag_recorded = True
         self.state[item.binding] = new_value
         self._buffers.pop(item.binding, None)
         return changed
@@ -664,8 +668,9 @@ class GenUI:
             if self._mouse_down and 0 <= self.focus_index < len(self._focusables):
                 focused = self._focusables[self.focus_index]
                 if focused.kind == "slider":
-                    # Dragging follows the column even off the track row.
-                    return self._set_slider_col(focused, col)
+                    # Dragging follows the column even off the track row; the
+                    # whole drag is one undo step, recorded on the press.
+                    return self._set_slider_col(focused, col, record=False)
             hover = index if index is not None else -1
             changed = hover != self._hover_index
             self._hover_index = hover
@@ -707,7 +712,11 @@ class GenUI:
         if item.disabled:
             return True
         if item.kind == "slider":
-            return self._set_slider_col(item, col)
+            self._drag_recorded = False
+            changed = self._set_slider_col(item, col)
+            if changed:
+                self._drag_recorded = True
+            return changed
         if item.segments and row == item.segment_row:
             for start, end, value in item.segments:
                 if start <= col < end and item.binding is not None:
@@ -779,13 +788,32 @@ def render(source: str, cols: int, *, streaming: bool = False) -> list[str]:
 
 
 def _default_step(item: _Focusable) -> float:
-    if item.minimum is not None and item.maximum is not None and item.maximum > item.minimum:
-        span = item.maximum - item.minimum
-        for candidate in (100, 50, 20, 10, 5, 2, 1, 0.5, 0.1):
-            if span / candidate >= 5:
-                return candidate if span / candidate < 200 else 1.0
+    """A readable slider step: about ten positions on a 1-2-5 scale."""
+    if item.minimum is None or item.maximum is None or item.maximum <= item.minimum:
         return 1.0
-    return 1.0
+    span = item.maximum - item.minimum
+    integer_bounds = (
+        float(item.minimum).is_integer() and float(item.maximum).is_integer() and span >= 2
+    )
+    target = 10.0
+    exponent = math.floor(math.log10(span / target))
+    candidates = sorted(
+        {
+            multiplier * (10.0**power)
+            for power in (exponent - 1, exponent, exponent + 1)
+            for multiplier in (1, 2, 5)
+        }
+    )
+    if integer_bounds:
+        whole = [c for c in candidates if c >= 1 and float(c).is_integer()]
+        for candidate in whole:
+            if span / candidate <= target + 2:
+                return float(candidate)
+        return float(max(1.0, round(span / target)))
+    for candidate in candidates:
+        if span / candidate <= target + 2:
+            return float(candidate)
+    return float(candidates[-1])
 
 
 def _tidy_number(value: float) -> object:

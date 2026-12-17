@@ -265,6 +265,8 @@ class _Program:
     defs: dict[str, tuple] = field(default_factory=dict)
     order: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    #: (name, line) for every assignment that shadowed an earlier definition.
+    duplicates: list[tuple[str, int]] = field(default_factory=list)
 
 
 _ASSIGN_RE = re.compile(r"^\s*(\$?[A-Za-z_]\w*)\s*=\s*(.+)$", re.S)
@@ -311,10 +313,33 @@ def _parse_tokens(name: str, tokens: list[_Tok]) -> tuple:
     return ("ok", name, node)
 
 
+def _strip_comment(line: str) -> str:
+    """Drop a ``//`` comment outside string literals, keeping the rest."""
+    quote = ""
+    escaped = False
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == "/" and index + 1 < len(line) and line[index + 1] == "/":
+            return line[:index]
+        index += 1
+    return line
+
+
 def _parse_line(line: str) -> tuple:
     """Parse one assignment line into ``("skip")``, ``("err", msg)`` or
     ``("ok", name, node)``. Kept line-independent so a streaming host can
     cache results for the stable prefix and only re-parse the tail."""
+    line = _strip_comment(line)
     stripped = line.strip()
     if not stripped or stripped.startswith("//"):
         return ("skip",)
@@ -365,6 +390,7 @@ class _TailLine:
 
     def parse(self, line: str) -> tuple:
         """Same contract as :func:`_parse_line`, reusing earlier tokens."""
+        line = _strip_comment(line)
         stripped = line.strip()
         if not stripped or stripped.startswith("//"):
             return ("skip",)
@@ -439,7 +465,7 @@ def _parse_program(
     total = len(lines)
     index = 0
     while index < total:
-        line = lines[index]
+        line = _strip_comment(lines[index])
         stripped = line.strip()
         if not stripped or stripped.startswith("//"):
             index += 1
@@ -449,7 +475,7 @@ def _parse_program(
         logical = line
         while _open_depth(logical) > 0 and end_index + 1 < total:
             end_index += 1
-            logical += "\n" + lines[end_index]
+            logical += "\n" + _strip_comment(lines[end_index])
         is_tail = end_index == total - 1
         if logical == line:
             result = line_cache.get(line) if line_cache is not None else None
@@ -473,6 +499,8 @@ def _parse_program(
             continue
         name, node = result[1], result[2]
         key = name if not name.startswith("$") else "$" + name[1:]
+        if key in seen:
+            program.duplicates.append((key, start_line))
         program.defs[key] = node
         if key not in seen:
             seen.add(key)

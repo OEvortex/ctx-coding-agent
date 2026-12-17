@@ -8,9 +8,9 @@ It never raises and never evaluates the program."""
 
 from __future__ import annotations
 
-from .analysis import _collect_refs
+from .analysis import _collect_refs, _direct_refs, _vars_of
 from .functions import _FUNCTIONS
-from .params import _COMPONENT_PARAMS
+from .params import _COMPONENT_PARAMS, _FUNCTION_PARAMS
 from .parser import _ASSIGN_RE, _parse_program
 
 _COMPONENT_NAMES = set(_COMPONENT_PARAMS)
@@ -104,6 +104,14 @@ def validate(source: str) -> list[dict]:
         if match:
             lines_of.setdefault(match.group(1), lineno)
 
+    for key, line in program.duplicates:
+        problems.append(
+            {
+                "line": line,
+                "message": f"`{key}` is defined more than once",
+                "hint": "rename one of them; the later definition wins",
+            }
+        )
     defs = program.defs
     if defs and "root" not in defs:
         problems.append(
@@ -148,6 +156,52 @@ def validate(source: str) -> list[dict]:
                     }
                 )
 
+    declared_vars = {key[1:] for key in defs if key.startswith("$")}
+    reported_vars: set[str] = set()
+    for key, node in defs.items():
+        line = lines_of.get(key)
+        for var in sorted(_vars_of(node)):
+            if var not in declared_vars and var not in reported_vars:
+                reported_vars.add(var)
+                problems.append(
+                    {
+                        "line": line,
+                        "message": f"`${var}` is used but never declared",
+                        "hint": f"add `${var} = <literal>` so it has a default value",
+                    }
+                )
+        for ref in sorted(_direct_refs(node)):
+            if ref not in defs:
+                problems.append(
+                    {
+                        "line": line,
+                        "message": f"undefined reference `{ref}`",
+                        "hint": "define it or fix the name; it currently renders as nothing",
+                    }
+                )
+
+    def check_named(
+        item: object, kind: str, name: str, allowed: tuple[str, ...] | None, line: int | None
+    ) -> None:
+        if allowed is None:
+            problems.append(
+                {
+                    "line": line,
+                    "message": f"named arguments are not supported for {kind} `{name}`",
+                    "hint": f"pass the arguments positionally to `{name}`",
+                }
+            )
+            return
+        label = item[1] if isinstance(item, tuple) and len(item) > 1 else ""
+        if label not in allowed:
+            problems.append(
+                {
+                    "line": line,
+                    "message": f"unknown argument `{label}` for {kind} `{name}`",
+                    "hint": "arguments: " + ", ".join(allowed),
+                }
+            )
+
     def walk(item: object, def_name: str | None) -> None:
         if isinstance(item, list):
             for part in item:
@@ -179,18 +233,26 @@ def validate(source: str) -> list[dict]:
                     )
             for arg in args:
                 if isinstance(arg, tuple) and arg and arg[0] == "named":
+                    check_named(arg, "component", name, _COMPONENT_PARAMS.get(name), line)
                     walk(arg[2], def_name)
                 else:
                     walk(arg, def_name)
             return
-        if kind == "func" and item[1] not in _FUNCTION_NAMES:
-            problems.append(
-                {
-                    "line": line,
-                    "message": f"unknown function `@{item[1]}`",
-                    "hint": "use only the @functions listed in the prompt",
-                }
-            )
+        if kind == "func":
+            fn_name = item[1]
+            if fn_name not in _FUNCTION_NAMES:
+                problems.append(
+                    {
+                        "line": line,
+                        "message": f"unknown function `@{fn_name}`",
+                        "hint": "use only the @functions listed in the prompt",
+                    }
+                )
+            for arg in item[2]:
+                if isinstance(arg, tuple) and arg and arg[0] == "named":
+                    check_named(
+                        arg, "function", "@" + fn_name, _FUNCTION_PARAMS.get(fn_name), line
+                    )
         for part in item[1:]:
             walk(part, def_name)
 

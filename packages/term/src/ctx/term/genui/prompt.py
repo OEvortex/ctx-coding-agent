@@ -220,7 +220,8 @@ _SYNTAX = (
     "null, arrays, objects or component calls; arguments may be positional or "
     "named (`Slider(value: $n, min: 1, max: 10)`). `$name = literal` declares "
     "mutable state; operators + - * / % == != > < >= <= && || ! and "
-    "`cond ? a : b`; dot access extracts a field from every row of a list.\n\n"
+    "`cond ? a : b`; dot access extracts a field from every row of a list. "
+    "`//` starts a comment.\n\n"
 )
 
 

@@ -186,11 +186,12 @@ class _Renderer:
             line_idx = shown[:pos].count("\n")
             line_start = shown.rfind("\n", 0, pos) + 1
             col = pos - line_start
-            visible = lines[:limit]
             if len(lines) > limit:
-                visible = [*lines[: limit - 1], "\u2026"]
-                if line_idx >= limit:
-                    line_idx = limit - 1
+                start = max(0, min(line_idx - limit // 2, len(lines) - limit))
+                visible = lines[start : start + limit]
+                line_idx -= start
+            else:
+                visible = lines
             if not shown:
                 visible = [(placeholder or "\u2026") + ("\u258c" if focused else "")]
             elif focused and 0 <= line_idx < len(visible):

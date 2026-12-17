@@ -750,3 +750,98 @@ class TestValidateAndCli:
         assert main([str(bad), "--check"]) == 1
         err = capsys.readouterr().err
         assert "unknown component `Wibble`" in err and "hint:" in err
+
+
+class TestExploratoryFixes:
+    def test_radio_group_named_args_in_any_order(self):
+        src = 'root = RadioGroup(label: "Pick", options: ["a", "b"], value: $v)\n$v = "a"'
+        assert genui.validate(src) == []
+        ui = genui.GenUI(src)
+        text = plain(ui.render(40, interactive=True))
+        assert "Pick" in text and "◉ a" in text
+        ui.handle_key("right")
+        assert ui.state["v"] == "b"
+
+    def test_svg_primitives_are_known_to_validate(self):
+        src = 'root = Svg([Rect(0, 0, 1, 1), Circle(1, 1, 2), Path("M0 0")], "0 0 10 10", "d")'
+        assert genui.validate(src) == []
+        assert "[drawing: d]" in plain(genui.render(src, 40))
+
+    def test_line_comments_anywhere_outside_strings(self):
+        src = """root = Col([ // start
+  // first item
+  Text("a"), // inline
+  Text("https://example.com")
+])
+"""
+        assert genui.validate(src) == []
+        text = plain(genui.render(src, 50))
+        assert "a" in text and "https://example.com" in text
+
+    def test_validate_reports_new_problem_kinds(self):
+        def messages(src):
+            return "\n".join(p["message"] for p in genui.validate(src))
+
+        assert "undefined reference `missing`" in messages("root = Text(missing)")
+        assert "`$level` is used but never declared" in messages("root = Slider($level, 0, 10)")
+        assert "unknown argument `colr`" in messages('root = Text("hi", colr: "red")')
+        assert "defined more than once" in messages('a = Text("1")\na = Text("2")\nroot = a')
+
+    def test_long_notice_is_clipped_to_width(self):
+        src = 'root = Button("Open", @OpenUrl("https://example.com/very/long/path"))'
+        ui = genui.GenUI(src)
+        ui.render(20, interactive=True)
+        ui.handle_key("enter")
+        rows = ui.render(20)
+        assert all(term.ansi.width(row) <= 20 for row in rows)
+        assert "Opening" in plain(rows)
+
+    def test_slider_default_step_is_readable(self):
+        src = "root = Slider($n, 1, 5)\n$n = 1"
+        ui = genui.GenUI(src)
+        ui.render(40, interactive=True)
+        ui.handle_key("right")
+        assert ui.state["n"] == 2
+
+    def test_slider_drag_is_one_undo_step(self):
+        src = 'root = Col([Slider($n, 0, 100), Text("n " + $n)])\n$n = 0'
+        ui = genui.GenUI(src)
+        ui.render(60, interactive=True)
+        slider = ui.focusables[0]
+        row = slider.rect_row + slider.rect_height - 1
+        start, width = slider.track
+        ui.handle_mouse("left", row, start)
+        for col in range(start + 2, start + width, 2):
+            ui.handle_mouse("move", row, col)
+        ui.handle_mouse("release", row, start)
+        assert ui.state["n"] == 100
+        assert len(ui._history) == 1
+        assert ui.undo() is True
+        assert ui.state["n"] == 0
+
+    def test_textarea_window_follows_cursor(self):
+        src = 'root = TextArea($t, "Body", "ph", 2)\n$t = "l1\\nl2\\nl3\\nl4"'
+        ui = genui.GenUI(src)
+        ui.render(30, interactive=True)
+        ui._cursors["t"] = len("l1\nl2\nl3")
+        text = plain(ui.render(30))
+        assert "l3" in text and "l1" not in text
+
+    def test_charts_clip_at_narrow_widths_and_ignore_negatives(self):
+        cases = [
+            'root = Chart("pie", [{x: "A", v: -1}, {x: "B", v: 2}], "x", ["v"])',
+            'root = Chart("bar", [{x: "alpha", v: 10}, {x: "beta", v: 5}], "x", ["v"])',
+            'root = Heatmap(["row one", "row two"], ["c1", "c2", "c3"], [[1, 2, 3], [4, 5, 6]])',
+        ]
+        for src in cases:
+            for width in (10, 20, 40):
+                rows = genui.render(src, width)
+                assert all(term.ansi.width(row) <= width for row in rows), (src, width, rows)
+        pie = plain(genui.render(cases[0], 40))
+        assert "-100%" not in pie and "200%" not in pie
+        assert "B" in pie
+
+    def test_stacked_chart_with_negatives_falls_back_to_grouped(self):
+        src = 'root = Chart("bar", [{x: "A", a: 5, b: -3}], "x", ["a", "b"], "number", true)'
+        text = plain(genui.render(src, 40))
+        assert "A · a" in text and "A · b" in text and "-" in text
