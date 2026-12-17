@@ -359,6 +359,13 @@ class Session:
         self._entries: builtins.list[SessionEntry] = []
         self._by_id: dict[str, SessionEntry] = {}
         self._leaf_id: str | None = None
+        #: Cached active branch, oldest first. ``None`` means it must be
+        #: rebuilt from the parent links; an append that continues the branch
+        #: extends it in place, so the per-turn readers stay O(1) amortized.
+        self._branch: builtins.list[SessionEntry] | None = None
+        #: Whether any assistant message has landed. Maintained on append so
+        #: ``_persist_entry`` does not rescan the transcript on every write.
+        self._has_assistant = False
 
         # Initial settings (used as fallback when no entries exist)
         self._initial_provider = initial_provider
@@ -434,15 +441,24 @@ class Session:
         return uuid.uuid4().hex
 
     def _append_entry(self, entry: SessionEntry) -> None:
+        previous_leaf = self._leaf_id
         self._entries.append(entry)
         self._by_id[entry.id] = entry
         self._leaf_id = entry.target_id if isinstance(entry, LeafEntry) else entry.id
+        if self._branch is not None and (
+            not isinstance(entry, LeafEntry) and entry.parent_id == previous_leaf
+        ):
+            self._branch.append(entry)
+        else:
+            self._branch = None
         self._note_facts(entry)
         self._persist_entry(entry)
 
     def _note_facts(self, entry: SessionEntry) -> None:
         if isinstance(entry, MessageEntry):
             self._message_count += 1
+            if entry.message.role == "assistant":
+                self._has_assistant = True
             if entry.message.role == "user" and not self._first_message:
                 self._first_message = _message_preview(entry.message)
         elif _entry_name(entry):
@@ -454,9 +470,7 @@ class Session:
         if not self._persist or not self._session_file:
             return
 
-        has_assistant = any(
-            isinstance(e, MessageEntry) and e.message.role == "assistant" for e in self._entries
-        ) or isinstance(entry, LeafEntry)
+        has_assistant = self._has_assistant or isinstance(entry, LeafEntry)
         # Checkpoints are durable work-in-progress and must reach disk even
         # before the first assistant message exists, otherwise a crash during
         # turn 1 loses the whole run -- the gate above used to drop them.
@@ -525,6 +539,7 @@ class Session:
         self._first_message = None
         self._name = None
         self._parent_id = None
+        self._has_assistant = False
         for entry in self._entries:
             self._note_facts(entry)
 
@@ -578,6 +593,8 @@ class Session:
         if not isinstance(entry, MessageEntry):
             raise ValueError(f"No message entry with id {entry_id!r}")
         entry.message = message
+        if message.role == "assistant":
+            self._has_assistant = True
         # Force the next persist to rewrite the whole log: an appended-only flush
         # would leave the superseded text on disk.
         self._flushed = False
@@ -745,8 +762,15 @@ class Session:
         return list(self._entries)
 
     def get_branch(self, leaf_id: str | None = None) -> builtins.list[SessionEntry]:
+        if leaf_id is not None:
+            return self._walk_branch(leaf_id)
+        if self._branch is None:
+            self._branch = self._walk_branch(self._leaf_id)
+        return list(self._branch)
+
+    def _walk_branch(self, leaf_id: str | None) -> builtins.list[SessionEntry]:
         path: builtins.list[SessionEntry] = []
-        current_id = self._leaf_id if leaf_id is None else leaf_id
+        current_id = leaf_id
         while current_id:
             entry = self._by_id.get(current_id)
             if entry is None:
@@ -783,8 +807,11 @@ class Session:
     @property
     def messages(self) -> builtins.list[Message]:
         """Messages for LLM context. If compaction exists, returns compacted view."""
+        # One branch walk for the whole build: this runs once per model call
+        # and used to re-walk the parent links for every section below.
+        branch = self.get_branch()
         last_compaction: CompactionEntry | None = None
-        for entry in reversed(self.active_entries):
+        for entry in reversed(branch):
             if isinstance(entry, CompactionEntry):
                 last_compaction = entry
                 break
@@ -792,7 +819,7 @@ class Session:
         if last_compaction is None:
             return [
                 message
-                for message in (self._llm_message(e) for e in self.active_entries)
+                for message in (self._llm_message(e) for e in branch)
                 if message is not None
             ]
 
@@ -818,7 +845,7 @@ class Session:
 
         if last_compaction.preserved_from_id:
             preserving = False
-            for entry in self.active_entries:
+            for entry in branch:
                 if entry.id == last_compaction.preserved_from_id:
                     preserving = True
                 if preserving and not (
@@ -832,7 +859,7 @@ class Session:
 
         # Find the compaction entry's position and include messages after it
         past_compaction = False
-        for entry in self.active_entries:
+        for entry in branch:
             if isinstance(entry, CompactionEntry) and entry.id == last_compaction.id:
                 past_compaction = True
                 continue

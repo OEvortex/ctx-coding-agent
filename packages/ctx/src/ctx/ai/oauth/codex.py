@@ -204,6 +204,35 @@ def _build_authorize_url(code_challenge: str, state: str, originator: str) -> st
     return f"{_AUTHORIZE_URL}?{query}"
 
 
+def _credentials_from_token_response(
+    data: dict[str, Any],
+    *,
+    account_id: str = "",
+    id_token: str | None = None,
+    error: str = "token response",
+) -> CodexCredentials:
+    """Build credentials from an OAuth token payload, shared by both flows."""
+    access = data.get("access_token")
+    refresh = data.get("refresh_token")
+    expires_in = data.get("expires_in")
+    if (
+        not isinstance(access, str)
+        or not isinstance(refresh, str)
+        or not isinstance(expires_in, int)
+    ):
+        raise RuntimeError(f"OpenAI Codex OAuth {error} missing required fields")
+
+    resolved_account = _extract_account_id(access) or account_id
+    returned_id_token = data.get("id_token")
+    return CodexCredentials(
+        access=access,
+        refresh=refresh,
+        expires=int(time.time() * 1000) + expires_in * 1000,
+        account_id=resolved_account,
+        id_token=returned_id_token if isinstance(returned_id_token, str) else id_token,
+    )
+
+
 async def _exchange_code_for_tokens(code: str, verifier: str) -> CodexCredentials:
     import aiohttp
 
@@ -228,27 +257,8 @@ async def _exchange_code_for_tokens(code: str, verifier: str) -> CodexCredential
             )
         data = await response.json()
 
-    access = data.get("access_token")
-    refresh = data.get("refresh_token")
-    expires_in = data.get("expires_in")
-    id_token = data.get("id_token")
-    if (
-        not isinstance(access, str)
-        or not isinstance(refresh, str)
-        or not isinstance(expires_in, int)
-    ):
-        raise RuntimeError("OpenAI Codex OAuth token response missing required fields")
-
-    account_id = _extract_account_id(access)
-    if not account_id:
-        account_id = data.get("account_id") or ""
-
-    return CodexCredentials(
-        access=access,
-        refresh=refresh,
-        expires=int(time.time() * 1000) + expires_in * 1000,
-        account_id=account_id,
-        id_token=id_token if isinstance(id_token, str) else None,
+    return _credentials_from_token_response(
+        data, account_id=data.get("account_id") or "", error="token response"
     )
 
 
@@ -517,26 +527,8 @@ async def refresh_codex_token(creds: CodexCredentials) -> CodexCredentials:
             )
         data = await response.json()
 
-    access = data.get("access_token")
-    refresh = data.get("refresh_token")
-    expires_in = data.get("expires_in")
-    if (
-        not isinstance(access, str)
-        or not isinstance(refresh, str)
-        or not isinstance(expires_in, int)
-    ):
-        raise RuntimeError("OpenAI Codex OAuth refresh response missing required fields")
-
-    account_id = _extract_account_id(access)
-    if not account_id:
-        account_id = creds.account_id
-
-    refreshed = CodexCredentials(
-        access=access,
-        refresh=refresh,
-        expires=int(time.time() * 1000) + expires_in * 1000,
-        account_id=account_id,
-        id_token=data.get("id_token") if isinstance(data.get("id_token"), str) else creds.id_token,
+    refreshed = _credentials_from_token_response(
+        data, account_id=creds.account_id, id_token=creds.id_token, error="refresh response"
     )
     save_codex_credentials(refreshed)
     return refreshed

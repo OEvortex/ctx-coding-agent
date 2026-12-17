@@ -76,6 +76,17 @@ class TestMinimalButAccurate:
         assert size <= 1200, f"bash schema grew to {size} chars"
 
 
+class TestCwdRuleInThePrompt:
+    def test_the_rule_renders_into_the_tool_usage_section(self):
+        # A field description alone did not stop models prefixing `cd … &&`:
+        # the rule also lives in the system prompt, via prompt_guidelines.
+        from ctx.agent.prompts.tooling import build_tool_guidelines_section
+
+        section = build_tool_guidelines_section([BashTool()])
+        assert "`cwd`" in section
+        assert "cd …" in section
+
+
 class TestNoDeadPlumbing:
     def test_a_job_no_longer_records_a_wait_nothing_reads(self):
         from ctx.code.jobs import Job

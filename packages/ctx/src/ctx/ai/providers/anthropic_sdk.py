@@ -6,7 +6,7 @@ from typing import Any
 import aiohttp
 
 from ctx.ai.base import BaseProvider, LLMStream, ProviderConfig, resolve_api_key
-from ctx.ai.providers.sanitize import sanitize_surrogates
+from ctx.ai.providers.sanitize import convert_user_message, sanitize_surrogates
 from ctx.ai.sdk._sse import StreamTruncatedError
 from ctx.ai.sdk.anthropic import AnthropicSDK
 from ctx.ai.sdk.base import GenerationConfig
@@ -77,27 +77,7 @@ class AnthropicSDKProvider(BaseProvider):
         return result
 
     def _convert_user_message(self, msg: UserMessage) -> SDKMessage:
-        if isinstance(msg.content, str):
-            content = sanitize_surrogates(msg.content)
-            if not content or content.isspace():
-                raise ValueError("User message content cannot be empty or whitespace-only")
-            return SDKMessage(role="user", content=content)
-
-        parts: list[str] = []
-        image_parts: list[str] = []
-        for item in msg.content:
-            if isinstance(item, TextContent):
-                text = sanitize_surrogates(item.text)
-                if text and not text.isspace():
-                    parts.append(text)
-            elif isinstance(item, ImageContent):
-                image_parts.append(f"data:{item.mime_type};base64,{item.data}")
-
-        content = "\n".join(parts) if parts else ""
-        if not content and not image_parts:
-            raise ValueError("User message content cannot be empty or whitespace-only")
-
-        return SDKMessage(role="user", content=content, image_parts=image_parts or None)
+        return convert_user_message(msg)
 
     def _convert_assistant_message(self, msg: AssistantMessage) -> SDKMessage:
         content_parts: list[str] = []

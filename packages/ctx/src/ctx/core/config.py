@@ -1012,122 +1012,58 @@ def set_theme(theme: str) -> Config:
     return reload_config()
 
 
-def set_show_welcome_shortcuts(enabled: bool) -> Config:
+def _update_config_value(value: Any, *path: str) -> Config:
+    """Write one nested config value and reload.
+
+    ``path`` is the dotted key split up; the last element is the value's own
+    key and every section before it is created when missing.
+    """
+    if len(path) < 2:
+        raise ValueError("config path needs a section and a key")
     config_file = _ensure_config_file()
     data = _read_config_data(config_file)
 
-    ui = data.get("ui")
-    if not isinstance(ui, dict):
-        ui = {}
-        data["ui"] = ui
+    node = data
+    for part in path[:-1]:
+        child = node.get(part)
+        if not isinstance(child, dict):
+            child = {}
+            node[part] = child
+        node = child
 
-    ui["show_welcome_shortcuts"] = enabled
+    node[path[-1]] = value
     _set_config_version(data)
-
     _atomic_write_text(config_file, _serialize_config_yaml(data))
     return reload_config()
+
+
+def set_show_welcome_shortcuts(enabled: bool) -> Config:
+    return _update_config_value(enabled, "ui", "show_welcome_shortcuts")
 
 
 def set_permissions_mode(mode: PermissionMode) -> Config:
-    config_file = _ensure_config_file()
-    data = _read_config_data(config_file)
-
-    perms = data.get("permissions")
-    if not isinstance(perms, dict):
-        perms = {}
-        data["permissions"] = perms
-
-    perms["mode"] = mode
-    _set_config_version(data)
-
-    _atomic_write_text(config_file, _serialize_config_yaml(data))
-    return reload_config()
+    return _update_config_value(mode, "permissions", "mode")
 
 
 def set_thinking_lines(lines: ThinkingLinesOption) -> Config:
-    config_file = _ensure_config_file()
-    data = _read_config_data(config_file)
-
-    ui = data.get("ui")
-    if not isinstance(ui, dict):
-        ui = {}
-        data["ui"] = ui
-
-    ui["thinking_lines"] = lines
-    _set_config_version(data)
-
-    _atomic_write_text(config_file, _serialize_config_yaml(data))
-    return reload_config()
+    return _update_config_value(lines, "ui", "thinking_lines")
 
 
 def set_git_context(enabled: bool) -> Config:
-    config_file = _ensure_config_file()
-    data = _read_config_data(config_file)
-
-    llm = data.get("llm")
-    if not isinstance(llm, dict):
-        llm = {}
-        data["llm"] = llm
-
-    system_prompt = llm.get("system_prompt")
-    if not isinstance(system_prompt, dict):
-        system_prompt = {}
-        llm["system_prompt"] = system_prompt
-
-    system_prompt["git_context"] = enabled
-    _set_config_version(data)
-
-    _atomic_write_text(config_file, _serialize_config_yaml(data))
-    return reload_config()
+    return _update_config_value(enabled, "llm", "system_prompt", "git_context")
 
 
 def set_colored_tool_badge(enabled: bool) -> Config:
-    config_file = _ensure_config_file()
-    data = _read_config_data(config_file)
-
-    ui = data.get("ui")
-    if not isinstance(ui, dict):
-        ui = {}
-        data["ui"] = ui
-
-    ui["colored_tool_badge"] = enabled
-    _set_config_version(data)
-
-    _atomic_write_text(config_file, _serialize_config_yaml(data))
-    return reload_config()
+    return _update_config_value(enabled, "ui", "colored_tool_badge")
 
 
 def set_notifications_enabled(enabled: bool) -> Config:
-    config_file = _ensure_config_file()
-    data = _read_config_data(config_file)
-
-    notifications = data.get("notifications")
-    if not isinstance(notifications, dict):
-        notifications = {}
-        data["notifications"] = notifications
-
-    notifications["enabled"] = enabled
-    _set_config_version(data)
-
-    _atomic_write_text(config_file, _serialize_config_yaml(data))
-    return reload_config()
+    return _update_config_value(enabled, "notifications", "enabled")
 
 
 def set_recap_enabled(enabled: bool) -> Config:
     """Turn the idle session recap on or off."""
-    config_file = _ensure_config_file()
-    data = _read_config_data(config_file)
-
-    recap = data.get("recap")
-    if not isinstance(recap, dict):
-        recap = {}
-        data["recap"] = recap
-
-    recap["enabled"] = enabled
-    _set_config_version(data)
-
-    _atomic_write_text(config_file, _serialize_config_yaml(data))
-    return reload_config()
+    return _update_config_value(enabled, "recap", "enabled")
 
 
 def set_recap_idle_seconds(seconds: float) -> Config:
@@ -1136,19 +1072,7 @@ def set_recap_idle_seconds(seconds: float) -> Config:
     Clamped to the model's own floor: a recap faster than a few seconds would
     fire between two thoughts of the same turn.
     """
-    config_file = _ensure_config_file()
-    data = _read_config_data(config_file)
-
-    recap = data.get("recap")
-    if not isinstance(recap, dict):
-        recap = {}
-        data["recap"] = recap
-
-    recap["idle_seconds"] = max(5.0, float(seconds))
-    _set_config_version(data)
-
-    _atomic_write_text(config_file, _serialize_config_yaml(data))
-    return reload_config()
+    return _update_config_value(max(5.0, float(seconds)), "recap", "idle_seconds")
 
 
 def set_model_provider_filter(provider: str) -> Config:
@@ -1163,19 +1087,7 @@ def set_model_provider_filter(provider: str) -> Config:
     if cleaned and cleaned not in _load_providers():
         cleaned = ""
 
-    config_file = _ensure_config_file()
-    data = _read_config_data(config_file)
-
-    ui = data.get("ui")
-    if not isinstance(ui, dict):
-        ui = {}
-        data["ui"] = ui
-
-    ui["model_provider_filter"] = cleaned
-    _set_config_version(data)
-
-    _atomic_write_text(config_file, _serialize_config_yaml(data))
-    return reload_config()
+    return _update_config_value(cleaned, "ui", "model_provider_filter")
 
 
 def config_dump() -> dict[str, Any]:

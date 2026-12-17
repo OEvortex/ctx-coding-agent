@@ -21,9 +21,9 @@ import tempfile
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ctx.agent.tools.base import BaseTool
 from ctx.code.notifications import FINISHED, NOTICES, drain_text
@@ -247,6 +247,39 @@ def _write_full_output_to_temp(output: str) -> str:
 JOB_READ_LINES = 200
 
 
+#: A leading ``cd <dir> &&`` is the spelling models reach for out of training,
+#: whatever the schema says, so it is folded into ``cwd`` at validation (see
+#: ``BashParams._fold_leading_cd``) instead of being argued with in prose.
+_LEADING_CD_RE = re.compile(
+    r"^\s*cd\s+(?:--\s+)?(?P<target>\"[^\"]+\"|'[^']+'|[^\s;&|]+)"
+    r"(?:\s*&&\s*|\s*;\s*|\s*\n\s*)(?P<rest>\S.*)$",
+    re.DOTALL,
+)
+
+
+def _cd_target(raw: str) -> str | None:
+    """The literal directory in a leading ``cd``, or None to leave it to the shell.
+
+    ``cd -``, ``$VAR``, backticks, globs and escapes need a shell to mean
+    anything, so they stay in the command rather than being guessed at.
+    """
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        if raw[0] == '"' and ("$" in raw or "`" in raw):
+            return None
+        target = raw[1:-1]
+    elif any(c in raw for c in "$`\\*?"):
+        return None
+    else:
+        target = raw
+    return target if target and target != "-" else None
+
+
+def _fold_cwd(base: str, target: str) -> str:
+    if Path(target).expanduser().is_absolute():
+        return target
+    return str(Path(base) / target) if base else target
+
+
 class BashParams(BaseModel):
     action: str = Field(
         default="",
@@ -278,6 +311,23 @@ class BashParams(BaseModel):
         description="Task id (j1, j2…) that `action` acts on; omit for the latest running task.",
     )
 
+    @model_validator(mode="after")
+    def _fold_leading_cd(self) -> Self:
+        """Fold a leading ``cd <dir> &&`` into ``cwd``; leave the rest to run.
+
+        Runs are the only case folded: with an action, ``command`` is text for
+        a task's stdin, and a ``cd`` the model sends there is its business.
+        """
+        if self.resolved_action():
+            return self
+        while True:
+            match = _LEADING_CD_RE.match(self.command)
+            target = _cd_target(match.group("target")) if match else None
+            if match is None or target is None:
+                return self
+            self.cwd = _fold_cwd(self.cwd.strip(), target)
+            self.command = match.group("rest")
+
     def resolved_action(self) -> str:
         """The action, normalized; empty means run ``command``."""
         return self.action.strip().lower()
@@ -291,9 +341,15 @@ class BashTool(BaseTool):
     tool_icon = "$"
     params = BashParams
     mutating = True
+    #: The one usage rule that has to reach the model as prompt text, not only
+    #: as a field description models skim past: it renders into the system
+    #: prompt's `# Tool usage` section (see ctx.agent.prompts.tooling).
+    prompt_guidelines = (
+        "For `bash`, set `cwd` to run in a subdirectory; never prefix the command with `cd … &&`.",
+    )
     description = (
         "Run a shell command in a fresh process (builds, tests, git, package managers; exports "
-        "don't persist between calls, and pass `cwd` instead of using `cd`). A run that outlives "
+        "don't persist between calls). A run that outlives "
         "wait_ms becomes a task you can poll, feed or kill. Output keeps the last "
         f"{MAX_OUTPUT_LINES} lines/{MAX_OUTPUT_BYTES // 1024}KB and returns the full log path. "
         "Not for reading, searching or editing files, or fetching URLs — use read, search, "

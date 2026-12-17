@@ -43,6 +43,16 @@ from ctx.protocol.types import (
 )
 
 
+async def _default_scenario() -> AsyncIterator:
+    yield ThinkPart(think="Let me think about this...")
+    yield TextPart(text="I'll help you with that.")
+    yield ToolCallStart(id="call-1", name="read", index=0, arguments={})
+    yield ToolCallDelta(index=0, arguments_delta='{"path": "file.txt"}')
+    yield ToolCallStart(id="call-2", name="bash", index=1, arguments={})
+    yield ToolCallDelta(index=1, arguments_delta='{"command": "ls -la"}')
+    yield StreamDone(stop_reason=StopReason.TOOL_USE)
+
+
 class MockProvider(BaseProvider):
     name = "mock"
 
@@ -83,17 +93,7 @@ class MockProvider(BaseProvider):
     def _get_iterator(self) -> AsyncIterator:
         match self.scenario:
             case "default":
-
-                async def default_iter():
-                    yield ThinkPart(think="Let me think about this...")
-                    yield TextPart(text="I'll help you with that.")
-                    yield ToolCallStart(id="call-1", name="read", index=0, arguments={})
-                    yield ToolCallDelta(index=0, arguments_delta='{"path": "file.txt"}')
-                    yield ToolCallStart(id="call-2", name="bash", index=1, arguments={})
-                    yield ToolCallDelta(index=1, arguments_delta='{"command": "ls -la"}')
-                    yield StreamDone(stop_reason=StopReason.TOOL_USE)
-
-                return default_iter()
+                return _default_scenario()
 
             case "simple_text":
 
@@ -294,16 +294,7 @@ class MockProvider(BaseProvider):
 
             case _:
                 # Fallback to default
-                async def default_iter():
-                    yield ThinkPart(think="Let me think about this...")
-                    yield TextPart(text="I'll help you with that.")
-                    yield ToolCallStart(id="call-1", name="read", index=0, arguments={})
-                    yield ToolCallDelta(index=0, arguments_delta='{"path": "file.txt"}')
-                    yield ToolCallStart(id="call-2", name="bash", index=1, arguments={})
-                    yield ToolCallDelta(index=1, arguments_delta='{"command": "ls -la"}')
-                    yield StreamDone(stop_reason=StopReason.TOOL_USE)
-
-                return default_iter()
+                return _default_scenario()
 
     def should_retry_for_error(self, error: Exception) -> bool:
         if self.scenario == "retries" or self.scenario == "retry_exhausted":

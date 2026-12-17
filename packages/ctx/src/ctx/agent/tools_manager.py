@@ -118,9 +118,12 @@ async def _get_latest_version(session: aiohttp.ClientSession, repo: str) -> str:
 async def _download_file(session: aiohttp.ClientSession, url: str, dest: Path) -> None:
     async with session.get(url) as resp:
         resp.raise_for_status()
-        with open(dest, "wb") as f:
-            async for chunk in resp.content.iter_chunked(8192):
-                f.write(chunk)
+        # Buffer in memory and write once off the loop: a per-chunk ``open``
+        # write stalls the UI for the whole download.
+        chunks = bytearray()
+        async for chunk in resp.content.iter_chunked(65536):
+            chunks.extend(chunk)
+        await asyncio.to_thread(dest.write_bytes, bytes(chunks))
 
 
 def _extract_binary(archive_path: Path, binary_name: str, dest: Path) -> Path:
@@ -156,8 +159,6 @@ def _extract_binary(archive_path: Path, binary_name: str, dest: Path) -> Path:
 
 
 async def _download_tool(tool: ToolName) -> str:
-    # TODO: Move archive extraction and other synchronous file operations
-    # off the event loop so background tool installation cannot cause UI hiccups.
     import aiohttp
 
     config = _TOOLS[tool]
@@ -182,7 +183,10 @@ async def _download_tool(tool: ToolName) -> str:
         archive_path = _BIN_DIR / asset_name
         try:
             await _download_file(session, download_url, archive_path)
-            binary_path = _extract_binary(archive_path, config.binary_name, _BIN_DIR)
+            # Extraction is CPU/IO bound; keep it off the event loop.
+            binary_path = await asyncio.to_thread(
+                _extract_binary, archive_path, config.binary_name, _BIN_DIR
+            )
             return str(binary_path)
         finally:
             archive_path.unlink(missing_ok=True)
