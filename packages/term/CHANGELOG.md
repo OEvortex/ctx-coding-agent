@@ -6,6 +6,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **`ctx.term.genui` is a package** — the 4000-line module is split by stage of
+  the pipeline: `parser`, `analysis`, `values`, `functions`, `aggregate`,
+  `evaluator`, `widgets`, `style`, `layout`, `charts`, `renderer`, `runtime`,
+  `segments`, `prompt`. The public API (`GenUI`, `Segment`, `render`,
+  `extract_segments`, `parse_mouse_event`, `system_prompt`, `fence_prompt`)
+  is unchanged.
+- **Smoother GenUI streaming and interaction** — the tail line is tokenized
+  incrementally and unparsed while its brackets are still open; definitions
+  keep their value across renders until a `$variable` or referenced definition
+  they read changes; text wrapping, measuring and `ansi.width`/`strip_ansi`
+  are memoized. A streamed frame is ~2.5x cheaper and a hover repaint ~3x.
+
+### Fixed
+
+- **GenUI no longer resets when a streamed fence closes** — a half-received
+  closing fence (one or two backticks) is no longer treated as program text,
+  so the segment keeps growing instead of shrinking and making the host
+  restart the program (and throw away the user's `$state`).
+
 ## [2.0.1] - 2026-12-10
 
 ### Changed

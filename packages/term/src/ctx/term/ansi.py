@@ -49,6 +49,13 @@ def tag() -> str:
 
 
 def strip_ansi(text: str) -> str:
+    if "\x1b" not in text:
+        return text
+    return _strip_ansi_cached(text)
+
+
+@lru_cache(maxsize=2048)
+def _strip_ansi_cached(text: str) -> str:
     return _ANSI_RE.sub("", _OSC_RE.sub("", text))
 
 
@@ -139,9 +146,16 @@ def char_width(ch: str) -> int:
 
 def width(text: str) -> int:
     """Visible cells of ``text`` ignoring SGR/OSC sequences."""
+    if text.isascii() and "\t" not in text and "\x1b" not in text:
+        # The overwhelmingly common row: no escapes, one cell per character.
+        return len(text)
+    return _width_cached(text)
+
+
+@lru_cache(maxsize=4096)
+def _width_cached(text: str) -> int:
     plain = text if "\x1b" not in text else strip_ansi(text)
     if plain.isascii() and "\t" not in plain:
-        # The overwhelmingly common row: no escapes, one cell per character.
         return len(plain)
     total = 0
     previous = 1

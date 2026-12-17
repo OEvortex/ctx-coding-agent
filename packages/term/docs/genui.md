@@ -93,6 +93,37 @@ while ui.handle_key(key):          # Tab/shift+tab cycle focus
 Unsupported components/functions degrade to their first content argument
 and are recorded, never raised — a finished answer must always paint.
 
+## Package layout
+
+`ctx.term.genui` is a package with one module per stage of the pipeline, so a
+change lands in one file and a stack trace names the stage:
+
+| Module | Owns |
+|---|---|
+| `parser.py` | Source text → `_Program` of expression nodes: tokenizer, recursive-descent parser, the per-line cache and `_TailLine` (incremental tokenizing of the line a stream is still growing). |
+| `analysis.py` | AST walks: which `$variables` / definitions a node reads, and whether it calls a nondeterministic `@function`. Cached per parse node. |
+| `values.py` | `_Binding` (a live `$variable` argument), coercions (`_str`, `_is_number`, `_num`, dates) and node accessors (`_arg`, `_kids_of`, `_is_comp`). |
+| `functions.py` | The `@function` catalog `_FUNCTIONS`, `_NONDET_FUNCS`, and the scalar/text/date/list functions. |
+| `aggregate.py` | The row-shaping `@functions`: `@GroupBy`, `@Pivot`, `@Bucket`, `@Histogram`, `@Stats`, `@Sort`, `@Filter`, `@Top`, `@Between`, `@Cumulative`, `@MovingAvg`. |
+| `evaluator.py` | `_Evaluator` (expression evaluation against `$state`) and `_EvalMemo` (per-definition values kept across renders until an input moves). Actions evaluate to `_ActionStep`, never run here. |
+| `widgets.py` | `_Ctx` (one paint pass: width, focus, origins, collected focusables) and `_Focusable` (a widget's hit region, binding, track/segment geometry). |
+| `style.py` | Icon glyphs and `Color` → SGR resolution. |
+| `layout.py` | Memoized text projections (`_plain`, `_wrap_styled`, `_natural_width`) and `Col`/`Row` placement (`_col_rows`, `_row_rows`, `_zip_row`). |
+| `charts.py` | `Table` and `Chart` (bar/column, line/area spark, scatter, pie/donut). |
+| `renderer.py` | `_Renderer.component`: the component catalog dispatch; turns an evaluated tree into styled rows and registers widgets with `_Ctx`. |
+| `runtime.py` | `GenUI` (streaming, render cache, keys, mouse, actions), `parse_mouse_event`, `render`. |
+| `segments.py` | `Segment`, `extract_segments` (fenced ```` ```genui ```` blocks in a reply). |
+| `prompt.py` | `_SIGNATURES` and the prompts generated from it (`system_prompt`, `fence_prompt`). |
+
+Where to look when something is wrong:
+
+- **A component renders wrong** → `renderer.py`; its data (table/chart) → `charts.py`.
+- **A `@function` returns null or the wrong number** → `functions.py` or `aggregate.py`.
+- **A value is stale after state changes** → `evaluator.py` (`_EvalMemo._dirty`).
+- **A frame is slow** → `parser.py` (`_TailLine`, `_parse_program`), the
+  evaluator memo, or the projection caches in `layout.py`.
+- **Text wrapping/measurement is slow** → `layout.py` and `ansi.width`.
+
 ## Host integration (the host's job, not wired in `ctx`)
 
 `ctx-term` stays product-neutral and this module has no consumer in the

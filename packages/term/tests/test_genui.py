@@ -4,6 +4,7 @@ from pathlib import Path
 
 import ctx.term as term
 from ctx.term import genui
+from ctx.term.genui import functions as genui_functions
 
 STEPPER = (
     "root = Card([title, stepper, list, copy])\n$guests = 4\n$got = []\ntitle = "
@@ -340,6 +341,26 @@ ask = Button("Tell me more")"""
         other.state["n"] = 2
         assert "2" in plain(other.render(40))
 
+    def test_unrelated_definition_is_not_re_evaluated(self, monkeypatch):
+        calls: list = []
+        original = genui_functions._FUNCTIONS["Sum"]
+        monkeypatch.setitem(
+            genui_functions._FUNCTIONS, "Sum", lambda args: (calls.append(1), original(args))[1]
+        )
+        src = """root = Col([x, y])
+$x = 1
+$y = 1
+x = Text("x " + @Sum([$x, 1]))
+y = Text("y " + @Sum([$y, 1]))"""
+        ui = genui.GenUI(src)
+        ui.render(40)
+        assert len(calls) == 2
+        ui.state["y"] = 5
+        rows = ui.render(40)
+        # Only y reads $y, so x's value is served from the memo.
+        assert len(calls) == 3
+        assert "y 6" in plain(rows)
+
     def test_checkbox_label_survives_a_row(self):
         src = """root = Row([Checkbox($done, "Show assumptions"), Spacer(), Badge("new", "info")])
 $done = true"""
@@ -375,6 +396,17 @@ class TestSegmentsAndPrompt:
         segments = genui.extract_segments(open_reply)
         assert segments[-1].kind == "genui"
         assert segments[-1].closed is False
+
+    def test_streaming_closing_fence_is_not_program_text(self):
+        # The closing fence arrives one backtick at a time; a partial fence
+        # must not slip into the program, or the text would shrink when the
+        # fence completes and the host would reset the whole UI.
+        head = 'Intro\n```genui\nroot = Title("Hi")\n'
+        for tail, closed in (("`", False), ("``", False), ("```", True)):
+            segments = genui.extract_segments(head + tail)
+            assert segments[-1].kind == "genui"
+            assert segments[-1].text == 'root = Title("Hi")', tail
+            assert segments[-1].closed is closed, tail
 
     def test_plain_code_fence_stays_text(self):
         segments = genui.extract_segments("```python\nx = 1\n```")
