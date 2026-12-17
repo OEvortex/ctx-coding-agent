@@ -32,6 +32,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   back to that when it cannot find a match, and the tool had no such action, so
   the instruction was a dead end.
 
+### Removed
+- **`/undo` and `/redo`** — both stepped the transcript back and forward, but
+  neither restored a file. File restore depended on `ctx.agent.snapshot`, which
+  nothing ever fed (no caller of `record_turn_snapshot`), so every revert took
+  the conversation-only path while the UI reported "Files restored".
+  `ctx.agent.revert`, `ctx.agent.snapshot`, both command handlers, their
+  `SLASH_COMMANDS` rows, the `NEEDS_RUNTIME` entries and the `commands.md`
+  section are gone. Composer undo (ctrl+z / ctrl+y) is untouched.
+
 ### Fixed
 - **`bash` no longer cares whether the model remembers `cwd`** — models kept
   prefixing commands with `cd <dir> && …` whatever the schema said: it is the

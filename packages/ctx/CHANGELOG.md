@@ -15,6 +15,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   added, edited or deleted skill is still picked up on the next call, at 1.3 ms
   warm.
 
+- **`Session.get_branch` caches the active branch** — the property rebuilt the
+  parent-link walk on every call, and `messages`, `token_totals`,
+  `file_changes_summary` and `message_counts` each rebuilt it again: four full
+  walks per model call. The branch is now cached and extended in place when an
+  append continues it; a lineage rewrite (`move_to`, load) invalidates it.
+  `messages` also builds from one walk instead of four.
+
 ### Changed
 - **Provider catalog updated** — replaced Gitlawb Opengateway with Twigpine at
   `https://api.twigpine.com/v1` (using `TWIGPINE_API_KEY`) and removed the Zyloo
@@ -51,6 +58,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   place (no hijacked tty, no leaked file descriptors), re-exported by
   `ctx.code.browser`.
 
+- **One write path for nested config values** — ten `set_*` helpers in
+  `ctx.core.config` repeated the same read/merge/write/reload body. They now
+  share `_update_config_value`, and the unreferenced `config_get` /
+  `config_set` pair is gone.
+
+- **Provider conversions live once** — `anthropic_sdk` and `openai_sdk` carried
+  byte-identical `_convert_user_message` copies; both now call
+  `ctx.ai.providers.sanitize.convert_user_message`. Codex's token exchange and
+  refresh share `_credentials_from_token_response`, and the mock provider's two
+  identical `default_iter` generators are one `_default_scenario`.
+
 ### Fixed
 
 - **A skill with no frontmatter `description` is no longer dropped** — discovery
@@ -59,6 +77,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   case where an author needs one. It now loads, with a description taken from
   the first line of its body (or its name when the body is empty) and a warning
   that says why.
+
+- **Appends after a leaf or checkpoint reach disk** — the first-persist gate
+  skipped every entry until an assistant message arrived, even once a leaf, a
+  checkpoint or an earlier assistant turn had already written the session row.
+  The in-memory branch could then outrun the stored one, and `Session.load`
+  came back with a different leaf and silently lost the most recent turn.
+  Appends now persist whenever the session has been flushed at least once.
+
+- **Writing a downloaded tool no longer stalls the event loop** — `_download_file`
+  did a blocking `open`/write per 8 KiB chunk on the loop thread, and archive
+  extraction ran there too; both now happen in `asyncio.to_thread`. The model
+  catalog's refresh handler also dropped a redundant
+  `except (URLError, Exception)` (the first name is an `Exception` subclass and
+  was dead), keeping the broad catch its daemon thread requires.
+
+### Removed
+
+- **Turn snapshots and `/undo` file restoration** — `ctx.agent.snapshot` and
+  `ctx.agent.revert` are gone. Snapshots needed `record_turn_snapshot` to run on
+  every turn and nothing ever called it, so the shadow-git capture never
+  happened, `plan()` always returned empty, and every revert silently fell back
+  to a conversation-only rewind while reporting files as restored. With the
+  dead path removed, so are the unused `GenerationSettings` dataclass and eight
+  unreferenced `ctx.core.store` helpers (`vacuum`, `backup_to`, `stats`,
+  `all_session_paths`, `session_entry_count`, `usage_file_total`,
+  `clear_prompts`, `prune_session_usage`).
 
 ### Changed
 
