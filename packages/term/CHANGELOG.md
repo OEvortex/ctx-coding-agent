@@ -6,6 +6,38 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **GenUI components** — `ProgressBar`, `Gauge`, `Stat`, `Heatmap`, `Diff`,
+  `Log`, `Tree`/`TreeItem`, `Callout`, `Tabs`, `Accordion`, `Toggle`,
+  `NumberStepper`, `Rating`, `MultiSelect`, `CopyButton`, `Form` submit
+  action, plus the previously unadvertised `TextArea`, `Timer`,
+  `Celebration`, `Flashcard`, `Carousel`, `Popover`, `Map`/`MapMarker`,
+  `Svg`, `Image`, `YouTube`, `Query` and `Chart` `"column"`.
+- **Chart options** — `stacked: true` stacks series into one bar per
+  category with a legend; `height` renders multi-row line/area plots and
+  taller scatter grids.
+- **GenUI language** — expressions may span multiple lines while a bracket
+  is open; arguments may be named (`Slider(value: $n, min: 1, max: 10)`).
+- **GenUI functions** — `@SumBy`/`@AvgBy`/`@CountBy`/`@MinBy`/`@MaxBy`,
+  `@SortBy`, `@Median`, `@Log`, `@Exp`, `@Truncate`, `@StartsWith`,
+  `@EndsWith`, `@RelativeDate`, `@Weekday`; `@Format` gains `bytes` and
+  `ordinal` styles plus many more currency symbols; `@Histogram` returns a
+  `label` per bucket and accepts a `"percent"` format.
+- **GenUI actions** — `@Reveal(path)`, `@Export(text, filename)`,
+  `@Prefill(text)`, `@Ask(text)`; `GenUI.notice` surfaces action feedback.
+- **GenUI runtime** — real text cursor editing in `Input`/`TextArea`
+  (`left`/`right`/`home`/`end`/`delete`/`ctrl+u`, `paste:`), textarea
+  newlines and line movement, `undo()`/`ctrl+z`, `save_state()`/`load_state()`.
+- **GenUI tooling** — `validate(source)` static checks with hints and a
+  `python -m ctx.term.genui [--check]` CLI.
+- **GenUI in the `ctx` agent** — opt in with `ui.genui: true`; replies can
+  emit fenced ```` ```genui ```` blocks (prompted by `fence_prompt()`),
+  finished replies paint them in the transcript, and `ctrl+t` focuses/cycles
+  an interactive program with keyboard and mouse routing, action handling
+  (`@ToAssistant`, `@Export`, `@OpenUrl`, `@Prefill`) and state that
+  survives until the next run.
+
 ### Changed
 
 - **`ctx.term.genui` is a package** — the 4000-line module is split by stage of

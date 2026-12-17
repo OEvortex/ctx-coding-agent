@@ -8,11 +8,12 @@ key or mouse event."""
 from __future__ import annotations
 
 import contextlib
+import difflib
 
 from ctx.term import ansi, markdown
 from ctx.term import theme as _theme
 
-from .charts import render_chart, render_table
+from .charts import _value_text, render_chart, render_heatmap, render_table
 from .evaluator import _ActionStep
 from .layout import _col_rows, _options_of, _plain, _row_rows, _wrap_styled, _zip_row
 from .style import _color_style, _icon
@@ -163,19 +164,52 @@ class _Renderer:
         rows: list[str] = []
         if label:
             rows.extend(_wrap_styled(label, width, theme.dim_style))
-        shown = _str(value) if value is not None else ""
-        caret = "▌" if self.ctx.is_focused(index) else ""
-        if shown:
-            body = shown + caret
-            style = (
-                theme.selected_completion_style
-                if self.ctx.is_highlighted(index)
-                else theme.hint_style
-            )
+        if binding is not None and binding in self.ctx.buffers:
+            shown = self.ctx.buffers[binding]
         else:
-            body = (placeholder or "…") + caret
-            style = theme.dim_style
+            shown = _str(value) if value is not None else ""
+        focused = self.ctx.is_focused(index)
+        cursor = self.ctx.cursors.get(binding) if binding is not None else None
+        style = (
+            theme.selected_completion_style
+            if self.ctx.is_highlighted(index)
+            else theme.hint_style
+            if shown
+            else theme.dim_style
+        )
         marker = self._focus_marker(index)
+        if kind == "textarea":
+            limit = int(_num(_arg(args, 3))) if _is_number(_arg(args, 3)) else 3
+            limit = max(1, min(12, limit))
+            pos = len(shown) if cursor is None else max(0, min(len(shown), cursor))
+            lines = shown.split("\n")
+            line_idx = shown[:pos].count("\n")
+            line_start = shown.rfind("\n", 0, pos) + 1
+            col = pos - line_start
+            visible = lines[:limit]
+            if len(lines) > limit:
+                visible = [*lines[: limit - 1], "\u2026"]
+                if line_idx >= limit:
+                    line_idx = limit - 1
+            if not shown:
+                visible = [(placeholder or "\u2026") + ("\u258c" if focused else "")]
+            elif focused and 0 <= line_idx < len(visible):
+                line = visible[line_idx]
+                visible = list(visible)
+                visible[line_idx] = line[:col] + "\u258c" + line[col:]
+            for li, text_line in enumerate(visible):
+                lead = marker if li == 0 else "  "
+                clipped = ansi.clip_ellipsis(text_line, max(1, width - ansi.width(lead)))
+                rows.append(f"{lead}{style}{clipped}{ansi.RESET}")
+            self.ctx.set_rect(index, len(rows), width)
+            return rows
+        if shown:
+            body = shown
+            if focused:
+                pos = len(shown) if cursor is None else max(0, min(len(shown), cursor))
+                body = shown[:pos] + "\u258c" + shown[pos:]
+        else:
+            body = ("\u258c" + (placeholder or "\u2026")) if focused else (placeholder or "\u2026")
         clipped = ansi.clip_ellipsis(body, max(1, width - ansi.width(marker)))
         line = f"{marker}{style}{clipped}{ansi.RESET}"
         rows.extend(ansi.wrap(line, width) or [line])
@@ -590,7 +624,18 @@ class _Renderer:
             text += f"{int(seconds // 60)}:{int(seconds % 60):02d}"
             return _wrap_styled(text, width, theme.dim_style)
         if name == "Form":
-            return _col_rows(_kids_of(_arg(args, 0)), width, self.ctx, 1, self.render)
+            base_row, base_col = self.ctx.org_row, self.ctx.org_col
+            rows = _col_rows(_kids_of(_arg(args, 0)), width, self.ctx, 1, self.render)
+            action = _arg(args, 1)
+            if action is not None:
+                if rows:
+                    rows.append("")
+                self.ctx.org_row = base_row + len(rows)
+                self.ctx.org_col = base_col
+                submit = _plain(_arg(args, 2)) or "Submit"
+                rows.extend(self._button([submit, action, "solid"], width))
+            self.ctx.org_row, self.ctx.org_col = base_row, base_col
+            return rows
         if name in ("Image", "SearchImage"):
             query = _plain(_arg(args, 1)) if name == "Image" else _plain(_arg(args, 0))
             subject = query or _plain(_arg(args, 0))
@@ -680,6 +725,412 @@ class _Renderer:
             )
         if name == "Action":
             return []
+        if name == "ProgressBar":
+            value = _num(_arg(args, 0)) or 0.0
+            maximum = _num(_arg(args, 1)) if _is_number(_arg(args, 1)) else 100.0
+            maximum = maximum or 100.0
+            label = _plain(_arg(args, 2))
+            show_percent = (
+                _truthy(_arg(args, 3)) if len(args) > 3 and args[3] is not None else True
+            )
+            color = _arg(args, 4)
+            ratio = max(0.0, min(1.0, value / maximum))
+            rows = []
+            if label:
+                rows.extend(_wrap_styled(label, width, theme.dim_style))
+            suffix = f" {ratio * 100:.0f}%" if show_percent else ""
+            bar_w = max(4, width - ansi.width(suffix))
+            filled = round(ratio * bar_w)
+            style = _color_style(color, theme) or theme.green_style
+            filled_part = f"{style}{'\u2588' * filled}{ansi.RESET}"
+            empty_part = f"{theme.dim_style}{'\u2591' * (bar_w - filled)}{ansi.RESET}"
+            bar = filled_part + empty_part
+            rows.append(ansi.clip(bar + suffix, width))
+            return rows
+        if name == "Stat":
+            label = _plain(_arg(args, 0))
+            value = _arg(args, 1)
+            delta = _num(_arg(args, 2)) if len(args) > 2 and _is_number(_arg(args, 2)) else None
+            hint = _plain(_arg(args, 3))
+            rows = []
+            if label:
+                rows.extend(_wrap_styled(label, width, theme.dim_style))
+            head = f"{ansi.BOLD}{_str(value)}{ansi.RESET}"
+            if delta is not None:
+                sign = "\u25b2" if delta >= 0 else "\u25bc"
+                style = theme.green_style if delta >= 0 else theme.red_style
+                head += f"  {style}{sign} {abs(delta):g}%{ansi.RESET}"
+            rows.append(ansi.clip(head, width))
+            if hint:
+                rows.extend(_wrap_styled(hint, width, theme.dim_style))
+            return rows
+        if name == "MultiSelect":
+            binding = _binding_name(args[0]) if args else None
+            current = _arg(args, 0)
+            selected = current if isinstance(current, list) else []
+            options = _options_of(_arg(args, 1))
+            label = _plain(_arg(args, 2))
+            index = self.ctx.register(
+                _Focusable(kind="multiselect", binding=binding, label=label, options=options)
+            )
+            cursor_idx = self.ctx.indices.get(binding, 0) if binding is not None else 0
+            cursor_idx = max(0, min(len(options) - 1, cursor_idx)) if options else 0
+            self.ctx.focusables[index].index = cursor_idx
+            rows = []
+            if label:
+                rows.extend(_wrap_styled(label, width, theme.dim_style))
+            option_rows = []
+            focused = self.ctx.is_focused(index)
+            for oi, (value, text, desc) in enumerate(options):
+                checked = value in selected
+                glyph = "[x]" if checked else "[ ]"
+                lead = "\u25b8 " if focused and oi == cursor_idx else "  "
+                style = (
+                    theme.selected_completion_style
+                    if checked or (focused and oi == cursor_idx)
+                    else theme.hint_style
+                )
+                start_row = self.ctx.org_row + len(rows)
+                rows.append(ansi.clip(f"{lead}{style}{glyph} {text}{ansi.RESET}", width))
+                if desc:
+                    rows.extend(
+                        "    " + r if r else r
+                        for r in _wrap_styled(desc, max(1, width - 4), theme.dim_style)
+                    )
+                option_rows.append((start_row, self.ctx.org_row + len(rows), value))
+            self.ctx.set_rect(index, len(rows), width)
+            self.ctx.focusables[index].option_rows = option_rows
+            return rows
+        if name == "Toggle":
+            binding = _binding_name(args[0]) if args else None
+            checked = _truthy(_arg(args, 0))
+            label = _plain(_arg(args, 1))
+            index = self.ctx.register(_Focusable(kind="checkbox", binding=binding, label=label))
+            glyph = "\u25cf" if checked else "\u25cb"
+            style = (
+                theme.selected_completion_style
+                if self.ctx.is_highlighted(index)
+                else theme.hint_style
+            )
+            self.ctx.set_rect(index, 1, width)
+            return [
+                ansi.clip(
+                    f"{self._focus_marker(index)}{style}({glyph}) {label}{ansi.RESET}", width
+                )
+            ]
+        if name == "NumberStepper":
+            binding = _binding_name(args[0]) if args else None
+            value = _num(_arg(args, 0)) or 0.0
+            minimum = _num(_arg(args, 1)) if _is_number(_arg(args, 1)) else None
+            maximum = _num(_arg(args, 2)) if _is_number(_arg(args, 2)) else None
+            step = _num(_arg(args, 3)) if len(args) > 3 and _is_number(_arg(args, 3)) else 1.0
+            label = _plain(_arg(args, 4))
+            unit = _plain(_arg(args, 5))
+            index = self.ctx.register(
+                _Focusable(
+                    kind="stepper",
+                    binding=binding,
+                    label=label,
+                    minimum=minimum,
+                    maximum=maximum,
+                    step=step,
+                )
+            )
+            amount = f"{int(value) if float(value).is_integer() else value:g}"
+            shown = (
+                f"{unit}{amount}"
+                if unit in ("$", "\u20ac", "\u00a3", "\u00a5")
+                else f"{amount}{unit}"
+            )
+            marker = self._focus_marker(index)
+            head = f"{label}: " if label else ""
+            style = (
+                theme.selected_completion_style
+                if self.ctx.is_highlighted(index)
+                else theme.hint_style
+            )
+            lead = f"{marker}{head}"
+            minus, plus = "[-]", "[+]"
+            base_col = self.ctx.org_col + ansi.width(lead)
+            minus_start = base_col
+            shown_col = minus_start + len(minus) + 1
+            plus_col = shown_col + ansi.width(shown) + 1
+            text = f"{lead}{minus} {shown} {plus}"
+            self.ctx.focusables[index].segments = [
+                (minus_start, minus_start + len(minus), -1),
+                (plus_col, plus_col + len(plus), 1),
+            ]
+            self.ctx.focusables[index].segment_row = self.ctx.org_row
+            self.ctx.set_rect(index, 1, width)
+            return [ansi.clip(f"{style}{text}{ansi.RESET}", width)]
+        if name == "Rating":
+            binding = _binding_name(args[0]) if args else None
+            value = int(_num(_arg(args, 0)) or 0)
+            maximum = int(_num(_arg(args, 1)) or 5) if len(args) > 1 and args[1] is not None else 5
+            maximum = max(1, min(10, maximum))
+            value = max(0, min(maximum, value))
+            label = _plain(_arg(args, 2))
+            index = self.ctx.register(
+                _Focusable(
+                    kind="rating",
+                    binding=binding,
+                    label=label,
+                    minimum=0,
+                    maximum=float(maximum),
+                    step=1.0,
+                )
+            )
+            marker = self._focus_marker(index)
+            head = f"{label} " if label else ""
+            stars = "\u2605" * value + "\u2606" * (maximum - value)
+            style = (
+                theme.selected_completion_style
+                if self.ctx.is_highlighted(index)
+                else theme.warning_style
+            )
+            base_col = self.ctx.org_col + ansi.width(marker + head)
+            self.ctx.focusables[index].segments = [
+                (base_col + i, base_col + i + 1, i + 1) for i in range(maximum)
+            ]
+            self.ctx.focusables[index].segment_row = self.ctx.org_row
+            self.ctx.set_rect(index, 1, width)
+            return [
+                ansi.clip(f"{marker}{head}{style}{stars}{ansi.RESET} {value}/{maximum}", width)
+            ]
+        if name == "Tabs":
+            binding = _binding_name(args[0]) if args else None
+            current = _arg(args, 0)
+            tabs_raw = _kids_of(_arg(args, 1))
+            label = _plain(_arg(args, 2))
+            tabs: list[tuple] = []
+            for idx, item in enumerate(tabs_raw):
+                if isinstance(item, dict):
+                    text = _plain(item.get("label", item.get("value", idx)))
+                    value = item.get("value", text)
+                    content = item.get("content")
+                else:
+                    text = _plain(item)
+                    value = text
+                    content = None
+                tabs.append((value, text, content))
+            if not tabs:
+                return []
+            options = [(value, text, "") for value, text, _content in tabs]
+            chosen = next((tab for tab in tabs if tab[0] == current), tabs[0])
+            index = self.ctx.register(
+                _Focusable(kind="segmented", binding=binding, label=label, options=options)
+            )
+            rows: list[str] = []
+            if label:
+                rows.extend(_wrap_styled(label, width, theme.dim_style))
+            marker = self._focus_marker(index)
+            parts: list[str] = []
+            segments: list = []
+            seg_col = self.ctx.org_col + ansi.width(marker)
+            for value, text, _content in tabs:
+                selected = value == chosen[0]
+                style = theme.selected_completion_style if selected else theme.dim_style
+                shown = f"[{text}]" if selected else text
+                parts.append(f"{style}{shown}{ansi.RESET}")
+                segments.append((seg_col, seg_col + ansi.width(shown), value))
+                seg_col += ansi.width(shown) + 3
+            header_rows = [ansi.clip(marker + " \u2502 ".join(parts), width)]
+            self.ctx.focusables[index].segment_row = self.ctx.org_row + len(rows)
+            self.ctx.focusables[index].segments = segments
+            rows.extend(header_rows)
+            self.ctx.set_rect(index, len(rows), width)
+            base_row, base_col = self.ctx.org_row, self.ctx.org_col
+            if chosen[2] is not None:
+                self.ctx.org_row = base_row + len(rows)
+                self.ctx.org_col = base_col
+                content_rows = self.render(chosen[2], width)
+                self.ctx.org_row, self.ctx.org_col = base_row, base_col
+                if content_rows:
+                    rows.append("")
+                    rows.extend(content_rows)
+            return rows
+        if name == "Accordion":
+            binding = _binding_name(args[0]) if args else None
+            is_open = _truthy(_arg(args, 0))
+            title = _plain(_arg(args, 1))
+            kids = _kids_of(_arg(args, 2))
+            base_row, base_col = self.ctx.org_row, self.ctx.org_col
+            rows: list[str] = []
+            style = ""
+            marker = ""
+            if binding is not None:
+                index = self.ctx.register(
+                    _Focusable(kind="checkbox", binding=binding, label=title)
+                )
+                marker = self._focus_marker(index)
+                if self.ctx.is_highlighted(index):
+                    style = theme.selected_completion_style
+                self.ctx.set_rect(index, 1, width)
+            glyph = "\u25be" if is_open else "\u25b8"
+            rows.append(ansi.clip(f"{marker}{style}{glyph} {title}{ansi.RESET}", width))
+            if is_open and kids:
+                self.ctx.org_row = base_row + len(rows)
+                self.ctx.org_col = base_col + 2
+                body = _col_rows(kids, max(1, width - 2), self.ctx, 1, self.render)
+                self.ctx.org_row, self.ctx.org_col = base_row, base_col
+                rows.extend("  " + r if r else r for r in body)
+            return rows
+        if name == "Callout":
+            kind = _str(_arg(args, 0)) or "info"
+            title = _plain(_arg(args, 1))
+            body_value = _arg(args, 2)
+            palette = {
+                "info": (theme.link_style, "i"),
+                "success": (theme.green_style, "\u2713"),
+                "warning": (theme.warning_style, "!"),
+                "warn": (theme.warning_style, "!"),
+                "danger": (theme.red_style, "\u2717"),
+                "error": (theme.red_style, "\u2717"),
+            }
+            style, glyph = palette.get(kind, (theme.link_style, "i"))
+            inner = max(1, width - 2)
+            bar = f"{style}\u2502{ansi.RESET} "
+            base_row, base_col = self.ctx.org_row, self.ctx.org_col
+            rows: list[str] = []
+            if title:
+                title_rows = _wrap_styled(title, inner, ansi.BOLD)
+                rows.append(
+                    f"{bar}{style}{glyph}{ansi.RESET} "
+                    f"{ansi.clip(title_rows[0], max(1, inner - 2))}"
+                )
+                rows.extend(f"{bar}{r}" for r in title_rows[1:])
+            if body_value is not None:
+                self.ctx.org_row = base_row + len(rows)
+                self.ctx.org_col = base_col + 2
+                body = self.render(body_value, inner)
+                self.ctx.org_row, self.ctx.org_col = base_row, base_col
+                rows.extend(f"{bar}{r}" if r else bar.rstrip() for r in body)
+            return rows
+        if name == "Diff":
+            old_text = _str(_arg(args, 0))
+            new_text = _str(_arg(args, 1))
+            old_label = _plain(_arg(args, 2))
+            new_label = _plain(_arg(args, 3))
+            if old_text == new_text:
+                return [f"{theme.dim_style}(no changes){ansi.RESET}"]
+            diff_lines = list(
+                difflib.unified_diff(
+                    old_text.splitlines(),
+                    new_text.splitlines(),
+                    fromfile=old_label,
+                    tofile=new_label,
+                    lineterm="",
+                    n=2,
+                )
+            )
+            rows = []
+            for line in diff_lines[:200]:
+                if line.startswith(("+++", "---", "@@")):
+                    style = theme.dim_style
+                elif line.startswith("+"):
+                    style = theme.green_style
+                elif line.startswith("-"):
+                    style = theme.red_style
+                else:
+                    style = theme.dim_style
+                rows.append(ansi.clip(f"{style}{line}{ansi.RESET}", width))
+            if len(diff_lines) > 200:
+                rows.append(
+                    f"{theme.dim_style}\u2026 {len(diff_lines) - 200} more diff lines{ansi.RESET}"
+                )
+            return rows
+        if name == "Log":
+            lines_raw = _kids_of(_arg(args, 0))
+            max_arg = _arg(args, 1)
+            limit = max(1, int(max_arg)) if _is_number(max_arg) else 200
+            rows = []
+            for item in lines_raw[:limit]:
+                if isinstance(item, dict):
+                    text = _plain(item.get("text", item.get("message", "")))
+                    level = _str(item.get("level", "info")).lower()
+                else:
+                    text = _plain(item)
+                    level = "info"
+                if level in ("error", "err", "fatal", "danger"):
+                    style, glyph = theme.red_style, "\u2717"
+                elif level in ("warn", "warning"):
+                    style, glyph = theme.warning_style, "!"
+                elif level in ("success", "ok", "done"):
+                    style, glyph = theme.green_style, "\u2713"
+                elif level in ("debug", "trace"):
+                    style, glyph = theme.dim_style, "\u00b7"
+                else:
+                    style, glyph = theme.dim_style, "\u2022"
+                rows.append(ansi.clip(f"{style}{glyph}{ansi.RESET} {text}", width))
+            if len(lines_raw) > limit:
+                rows.append(
+                    f"{theme.dim_style}\u2026 {len(lines_raw) - limit} more lines{ansi.RESET}"
+                )
+            return rows
+        if name in ("Tree", "TreeItem"):
+            if name == "TreeItem":
+                return _wrap_styled(_plain(_arg(args, 0)), width)
+            kids = _kids_of(_arg(args, 0))
+            expanded = _truthy(_arg(args, 1)) if len(args) > 1 and args[1] is not None else True
+            rows = []
+
+            def walk(nodes: list, prefix: str, depth: int) -> None:
+                if depth > 8:
+                    return
+                for idx, node in enumerate(nodes):
+                    last = idx == len(nodes) - 1
+                    connector = "\u2514\u2500 " if last else "\u251c\u2500 "
+                    if _is_comp(node, "TreeItem"):
+                        text = _plain(_arg(node[2], 0))
+                        sub = _kids_of(_arg(node[2], 1))
+                    elif isinstance(node, dict):
+                        text = _plain(node.get("label", ""))
+                        sub = _kids_of(node.get("children"))
+                    else:
+                        text = _plain(node)
+                        sub = []
+                    rows.append(
+                        ansi.clip(f"{theme.dim_style}{prefix}{connector}{ansi.RESET}{text}", width)
+                    )
+                    if sub and expanded:
+                        walk(sub, prefix + ("   " if last else "\u2502  "), depth + 1)
+
+            walk(kids, "", 0)
+            return rows
+        if name == "Gauge":
+            value = _num(_arg(args, 0)) or 0.0
+            maximum = _num(_arg(args, 1)) if _is_number(_arg(args, 1)) else 100.0
+            maximum = maximum or 100.0
+            label = _plain(_arg(args, 2))
+            unit = _plain(_arg(args, 3))
+            ratio = max(0.0, min(1.0, value / maximum))
+            amount = f"{int(value) if float(value).is_integer() else value:g}"
+            shown = (
+                f"{unit}{amount}"
+                if unit in ("$", "\u20ac", "\u00a3", "\u00a5")
+                else f"{amount}{unit}"
+            )
+            head = f"{label}  {shown}" if label else shown
+            rows = [ansi.clip(f"{ansi.BOLD}{head}{ansi.RESET}", width)]
+            dial_w = max(10, min(32, width - 2))
+            pos = round(ratio * (dial_w - 1))
+            dial = "\u251c" + "\u2500" * pos + "\u25b2" + "\u2500" * (dial_w - 1 - pos) + "\u2524"
+            rows.append(ansi.clip(f"{theme.hint_style}{dial}{ansi.RESET}", width))
+            lo_text = f"0{unit}"
+            hi_text = f"{_value_text(maximum, 'number')}{unit}"
+            gap = max(1, dial_w + 2 - ansi.width(lo_text) - ansi.width(hi_text))
+            rows.append(
+                ansi.clip(f"{theme.dim_style}{lo_text}{' ' * gap}{hi_text}{ansi.RESET}", width)
+            )
+            return rows
+        if name == "Heatmap":
+            return render_heatmap(args, width)
+        if name == "CopyButton":
+            text = _str(_arg(args, 0))
+            label = _plain(_arg(args, 1)) or "Copy"
+            variant = _str(_arg(args, 2)) or "outline"
+            step = _ActionStep("CopyToClipboard", (("lit", text),), ())
+            return self._button([label, step, variant, None, "sm", "copy"], width)
         # Unknown component: degrade to its first content argument.
         self.ctx.errors.add(f"unknown component: {name}")
         for candidate in args:

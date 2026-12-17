@@ -431,3 +431,322 @@ class TestSegmentsAndPrompt:
     def test_lazy_public_api(self):
         assert term.genui.render('root = Title("Hi")', 20)
         assert term.genui.GenUI('root = Title("Hi")').is_complete
+
+
+class TestNewLanguageFeatures:
+    def test_multiline_expression_and_named_arguments(self):
+        src = """root = Card([
+  Title("Hello"),
+  Col([
+    Slider(value: $n, min: 1, max: 10, label: "Count"),
+    Text("n is " + $n)
+  ], 1)
+])
+$n = 3"""
+        ui = genui.GenUI(src)
+        text = plain(ui.render(50, interactive=True))
+        assert "Hello" in text
+        assert "Count" in text and "n is 3" in text
+        assert ui.focusables[0].kind == "slider"
+        ui.handle_key("right")
+        assert ui.state["n"] == 4
+
+    def test_named_function_arguments(self):
+        src = 'root = Text(@Format(value: 1234567, style: "compact", decimals: 1))'
+        assert "1.2M" in plain(genui.render(src, 40))
+
+
+class TestChartUpgrades:
+    def test_stacked_bars_and_legend(self):
+        src = """root = Chart("bar", data, "month", ["a", "b"], "number", true)
+data = [{month: "Jan", a: 10, b: 20}, {month: "Feb", a: 5, b: 15}]"""
+        text = plain(genui.render(src, 60))
+        assert "Jan" in text and "30" in text
+        assert "a" in text and "b" in text  # legend
+
+    def test_line_chart_height(self):
+        src = """root = Chart("area", data, "x", ["v"], "number", false, 6)
+data = [{x: 1, v: 1}, {x: 2, v: 9}, {x: 3, v: 4}]"""
+        rows = genui.render(src, 50)
+        assert len(rows) >= 6
+        assert "9" in plain(rows) and "1" in plain(rows)
+
+    def test_column_chart(self):
+        src = 'root = Chart("column", [{x: "A", v: 4}], "x", ["v"])'
+        assert "A" in plain(genui.render(src, 40))
+
+
+class TestNewFunctions:
+    def test_format_styles_bytes_ordinal_currency(self):
+        src = """root = Col([
+  Text(@Format(1536, "bytes", 1)),
+  Text(@Format(3, "ordinal") + " " + @Format(11, "ordinal") + " " + @Format(22, "ordinal")),
+  Text(@Format(100, "currency", 0, "INR"))
+])"""
+        text = plain(genui.render(src, 50))
+        assert "1.5 KB" in text
+        assert "3rd 11th 22nd" in text
+        assert "\u20b9100" in text
+
+    def test_row_aggregates_and_sortby(self):
+        src = """root = Col([
+  Text(@SumBy(rows, "n") + " " + @AvgBy(rows, "n") + " " + @CountBy(rows, "n")),
+  Text(@MaxBy(rows, "n") + " " + @MinBy(rows, "n")),
+  Text(@Join(@Each(@SortBy(rows, "n", "desc"), "r", r.k), ","))
+])
+rows = [{k: "a", n: 2}, {k: "b", n: 9}, {k: "c", n: 4}]"""
+        text = plain(genui.render(src, 50))
+        assert "15 5.0 3" in text or "15 5 3" in text
+        assert "9 2" in text
+        assert "b,c,a" in text
+
+    def test_text_math_and_date_helpers(self):
+        src = """root = Col([
+  Text(@Truncate("abcdefgh", 5, "..")),
+  Text(@StartsWith("hello", "he") + " " + @EndsWith("hello", "lo")),
+  Text(@Median([1, 5, 3]) + " " + @Round(@Log(8, 2)) + " " + @Round(@Exp(0))),
+  Text(@RelativeDate(@Today()) + " " + @Weekday("2026-10-12", "short")),
+  Text(@Histogram([1, 2, 2, 9], 2, 0, 10)[0].label)
+])"""
+        text = plain(genui.render(src, 60))
+        assert "abc.." in text
+        assert "true true" in text
+        assert "3 3 1" in text
+        assert "today Mon" in text
+        assert "0\u20135" in text
+
+    def test_histogram_percent(self):
+        src = (
+            "root = Text(@Join(@Each(@Histogram([1, 1, 1, 9], 2, 0, 10, "
+            '"percent"), "b", b.value + ""), ","))'
+        )
+        text = plain(genui.render(src, 50))
+        assert "75" in text and "25" in text
+
+
+class TestNewComponents:
+    def test_progress_bar_stat_gauge_callout(self):
+        src = """root = Col([
+  ProgressBar(37, 100, "Build", true, "chart2"),
+  Stat("Revenue", "$43,219", 12.5, "vs last year"),
+  Gauge(72, 100, "CPU", "%"),
+  Callout("warning", "Careful", Text("Check the numbers")),
+  Callout("success", "Done", Text("All good"))
+])"""
+        text = plain(genui.render(src, 60))
+        assert "Build" in text and "37%" in text
+        assert "Revenue" in text and "$43,219" in text and "12.5%" in text
+        assert "CPU" in text and "72%" in text
+        assert "Careful" in text and "Check the numbers" in text
+        assert "Done" in text
+
+    def test_diff_log_tree_heatmap(self):
+        src = """root = Col([
+  Diff("a\\nb", "a\\nc", "old", "new"),
+  Log([{text: "ok", level: "success"}, {text: "bad", level: "error"}]),
+  Tree([TreeItem("src", ["a.py"]), "README.md"]),
+  Heatmap(["r1", "r2"], ["c1", "c2"], [[1, 5], [3, 9]])
+])"""
+        text = plain(genui.render(src, 60))
+        assert "-b" in text and "+c" in text
+        assert "ok" in text and "bad" in text
+        assert "\u2514\u2500 README.md" in text
+        assert "r1" in text and "c2" in text
+
+    def test_multiselect_keyboard_and_mouse(self):
+        src = """root = Col([
+  MultiSelect($pick, ["A", "B", "C"], "Pick some"),
+  Text("got " + @Join($pick, ","))
+])
+$pick = []"""
+        ui = genui.GenUI(src)
+        text = plain(ui.render(50, interactive=True))
+        assert "Pick some" in text and "[ ] A" in text
+        ui.handle_key("enter")
+        assert ui.state["pick"] == ["A"]
+        ui.handle_key("down")
+        ui.handle_key("enter")
+        assert ui.state["pick"] == ["A", "B"]
+        assert "got A,B" in plain(ui.render(50))
+        widget = ui.focusables[0]
+        row_start, _row_end, _val = widget.option_rows[0]
+        assert ui.handle_mouse("left", row_start, widget.rect_col + 1) is True
+        assert ui.state["pick"] == ["B"]
+
+    def test_toggle_stepper_rating_keys_and_mouse(self):
+        src = """root = Col([
+  Toggle($on, "Dark mode"),
+  NumberStepper($qty, 1, 5, 1, "Qty"),
+  Rating($stars, 5, "Score")
+])
+$on = false
+$qty = 2
+$stars = 3"""
+        ui = genui.GenUI(src)
+        text = plain(ui.render(50, interactive=True))
+        assert "Dark mode" in text and "Qty" in text and "3/5" in text
+        ui.focus_index = 0
+        ui.handle_key("enter")
+        assert ui.state["on"] is True
+        ui.focus_index = 1
+        ui.handle_key("right")
+        assert ui.state["qty"] == 3
+        widget = ui.focusables[1]
+        plus_start, _plus_end, _delta = widget.segments[1]
+        assert ui.handle_mouse("left", widget.segment_row, plus_start + 1) is True
+        assert ui.state["qty"] == 4
+        ui.focus_index = 2
+        ui.handle_key("right")
+        assert ui.state["stars"] == 4
+        rating = ui.focusables[2]
+        star_start, _end, _value = rating.segments[1]
+        assert ui.handle_mouse("left", rating.segment_row, star_start) is True
+        assert ui.state["stars"] == 2
+
+    def test_tabs_switch_content(self):
+        src = """root = Tabs($tab, [
+  {label: "Plan", value: "plan", content: Text("the plan")},
+  {label: "Cost", value: "cost", content: Text("the cost")}
+])
+$tab = "plan\""""
+        ui = genui.GenUI(src)
+        text = plain(ui.render(50, interactive=True))
+        assert "[Plan]" in text and "the plan" in text and "the cost" not in text
+        ui.handle_key("right")
+        text = plain(ui.render(50))
+        assert "the cost" in text and "the plan" not in text
+
+    def test_accordion_toggles_children(self):
+        src = """root = Accordion($open, "Details", [Text("hidden body")])
+$open = false"""
+        ui = genui.GenUI(src)
+        text = plain(ui.render(50, interactive=True))
+        assert "Details" in text and "hidden body" not in text
+        ui.handle_key("enter")
+        assert ui.state["open"] is True
+        assert "hidden body" in plain(ui.render(50))
+
+    def test_copy_button_and_form_submit(self):
+        src = """root = Col([
+  CopyButton("hello", "Copy greeting"),
+  Form([Checkbox($ok, "I agree")], @ToAssistant("submitted"), "Send")
+])
+$ok = false"""
+        ui = genui.GenUI(src)
+        ui.render(50, interactive=True)
+        copy_idx = next(i for i, f in enumerate(ui.focusables) if f.label == "Copy greeting")
+        ui.focus_index = copy_idx
+        ui.handle_key("enter")
+        actions = ui.drain_actions()
+        assert actions[0]["kind"] == "copy" and actions[0]["text"] == "hello"
+        ui.focus_index = next(i for i, f in enumerate(ui.focusables) if f.label == "Send")
+        ui.handle_key("enter")
+        assert ui.drain_actions()[0]["text"] == "submitted"
+
+
+class TestRuntimeUpgrades:
+    def test_input_cursor_editing_and_paste(self):
+        src = """root = Input($name, "Name")
+$name = "world\""""
+        ui = genui.GenUI(src)
+        ui.render(40, interactive=True)
+        ui.state["name"] = "world"
+        ui._cursors["name"] = 0
+        ui.handle_key("right")
+        ui.handle_key("x")
+        assert ui.state["name"] == "wxorld"
+        ui.handle_key("home")
+        ui.handle_key("delete")
+        assert ui.state["name"] == "xorld"
+        ui.handle_key("end")
+        ui.handle_key("paste: there")
+        assert ui.state["name"] == "xorld there"
+        ui.handle_key("ctrl+u")
+        assert ui.state["name"] == ""
+
+    def test_textarea_newlines_and_line_movement(self):
+        src = 'root = TextArea($body, "Body", "type here", 4)\n$body = "one\\ntwo"'
+        ui = genui.GenUI(src)
+        text = plain(ui.render(40, interactive=True))
+        assert "one" in text and "two" in text
+        ui._cursors["body"] = 3
+        ui.handle_key("enter")
+        assert ui.state["body"] == "one\n\ntwo"
+        ui.handle_key("left")
+        assert ui._cursors["body"] == 3
+        ui.handle_key("down")
+        assert ui._cursors["body"] == 4
+
+    def test_new_actions_and_notice(self):
+        src = """root = Col([
+  Button("Reveal", @Reveal("src/a.py")),
+  Button("Export", @Export("a,b", "out.csv")),
+  Button("Prefill", @Prefill("draft")),
+  Button("Ask", @Ask("question")),
+  Button("Open", @OpenUrl("https://example.com"))
+])"""
+        ui = genui.GenUI(src)
+        ui.render(50, interactive=True)
+        expected = [
+            ("reveal", "src/a.py", None),
+            ("export", "a,b", "out.csv"),
+            ("prefill", "draft", None),
+            ("ask", "question", None),
+            ("open_url", "https://example.com", None),
+        ]
+        for idx, (kind, text, context) in enumerate(expected):
+            ui.focus_index = idx
+            ui.handle_key("enter")
+            actions = ui.drain_actions()
+            assert actions == [{"kind": kind, "text": text, "context": context}]
+            assert ui.notice
+        assert "Opening https://example.com" in plain(ui.render(50))
+
+    def test_undo_and_state_save_load(self):
+        ui = genui.GenUI(SAVINGS)
+        ui.render(60, interactive=True)
+        assert ui.state["years"] == 30
+        ui.handle_key("right")
+        assert ui.state["years"] == 31
+        saved = ui.save_state()
+        ui.handle_key("right")
+        assert ui.state["years"] == 32
+        assert ui.undo() is True
+        assert ui.state["years"] == 31
+        assert ui.undo() is True
+        assert ui.state["years"] == 30
+        assert ui.undo() is False
+        ui.load_state(saved)
+        assert ui.state["years"] == 31
+        assert "$45,380" in plain(ui.render(60))
+
+
+class TestValidateAndCli:
+    def test_validate_reports_problems_with_hints(self):
+        problems = genui.validate(
+            'root = Col([a, b])\n$bad = @Sum([1])\na = Wibble("x")\nb = Text(@Nope(1))'
+        )
+        messages = "\n".join(p["message"] for p in problems)
+        assert "unknown component `Wibble`" in messages
+        assert "unknown function `@Nope`" in messages
+        assert "default must be a literal" in messages
+        assert "missing `root`" in genui.validate("x = 1")[0]["message"]
+        assert all("hint" in p for p in problems)
+
+    def test_validate_clean_program(self):
+        assert genui.validate(SAVINGS) == []
+
+    def test_cli_check_and_render(self, tmp_path, capsys):
+        from ctx.term.genui.__main__ import main
+
+        good = tmp_path / "good.genui"
+        good.write_text('root = Title("Hi")')
+        assert main([str(good), "--cols", "30"]) == 0
+        assert "Hi" in capsys.readouterr().out
+        assert main([str(good), "--check"]) == 0
+        assert capsys.readouterr().out.strip() == "ok"
+        bad = tmp_path / "bad.genui"
+        bad.write_text('root = Wibble("x")')
+        assert main([str(bad), "--check"]) == 1
+        err = capsys.readouterr().err
+        assert "unknown component `Wibble`" in err and "hint:" in err

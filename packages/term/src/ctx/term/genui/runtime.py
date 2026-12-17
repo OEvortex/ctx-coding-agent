@@ -14,6 +14,7 @@ import copy
 import logging
 from dataclasses import dataclass, field
 
+from ctx.term import ansi
 from ctx.term import cache as _cache
 from ctx.term import theme as _theme
 
@@ -73,6 +74,13 @@ class GenUI:
     _memo: _EvalMemo = field(default_factory=_EvalMemo, repr=False)
     _focusables: list = field(default_factory=list, repr=False)
     _pending: list = field(default_factory=list, repr=False)
+    _cursors: dict = field(default_factory=dict, repr=False)
+    _choice_indices: dict = field(default_factory=dict, repr=False)
+    _buffers: dict = field(default_factory=dict, repr=False)
+    _history: list = field(default_factory=list, repr=False)
+    #: A short status message from the last action ("Copied to clipboard"),
+    #: painted as the last row until the host clears it or an action replaces it.
+    notice: str = ""
     _last_width: int = field(default=80, repr=False)
     _render_key: tuple | None = field(default=None, repr=False)
     _render_cache: list[str] = field(default_factory=list, repr=False)
@@ -86,6 +94,11 @@ class GenUI:
         self.state = {}
         self._defaults = {}
         self.focus_index = 0
+        self.notice = ""
+        self._cursors.clear()
+        self._choice_indices.clear()
+        self._buffers.clear()
+        self._history.clear()
         self._parsed_source = ""
         self._program = None
         self._line_cache.clear()
@@ -168,6 +181,44 @@ class GenUI:
     def reset_state(self) -> None:
         for name, default in self._defaults.items():
             self.state[name] = copy.deepcopy(default)
+        self._cursors.clear()
+        self._choice_indices.clear()
+        self._buffers.clear()
+        self.notice = ""
+
+    # -- history / state -------------------------------------------------------
+
+    def _push_undo(self) -> None:
+        self._history.append(copy.deepcopy(self.state))
+        if len(self._history) > 50:
+            self._history.pop(0)
+
+    def undo(self) -> bool:
+        """Restore the state from before the last change; True if one existed."""
+        if not self._history:
+            return False
+        snapshot = self._history.pop()
+        self.state.clear()
+        self.state.update(snapshot)
+        self._cursors.clear()
+        self._buffers.clear()
+        return True
+
+    def save_state(self) -> dict:
+        """A deep copy of ``$state`` a host can persist and restore later."""
+        return copy.deepcopy(self.state)
+
+    def load_state(self, state: dict) -> None:
+        """Replace ``$state`` with a previously :meth:`save_state` snapshot."""
+        self.state.clear()
+        self.state.update(copy.deepcopy(state))
+        self._history.clear()
+        self._cursors.clear()
+        self._buffers.clear()
+        self.notice = ""
+
+    def clear_notice(self) -> None:
+        self.notice = ""
 
     # -- painting --------------------------------------------------------------
 
@@ -188,6 +239,10 @@ class GenUI:
             interactive,
             self.focus_index,
             self._hover_index,
+            tuple(sorted(self._cursors.items())),
+            tuple(sorted(self._choice_indices.items())),
+            tuple(sorted(self._buffers.items())),
+            self.notice,
             _theme.current().name,
             _cache.generation(),
         )
@@ -201,6 +256,9 @@ class GenUI:
             interactive=interactive,
             focus_index=self.focus_index,
             hover_index=self._hover_index,
+            cursors=self._cursors,
+            indices=self._choice_indices,
+            buffers=self._buffers,
         )
         renderer = _Renderer(ctx)
         rows = renderer.render(root_value, width)
@@ -217,6 +275,8 @@ class GenUI:
         while end and not rows[end - 1]:
             end -= 1
         rows = rows[:end]
+        if self.notice:
+            rows.append(f"{_theme.current().dim_style}{self.notice}{ansi.RESET}")
         self._render_key = cache_key
         self._render_cache = list(rows)
         self._focus_cache = list(ctx.focusables)
@@ -253,18 +313,25 @@ class GenUI:
         args = step.args
         if step.name == "Set":
             if args and args[0][0] == "var" and len(args) > 1:
-                self.state[args[0][1]] = evaluator.eval(args[1], local, cache)
+                value = evaluator.eval(args[1], local, cache)
+                self._push_undo()
+                self.state[args[0][1]] = value
+                self._buffers.pop(args[0][1], None)
         elif step.name == "Reset":
+            self._push_undo()
             for arg in args:
                 if arg[0] == "var":
                     self.state[arg[1]] = copy.deepcopy(self._defaults.get(arg[1]))
+                    self._buffers.pop(arg[1], None)
         elif step.name == "ToAssistant":
             text = _str(evaluator.eval(args[0], local, cache)) if args else ""
             context = evaluator.eval(args[1], local, cache) if len(args) > 1 else None
             self._pending.append({"kind": "assistant", "text": text, "context": _unwrap(context)})
+            self.notice = "\u2192 Sent to assistant"
         elif step.name == "CopyToClipboard":
             text = _str(evaluator.eval(args[0], local, cache)) if args else ""
             self._pending.append({"kind": "copy", "text": text, "context": None})
+            self.notice = "\u2713 Copied to clipboard"
             try:
                 from ctx.term import clipboard
 
@@ -275,6 +342,26 @@ class GenUI:
             url = _str(evaluator.eval(args[0], local, cache)) if args else ""
             if url.startswith(("http://", "https://")):
                 self._pending.append({"kind": "open_url", "text": url, "context": None})
+                self.notice = f"\u2197 Opening {url}"
+        elif step.name == "Reveal":
+            path = _str(evaluator.eval(args[0], local, cache)) if args else ""
+            if path:
+                self._pending.append({"kind": "reveal", "text": path, "context": None})
+                self.notice = f"\u2197 Opened {path}"
+        elif step.name == "Export":
+            text = _str(evaluator.eval(args[0], local, cache)) if args else ""
+            filename = _str(evaluator.eval(args[1], local, cache)) if len(args) > 1 else ""
+            filename = filename or "export.txt"
+            self._pending.append({"kind": "export", "text": text, "context": filename})
+            self.notice = f"\u2193 Exported {filename}"
+        elif step.name == "Prefill":
+            text = _str(evaluator.eval(args[0], local, cache)) if args else ""
+            self._pending.append({"kind": "prefill", "text": text, "context": None})
+            self.notice = "\u2713 Draft ready"
+        elif step.name == "Ask":
+            text = _str(evaluator.eval(args[0], local, cache)) if args else ""
+            self._pending.append({"kind": "ask", "text": text, "context": None})
+            self.notice = "\u2192 Sent"
 
     def activate(self) -> bool:
         """Run the focused widget's action; True when it was consumed."""
@@ -290,7 +377,11 @@ class GenUI:
             self._execute(item.action)
             return True
         if item.kind == "checkbox" and item.binding:
+            self._push_undo()
             self.state[item.binding] = not _truthy(self.state.get(item.binding))
+            return True
+        if item.kind == "multiselect" and item.binding:
+            self._toggle_multiselect(item)
             return True
         return True
 
@@ -302,6 +393,8 @@ class GenUI:
             self.render(self._last_width, interactive=True)
         if not self._focusables:
             return False
+        if key == "ctrl+z":
+            return self.undo()
         count = len(self._focusables)
         self.focus_index = max(0, min(self.focus_index, count - 1))
         item = self._focusables[self.focus_index]
@@ -326,18 +419,31 @@ class GenUI:
         ):
             return cycle(-1)
 
+        if item.kind == "multiselect":
+            if not item.options:
+                return True
+            if key in ("up", "left", "down", "right"):
+                delta = 1 if key in ("down", "right") else -1
+                idx = (item.index + delta) % len(item.options)
+                item.index = idx
+                if item.binding is not None:
+                    self._choice_indices[item.binding] = idx
+                return True
+            if key in ("enter", " "):
+                self._toggle_multiselect(item)
+                return True
+            return False
+
+        if item.kind in ("stepper", "rating") and item.binding:
+            if key not in ("left", "right", "up", "down"):
+                return False
+            self._step_number(item, 1 if key in ("right", "up") else -1)
+            return True
+
         if item.kind == "slider" and item.binding:
             if key not in ("left", "right", "up", "down"):
                 return False
-            current = _num(self.state.get(item.binding)) or 0.0
-            step = item.step or _default_step(item)
-            delta = step if key in ("right", "up") else -step
-            value = current + delta
-            if item.minimum is not None:
-                value = max(item.minimum, value)
-            if item.maximum is not None:
-                value = min(item.maximum, value)
-            self.state[item.binding] = _tidy_number(value)
+            self._step_slider(item, 1 if key in ("right", "up") else -1)
             return True
 
         if item.kind in ("select", "segmented", "radiogroup") and item.binding:
@@ -348,26 +454,100 @@ class GenUI:
             current = self.state.get(item.binding)
             index = next((i for i, (v, _t, _d) in enumerate(item.options) if v == current), 0)
             delta = 1 if key in ("right", "down") else -1
+            self._push_undo()
             self.state[item.binding] = item.options[(index + delta) % len(item.options)][0]
+            self._buffers.pop(item.binding, None)
             return True
 
         if item.kind in ("input", "textarea"):
+            if not item.binding:
+                if (
+                    key
+                    in (
+                        "backspace",
+                        "delete",
+                        "left",
+                        "right",
+                        "home",
+                        "end",
+                        "ctrl+a",
+                        "ctrl+e",
+                        "ctrl+u",
+                    )
+                    or len(key) == 1
+                    or key.startswith("paste:")
+                ):
+                    return True
+                if item.kind == "input" and key in ("enter", "down"):
+                    return cycle(1)
+                if item.kind == "input" and key == "up":
+                    return cycle(-1)
+                return False
+            if item.binding in self._buffers:
+                text = self._buffers[item.binding]
+            else:
+                text = _str(self.state.get(item.binding))
+            cursor = self._cursors.get(item.binding)
+            if cursor is None or cursor > len(text):
+                cursor = len(text)
+            cursor = max(0, cursor)
             if key == "backspace":
-                if item.binding:
-                    text = _str(self.state.get(item.binding))
-                    self._set_input(item, text[:-1])
+                if cursor == 0:
+                    return True
+                new_text, new_cursor = text[: cursor - 1] + text[cursor:], cursor - 1
+            elif key in ("delete", "ctrl+d"):
+                if cursor >= len(text):
+                    return True
+                new_text, new_cursor = text[:cursor] + text[cursor + 1 :], cursor
+            elif key in ("home", "ctrl+a"):
+                self._cursors[item.binding] = 0
                 return True
-            if key in ("enter", "down"):
-                return cycle(1)
-            if key == "up":
-                return cycle(-1)
-            if len(key) == 1:
+            elif key in ("end", "ctrl+e"):
+                self._cursors[item.binding] = len(text)
+                return True
+            elif key == "left":
+                self._cursors[item.binding] = max(0, cursor - 1)
+                return True
+            elif key == "right":
+                self._cursors[item.binding] = min(len(text), cursor + 1)
+                return True
+            elif key == "ctrl+u":
+                if not text:
+                    return True
+                new_text, new_cursor = "", 0
+            elif key.startswith("paste:"):
+                pasted = key[6:]
+                if item.kind == "input":
+                    pasted = pasted.replace("\n", " ").replace("\r", "")
+                if item.input_type == "number":
+                    pasted = "".join(ch for ch in pasted if ch in "0123456789.-")
+                new_text = text[:cursor] + pasted + text[cursor:]
+                new_cursor = cursor + len(pasted)
+            elif key == "enter":
+                if item.kind == "textarea":
+                    new_text = text[:cursor] + "\n" + text[cursor:]
+                    new_cursor = cursor + 1
+                else:
+                    return cycle(1)
+            elif key in ("down", "up"):
+                if item.kind == "textarea":
+                    self._cursors[item.binding] = _move_line(
+                        text, cursor, 1 if key == "down" else -1
+                    )
+                    return True
+                return cycle(1 if key == "down" else -1)
+            elif len(key) == 1:
                 if item.input_type == "number" and key not in "0123456789.-":
                     return True
-                if item.binding:
-                    self._set_input(item, _str(self.state.get(item.binding)) + key)
-                return True
-            return False
+                new_text = text[:cursor] + key + text[cursor:]
+                new_cursor = cursor + 1
+            else:
+                return False
+            self._push_undo()
+            self._buffers[item.binding] = new_text
+            self._set_input(item, new_text)
+            self._cursors[item.binding] = new_cursor
+            return True
 
         if key in ("enter", " "):
             return self.activate()
@@ -400,7 +580,10 @@ class GenUI:
             value = low + round((value - low) / step) * step
         new_value = _tidy_number(max(low, min(high, value)))
         changed = new_value != self.state.get(item.binding)
+        if changed:
+            self._push_undo()
         self.state[item.binding] = new_value
+        self._buffers.pop(item.binding, None)
         return changed
 
     def _cycle_choice(self, item: _Focusable, delta: int) -> bool:
@@ -410,7 +593,9 @@ class GenUI:
         index = next(
             (i for i, (value, _text, _desc) in enumerate(item.options) if value == current), 0
         )
+        self._push_undo()
         self.state[item.binding] = item.options[(index + delta) % len(item.options)][0]
+        self._buffers.pop(item.binding, None)
         return True
 
     def _step_slider(self, item: _Focusable, delta: int) -> bool:
@@ -424,8 +609,40 @@ class GenUI:
             value = min(item.maximum, value)
         new_value = _tidy_number(value)
         changed = new_value != self.state.get(item.binding)
+        if changed:
+            self._push_undo()
         self.state[item.binding] = new_value
+        self._buffers.pop(item.binding, None)
         return changed
+
+    def _step_number(self, item: _Focusable, delta: int) -> bool:
+        if item.binding is None:
+            return False
+        current = _num(self.state.get(item.binding)) or 0.0
+        value = current + delta * (item.step or 1.0)
+        if item.minimum is not None:
+            value = max(item.minimum, value)
+        if item.maximum is not None:
+            value = min(item.maximum, value)
+        new_value = _tidy_number(value)
+        changed = new_value != self.state.get(item.binding)
+        if changed:
+            self._push_undo()
+        self.state[item.binding] = new_value
+        self._buffers.pop(item.binding, None)
+        return changed
+
+    def _toggle_multiselect(self, item: _Focusable) -> None:
+        if item.binding is None or not item.options:
+            return
+        idx = max(0, min(len(item.options) - 1, item.index))
+        value = item.options[idx][0]
+        current = self.state.get(item.binding)
+        values = list(current) if isinstance(current, list) else []
+        self._push_undo()
+        values = [v for v in values if v != value] if value in values else [*values, value]
+        self.state[item.binding] = values
+        self._buffers.pop(item.binding, None)
 
     def handle_mouse(self, action: str, row: int, col: int) -> bool:
         """Route one mouse report (0-based row/col in the rendered frame).
@@ -465,8 +682,15 @@ class GenUI:
             self._hover_index = index
             if item.kind == "slider":
                 return self._step_slider(item, delta)
+            if item.kind in ("stepper", "rating"):
+                return self._step_number(item, delta)
             if item.kind in ("select", "segmented", "radiogroup"):
                 return self._cycle_choice(item, delta)
+            if item.kind == "multiselect" and item.options and item.binding is not None:
+                idx = (item.index + delta) % len(item.options)
+                item.index = idx
+                self._choice_indices[item.binding] = idx
+                return True
             return False
         if action != "left":
             if index is not None:
@@ -487,15 +711,38 @@ class GenUI:
         if item.segments and row == item.segment_row:
             for start, end, value in item.segments:
                 if start <= col < end and item.binding is not None:
-                    self.state[item.binding] = value
+                    if item.kind == "stepper":
+                        self._step_number(item, int(value))
+                    elif item.kind == "rating":
+                        if _num(self.state.get(item.binding)) != value:
+                            self._push_undo()
+                            self.state[item.binding] = _tidy_number(float(value))
+                            self._buffers.pop(item.binding, None)
+                    else:
+                        self._push_undo()
+                        self.state[item.binding] = value
+                        self._buffers.pop(item.binding, None)
                     return True
             return True
         if item.segments and item.kind != "select":
             return True  # segmented/pills: clicked the widget, missed a segment
+        if item.kind == "multiselect" and item.option_rows:
+            for row_start, row_end, value in item.option_rows:
+                if row_start <= row < row_end and item.binding is not None:
+                    idx = next(
+                        (i for i, opt in enumerate(item.options) if opt[0] == value), item.index
+                    )
+                    item.index = idx
+                    self._choice_indices[item.binding] = idx
+                    self._toggle_multiselect(item)
+                    return True
+            return True
         if item.kind == "radiogroup" and item.option_rows:
             for row_start, row_end, value in item.option_rows:
                 if row_start <= row < row_end and item.binding is not None:
+                    self._push_undo()
                     self.state[item.binding] = value
+                    self._buffers.pop(item.binding, None)
                     return True
             return True
         if item.kind == "select":
@@ -543,3 +790,18 @@ def _default_step(item: _Focusable) -> float:
 
 def _tidy_number(value: float) -> object:
     return int(value) if float(value).is_integer() else round(value, 6)
+
+
+def _move_line(text: str, cursor: int, delta: int) -> int:
+    """Move a textarea cursor one line up (-1) or down (+1), keeping the column."""
+    lines = text.split("\n")
+    line_idx = text[:cursor].count("\n")
+    line_start = text.rfind("\n", 0, cursor) + 1
+    col = cursor - line_start
+    target = line_idx + delta
+    if target < 0:
+        return 0
+    if target >= len(lines):
+        return len(text)
+    target_start = sum(len(line) + 1 for line in lines[:target])
+    return target_start + min(col, len(lines[target]))

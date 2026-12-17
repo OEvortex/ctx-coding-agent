@@ -159,6 +159,8 @@ class Viewport:
         self.search_index = 0
         #: Full-transcript row behind each visible row, for highlighting.
         self._window: list[int | None] = []
+        #: Which block and local row each full-transcript row belongs to.
+        self._row_blocks: list[tuple[Block | None, int]] = []
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name == "scroll":
@@ -207,6 +209,7 @@ class Viewport:
         self.search_matches = []
         self.search_index = 0
         self._window = []
+        self._row_blocks = []
 
     def limit_history(self, rows: int) -> None:
         """Bound the transcript to ``rows`` of scrollback; 0 keeps everything."""
@@ -233,7 +236,7 @@ class Viewport:
 
     # -- measurement -------------------------------------------------------
 
-    def _build(self, width: int) -> tuple[list[str], list[int]]:
+    def _build(self, width: int) -> tuple[list[str], list[int], list[tuple[Block | None, int]]]:
         """Rows, and how many rows each block (plus its gap) took.
 
         Rows are reused from the cache while the block's signature, the width
@@ -242,6 +245,7 @@ class Viewport:
         Textual widget gets from its own buffer.
         """
         rows: list[str] = []
+        row_blocks: list[tuple[Block | None, int]] = []
         heights: list[int] = []
         previous: str | None = None
         generation = cache.generation()
@@ -276,23 +280,25 @@ class Viewport:
             heights.append(gap + len(block_rows))
             for _ in range(gap):
                 rows.append("")
+                row_blocks.append((None, -1))
             rows.extend(block_rows)
+            row_blocks.extend((block, index) for index in range(len(block_rows)))
             previous = block.kind
         if len(self._cache) != cacheable:
             # Blocks that left (a prune, a replaced block) take their rows with
             # them; the sweep is rare enough to be free when it is a no-op.
             self._cache = {key: entry for key, entry in self._cache.items() if key in live}
-        return rows, heights
+        return rows, heights, row_blocks
 
     def _rebuild(self, width: int) -> None:
-        rows, heights = self._build(width)
+        rows, heights, row_blocks = self._build(width)
         dropped = 0
         if self.history_rows and len(rows) > self.history_rows:
             # The fold marker is added by the prune, so it has to fit too.
             excess = len(rows) - self.history_rows + (0 if self.fold is not None else 2)
             dropped = self._prune(width, excess, heights)
             if dropped:
-                rows, _ = self._build(width)
+                rows, _, row_blocks = self._build(width)
         reflowed = width != self._width
         # Rows appended below the window are what moves the reader's text down;
         # rows dropped above it shift every index but not what is on screen, so
@@ -304,9 +310,16 @@ class Viewport:
             self.scroll = Scroll(self, max(0, self.scroll + grown))
             self.unseen += max(0, grown)
         self._rows = rows
+        self._row_blocks = row_blocks
         self._width = width
         self._dirty = False
         self._find_matches()
+
+    def block_row_at(self, doc_row: int) -> tuple[Block | None, int] | None:
+        """The block and its local row for a full-transcript row, if any."""
+        if 0 <= doc_row < len(self._row_blocks):
+            return self._row_blocks[doc_row]
+        return None
 
     def _first_droppable(self) -> int:
         """Index of the first block the limit may drop.

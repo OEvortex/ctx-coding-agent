@@ -451,8 +451,10 @@ def _render_table(
     wraps onto continuation lines within its column, as in GitHub/VS Code
     markdown previews, so no content is lost to ellipsis. Below minimum
     column widths the separators tighten, and below even that cells
-    stack. While *streaming*, column widths come from the header row
-    alone so they stop moving as body rows arrive.
+    stack. While *streaming*, the row is split evenly across the columns
+    (the header only widens a column that needs more), so widths follow
+    the terminal width and column count and never jump as body rows
+    arrive.
     """
     if not rows:
         return []
@@ -475,10 +477,19 @@ def _render_table(
     for r in styled:
         for i, segments in enumerate(r):
             natural[i] = max(natural[i], max((ansi.width(s) for s in segments), default=0))
+    sep_wide = f" {ansi.dim()}│{ansi.RESET} "
+    avail_wide = cols - ansi.width(sep_wide) * (columns - 1)
     if streaming:
-        weights = [
+        # Cap every column at an even share of the row, so widths follow
+        # the terminal width and column count and a long cell wraps
+        # instead of stretching the table past the edge. A column never
+        # grows past what its content needs, and a header wider than its
+        # share widens that column rather than being shredded.
+        share = max(1, avail_wide // columns)
+        header = [
             max(1, max((ansi.width(s) for s in segments), default=0)) for segments in styled[0]
         ]
+        weights = [min(n, max(share, h)) for h, n in zip(header, natural)]
     else:
         weights = natural
 

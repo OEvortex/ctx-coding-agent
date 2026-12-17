@@ -280,13 +280,53 @@ class TestTable:
         rows = plain_rows("- item:\n  | A | B |\n  |---|---|\n  | 1 | 2 |")
         assert rows[1].startswith("  A")
 
-    def test_streaming_widths_come_from_header(self):
+    def test_streaming_widths_split_row_evenly(self):
         md = "| A | B |\n|---|---|\n| loooooooooong | 2 |"
-        streamed = plain_rows(md, cols=80)
-        # plain_rows goes through render(); exercise streaming directly.
         rows = [ansi.strip_ansi(r) for r in markdown.render(md, 80, streaming=True)]
-        assert all(len(r) == 5 for r in rows)
-        assert max(len(r) for r in streamed) > 5
+        # Streaming splits the row evenly across the columns, so the wide
+        # body cell fits without wrapping and the narrow one stays narrow.
+        assert all(len(r) == 17 for r in rows)
+        assert "loooooooooong" in rows[2]
+
+    def test_streaming_widths_follow_terminal_width(self):
+        md = (
+            "| ID | Name | Notes |\n"
+            "|---|---|---|\n"
+            "| kilo-auto/free | Auto Free | Router that rotates through free models |\n"
+        )
+        narrow = [ansi.strip_ansi(r) for r in markdown.render(md, 40, streaming=True)]
+        wide = [ansi.strip_ansi(r) for r in markdown.render(md, 100, streaming=True)]
+        assert all(len(r) <= 40 for r in narrow)
+        assert all(len(r) <= 100 for r in wide)
+        assert len(wide[0]) > len(narrow[0])
+
+    def test_streaming_widths_stable_as_rows_arrive(self):
+        head = "| A | B |\n|---|---|\n"
+        first = [
+            ansi.strip_ansi(r) for r in markdown.render(head + "| 1 | 2 |", 80, streaming=True)
+        ]
+        second = [
+            ansi.strip_ansi(r)
+            for r in markdown.render(head + "| 1 | 2 |\n| 3 | 4 |", 80, streaming=True)
+        ]
+        assert [len(r) for r in first] == [len(r) for r in second[: len(first)]]
+
+    def test_streaming_short_header_keeps_body_readable(self):
+        md = (
+            "| ID | Name | Notes |\n"
+            "|---|---|---|\n"
+            "| kilo-auto/free | Auto Free | Router that rotates through available free models |\n"
+        )
+        rows = [ansi.strip_ansi(r) for r in markdown.render(md, 118, streaming=True)]
+        assert "kilo-auto/free" in rows[2]
+        assert "Router that rotates" in rows[2]
+        assert all(len(r) <= 118 for r in rows)
+
+    def test_streaming_long_header_widens_its_column(self):
+        md = "| A | A very long header |\n|---|---|\n| 1 | 2 |"
+        rows = [ansi.strip_ansi(r) for r in markdown.render(md, 80, streaming=True)]
+        assert "A very long header" in rows[0]
+        assert all(len(r) <= 80 for r in rows)
 
 
 class TestPathologicalShapes:

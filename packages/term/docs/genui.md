@@ -27,9 +27,9 @@ total = Text(@Format(10000 * @Pow(1.05, $years), "currency", 0))
 - Literals: strings (`"..."`, with `\n` escapes), numbers, `true`/`false`/`null`, arrays, objects (`{key: value}`).
 - Operators: `+ - * / %`, comparisons, `&& || !`, ternary `cond ? a : b`, parentheses. `+` concatenates when either side is a string. Division by zero and other bad operations evaluate to `null`, never raise.
 - `$name` is mutable state (defaults are literals); a plain `name` is a definition other statements reference. `list.field` extracts a field from every row.
-- Components are positional calls: `Title("Hi", "lg")`, `Row([a, b], 2)`. See `system_prompt()` for the full terminal catalog.
+- Components are calls with positional or named arguments: `Title("Hi", "lg")`, `Row([a, b], 2)`, `Slider(value: $n, min: 1, max: 10)`. An expression may span several lines while a bracket is open. See `system_prompt()` for the full terminal catalog.
 - `@functions` compute; `@Each(list, "x", template)` maps a list (the loop variable exists **only** inside the template). A bad argument makes a call evaluate to `null`.
-- Actions: `@Set($var, value)`, `@Reset($vars...)`, `@ToAssistant(msg, context?)`, `@CopyToClipboard(text)`, `@OpenUrl(url)`, combined with `Action([...])`. A `Button` with no action sends its label via `@ToAssistant`.
+- Actions: `@Set($var, value)`, `@Reset($vars...)`, `@ToAssistant(msg, context?)`, `@CopyToClipboard(text)`, `@OpenUrl(url)`, `@Reveal(path)`, `@Export(text, filename)`, `@Prefill(text)`, `@Ask(text)`, combined with `Action([...])`. A `Button` with no action sends its label via `@ToAssistant`.
 
 ## API
 
@@ -42,6 +42,7 @@ total = Text(@Format(10000 * @Pow(1.05, $years), "currency", 0))
 | `system_prompt(*, extra_rules=None)` | Full-program prompt (the model's whole reply is one program). Also shipped as a copy-paste file: [genui-prompt.md](genui-prompt.md). |
 | `fence_prompt()` | Snippet for hosts that let the model mix prose with ```` ```genui ```` blocks. |
 | `Segment` | Frozen dataclass: `kind`, `text`, `closed`. |
+| `validate(source)` | Static checks: `[{"line", "message", "hint"}]` for parse errors, unreachable definitions, non-literal `$variable` defaults, unknown components/functions and editable widgets missing a `$binding`. Never evaluates. |
 
 ### `GenUI`
 
@@ -64,7 +65,7 @@ while ui.handle_key(key):          # Tab/shift+tab cycle focus
 - `errors` — skipped (half-written) lines, `line N: ...`. Empty when complete.
 - `state` — the `$variables`, readable/writable by the host if it must.
 - `focusables` — widgets registered by the most recent `render`, in order.
-- `handle_key(key)` — one `ctx.term.keys` event; returns `True` if consumed. Arrows operate the focused widget (slider step, choice selection), Tab cycles buttons/pressables/inputs, typing edits a focused `Input`, Enter/Space activates. Unfocused keys return `False` so the host's composer keeps them.
+- `handle_key(key)` — one `ctx.term.keys` event; returns `True` if consumed. Arrows operate the focused widget (slider/stepper/rating step, choice selection, multiselect cursor), Tab cycles focusables, typing edits a focused `Input`/`TextArea` with a real cursor (`left`/`right`/`home`/`end`/`delete`/`ctrl+u`, `paste:<text>`), `enter` inserts a newline in a `TextArea` and cycles on an `Input`, `ctrl+z` undoes the last state change, Enter/Space activates. Unfocused keys return `False` so the host's composer keeps them.
 - `activate()` — run the focused widget's action.
 - `handle_mouse(action, row, col)` — one mouse report in the rendered
   frame's coordinates (see `parse_mouse_event`): clicking focuses and
@@ -73,7 +74,10 @@ while ui.handle_key(key):          # Tab/shift+tab cycle focus
   option, buttons/pressable/checkbox activate, inputs focus), `move`
   hovers (and drags a held slider), wheel steps the widget under the
   pointer. Returns whether the widget consumed it.
-- `drain_actions()` — `[{"kind", "text", "context"}]` in order. `copy` is also written to the terminal clipboard immediately; `assistant`/`open_url` are the host's to act on.
+- `drain_actions()` — `[{"kind", "text", "context"}]` in order. Kinds: `assistant`, `copy`, `open_url`, `reveal`, `export` (context is the filename), `prefill`, `ask`. `copy` is also written to the terminal clipboard immediately; the rest are the host's to act on.
+- `notice` / `clear_notice()` — a short status message set by the last action (`✓ Copied to clipboard`, `↓ Exported out.csv`, …), painted as the last row while set.
+- `undo()` — restore state from before the last change (kept for the last 50 changes).
+- `save_state()` / `load_state(state)` — deep-copy the `$state` snapshot for persistence and restore it later.
 - `reset_state()` — restore every `$variable` to its declared default (what `@Reset` does per-variable).
 
 ## Terminal adaptations (vs. the web reference)
@@ -84,7 +88,10 @@ while ui.handle_key(key):          # Tab/shift+tab cycle focus
 | Pixels, CSS flex | Terminal cells via `ansi` widths; `Row` scales/truncates, `wrap` packs lines |
 | `Map` (MapLibre) | Numbered place list with coordinates + `A → B` route line |
 | `SearchImage` / `Image` | `[image: subject]` placeholder (no network fetches from a renderer) |
-| `Chart` (canvas) | ASCII bars grouped by series, sparklines for line/area, `*` scatter grid, stacked proportion bar + legend for pie/donut |
+| `Chart` (canvas) | ASCII bars grouped by series (stacked bars with `stacked: true`), sparklines for line/area and a multi-row `height` plot, `*` scatter grid, stacked proportion bar + legend for pie/donut |
+| `ProgressBar` / `Gauge` / `Stat` / `Heatmap` | Block progress bar, marker dial, label+value+delta, shaded intensity grid |
+| `Diff` / `Log` / `Tree` / `Callout` | Unified diff colors, level-colored log lines, box-drawing tree, colored side-bar callout |
+| `Tabs` / `Accordion` / `Toggle` / `NumberStepper` / `Rating` / `MultiSelect` / `CopyButton` / `Form` | Interactive widgets driven by `$bindings` and actions, with keyboard and mouse |
 | `Svg` / `HtmlView` / `YouTube` | Caption / text stub — contents the terminal cannot honestly run are labelled, not executed |
 | `Carousel` / `Popover` / `Flashcard` | Flattened to their content (no scroll-snap, hover or flip) |
 | Empty coloured `Box` (progress bar) | One row of `█` at the requested width |
@@ -114,6 +121,9 @@ change lands in one file and a stack trace names the stage:
 | `runtime.py` | `GenUI` (streaming, render cache, keys, mouse, actions), `parse_mouse_event`, `render`. |
 | `segments.py` | `Segment`, `extract_segments` (fenced ```` ```genui ```` blocks in a reply). |
 | `prompt.py` | `_SIGNATURES` and the prompts generated from it (`system_prompt`, `fence_prompt`). |
+| `params.py` | Argument names for named-argument calls, resolved into positional slots before evaluation. |
+| `validate.py` | `validate(source)` static checks and author hints. |
+| `__main__.py` | `python -m ctx.term.genui file.genui [--cols N] [--check]` preview/check CLI. |
 
 Where to look when something is wrong:
 
@@ -124,12 +134,25 @@ Where to look when something is wrong:
   evaluator memo, or the projection caches in `layout.py`.
 - **Text wrapping/measurement is slow** → `layout.py` and `ansi.width`.
 
-## Host integration (the host's job, not wired in `ctx`)
+## CLI
 
-`ctx-term` stays product-neutral and this module has no consumer in the
-`ctx` agent today — genui lives in `ctx-term` only. A host that wants
-model-streamed UI wires it in three places, mirroring the patterns a TUI
-already has (the demo's `LiveReply` is a worked miniature):
+```bash
+uv run python -m ctx.term.genui reply.genui --cols 80   # render finished rows
+uv run python -m ctx.term.genui reply.genui --check      # validate, exit 1 on problems
+cat reply.genui | uv run python -m ctx.term.genui        # read stdin
+```
+
+## Host integration
+
+`ctx-term` stays product-neutral, and the `ctx` agent wires genui in as an
+opt-in: set `ui.genui: true` in the config to add `fence_prompt()` to the
+system prompt. Finished replies with fenced ```` ```genui ```` blocks render
+those programs instead of code panels; `ctrl+t` focuses and cycles the
+interactive programs in the transcript, routing keys and mouse reports to
+`GenUI` until `esc` (or a new run) leaves focus. `@ToAssistant` submits the
+next turn, `@Export` writes inside the working directory, `@OpenUrl` opens the
+link, `@Prefill`/`@Ask` fill the composer. A different host wires the same
+three pieces:
 
 1. **Prompt**: add `system_prompt()` (whole-reply mode) or
    `fence_prompt()` (mixed prose + ```` ```genui ```` blocks) to the

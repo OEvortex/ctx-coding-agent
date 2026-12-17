@@ -127,12 +127,58 @@ def _fn_histogram(args: list) -> list | None:
     hi = float(args[3]) if len(args) > 3 and _is_number(args[3]) else (max(nums) if nums else lo)
     if hi <= lo:
         hi = lo + 1
+    fmt = _str(args[4]) if len(args) > 4 and args[4] is not None else ""
     width = (hi - lo) / bins
     counts = [0] * bins
     for value in nums:
         index = min(bins - 1, max(0, int((value - lo) / width)))
         counts[index] += 1
-    return [{"key": round(lo + i * width, 4), "value": counts[i]} for i in range(bins)]
+    total = sum(counts)
+    out = []
+    for i in range(bins):
+        start, end = lo + i * width, lo + (i + 1) * width
+        value: object = counts[i]
+        if fmt == "percent" and total:
+            value = 100 * counts[i] / total
+        out.append({"key": round(start, 4), "value": value, "label": f"{start:g}\u2013{end:g}"})
+    return out
+
+
+def _values_of_field(args: list) -> list | None:
+    rows = _rows_of(args)
+    if rows is None or len(args) < 2:
+        return None
+    field_name = _str(args[1])
+    return [row.get(field_name) if field_name else row for row in rows]
+
+
+def _fn_sum_by(args: list) -> object:
+    values = _values_of_field(args)
+    nums = [v for v in values if _is_number(v)] if values is not None else None
+    return sum(nums) if nums is not None else None
+
+
+def _fn_avg_by(args: list) -> object:
+    values = _values_of_field(args)
+    nums = [v for v in values if _is_number(v)] if values is not None else None
+    return sum(nums) / len(nums) if nums else None
+
+
+def _fn_count_by(args: list) -> object:
+    values = _values_of_field(args)
+    return sum(1 for v in values if v is not None) if values is not None else None
+
+
+def _fn_min_by(args: list) -> object:
+    values = _values_of_field(args)
+    nums = [v for v in values if _is_number(v)] if values is not None else None
+    return min(nums) if nums else None
+
+
+def _fn_max_by(args: list) -> object:
+    values = _values_of_field(args)
+    nums = [v for v in values if _is_number(v)] if values is not None else None
+    return max(nums) if nums else None
 
 
 def _fn_stats(args: list) -> dict | None:

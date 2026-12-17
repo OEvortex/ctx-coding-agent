@@ -104,6 +104,9 @@ class UIConfig(BaseModel):
     # shows every provider; a non-empty slug restricts the picker to that one
     # provider. Pick via the /provider dropdown (or set directly).
     model_provider_filter: str = ""
+    # When true, replies may include fenced ```genui blocks that render as
+    # interactive terminal UIs (see ctx.term.genui). Off by default.
+    genui: bool = False
 
     @field_validator("theme")
     @classmethod

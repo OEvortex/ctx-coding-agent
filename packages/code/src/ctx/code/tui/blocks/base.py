@@ -192,11 +192,80 @@ class Assistant(Block):
     _settled_width: int = field(default=0, repr=False, compare=False)
     _settled_gen: int = field(default=-1, repr=False, compare=False)
     _settled_rows: list[str] = field(default_factory=list, repr=False, compare=False)
+    #: Focused genui program inside this reply (-1 when the block is not focused).
+    genui_program: int = -1
+    _genui_sources: list[str] = field(default_factory=list, repr=False, compare=False)
+    _genui_uis: list = field(default_factory=list, repr=False, compare=False)
+    _genui_spans: list[tuple[int, int]] = field(default_factory=list, repr=False, compare=False)
+
+    def _sync_genui(self) -> list[tuple[str, object, bool]]:
+        """Split the reply into prose and genui programs, reusing ``GenUI``."""
+        from ctx.term import genui as _genui
+
+        segments = _genui.extract_segments(self.text)
+        sources = [segment.text for segment in segments if segment.kind == "genui"]
+        if sources != self._genui_sources:
+            uis = []
+            for segment in segments:
+                if segment.kind == "genui":
+                    uis.append(_genui.GenUI(segment.text))
+            object.__setattr__(self, "_genui_sources", sources)
+            object.__setattr__(self, "_genui_uis", uis)
+        return [(segment.kind, segment.text, segment.closed) for segment in segments]
+
+    def genui_units(self) -> list:
+        """The ``GenUI`` objects for this reply's fenced genui programs."""
+        self._sync_genui()
+        return list(self._genui_uis)
+
+    def set_genui_program(self, index: int) -> None:
+        self.genui_program = index
+
+    def genui_changed(self) -> None:
+        """Bump the row-cache revision after a genui widget changed its state."""
+        object.__setattr__(self, "_rev", self.__dict__.get("_rev", 0) + 1)
+
+    def _genui_rows(self, body_width: int) -> list[str]:
+        from ctx.term import genui as _genui
+
+        segments = self._sync_genui()
+        if not any(kind == "genui" for kind, _text, _closed in segments):
+            return markdown.render(self.text, body_width)
+        uis = self._genui_uis
+        out: list[str] = []
+        spans: list[tuple[int, int]] = []
+        genui_index = 0
+        for kind, text, closed in segments:
+            if kind == "text":
+                body = text.strip("\n")
+                if not body:
+                    continue
+                chunk = markdown.render(body, body_width)
+                if out and chunk:
+                    out.append("")
+                out.extend(chunk)
+                continue
+            if genui_index >= len(uis):
+                continue
+            ui = uis[genui_index]
+            interactive = self.genui_program == genui_index
+            rows = ui.render(body_width, streaming=not closed, interactive=interactive)
+            if out and rows:
+                out.append("")
+            start = len(out)
+            out.extend(rows)
+            spans.append((start, len(rows)))
+            genui_index += 1
+        object.__setattr__(self, "_genui_spans", spans)
+        _ = _genui
+        return out
 
     def rows(self, width: int) -> list[str]:
         body_width = max(1, width - GUTTER)
         if self.streaming:
             rendered = self._streaming_rows(body_width)
+        elif "```" in self.text:
+            rendered = self._genui_rows(body_width)
         else:
             rendered = markdown.render(self.text, body_width)
         if not rendered:

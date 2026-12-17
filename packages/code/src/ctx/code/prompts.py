@@ -205,11 +205,27 @@ def render_blocks(blocks: tuple[PromptBlock, ...], tools: Iterable[Any] | None =
     return "\n\n".join(rendered)
 
 
+def _genui_section() -> str:
+    """The optional interactive-UI block; only when ``ui.genui`` is on."""
+    try:
+        from ctx.core.config import config
+
+        if not getattr(config.ui, "genui", False):
+            return ""
+        from ctx.term.genui import fence_prompt
+
+        return "# Interactive answers\n\n" + fence_prompt()
+    except Exception:  # noqa: BLE001 - a missing UI setting must not break the prompt
+        return ""
+
+
 def vx_prompt(env: PromptEnv | None = None) -> str:
     """The prompt text: identical for every model unless LITE was opted into."""
     lite = env is not None and env.prompt_tier == TIER_LITE
     blocks = VX_LITE_BLOCKS if lite else VX_CORE
-    return render_blocks(blocks, env.tools if env is not None else None)
+    text = render_blocks(blocks, env.tools if env is not None else None)
+    genui = _genui_section()
+    return f"{text}\n\n{genui}" if genui else text
 
 
 #: The full core with every optional block included. Kept for callers that

@@ -193,7 +193,15 @@ class _Parser:
         if self.accept(")"):
             return args
         while True:
-            args.append(self.parse_expr())
+            tok = self.peek()
+            nxt = self._tokens[self._pos + 1] if self._pos + 1 < len(self._tokens) else None
+            if tok is not None and tok.kind == "ident" and nxt is not None and nxt.text == ":":
+                # Named argument: ``name: expression``. A ternary always has a
+                # ``?`` before its ``:``, so ``ident :`` is unambiguous.
+                self._pos += 2
+                args.append(("named", tok.text, self.parse_expr()))
+            else:
+                args.append(self.parse_expr())
             if self.accept(")"):
                 return args
             self.expect(",")
@@ -259,7 +267,7 @@ class _Program:
     errors: list[str] = field(default_factory=list)
 
 
-_ASSIGN_RE = re.compile(r"^\s*(\$?[A-Za-z_]\w*)\s*=\s*(.+)$")
+_ASSIGN_RE = re.compile(r"^\s*(\$?[A-Za-z_]\w*)\s*=\s*(.+)$", re.S)
 
 
 #: Bound on the memo of parsed lines: a long stream would otherwise keep one
@@ -314,6 +322,29 @@ def _parse_line(line: str) -> tuple:
     if match is None:
         return ("err", f"not an assignment: {stripped[:40]!r}")
     return _parse_tokens(match.group(1), _tokenize(match.group(2)))
+
+
+def _open_depth(text: str) -> int:
+    """Bracket depth of *text*, ignoring brackets inside string literals."""
+    depth = 0
+    quote = ""
+    escaped = False
+    for char in text:
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+            continue
+        if char in "\"'":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+    return depth
 
 
 @dataclass
@@ -388,39 +419,57 @@ def _parse_program(
 ) -> _Program:
     """Parse every complete assignment; incomplete lines are skipped.
 
-    During streaming the last line is routinely half-written (an open string
-    or bracket), so skipping it -- instead of failing the whole program --
-    is what makes the progressive reveal possible. ``errors`` records the
-    skipped lines; it is empty exactly when the program is complete.
+    An expression may span several physical lines while a bracket is still
+    open (models write long ``@Each`` and ``Col`` calls across lines); the
+    joined statement is parsed as one assignment. During streaming the last
+    statement is routinely half-written (an open string or bracket), so
+    skipping it -- instead of failing the whole program -- is what makes the
+    progressive reveal possible. ``errors`` records the skipped statements;
+    it is empty exactly when the program is complete.
 
     ``line_cache`` (optional) maps a line's text to its :func:`_parse_line`
     result so an unchanged prefix is not re-tokenized on every stream chunk;
     only lines new since the last call are actually parsed. ``tail`` keeps the
-    tokenizer state for the last, still-growing line (see :class:`_TailLine`).
+    tokenizer state for the last, still-growing single-line statement (see
+    :class:`_TailLine`).
     """
     program = _Program()
     seen: set[str] = set()
     lines = source.splitlines()
-    last_index = len(lines) - 1
-    for lineno, line in enumerate(lines, 1):
-        result = line_cache.get(line) if line_cache is not None else None
-        if result is None:
-            if tail is not None and lineno - 1 == last_index:
-                result = tail.parse(line)
-            else:
-                result = _parse_line(line)
-            # Only memoize settled outcomes; a half-written streaming tail
-            # changes text every frame and would just pile up one entry per
-            # prefix that happens to parse (`$years = 3`, `$years = 35`, ...).
-            if line_cache is not None and result[0] != "err":
-                if len(line_cache) >= _LINE_CACHE_MAX:
-                    line_cache.clear()
-                line_cache[line] = result
+    total = len(lines)
+    index = 0
+    while index < total:
+        line = lines[index]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("//"):
+            index += 1
+            continue
+        start_line = index + 1
+        end_index = index
+        logical = line
+        while _open_depth(logical) > 0 and end_index + 1 < total:
+            end_index += 1
+            logical += "\n" + lines[end_index]
+        is_tail = end_index == total - 1
+        if logical == line:
+            result = line_cache.get(line) if line_cache is not None else None
+            if result is None:
+                result = tail.parse(line) if tail is not None and is_tail else _parse_line(line)
+                # Only memoize settled outcomes; a half-written streaming tail
+                # changes text every frame and would just pile up one entry per
+                # prefix that happens to parse (`$years = 3`, `$years = 35`, ...).
+                if line_cache is not None and result[0] != "err":
+                    if len(line_cache) >= _LINE_CACHE_MAX:
+                        line_cache.clear()
+                    line_cache[line] = result
+        else:
+            result = _parse_line(logical)
+        index = end_index + 1
         kind = result[0]
         if kind == "skip":
             continue
         if kind == "err":
-            program.errors.append(f"line {lineno}: {result[1]}")
+            program.errors.append(f"line {start_line}: {result[1]}")
             continue
         name, node = result[1], result[2]
         key = name if not name.startswith("$") else "$" + name[1:]

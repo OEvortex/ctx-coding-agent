@@ -198,18 +198,71 @@ def _natural_width_uncached(value: object) -> int:
             return ansi.width(_plain(_arg(args, 1))) + 6
         if name == "Timer":
             return ansi.width(_plain(_arg(args, 1))) + 8
-        if name in (
-            "Slider",
-            "Select",
-            "SegmentedControl",
-            "RadioGroup",
-            "Input",
-            "TextArea",
-            "DatePicker",
-        ):
-            label = _plain(_arg(args, 3)) or _plain(_arg(args, 1))
-            return max(18, ansi.width(label) + 10)
+        #: Widgets whose label is the only text they promise to draw: the
+        #: column a ``Row`` gives them is the label width plus control slack.
+        #: Each signature puts the label in a different slot, and measuring a
+        #: list of option dicts as if it were a label made a ``Select`` claim
+        #: a whole card's width and squeezed its siblings to nothing.
+        if name in ("Slider", "Select", "RadioGroup", "Input", "TextArea", "DatePicker"):
+            label_at = {
+                "Slider": 4,
+                "Select": 2,
+                "RadioGroup": 2,
+                "Input": 1,
+                "TextArea": 1,
+                "DatePicker": 1,
+            }[name]
+            width = ansi.width(_plain(_arg(args, label_at))) + 10
+            if name == "Select":
+                width = max(width, ansi.width(_plain(_arg(args, 0))) + 8)
+            return max(18, width)
+        if name == "SegmentedControl":
+            # Every option is drawn on one line, the chosen one bracketed.
+            options = _options_of(_arg(args, 1))
+            total = sum(ansi.width(text) for _v, text, _desc in options)
+            return max(18, total + 3 + 3 * max(0, len(options) - 1))
         if name in ("Chart", "Table", "Map"):
+            return 36
+        if name in ("ProgressBar", "Gauge", "Heatmap"):
+            return 24
+        if name == "Stat":
+            return max(ansi.width(_plain(_arg(args, 0))), ansi.width(_plain(_arg(args, 1))) + 8)
+        if name == "NumberStepper":
+            return ansi.width(_plain(_arg(args, 4))) + 18
+        if name == "Rating":
+            return ansi.width(_plain(_arg(args, 2))) + 14
+        if name == "Toggle":
+            return ansi.width(_plain(_arg(args, 1))) + 6
+        if name == "CopyButton":
+            return ansi.width(_plain(_arg(args, 1)) or "Copy") + 6
+        if name == "Tabs":
+            total = sum(
+                ansi.width(_plain(t.get("label", "")))
+                if isinstance(t, dict)
+                else ansi.width(_plain(t))
+                for t in _kids_of(_arg(args, 1))
+            )
+            return max(20, total + 12)
+        if name == "MultiSelect":
+            widest = max(
+                (
+                    ansi.width(_str(o.get("label", o.get("value"))))
+                    if isinstance(o, dict)
+                    else ansi.width(_plain(o))
+                    for o in _kids_of(_arg(args, 1))
+                ),
+                default=8,
+            )
+            return widest + 14
+        if name == "Accordion":
+            return (
+                _natural_width(_arg(args, 2)) + 2
+                if _arg(args, 2) is not None
+                else ansi.width(_plain(_arg(args, 1))) + 4
+            )
+        if name == "Callout":
+            return 30
+        if name in ("Diff", "Log", "Tree"):
             return 36
         if name in ("SearchImage", "Image"):
             return 20

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 from .analysis import _direct_refs_of, _has_nondet, _vars_of
 from .functions import _FUNCTIONS
+from .params import _COMPONENT_PARAMS, _FUNCTION_PARAMS, resolve_named_args
 from .parser import _Program
 from .values import _apply_cmp, _Binding, _is_number, _str, _truthy, _unwrap
 
@@ -23,7 +24,17 @@ class _ActionStep:
     locals_snapshot: tuple  # sorted (name, value) pairs captured at render time
 
 
-_ACTION_FUNCS = ("Set", "Reset", "ToAssistant", "CopyToClipboard", "OpenUrl")
+_ACTION_FUNCS = (
+    "Set",
+    "Reset",
+    "ToAssistant",
+    "CopyToClipboard",
+    "OpenUrl",
+    "Reveal",
+    "Export",
+    "Prefill",
+    "Ask",
+)
 
 
 #: Cache marker for a definition currently being evaluated (a cycle reads null).
@@ -157,12 +168,13 @@ class _Evaluator:
         if kind == "bin":
             return self._binary(node[1], node[2], node[3], local, cache)
         if kind == "comp":
-            return ("__comp__", node[1], self._eval_args(node[2], local, cache))
+            return ("__comp__", node[1], self._eval_args(node[1], node[2], local, cache))
         if kind == "func":
             return self._func(node[1], node[2], local, cache)
         return None
 
-    def _eval_args(self, args: list[tuple], local: dict, cache: dict) -> list:
+    def _eval_args(self, name: str, args: list[tuple], local: dict, cache: dict) -> list:
+        args = resolve_named_args(name, args, _COMPONENT_PARAMS, "component", self.errors)
         out: list = []
         for arg in args:
             if arg[0] == "var":
@@ -172,6 +184,7 @@ class _Evaluator:
         return out
 
     def _func(self, name: str, args: list[tuple], local: dict, cache: dict) -> object:
+        args = resolve_named_args(name, args, _FUNCTION_PARAMS, "function", self.errors)
         if name in _ACTION_FUNCS:
             snapshot = tuple(sorted(local.items(), key=lambda kv: kv[0]))
             return _ActionStep(name, tuple(args), snapshot)

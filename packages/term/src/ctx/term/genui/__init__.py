@@ -67,6 +67,8 @@ Layout of the package, in the order a program flows through it:
                                 actions
 :mod:`.segments`                fenced ```` ```genui ```` blocks in a reply
 :mod:`.prompt`                  the system prompts for a model
+:mod:`.params`                  argument names for named-argument calls
+:mod:`.validate`                static checks and hints (``validate(source)``)
 ==============================  =============================================
 """
 
@@ -75,6 +77,7 @@ from __future__ import annotations
 from .prompt import fence_prompt, system_prompt
 from .runtime import GenUI, parse_mouse_event, render
 from .segments import Segment, extract_segments
+from .validate import validate
 
 __all__ = [
     "GenUI",
@@ -84,4 +87,5 @@ __all__ = [
     "parse_mouse_event",
     "render",
     "system_prompt",
+    "validate",
 ]

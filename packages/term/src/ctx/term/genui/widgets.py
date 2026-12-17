@@ -32,6 +32,7 @@ class _Focusable:
     segments: list = field(default_factory=list)  # (col_start, col_end, value)
     segment_row: int = -1  # the frame row those segments sit on
     option_rows: list = field(default_factory=list)  # (row_start, row_end, value)
+    index: int = 0  # cursor among a multiselect's options
 
 
 @dataclass
@@ -46,6 +47,10 @@ class _Ctx:
     # Containers set it per child as they walk; widgets register against it.
     org_row: int = 0
     org_col: int = 0
+    #: Editing cursor per text binding, and option cursor per choice binding.
+    cursors: dict = field(default_factory=dict)
+    indices: dict = field(default_factory=dict)
+    buffers: dict = field(default_factory=dict)
 
     def register(self, item: _Focusable) -> int:
         item.rect_row = self.org_row

@@ -18,11 +18,16 @@ from .aggregate import (
     _between,
     _cumulative,
     _filter,
+    _fn_avg_by,
     _fn_bucket,
+    _fn_count_by,
     _fn_groupby,
     _fn_histogram,
+    _fn_max_by,
+    _fn_min_by,
     _fn_pivot,
     _fn_stats,
+    _fn_sum_by,
     _moving_avg,
     _sort,
     _top,
@@ -63,7 +68,31 @@ def _fn_format(args: list) -> str | None:
     if len(args) > 2 and _is_number(args[2]):
         decimals = int(args[2])
     currency = _str(args[3]) if len(args) > 3 and args[3] else "USD"
-    symbols = {"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "CHF": "CHF "}
+    symbols = {
+        "USD": "$",
+        "EUR": "\u20ac",
+        "GBP": "\u00a3",
+        "JPY": "\u00a5",
+        "CHF": "CHF ",
+        "CNY": "\u00a5",
+        "RMB": "\u00a5",
+        "INR": "\u20b9",
+        "KRW": "\u20a9",
+        "AUD": "A$",
+        "CAD": "C$",
+        "NZD": "NZ$",
+        "SGD": "S$",
+        "HKD": "HK$",
+        "MXN": "MX$",
+        "BRL": "R$",
+        "ZAR": "R ",
+        "RUB": "\u20bd",
+        "TRY": "\u20ba",
+        "PLN": "z\u0142 ",
+        "SEK": "kr ",
+        "NOK": "kr ",
+        "DKK": "kr ",
+    }
     if kind == "percent":
         places = 0 if decimals is None else decimals
         return f"{value:,.{places}f}%"
@@ -75,6 +104,24 @@ def _fn_format(args: list) -> str | None:
             if magnitude >= factor:
                 return f"{sign}{magnitude / factor:,.{places}f}{suffix}"
         return f"{value:,.0f}"
+    if kind == "bytes":
+        places = 1 if decimals is None else decimals
+        magnitude = abs(value)
+        if magnitude < 1024:
+            return f"{value:,.0f} B"
+        for factor, suffix in ((1024**4, "TB"), (1024**3, "GB"), (1024**2, "MB"), (1024, "KB")):
+            if magnitude >= factor:
+                sign = "-" if value < 0 else ""
+                return f"{sign}{magnitude / factor:,.{places}f} {suffix}"
+        return f"{value:,.0f} B"
+    if kind == "ordinal":
+        number = round(value)
+        suffix = (
+            "th"
+            if 10 <= abs(number) % 100 <= 20
+            else {1: "st", 2: "nd", 3: "rd"}.get(abs(number) % 10, "th")
+        )
+        return f"{number:,}{suffix}"
     if kind == "currency":
         places = 2 if decimals is None else decimals
         symbol = symbols.get(currency, currency + " ")
@@ -451,6 +498,120 @@ def _fn_change(args: list) -> object:
     return 100 * (current - previous) / previous if current is not None and previous else None
 
 
+def _fn_truncate(args: list) -> str | None:
+    if len(args) < 2 or not args or not _is_number(args[1]):
+        return None
+    text = _str(args[0])
+    limit = int(args[1])
+    if limit <= 0:
+        return ""
+    suffix = _str(args[2]) if len(args) > 2 and args[2] is not None else "\u2026"
+    if len(text) <= limit:
+        return text
+    if limit <= len(suffix):
+        return suffix[:limit]
+    return text[: limit - len(suffix)] + suffix
+
+
+def _fn_starts_with(args: list) -> bool | None:
+    if len(args) < 2:
+        return None
+    return _str(args[0]).startswith(_str(args[1]))
+
+
+def _fn_ends_with(args: list) -> bool | None:
+    if len(args) < 2:
+        return None
+    return _str(args[0]).endswith(_str(args[1]))
+
+
+def _fn_median(args: list) -> object:
+    if not args:
+        return None
+    value = _unwrap(args[0])
+    nums = _numbers(value)
+    if nums is None:
+        num = _num(value)
+        return num
+    if not nums:
+        return None
+    ordered = sorted(nums)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2
+
+
+def _fn_log(args: list) -> object:
+    if not args:
+        return None
+    base = _num(args[1]) if len(args) > 1 and args[1] is not None else None
+    if base is not None and (base <= 0 or base == 1):
+        return None
+
+    def one(value: object) -> object:
+        num = _num(value)
+        if num is None or num <= 0:
+            return None
+        return math.log(num, base) if base is not None else math.log(num)
+
+    value = _unwrap(args[0])
+    if isinstance(value, list):
+        return [one(v) for v in value]
+    return one(value)
+
+
+def _fn_exp(args: list) -> object:
+    if not args:
+        return None
+    value = _unwrap(args[0])
+    if isinstance(value, list):
+        return [math.exp(v) if _is_number(v) else None for v in value]
+    num = _num(value)
+    return math.exp(num) if num is not None else None
+
+
+def _fn_relative_date(args: list) -> str | None:
+    if not args:
+        return None
+    day = _as_date(args[0])
+    if day is None:
+        return None
+    base = _as_date(args[1]) if len(args) > 1 and args[1] is not None else date.today()
+    if base is None:
+        return None
+    days = (day - base).days
+    if days == 0:
+        return "today"
+    if days == 1:
+        return "tomorrow"
+    if days == -1:
+        return "yesterday"
+    if abs(days) <= 30:
+        return f"in {days} days" if days > 0 else f"{-days} days ago"
+    if abs(days) < 365:
+        months = round(abs(days) / 30)
+        word = "month" if months == 1 else "months"
+        return f"in {months} {word}" if days > 0 else f"{months} {word} ago"
+    years = max(1, round(abs(days) / 365))
+    word = "year" if years == 1 else "years"
+    return f"in {years} {word}" if days > 0 else f"{years} {word} ago"
+
+
+def _fn_weekday(args: list) -> object:
+    if not args:
+        return None
+    day = _as_date(args[0])
+    if day is None:
+        return None
+    style = _str(args[1]) if len(args) > 1 and args[1] is not None else "long"
+    if style == "short":
+        return day.strftime("%a")
+    if style == "number":
+        return day.isoweekday()
+    return day.strftime("%A")
+
+
 _FUNCTIONS: dict[str, Callable[[list], object]] = {
     "Count": _fn_count,
     "First": _fn_first,
@@ -549,11 +710,25 @@ _FUNCTIONS: dict[str, Callable[[list], object]] = {
     "Change": _fn_change,
     "Histogram": _fn_histogram,
     "Stats": _fn_stats,
+    "SumBy": _fn_sum_by,
+    "AvgBy": _fn_avg_by,
+    "CountBy": _fn_count_by,
+    "MinBy": _fn_min_by,
+    "MaxBy": _fn_max_by,
+    "SortBy": lambda a: _sort(a),
+    "Truncate": _fn_truncate,
+    "StartsWith": _fn_starts_with,
+    "EndsWith": _fn_ends_with,
+    "Median": _fn_median,
+    "Log": _fn_log,
+    "Exp": _fn_exp,
+    "RelativeDate": _fn_relative_date,
+    "Weekday": _fn_weekday,
 }
 
 
 #: @functions whose answer is meant to differ each time they are called.
-_NONDET_FUNCS = frozenset({"Random", "Shuffle", "Pick", "Now", "Today"})
+_NONDET_FUNCS = frozenset({"Random", "Shuffle", "Pick", "Now", "Today", "RelativeDate"})
 
 
 def _mix_color(args: list) -> str | None:
