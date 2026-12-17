@@ -116,30 +116,39 @@ def hint_row(
     right: str = "",
     extra: Sequence[str] = (),
 ) -> str:
-    segments: list[str] = []
+    t = _theme.current()
+    left_parts: list[str] = []
+    if branch:
+        left_parts.append(f"{t.diff_added_style}⎇ {branch}{ansi.RESET}")
+    elif workspace:
+        identity = _workspace_identity(workspace, None, cols)
+        if identity:
+            left_parts.append(f"{t.dim_style}{identity}{ansi.RESET}")
+
+    model_str = f"{ansi.BOLD}{compact_model(model)}{ansi.RESET}" if model else ""
+    meta_parts: list[str] = []
     if permission:
-        segments.append(permission_label(permission))
-    if model:
-        segments.append(compact_model(model))
+        meta_parts.append(permission_label(permission))
     if effort and effort != "auto":
-        segments.append(effort)
+        meta_parts.append(effort)
+    meta = f" {t.dim_style}({' · '.join(meta_parts)}){ansi.RESET}" if meta_parts else ""
+
+    if model_str or meta:
+        left_parts.append(f"{model_str}{meta}".strip())
+    left_parts.extend(segment for segment in extra if segment)
+
+    sep = f" {t.dim_style}│{ansi.RESET} "
+    left = sep.join(part for part in left_parts if part)
+
+    right_parts: list[str] = []
     meter = context_meter(context_used, context_total)
     if meter:
-        segments.append(meter)
-    # Contributors that are not part of the frame's own arguments: the FreePi
-    # credit meter, and anything a plugin wants beside it. Empty segments are
-    # dropped so a provider that reports nothing costs no separator.
-    segments.extend(segment for segment in extra if segment)
-    identity = _workspace_identity(workspace, branch, cols)
-    left = SEPARATOR.join(segments)
-    right_width = ansi.width(right)
-    left_budget = cols - right_width - 1 if right and cols > right_width else cols
-    if identity:
-        room = left_budget - ansi.width(left) - len(SEPARATOR)
-        if room >= 4:
-            identity = _fit_identity(workspace, branch, room)
-            left = f"{left}{SEPARATOR}{identity}" if left else identity
-    return chrome.status_line(cols=cols, left=left, right=right)
+        right_parts.append(meter)
+    if right:
+        right_parts.append(right)
+    right_str = sep.join(right_parts)
+
+    return chrome.status_line(cols=cols, left=left, right=right_str)
 
 
 def _fit_identity(workspace: str, branch: str | None, room: int) -> str:
