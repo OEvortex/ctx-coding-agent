@@ -45,11 +45,15 @@ class ReadTool(BaseTool):
     params = ReadParams
     mutating = False
     parallel_safe = True
+    prompt_guidelines = (
+        "Use `read` for files and directory listings; never cat/sed/head/tail/ls in `bash`.",
+    )
     description = (
         "Read a file (numbered lines; 2000-line/2000-char caps — page large files "
         "with start_line/end_line: search first, then read a window, don't dump "
         "whole files) or list a directory (recursive, depth<=3). Any path works: "
-        "absolute, ~/, or relative to the working directory. Supports jpg/png/gif/webp."
+        "absolute, ~/, or relative to the working directory. Supports jpg/png/gif/webp. "
+        "Use instead of cat/sed/head/ls in bash."
     )
 
     def format_call(self, params: ReadParams) -> str:

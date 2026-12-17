@@ -55,21 +55,20 @@ directory, OS and versions; read it rather than guessing.""",
         name="tools",
         heading="# Tools",
         body="""\
-One line per tool, for choosing between them. The schema in this request defines
-the arguments.
+One line per tool; the request's schemas define the arguments.
 
-- `read` — a file, or a directory listing.
-- `search` — text inside files, or file names by pattern.
+- `read` — a file or directory, not `cat`/`sed`/`ls` in bash.
+- `search` — text or filenames, not `grep`/`find` in bash.
 - `apply_patch` — the only way to edit a file: replace an exact string.
-- `bash` — commands: builds, tests, git, package managers. Never read, search
-  or edit with it.
-- `web` — search the web, or fetch a URL.
-- `skill` — load a listed skill when the task clearly matches it.
-- `todo` — the plan the user watches; keep it current on multi-step work.
-- `ask_user` — hand a choice back to the user instead of guessing.
+- `bash` — builds, tests, git, package managers. Never read, search or edit
+  with it. No grep/rg/find, no cat/sed/head/tail, no ls.
+- `web` — web search or fetch a URL.
+- `skill` — load a listed skill on a clear match.
+- `todo` — the visible plan; keep current on multi-step work.
+- `ask_user` — ask the user instead of guessing.
 
-Issue independent calls in one turn. Wait for a call whose arguments depend on
-another call's output.""",
+Issue independent calls together; wait only when one call's arguments
+depend on another's output.""",
     ),
     PromptBlock(
         name="loop",

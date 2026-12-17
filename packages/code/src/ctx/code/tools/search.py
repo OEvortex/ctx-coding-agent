@@ -1013,9 +1013,14 @@ def _failed(params: SearchParams, message: str) -> ToolResult:
 class SearchTool(BaseTool[SearchParams]):
     name = "search"
     params = SearchParams
+    prompt_guidelines = (
+        "Use `search` for text (mode='content') and filenames (mode='files'); "
+        "never grep/rg/find in `bash`.",
+    )
     description = (
         "Search file text or find filenames. Set mode='content' for regex text search; "
-        "mode='files' for filename globs. Use a list for multiple patterns."
+        "mode='files' for filename globs. Use a list for multiple patterns. "
+        "Use instead of grep/rg/find in bash."
     )
     mutating = False
     parallel_safe = True

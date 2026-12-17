@@ -383,15 +383,6 @@ def _track_entry_usage(conn: sqlite3.Connection, session_path: str, entry: dict[
     )
 
 
-def prune_session_usage(session_path: str, conn: sqlite3.Connection) -> None:
-    """Drop usage rows for entries a rewrite removed."""
-    conn.execute(
-        "DELETE FROM usage_msg WHERE session_path = ?1 AND entry_id NOT IN"
-        " (SELECT id FROM entry WHERE session_path = ?1)",
-        (str(session_path),),
-    )
-
-
 def session_meta(path: str) -> dict[str, Any] | None:
     row = read().execute("SELECT * FROM session WHERE path = ?", (str(path),)).fetchone()
     return dict(row) if row else None
@@ -402,15 +393,6 @@ def session_entries(path: str) -> list[dict[str, Any]]:
         "SELECT payload FROM entry WHERE session_path = ? ORDER BY seq", (str(path),)
     )
     return [json.loads(row["payload"]) for row in rows]
-
-
-def session_entry_count(path: str) -> int:
-    row = (
-        read()
-        .execute("SELECT COUNT(*) AS n FROM entry WHERE session_path = ?", (str(path),))
-        .fetchone()
-    )
-    return int(row["n"]) if row else 0
 
 
 def list_sessions(slug: str) -> list[dict[str, Any]]:
@@ -475,10 +457,6 @@ def delete_session(path: str) -> None:
         conn.execute("DELETE FROM entry WHERE session_path = ?", (str(path),))
         conn.execute("DELETE FROM usage_msg WHERE session_path = ?", (str(path),))
         conn.execute("DELETE FROM session WHERE path = ?", (str(path),))
-
-
-def all_session_paths() -> list[str]:
-    return [row["path"] for row in read().execute("SELECT path FROM session")]
 
 
 # -- usage ledger ---------------------------------------------------------
@@ -551,11 +529,6 @@ def usage_days() -> dict[str, list[int]]:
             int(row["t"] or 0),
         ]
     return merged
-
-
-def usage_file_total() -> int:
-    row = read().execute("SELECT COUNT(*) AS n FROM usage_file").fetchone()
-    return int(row["n"]) if row else 0
 
 
 # -- model limits ---------------------------------------------------------
@@ -669,11 +642,6 @@ def replace_prompts(entries: list[str], limit: int = 0) -> None:
             "INSERT INTO prompt(ts, text) VALUES(?, ?)",
             [(float(index), text) for index, text in enumerate(kept)],
         )
-
-
-def clear_prompts() -> None:
-    with write() as conn:
-        conn.execute("DELETE FROM prompt")
 
 
 # -- legacy import --------------------------------------------------------
@@ -822,47 +790,6 @@ def _legacy_model_rows(data: Any) -> list[tuple[Any, ...]]:
 def _park(path: Path) -> None:
     with suppress(OSError):
         path.rename(path.with_name(f"{path.name}.migrated"))
-
-
-# -- maintenance ----------------------------------------------------------
-
-
-def backup_to(target: Path) -> None:
-    """Copy the live database into *target* through SQLite's own backup API."""
-    import sqlite3 as _sqlite3
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with suppress(OSError):
-        target.unlink()
-    dest = _sqlite3.connect(target)
-    try:
-        connect().backup(dest)
-    finally:
-        dest.close()
-
-
-def vacuum() -> None:
-    connect().execute("VACUUM")
-
-
-def stats() -> dict[str, int]:
-    conn = read()
-
-    def _count(sql: str) -> int:
-        row = conn.execute(sql).fetchone()
-        return int(row[0]) if row else 0
-
-    out = {
-        "sessions": _count("SELECT COUNT(*) FROM session"),
-        "entries": _count("SELECT COUNT(*) FROM entry"),
-        "usage_files": _count("SELECT COUNT(*) FROM usage_file"),
-        "usage_days": _count("SELECT COUNT(*) FROM usage_day"),
-        "model_limits": _count("SELECT COUNT(*) FROM model_limit"),
-        "prompts": _count("SELECT COUNT(*) FROM prompt"),
-    }
-    with suppress(OSError):
-        out["bytes"] = db_path().stat().st_size
-    return out
 
 
 def now() -> str:

@@ -112,7 +112,7 @@ That last pair is the subtle one. Omitting the parameter does not stop reasoning
 
 - `BaseProvider(config)` is the ABC. Concrete subclasses implement `_stream_impl` and `should_retry_for_error`, and inherit `stream`, `chat_with_retry`, `get_default_model`, the `thinking_level` property, `set_thinking_level`, and `cycle_thinking_level`. `is_arrearage_response()` is a classmethod used to detect a provider that reports exhaustion in the body of a 200. The four concrete providers are in `ctx.ai.providers`: `openai_sdk.py` (chat completions), `openai_responses_sdk.py`, `anthropic_sdk.py`, and `mock.py`, plus `sanitize.py` for stray surrogates.
 
-- `ProviderConfig` is what a provider is built from: `api_key`, `base_url`, `model`, `max_tokens`, `temperature`, `thinking_level` (defaults to `"high"`), `provider`, `session_id`, the `openai_compat_auth_mode` / `anthropic_compat_auth_mode` trios (`auto` / `required` / `none`), `default_headers`, and `thinking_level_map`. `GenerationSettings` is the per-run knob bag and is *not* re-exported - import it from `ctx.ai.base`.
+- `ProviderConfig` is what a provider is built from: `api_key`, `base_url`, `model`, `max_tokens`, `temperature`, `thinking_level` (defaults to `"high"`), `provider`, `session_id`, the `openai_compat_auth_mode` / `anthropic_compat_auth_mode` trios (`auto` / `required` / `none`), `default_headers`, and `thinking_level_map`.
 
 - `LLMStream` is the async iterator over `StreamPart` with `.usage`, `.id`, and `.aclose()`. `set_iterator` lets a provider attach an already-running stream. `ApiType` and `Model` are re-exported; `ToolCallRequest` (with `.to_openai_tool_call()`), `LLMResponse`, `resolve_api_key`, `is_local_base_url`, and `LOCAL_API_KEY_PLACEHOLDER` are in `ctx.ai.base` only.
 

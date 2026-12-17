@@ -79,25 +79,6 @@ class LLMResponse:
         return bool(self.tool_calls)
 
 
-@dataclass(slots=True)
-class GenerationSettings:
-    """Per-run generation settings."""
-
-    temperature: float | None = None
-    max_tokens: int | None = None
-    reasoning_effort: str | None = None
-    thinking_budget: int | None = None
-    stop: list[str] | None = None
-    presence_penalty: float | None = None
-    frequency_penalty: float | None = None
-    top_p: float | None = None
-    seed: int | None = None
-    stream: bool = False
-    response_format: str | None = None
-    json_mode: bool = False
-    metadata: dict[str, Any] | None = None
-
-
 LOCAL_API_KEY_PLACEHOLDER = "ctx-local"
 AuthMode = Literal["auto", "required", "none"]
 

@@ -33,6 +33,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the instruction was a dead end.
 
 ### Fixed
+- **`bash` no longer cares whether the model remembers `cwd`** — models kept
+  prefixing commands with `cd <dir> && …` whatever the schema said: it is the
+  only spelling their training knows, and it always worked, so every call
+  copied the last. A leading literal `cd` is now folded into `cwd` at
+  validation — absolute, relative, quoted and chained forms compose, while
+  `cd -`, `$VAR`, globs, a mid-command `cd` and `send_input` text stay the
+  shell's business — and the call display shows `… · in <dir>` instead of the
+  `cd`. The rule also moved into the system prompt's `# Tool usage` section —
+  the prose a model actually reads, not a field description it skims past.
+- **`read` and `search` are routed to by name** — models reached for
+  `grep`/`cat`/`sed`/`ls` in `bash` because nothing in the prompt named those
+  spellings as the jobs `search` and `read` exist to do: the `# Tools` block
+  said only "never read or search with bash", and the `# Tool usage` section
+  that carries per-tool rules (`prompt_guidelines`) was empty for both tools.
+  The block now maps each shell spelling to its tool, and `read`, `search`
+  and `bash` each carry a guideline saying so; the block's other lines were
+  trimmed to pay for it inside the prompt-size budget.
 - **`vx -p` could not edit or run anything** — a headless run answered every
   `ToolApprovalEvent` with DENY, and ctx's default `permissions.mode: prompt`
   raises one for `bash` and `apply_patch`, so `vx -p "fix the failing test"`

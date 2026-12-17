@@ -183,15 +183,6 @@ class TurnSnapshot:
         )
 
 
-def capture_now(cwd: str) -> str | None:
-    """Hash the worktree right now, if snapshots are available here."""
-    try:
-        return get_store(cwd).capture()
-    except Exception:
-        log.exception("snapshot capture failed")
-        return None
-
-
 def last_user_entry_id(session: Session) -> str | None:
     """Entry id of the user message that started the current turn."""
     for entry in reversed(session.get_branch()):
@@ -442,31 +433,6 @@ def _stage_conversation_only(
         agent_files=0,
     )
     session.append_custom_message(REVERT_ENTRY, state.to_json(), display=False)
-    return state
-
-
-def revert_to(
-    session: Session,
-    boundary_id: str,
-    *,
-    store: SnapshotStore | None = None,
-    cwd: str | None = None,
-    commit_now: bool = False,
-) -> RevertState:
-    """Rewind the conversation and the worktree to ``boundary_id``.
-
-    The single path behind ``/undo`` and ``/redo``: they differ only in how the
-    boundary is chosen — ``/undo`` steps one turn back, ``/redo`` steps forward.
-    Sharing the path is the point, because the failure mode this replaces was the
-    transcript and the working tree disagreeing after a step.
-
-    With ``commit_now`` the boundary is applied immediately (a deliberate jump
-    to a known point, still non-destructive). Otherwise the revert stays staged
-    so ``/redo`` can walk forward until the user sends their next prompt.
-    """
-    state = stage(session, boundary_id, store=store, cwd=cwd)
-    if commit_now:
-        commit(session)
     return state
 
 

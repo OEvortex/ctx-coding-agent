@@ -144,6 +144,19 @@ class TestToolRouting:
         text = " ".join(prompts.VX_BASE.split())
         assert "Never read, search or edit with it." in text
 
+    def test_the_prompt_names_the_shell_spellings_each_tool_replaces(self):
+        # An abstract "never read with bash" does not stop `grep`/`cat`/`ls`:
+        # the routing has to name the exact commands being replaced.
+        text = " ".join(prompts.VX_BASE.split())
+        assert "No grep/rg/find, no cat/sed/head/tail, no ls" in text
+
+        from ctx.agent.prompts.tooling import build_tool_guidelines_section
+        from ctx.code.tools import get_tools
+
+        section = build_tool_guidelines_section(get_tools())
+        assert "never grep/rg/find in `bash`" in section
+        assert "never cat/sed/head/tail/ls in `bash`" in section
+
     def test_long_background_task_waits_for_completion_instead_of_polling(self):
         text = prompts.VX_BASE.lower()
         assert "vx resumes with output on completion" in text

@@ -346,6 +346,8 @@ class BashTool(BaseTool):
     #: prompt's `# Tool usage` section (see ctx.agent.prompts.tooling).
     prompt_guidelines = (
         "For `bash`, set `cwd` to run in a subdirectory; never prefix the command with `cd … &&`.",
+        "Reserve `bash` for builds, tests, git and package managers; reading or "
+        "searching files belongs to `read` and `search`.",
     )
     description = (
         "Run a shell command in a fresh process (builds, tests, git, package managers; exports "
