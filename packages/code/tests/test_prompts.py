@@ -67,9 +67,9 @@ class TestSections:
                 lines[text] = block.name
 
     def test_the_core_stays_within_its_budget(self):
-        # A regression guard, not a target: growth is allowed only with a
-        # deletion that pays for it.
-        assert len(prompts.render_blocks(prompts.VX_CORE, SWARM_TOOLS)) <= 10_000
+        # The core is allowed ~15k tokens (~55k chars) to work with; the lite
+        # tier stays lean. Both are ceilings, not targets.
+        assert len(prompts.render_blocks(prompts.VX_CORE, SWARM_TOOLS)) <= 55_000
         assert len(prompts.render_blocks(prompts.VX_LITE_BLOCKS, SWARM_TOOLS)) <= 4_560
 
     def test_it_makes_no_capability_claim_the_harness_cannot_keep(self):

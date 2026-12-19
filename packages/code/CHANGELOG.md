@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Changed
+- **`VX_CORE` now has a 15k-token budget to spend (about 55k chars) and uses
+  it** — added blocks for planning, investigating, verifying, working with the
+  user, searching well, running commands, git and common pitfalls, and enriched
+  edits, done and output. It grew from 7.4k to 13.8k characters; the lite tier
+  is unchanged at 3.4k. The budget test now guards 55,000 chars for core.
 - **`VX_CORE` rewritten, tighter and closer to how the big CLIs brief an agent**
   — grounding context now says how to weigh it (guidelines over prompt, user over
   skill, skill over prompt); the loop adds persistence (finish authorized work,
