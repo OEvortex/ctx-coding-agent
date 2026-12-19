@@ -76,10 +76,10 @@ class TestDefaultTrailer:
         monkeypatch.setattr(
             gh_app,
             "committer_identity",
-            lambda cfg: ("ctx-code[bot]", "7+ctx-code[bot]@users.noreply.github.com", 7),
+            lambda cfg: ("ctx-agent[bot]", "7+ctx-agent[bot]@users.noreply.github.com", 7),
         )
         assert attribution.default_trailer() == (
-            "Co-Authored-By: ctx-code[bot] <7+ctx-code[bot]@users.noreply.github.com>"
+            "Co-Authored-By: ctx-agent[bot] <7+ctx-agent[bot]@users.noreply.github.com>"
         )
 
     def test_a_failing_identity_falls_back(self, monkeypatch):

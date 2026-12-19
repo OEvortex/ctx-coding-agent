@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 #: receive. GitHub renders an unknown identity as a ghost co-author, exactly
 #: like Claude Code's ``noreply@anthropic.com``. Swap in a real address once
 #: the project has one.
-DEFAULT_TRAILER = "Co-Authored-By: ctx-code <ctx-code@users.noreply.github.com>"
+DEFAULT_TRAILER = "Co-Authored-By: ctx-agent <ctx-agent@users.noreply.github.com>"
 
 #: Marks a hook as ours, so installs update instead of chaining ourselves.
 _MARKER = "managed by ctx attribution"

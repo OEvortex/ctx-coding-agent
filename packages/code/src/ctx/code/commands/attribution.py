@@ -42,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
                 default="",
                 help=(
                     "trailer line to append "
-                    "(default: ctx-code <ctx-code@users.noreply.github.com>)"
+                    "(default: ctx-agent <ctx-agent@users.noreply.github.com>)"
                 ),
             )
     return parser
