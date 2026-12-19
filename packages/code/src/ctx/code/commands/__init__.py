@@ -5,8 +5,7 @@ The verb set, arguments and user-facing wording are ported from
 What differs is the surface: vx answers with a transcript block, a footer
 picker, or the composer used as a one-line prompt.
 
-- settings.py — /settings, /themes, /permissions, /thinking, /effort,
-  /notifications
+- settings.py — /settings, /permissions, /thinking, /effort, /notifications
 - models.py   — /model, /provider
 - sessions.py — /new, /clear, /session, /handoff, /compact,
   /export, /copy, /usage, /recap
@@ -43,7 +42,6 @@ SLASH_COMMANDS: list[tuple[str, str, str]] = [
     ("/login", "sign in to a provider", "Account"),
     ("/logout", "clear a provider's credentials", "Account"),
     ("/settings", "toggle behaviour and appearance", "Appearance"),
-    ("/themes", "switch palette", "Appearance"),
     ("/notifications", "turn notification sounds on or off", "Appearance"),
     ("/new", "start a fresh session", "Session"),
     ("/clear", "clear the transcript, keep the session", "Session"),
@@ -103,7 +101,6 @@ SLASH_ALIASES: dict[str, str] = {
     "think": "thinking",
     "perm": "permissions",
     "switch": "agent",
-    "theme": "themes",
     "notification": "notifications",
     "ls": "tools",
     "commands": "help",
@@ -120,7 +117,6 @@ NEEDS_RUNTIME = frozenset(
         "login",
         "logout",
         "settings",
-        "themes",
         "notifications",
         "new",
         "clear",
@@ -178,7 +174,6 @@ class CommandsMixin(
             "login": lambda: self._handle_login_command(args),
             "logout": lambda: self._handle_logout_command(args),
             "settings": lambda: self._handle_settings_command(args),
-            "themes": lambda: self._handle_themes_command(args),
             "notifications": lambda: self._handle_notifications_command(args),
             "new": self._handle_new_command,
             "clear": self._handle_clear_command,

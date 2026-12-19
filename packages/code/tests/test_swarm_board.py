@@ -583,16 +583,6 @@ def test_a_post_view_renders_its_channel_badge():
     assert "#parser" in text and "@parser" in text
 
 
-def test_theme_is_read_at_render_time(monkeypatch):
-    """A palette switch reaches the page as soon as it repaints."""
-    theme.apply_named("vx-dark")
-    board = live_board()
-    dark = board.render(100, 24)
-    theme.apply_named("vx-light")
-    light = board.render(100, 24)
-    assert dark != light
-
-
 # -- live tool calls ---------------------------------------------------
 
 

@@ -14,7 +14,7 @@ Type `/` at the start of the input to see the command picker; it is built from `
 
 The router tries built-ins first, then extension commands, then skill commands; an unknown name warns `unknown command: /<name>` rather than falling through to the model (`commands/__init__.py:205-213`).
 
-Aliases in `SLASH_ALIASES` (`commands/__init__.py:97`) are resolved before dispatch: `/q` and `/exit` for `/quit`, `/effort` and `/think` for `/thinking`, `/perm` for `/permissions`, `/switch` for `/agent`, `/theme` for `/themes`, `/notification` for `/notifications`, `/ls` for `/tools`, `/commands` for `/help`.
+Aliases in `SLASH_ALIASES` (`commands/__init__.py:97`) are resolved before dispatch: `/q` and `/exit` for `/quit`, `/effort` and `/think` for `/thinking`, `/perm` for `/permissions`, `/switch` for `/agent`, `/notification` for `/notifications`, `/ls` for `/tools`, `/commands` for `/help`.
 
 Most commands need the agent runtime. The `NEEDS_RUNTIME` set (`commands/__init__.py:111`) is refused while the runtime is still starting with `still starting — the runtime is not ready yet`. `/help`, `/find`, `/board`, `/attach`, `/quit`, and `/update` work before it.
 
@@ -119,8 +119,7 @@ OAuth providers open a browser and print the authorization URL. API keys are ent
 
 | Command | Arguments | What it does |
 |---|---|---|
-| `/settings` | | Settings picker: colored-tool-badge, git-context, history (scrollback), notifications, recap, recap-idle, show-shortcuts, permissions, themes, thinking, thinking-lines. Most rows toggle in place and reopen the picker |
-| `/themes` | `[name]` | Switch palette; no argument opens the theme picker. Alias `/theme` |
+| `/settings` | | Settings picker: colored-tool-badge, git-context, history (scrollback), notifications, recap, recap-idle, show-shortcuts, permissions, thinking, thinking-lines. Most rows toggle in place and reopen the picker |
 | `/notifications` | `[on\|off]` | Toggle notification sounds. Alias `/notification` |
 
 `recap-idle` offers 15s/30s/1m/2m/5m quiet thresholds; `history` offers unlimited or a row cap (default unlimited, 500 rows trims the tail). `git-context` only applies to new conversations or after a restart — the command says so.

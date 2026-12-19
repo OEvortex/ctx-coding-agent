@@ -34,7 +34,7 @@ class TestColorFallback:
     def test_term_dumb_also_disables_color(self, monkeypatch):
         _clean_env(monkeypatch)
         monkeypatch.setenv("TERM", "dumb")
-        theme.apply_theme(theme.VX_LIGHT)
+        theme.apply_theme(theme.VX_DARK)
         try:
             assert theme.current().green_style == ""
             assert theme.current().syntax.string_style == ""

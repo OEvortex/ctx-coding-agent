@@ -234,7 +234,6 @@ class SystemCommands(CommandSupport):
             "agents": len(rt.agent_registry.agents) if rt else 0,
             "commands": len(rt.active_commands()) if rt is not None else 0,
             "providers": self._provider_count(),
-            "theme": config.ui.theme,
             "permissions": config.permissions.mode,
             "active_agent": (active.definition.name if active else None),
         }
@@ -281,7 +280,6 @@ class SystemCommands(CommandSupport):
             ("agents", str(after.get("agents", 0))),
             ("commands", str(after.get("commands", 0))),
             ("providers", str(after.get("providers", 0))),
-            ("theme", str(after.get("theme", ""))),
             ("permissions", str(after.get("permissions", ""))),
         ]
         self._report(
