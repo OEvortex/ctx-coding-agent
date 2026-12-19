@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 from ctx.code.tools import search
+from ctx.code.tools.search import SearchParams, SearchTool
 from ctx.code.tools.search import ast as search_ast
 from ctx.code.tools.search import shared as search_shared
-from ctx.code.tools.search import SearchParams, SearchTool
 
 TOOL = SearchTool()
 
@@ -177,7 +177,9 @@ class TestAnswers:
         real = search_shared._which
         for hide_these in ((), ("git",), ("rg", "git")):
             monkeypatch.setattr(
-                search_shared, "_which", lambda name, h=hide_these: None if name in h else real(name)
+                search_shared,
+                "_which",
+                lambda name, h=hide_these: None if name in h else real(name),
             )
             result = find(pattern="needle", path=str(tree))
             found = paths(result)

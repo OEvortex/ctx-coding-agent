@@ -30,7 +30,7 @@ not need to know the difference.
 from __future__ import annotations
 
 from .cache import CachedCatalog, _read_cache, _write_cache  # noqa: F401
-from .entries import DynamicModelEntry
+from .entries import CATALOG_SCHEMA_VERSION, DynamicModelEntry  # noqa: F401
 from .fetch import (
     aget_provider_models,
     find_dynamic_model,
@@ -42,6 +42,7 @@ from .fetch import (
     refresh_all_providers,
     refresh_provider,
 )
+from .models_dev import DEEPAI_REASONING_EFFORTS, ApiType, _normalize_deepai_models  # noqa: F401
 from .providers import (
     DYNAMIC_PROVIDERS,
     DynamicProviderConfig,
