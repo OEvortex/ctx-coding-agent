@@ -226,6 +226,10 @@ def _is_safe_git_command(tokens: list[str]) -> bool:
     while i < len(tokens):
         if tokens[i] in ("-c", "--config-env") or tokens[i].startswith("--config-env="):
             return False
+        # Attached form `-cname=value` also sets arbitrary git config
+        # (e.g. a shell alias), so reject it too. `-C <dir>` stays allowed.
+        if tokens[i].startswith("-c") and "=" in tokens[i]:
+            return False
         if not tokens[i].startswith("-"):
             if tokens[i] not in SAFE_GIT_SUBCOMMANDS:
                 return False
