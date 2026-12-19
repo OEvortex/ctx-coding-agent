@@ -326,7 +326,8 @@ class TestHintRow:
         assert footer.context_meter(1_200_000, 1_048_576) == "██████████ 114%"
 
     def test_meter_without_a_total_is_a_count(self):
-        assert footer.context_meter(56_000, None) == "56k"
+        assert footer.context_meter(56_000, None) == "54.7k"
+        assert footer.context_meter(4_194_304, None) == "4M"
 
     def test_meter_with_nothing_used_is_absent(self):
         row = footer.hint_row(

@@ -6,6 +6,8 @@
 #   display_name:            Human-readable name
 #   description:             One-line description
 #   family:                  API family - "openai_compat" or "anthropic"
+#   api:                     Transport override - "openai-sdk", "openai-responses"
+#                            or "anthropic" (default: from family)
 #   base_url:                API endpoint URL
 #   api_key_env:             Environment variable for API key (null for keyless)
 #   known_models:            Fallback list (used when fetch fails or fetch_models=false)
@@ -792,12 +794,13 @@ providers:
 
   - slug: subq
     display_name: SubQ
-    description: SubQ OpenAI-compatible API.
+    description: "SubQ OpenAI-compatible API (OpenAI Responses endpoint)."
     family: openai_compat
     api: openai-responses
     base_url: https://api.subq.ai/v1
     api_key_env: SUBQ_API_KEY
     known_models: []
+    openmodelendpoint: true
     fetch_models: true
     models_endpoint: /models
     model_parser:

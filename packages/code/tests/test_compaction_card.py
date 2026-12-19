@@ -75,7 +75,7 @@ class TestCardRows:
         assert "auto · overflow" in out[0]
         assert "✓ 1. Objective & Constraints" in text
         assert "· 2. All User Messages" in text
-        assert "194.2k tokens in context · 1,234 chars written" in text
+        assert "189.7k tokens in context · 1,234 chars written" in text
         assert "194,250 / 200,000 used · 97% of window" in text
         assert "sections" not in out[-1]
 
@@ -103,13 +103,13 @@ class TestCardRows:
         )
         out = stripped(card)
         text = "\n".join(out)
-        assert "-170.1k tokens" in out[0]
+        assert "-166.1k tokens" in out[0]
         assert "1. Objective & Constraints" in text
         assert "• Finish the thing in x.py." in text
         first = next(i for i, row in enumerate(out) if row.startswith("│ 1."))
         second = next(i for i, row in enumerate(out) if row.startswith("│ 2."))
         assert any(not row.strip("│ ") for row in out[first + 1 : second])  # the gap row
-        assert "194.2k → 24.1k tokens (12.4% retained · 87.6% reduction)" in text
+        assert "189.7k → 23.6k tokens (12.4% retained · 87.6% reduction)" in text
         assert "24,150 / 200,000 used · 12% of window" in text
         assert out[-1].startswith("╰─ compacted in 7.3s")
 

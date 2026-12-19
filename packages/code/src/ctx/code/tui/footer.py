@@ -15,6 +15,7 @@ from typing import Any
 from ctx.code.tui.ext import seam
 from ctx.term import ansi, chrome
 from ctx.term import theme as _theme
+from ctx.term.formatting import format_tokens
 from ctx.term.menu import MENU_LABEL_GAP, MENU_MAX_ROWS, MenuItem
 from ctx.term.menu import column_widths as _picker_columns
 from ctx.term.menu import header as menu_header
@@ -43,7 +44,7 @@ def context_meter(used: int, total: int | None, cells: int = CONTEXT_CELLS) -> s
     if used <= 0:
         return ""
     if not total:
-        return f"{used // 1000}k"
+        return format_tokens(used)
     ratio = used / max(1, total)
     # A bar that reads empty at 1% and at 0% answers nothing: one cell shows as
     # soon as any context is spent.

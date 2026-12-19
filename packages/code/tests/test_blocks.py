@@ -4,6 +4,20 @@ from typing import ClassVar
 
 from ctx.code.tui import blocks
 from ctx.term import ansi
+from ctx.term.formatting import format_tokens
+
+
+class TestFormatTokens:
+    """Counts keep their unit: a 4M window is not ``4096k``."""
+
+    def test_each_unit_changes_at_its_own_cutoff(self):
+        assert format_tokens(999) == "999"
+        assert format_tokens(1024) == "1k"
+        assert format_tokens(4961) == "4.8k"
+        assert format_tokens(1 << 20) == "1M"
+        assert format_tokens(4_194_304) == "4M"
+        assert format_tokens(4_961_000) == "4.7M"
+        assert format_tokens(1 << 30) == "1B"
 
 
 def rows(block: blocks.Block, width: int = 80) -> list[str]:

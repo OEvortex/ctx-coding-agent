@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from ctx.code.tui import panels as _panels
 from ctx.code.tui.blocks.recap import FRAMES, MIN_WIDTH, SLACK, RecapCard
 from ctx.term import ansi, markdown, theme
+from ctx.term.formatting import format_tokens
 
 #: Cells in the usage bar: enough to read as a bar, short enough to leave
 #: the exact counts legible beside it.
@@ -25,8 +26,8 @@ USAGE_BAR_CELLS = 20
 
 
 def _k(tokens: int) -> str:
-    """``194250`` as ``194.2k``: one decimal, like the metrics line in the mock."""
-    return f"{tokens / 1000:.1f}k"
+    """``194250`` as ``189.7k``, ``4194304`` as ``4M``: the unit that fits."""
+    return format_tokens(tokens)
 
 
 @dataclass

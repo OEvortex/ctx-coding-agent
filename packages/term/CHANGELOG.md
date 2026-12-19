@@ -54,6 +54,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`format_tokens` keeps the unit a count deserves** — the helper already had
+  the full `k`/`M`/`B`/`T` ladder, but the callers that draw context sizes
+  bypassed it with their own `f"{n // 1000}k"`, so a 4M-token window read as
+  `4096k`. `format_tokens` is now the one formatter behind the footer's
+  count, the model picker's context facts, the sidebar's tokens/sec and the
+  compaction card, so `4_194_304` reads `4M` and `4_961_000` reads `4.7M`.
+
 - **GenUI no longer resets when a streamed fence closes** — a half-received
   closing fence (one or two backticks) is no longer treated as program text,
   so the segment keeps growing instead of shrinking and making the host

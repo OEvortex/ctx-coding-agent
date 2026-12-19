@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 from ctx.code.tui.ext import seam
 from ctx.term import ansi, theme
+from ctx.term.formatting import format_tokens
 
 #: Below these the panel costs more than it shows: a canvas narrower than a diff
 #: hunk, or a column so short that both sections come out as ``N more…``. Both
@@ -29,8 +30,8 @@ SIDEBAR_CHROME = 2
 
 
 def _rate(value: float) -> str:
-    """A tokens/sec figure, compact past a thousand."""
-    return f"{value / 1000:.1f}k" if value >= 1000 else f"{value:.0f}"
+    """A tokens/sec figure, with the unit that fits it."""
+    return format_tokens(round(value))
 
 
 #: A sparkline's bars, quietest to loudest, for the idle dashboard.

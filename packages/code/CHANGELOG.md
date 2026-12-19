@@ -43,6 +43,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refreshed every frame so the next `alt+t` opens on current data.
 
 ### Changed
+- **Token counts use the shared formatter** — the footer's count without a
+  window, the model picker's context facts, the sidebar's tokens/sec and the
+  compaction card each divided by 1000 themselves, so a 4M-token model read
+  `4096k`. They now call `ctx.term.formatting.format_tokens`, which reads
+  `4M`.
+
 - **A patch's diff always prints in full** — an `apply_patch` diff was folded
   to a 10-row preview per patch with a `… N more rows (ctrl+o to view)` hint,
   and a multi-file patch spent that one budget in file order, so later files

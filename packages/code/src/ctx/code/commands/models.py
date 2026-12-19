@@ -38,6 +38,7 @@ from ctx.ai.thinking import (
 from ctx.code.commands.base import CommandSupport
 from ctx.code.tui import footer
 from ctx.core.config import get_config, get_recent_models, set_model_provider_filter
+from ctx.term.formatting import format_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -303,7 +304,7 @@ class ModelCommands(CommandSupport):
             # image input needs no mark at all.
             facts.append("◉")
         if model.context_window:
-            facts.append(f"{model.context_window // 1000}k")
+            facts.append(format_tokens(model.context_window))
         # The model panel's detail line: the same facts in words, since vx
         # models carry no pricing to show like prime-agent's picker does.
         detail_facts = [model.provider]
@@ -314,7 +315,7 @@ class ModelCommands(CommandSupport):
         if getattr(model, "is_free", False):
             detail_facts.append("free")
         if model.context_window:
-            detail_facts.append(f"{model.context_window // 1000}k ctx")
+            detail_facts.append(f"{format_tokens(model.context_window)} ctx")
         return footer.MenuItem(
             label=label,
             detail=" · ".join(detail_facts),
