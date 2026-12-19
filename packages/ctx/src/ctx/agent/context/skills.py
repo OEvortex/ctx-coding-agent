@@ -27,7 +27,6 @@ logger = logging.getLogger(__name__)
 
 MAX_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
-MAX_CMD_INFO_LENGTH = 32
 MAX_CATEGORY_LENGTH = 32
 DEFAULT_SKILL_CATEGORY = "general"
 
@@ -54,9 +53,6 @@ class Skill:
     path: str
     name: str
     description: str
-    register_cmd: bool = True
-    cmd_info: str = ""
-    include_in_prompt: bool = True
     bundled: bool = False
     category: str = DEFAULT_SKILL_CATEGORY
 
@@ -137,7 +133,6 @@ def _validate_skill(
     description: str,
     parent_dir_name: str,
     file_path: str,
-    cmd_info: str = "",
     category: str = DEFAULT_SKILL_CATEGORY,
 ) -> list[SkillWarning]:
     warnings: list[SkillWarning] = []
@@ -165,11 +160,6 @@ def _validate_skill(
     if len(description) > MAX_DESCRIPTION_LENGTH:
         warnings.append(
             SkillWarning(file_path, f"description exceeds {MAX_DESCRIPTION_LENGTH} characters")
-        )
-
-    if len(cmd_info) > MAX_CMD_INFO_LENGTH:
-        warnings.append(
-            SkillWarning(file_path, f"cmd_info exceeds {MAX_CMD_INFO_LENGTH} characters")
         )
 
     if len(category) > MAX_CATEGORY_LENGTH:
@@ -204,12 +194,11 @@ def _load_skill_from_dir(skill_dir: Path) -> tuple[Skill | None, list[SkillWarni
         parent_dir_name = skill_dir.name
         name = str(frontmatter.get("name") or parent_dir_name)
         description = str(frontmatter.get("description") or "")
-        cmd_info = str(frontmatter.get("cmd_info") or "").strip()
         category_raw = str(frontmatter.get("category") or "").strip().lower()
         category = category_raw or DEFAULT_SKILL_CATEGORY
 
         warnings = _validate_skill(
-            name, description, parent_dir_name, file_path, cmd_info=cmd_info, category=category
+            name, description, parent_dir_name, file_path, category=category
         )
 
         if not description or not description.strip():
@@ -222,29 +211,10 @@ def _load_skill_from_dir(skill_dir: Path) -> tuple[Skill | None, list[SkillWarni
                 SkillWarning(file_path, "no description in frontmatter; using the first body line")
             )
 
-        # register_cmd is opt-in, as documented (AGENTS.md, docs/skills.md):
-        # a skill is context for the agent, and only becomes a user-facing
-        # /command when it asks to be. Defaulting this to True put all 56
-        # skills in the slash list, and let a skill named `compact` shadow the
-        # real /compact command.
-        register_cmd_raw = frontmatter.get("register_cmd", False)
-        if isinstance(register_cmd_raw, str):
-            register_cmd_value = register_cmd_raw.strip().lower()
-            cmd_only = register_cmd_value == "only"
-            register_cmd = cmd_only or _parse_bool(register_cmd_raw)
-        else:
-            cmd_only = False
-            register_cmd = bool(register_cmd_raw)
-
-        skill = Skill(
-            name=name,
-            description=description,
-            path=file_path,
-            register_cmd=register_cmd,
-            cmd_info=cmd_info,
-            include_in_prompt=not cmd_only,
-            category=category,
-        )
+        # One kind of skill: every skill is context for the agent AND a
+        # /<name> command. There is no opt-in flag to forget, and no second
+        # class of skill that exists in one place but not the other.
+        skill = Skill(name=name, description=description, path=file_path, category=category)
         return skill, warnings
 
     except Exception as e:  # noqa: BLE001
@@ -526,9 +496,6 @@ def load_builtin_cmd_skills(package_names: str | list[str] | None = None) -> Loa
                             path=skill.path,
                             name=skill.name,
                             description=skill.description,
-                            register_cmd=skill.register_cmd,
-                            cmd_info=skill.cmd_info,
-                            include_in_prompt=skill.include_in_prompt,
                             bundled=True,
                             category=skill.category,
                         )
@@ -600,7 +567,6 @@ def formatted_skills(skills: list[Skill]) -> str:
     the option exists; ``skill(action="list")`` carries the descriptions, so the
     prompt only pays for the skills a model actually chooses.
     """
-    skills = [skill for skill in skills if skill.include_in_prompt]
     if not skills:
         return ""
 

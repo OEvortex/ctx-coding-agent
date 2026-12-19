@@ -66,6 +66,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   so the segment keeps growing instead of shrinking and making the host
   restart the program (and throw away the user's `$state`).
 
+### Fixed
+
+- **`set_ambiguous` left the string-width cache warm** — it cleared the
+  per-character width cache but not `_width_cached`, so every string measured
+  before the change kept reporting its old width until it was evicted.
+
 ## [2.0.1] - 2026-12-10
 
 ### Changed

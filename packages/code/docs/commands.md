@@ -10,7 +10,7 @@ Type `/` at the start of the input to see the command picker; it is built from `
 |---|---|---|
 | Built-in command | mixins in `packages/code/src/ctx/code/commands/` | No |
 | Extension command | `all_commands` of the loaded ctx extensions | No |
-| Skill command | `register_cmd: true` in a `SKILL.md` frontmatter | Yes |
+| Skill command | Any `SKILL.md` (every skill is a command) | Yes |
 
 The router tries built-ins first, then extension commands, then skill commands; an unknown name warns `unknown command: /<name>` rather than falling through to the model (`commands/__init__.py:205-213`).
 
@@ -131,7 +131,7 @@ An extension contributes commands through ctx's plugin API (`api.register_comman
 
 ## Skill commands
 
-A skill with `register_cmd: true` is reachable as `/<skill-name> <args>` (`_skill_command`, `commands/__init__.py:234`). Unlike built-ins this **does** cost a model turn: the skill body is rendered with `render_skill_prompt` and enqueued as a normal prompt, with a `UserTurn` row showing `/<name> <args>` in the transcript. See [skills.md](skills.md).
+Every skill is reachable as `/<skill-name> <args>` (`_skill_command`, `commands/__init__.py:234`). Unlike built-ins this **does** cost a model turn: the skill body is rendered with `render_skill_prompt` and enqueued as a normal prompt, with a `UserTurn` row showing `/<name> <args>` in the transcript. See [skills.md](skills.md).
 
 ## Key bindings listed in `/help`
 
@@ -146,7 +146,7 @@ Two prefixes act on the composer text before it is sent:
 
 ## See also
 
-- [skills.md](skills.md) for `register_cmd` skills
+- [skills.md](skills.md) for skill commands
 - [swarm.md](swarm.md) for the `/board` page and the swarm tools
 - [tools.md](tools.md) for the tool surface
 - [permissions.md](permissions.md) for the modes `/mode` and `/permissions` switch

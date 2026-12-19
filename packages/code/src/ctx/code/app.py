@@ -217,7 +217,6 @@ class VxApp(_CommandBase):
         self._events_import_done = False
         self._live_assistant: blocks.Assistant | None = None
         self._live_thinking: blocks.Thinking | None = None
-        self._genui_focus: tuple[blocks.Assistant, int] | None = None
         self._thinking_started: float | None = None
         self._tool_blocks: dict[str, blocks.ToolStatusBlock] = {}
         #: The plan on the right, and the terminals the run left open. Both are
@@ -764,49 +763,6 @@ class VxApp(_CommandBase):
 
     # -- interactive UI blocks (genui) -----------------------------------------
 
-    def _genui_targets(self) -> list[tuple[blocks.Assistant, int]]:
-        targets: list[tuple[blocks.Assistant, int]] = []
-        for block in self.viewport.blocks:
-            if not isinstance(block, blocks.Assistant) or block.streaming:
-                continue
-            if "```" not in block.text:
-                continue
-            for index, _unit in enumerate(block.genui_units()):
-                targets.append((block, index))
-        return targets
-
-    def _clear_genui_focus(self) -> None:
-        if self._genui_focus is None:
-            return
-        block, _index = self._genui_focus
-        block.set_genui_program(-1)
-        self._genui_focus = None
-
-    def _set_genui_focus(self, target: tuple[blocks.Assistant, int] | None) -> None:
-        if self._genui_focus == target:
-            return
-        self._clear_genui_focus()
-        if target is not None:
-            block, index = target
-            block.set_genui_program(index)
-            self._genui_focus = target
-            units = block.genui_units()
-            if index < len(units):
-                units[index].reset_focus()
-        self.viewport.touch()
-        self._draw()
-
-    def _toggle_genui_focus(self) -> None:
-        targets = self._genui_targets()
-        if not targets:
-            self._notice("no interactive UI block in the transcript")
-            return
-        if self._genui_focus in targets:
-            position = targets.index(self._genui_focus)
-            self._set_genui_focus(targets[position + 1] if position + 1 < len(targets) else None)
-        else:
-            self._set_genui_focus(targets[-1])
-
     def _genui_after_change(self, block: blocks.Assistant, ui: Any) -> None:
         actions = ui.drain_actions()
         if actions:
@@ -823,7 +779,6 @@ class VxApp(_CommandBase):
             text = str(action.get("text") or "")
             context = action.get("context")
             if kind == "assistant":
-                self._clear_genui_focus()
                 self._enqueue_or_run(text)
             elif kind == "open_url":
                 self._open_link(text)
@@ -837,7 +792,6 @@ class VxApp(_CommandBase):
                     except OSError:
                         pass
             elif kind in ("prefill", "ask"):
-                self._clear_genui_focus()
                 self._input = text
                 self._cursor = len(text)
                 self._refresh_slash_menu()
@@ -845,32 +799,7 @@ class VxApp(_CommandBase):
                 self.viewport.touch()
                 self._draw()
 
-    def _genui_key(self, key: str) -> bool:
-        if self._genui_focus is None:
-            if key == "ctrl+t":
-                self._toggle_genui_focus()
-                return True
-            return False
-        if key in ("esc", "ctrl+t"):
-            if key == "ctrl+t":
-                self._toggle_genui_focus()
-            else:
-                self._set_genui_focus(None)
-            return True
-        block, index = self._genui_focus
-        units = block.genui_units()
-        if index >= len(units):
-            self._set_genui_focus(None)
-            return True
-        ui = units[index]
-        if ui.handle_key(key):
-            self._genui_after_change(block, ui)
-            return True
-        return False
-
     def _genui_mouse(self, key: str) -> bool:
-        if self._genui_focus is None:
-            return False
         from ctx.term import genui as _genui
 
         parsed = _genui.parse_mouse_event(key)
@@ -888,8 +817,7 @@ class VxApp(_CommandBase):
         if found is None:
             return False
         block, local_row = found
-        focus = self._genui_focus
-        if focus is None or block is not focus[0]:
+        if not isinstance(block, blocks.Assistant):
             return False
         spans = getattr(block, "_genui_spans", [])
         for index, (start, height) in enumerate(spans):
@@ -1251,8 +1179,6 @@ class VxApp(_CommandBase):
             self._approval_key(key)
             return
         if self._ask is not None and self._ask_key(key):
-            return
-        if self._genui_key(key):
             return
         # The user is here: the idle recap is for when they are not.
         self._idle_since = None
@@ -1885,7 +1811,7 @@ class VxApp(_CommandBase):
                 rank = 4 if prefix in prose else None
             if rank is None:
                 continue
-            label = f"/{name}" if getattr(skill, "register_cmd", False) else name
+            label = f"/{name}"
             ranked.append((rank, 1, order, footer.MenuItem(label, description, source)))
 
         ranked.sort(key=lambda row: (row[0], row[1], row[2]))
@@ -2293,7 +2219,6 @@ class VxApp(_CommandBase):
         if self._is_running:
             self._pending_queue.append(prompt)
             return
-        self._clear_genui_focus()
         self._is_running = True
         self._run_label = "working"
         self._run_started = time.monotonic()

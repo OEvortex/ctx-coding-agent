@@ -141,6 +141,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   0.3.59 (lane stays 9); wire protocol, check-in cadence and the error taxonomy
   are unchanged.
 
+### Changed
+
+- **A skill has one kind: it is context and a command** — `register_cmd`
+  (`true`/`only`), `cmd_info` and the derived `include_in_prompt` are gone from
+  `Skill`, `_validate_skill`, the loader and the built-in copy. Every skill is
+  injected into the prompt catalog and is reachable as `/<name>`, so a skill
+  can no longer exist as a command without being in the catalog, or vice versa.
+  `MAX_CMD_INFO_LENGTH` and its export are removed with them.
+
 ## [2.0.4] - 2026-12-10
 
 ### Fixed

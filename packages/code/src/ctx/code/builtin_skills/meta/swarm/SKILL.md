@@ -5,8 +5,6 @@ description: >-
   conversation, coordinating through a shared message board. Use when the work
   splits into pieces that can be done at the same time, or when a second pair of
   eyes should check the first pair's work.
-register_cmd: true
-cmd_info: run several agents at once
 category: meta
 ---
 

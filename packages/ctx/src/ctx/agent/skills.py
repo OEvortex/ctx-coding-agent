@@ -8,7 +8,6 @@ from __future__ import annotations
 from ctx.agent.context.skills import (
     DEFAULT_SKILL_CATEGORY,
     MAX_CATEGORY_LENGTH,
-    MAX_CMD_INFO_LENGTH,
     MAX_DESCRIPTION_LENGTH,
     MAX_NAME_LENGTH,
     Any,
@@ -36,7 +35,6 @@ from ctx.agent.context.skills import (
 __all__ = [
     "DEFAULT_SKILL_CATEGORY",
     "MAX_CATEGORY_LENGTH",
-    "MAX_CMD_INFO_LENGTH",
     "MAX_DESCRIPTION_LENGTH",
     "MAX_NAME_LENGTH",
     "Any",

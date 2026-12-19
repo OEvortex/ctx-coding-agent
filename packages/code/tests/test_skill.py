@@ -208,20 +208,17 @@ class TestTheBodyIsCapped:
 
 class TestCommandOnlySkills:
     @pytest.mark.asyncio
-    async def test_list_marks_skills_the_catalog_never_advertises(self, skill_dir, monkeypatch):
+    async def test_list_shows_every_skill_the_same_way(self, skill_dir, monkeypatch):
         project = [
             Skill(path=str(skill_dir / "SKILL.md"), name="demo", description="test skill"),
-            Skill(
-                path=str(skill_dir / "SKILL.md"),
-                name="hidden",
-                description="slash only",
-                include_in_prompt=False,
-            ),
+            Skill(path=str(skill_dir / "SKILL.md"), name="other", description="another"),
         ]
         monkeypatch.setattr(
             skill_mod, "load_skills", lambda cwd=None: type("R", (), {"skills": project})()
         )
         result = await SkillTool().execute(SkillParams(action="list"))
         text = result.result or ""
-        assert "- hidden (slash command only)" in text
+        # One kind of skill: no marker distinguishes a command from the rest.
+        assert "slash command only" not in text
         assert "- demo —" in text
+        assert "- other —" in text

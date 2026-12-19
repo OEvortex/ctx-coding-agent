@@ -26,7 +26,14 @@ def test_vx_registers_its_skills_package_at_import():
     assert "ctx.code" in get_registered_skills_packages()
 
 
-@pytest.mark.parametrize("relative", ["meta/swarm/SKILL.md"])
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "meta/swarm/SKILL.md",
+        "reverse-engineering/rea/SKILL.md",
+        "reverse-engineering/clone-site/SKILL.md",
+    ],
+)
 def test_the_skill_files_are_in_the_package(relative: str):
     assert (builtin_root() / relative).is_file()
 
@@ -34,12 +41,64 @@ def test_the_skill_files_are_in_the_package(relative: str):
 def test_the_swarm_skill_loads_as_a_command():
     skill = next(s for s in load_builtin_cmd_skills("ctx.code").skills if s.name == "swarm")
     assert skill.bundled
-    assert skill.register_cmd
     assert skill.category == "meta"
-    assert skill.cmd_info
     assert "in parallel" in skill.description
     # The name must be the directory name, or the catalog and /swarm disagree.
     assert Path(skill.path).parent.name == skill.name == "swarm"
+
+
+def test_the_rea_skill_loads_as_a_command():
+    skill = next(s for s in load_builtin_cmd_skills("ctx.code").skills if s.name == "rea")
+    assert skill.bundled
+    assert skill.category == "reverse-engineering"
+    assert "Reverse engineer" in skill.description
+    assert Path(skill.path).parent.name == skill.name == "rea"
+
+
+def test_rea_routes_are_real_commands():
+    body = (builtin_root() / "reverse-engineering/rea/SKILL.md").read_text(encoding="utf-8")
+    for heading in ("## The loop", "## Rules", "## Router", "## Answer format"):
+        assert heading in body
+    # Every tool the router names has to be a real one, not a placeholder.
+    for tool in ("@electron/asar", "go version -m", "wasm-objdump", "jadx"):
+        assert tool in body
+
+
+def test_the_clone_site_skill_loads_as_a_command():
+    skill = next(s for s in load_builtin_cmd_skills("ctx.code").skills if s.name == "clone-site")
+    assert skill.bundled
+    assert skill.category == "reverse-engineering"
+    assert "Clone and reverse a public website" in skill.description
+    assert Path(skill.path).parent.name == skill.name == "clone-site"
+
+
+def test_clone_site_matches_the_rea_shape_and_works_in_tmp():
+    body = (builtin_root() / "reverse-engineering/clone-site/SKILL.md").read_text(encoding="utf-8")
+    # Same sections `rea` teaches with, so any model reads it the same way.
+    for heading in (
+        "## The loop",
+        "## Rules",
+        "## Router",
+        "## Speed patterns",
+        "## Answer format",
+        "## Traps",
+    ):
+        assert heading in body
+    # The commands it tells the agent to run have to be real ones.
+    for cmd in (
+        "wget",
+        "--mirror",
+        "--page-requisites",
+        "--convert-links",
+        "js-beautify",
+        "prettier",
+    ):
+        assert cmd in body
+    # Scratch work stays in /tmp; only the finished folder is delivered.
+    assert "/tmp" in body
+    assert "-clone/" in body
+    # And it must be honest about what the client cannot reveal.
+    assert "server behind" in body
 
 
 def test_the_body_is_a_playbook_not_a_stub():

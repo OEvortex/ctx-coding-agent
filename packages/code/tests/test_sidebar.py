@@ -43,8 +43,18 @@ class StubTerminal:
 
 @pytest.fixture(autouse=True)
 def _own_prefs(tmp_path, monkeypatch):
-    """Every test here gets its own prefs file; the real one is not ours."""
-    monkeypatch.setattr(prefs, "prefs_path", lambda: tmp_path / "vx-prefs.json")
+    """Every test here gets its own prefs store; the real one is not ours."""
+    from ctx.core import store
+
+    monkeypatch.setattr(store, "db_path", lambda: tmp_path / "ctx.db")
+    monkeypatch.setattr(prefs, "_LEGACY_CHECKED", False)
+
+
+def write_raw_prefs(value: str) -> None:
+    """Seed the meta row exactly, including values that are not valid JSON."""
+    from ctx.core import store
+
+    store.set_meta(prefs._PREF_KEY, value)
 
 
 @pytest.fixture(autouse=True)
@@ -272,7 +282,7 @@ def test_the_panel_sits_beside_the_transcript_and_the_composer_stops_at_the_rule
     assert all(ansi.width(row) <= app._side_main for row in frame[app._body_rows :])
 
 
-def test_ctrl_t_is_not_a_panel_toggle():
+def test_ctrl_t_no_longer_touches_the_panel():
     app = give_plan(make_app(100, 26), Todo("read", "active"))
     assert has_panel(app)
     app._handle_key("ctrl+t")
@@ -472,9 +482,7 @@ def test_the_panel_starts_closed():
 
 
 def test_stale_pin_preferences_are_ignored():
-    prefs.prefs_path().write_text(
-        '{"sidebar_pinned": true, "sidebar_shown": true}', encoding="utf-8"
-    )
+    write_raw_prefs('{"sidebar_pinned": true, "sidebar_shown": true}')
     app = make_app(100, 26)
     assert app._show_sidebar is False
     assert not has_panel(app)
@@ -490,19 +498,19 @@ def test_folded_sections_come_back_folded():
 
 
 def test_a_prefs_file_from_before_the_terminals_keeps_its_fold():
-    prefs.prefs_path().write_text('{"sidebar_files_open": false}', encoding="utf-8")
+    write_raw_prefs('{"sidebar_files_open": false}')
     _plan, jobs_open, _stats = prefs.sidebar_folds()
     assert jobs_open is False
 
 
 def test_fold_preferences_survive_a_corrupt_file():
-    prefs.prefs_path().write_text("{not json", encoding="utf-8")
+    write_raw_prefs("{not json")
     assert prefs.sidebar_folds() == (True, True, True)
     assert make_app(100, 26)._show_sidebar is False
 
 
 def test_a_non_boolean_fold_pref_falls_back_to_the_default():
-    prefs.prefs_path().write_text('{"sidebar_plan_open": "yes"}', encoding="utf-8")
+    write_raw_prefs('{"sidebar_plan_open": "yes"}')
     assert prefs.sidebar_folds() == (True, True, True)
 
 

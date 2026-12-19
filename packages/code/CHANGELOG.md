@@ -237,6 +237,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`Job.wait_ms`** — `REGISTRY.start(wait_ms=…)` stored it and nothing read it;
   the foreground wait it was named for now lives only in the tool schema.
 
+- **`register_cmd`, `cmd_info` and `include_in_prompt`** — a skill is now one
+  thing: it is in the prompt catalog and it is a `/<name>` command. The opt-in
+  flag, the `only` mode, the slash-menu label and the `(slash command only)`
+  marker are gone from the `Skill` model, the loaders, `_skill_command`, the
+  `/` menu and the `skill` list, so there is no second class of skill that
+  exists in one place but not the other. Frontmatter is `name`, `description`,
+  `category`.
+- **`ctrl+t`** — the key focused and cycled the transcript's interactive UI
+  blocks, and it was the only way in, so the whole focus subsystem went with
+  it (`_genui_focus`, `_genui_key`, `_genui_targets` and the focus setters).
+  Mouse interaction with those blocks still works; it now hit-tests the block
+  under the pointer directly instead of requiring keyboard focus.
+
+### Added
+- **`rea` and `clone-site` built-in skills** (`reverse-engineering/`) — `rea`
+  is the fast-path reverse-engineering router (Electron/JS, native
+  Mach-O/ELF/PE, Go/Rust/.NET/Flutter/WASM, APKs, SQLite, pcaps, firmware,
+  websites); `clone-site` mirrors a public site with `wget` and then
+  pretty-prints and reads its HTML/JS/CSS/TS/React to recover routes, API
+  endpoints and logic. Both keep scratch work out of the repo.
+
 ## [2.0.3] - 2026-12-10
 
 ### Added

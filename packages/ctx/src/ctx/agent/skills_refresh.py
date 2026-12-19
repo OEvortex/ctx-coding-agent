@@ -60,9 +60,7 @@ def summarize_skills(skills: list) -> tuple[SkillSummary, ...]:
     """
     return tuple(
         SkillSummary(name=s.name, description=s.description)
-        for s in sorted(
-            (s for s in skills if getattr(s, "include_in_prompt", True)), key=lambda s: s.name
-        )
+        for s in sorted((s for s in skills), key=lambda s: s.name)
     )
 
 

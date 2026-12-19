@@ -193,8 +193,7 @@ class SkillTool(BaseTool):
             return ToolResult(success=True, result="No skills are installed here.")
         lines = [f'Skills ({len(skills)}) — load one with skill(action="load", name=…):', ""]
         for skill in skills:
-            suffix = "" if skill.include_in_prompt else " (slash command only)"
-            lines.append(f"- {skill.name}{suffix} — {_one_line(skill.description)}")
+            lines.append(f"- {skill.name} — {_one_line(skill.description)}")
         return ToolResult(
             success=True, result="\n".join(lines), ui_summary=f"{len(skills)} skills"
         )

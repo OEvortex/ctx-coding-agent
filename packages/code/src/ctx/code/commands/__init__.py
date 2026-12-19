@@ -72,7 +72,6 @@ KEY_BINDINGS: list[tuple[str, str]] = [
     ("left", "open the swarm board (empty composer), then esc to leave"),
     ("alt+s", "open the swarm board from anywhere"),
     ("ctrl+g", "fold the sidebar's sections"),
-    ("ctrl+t", "focus / cycle interactive UI blocks"),
     ("alt+t", "hide / show the whole sidebar for this session"),
     ("alt+q", "expand / collapse the queued prompts while a turn runs"),
     ("ctrl+f", "search the transcript"),
@@ -230,10 +229,8 @@ class CommandsMixin(
         return False
 
     def _skill_command(self, name: str, args: str) -> bool:
-        """A skill with ``register_cmd: true`` is reachable as ``/<skill>``."""
-        skill = next(
-            (s for s in self._context_skills() if s.register_cmd and s.name == name), None
-        )
+        """Every skill is reachable as ``/<skill>``."""
+        skill = next((s for s in self._context_skills() if s.name == name), None)
         if skill is None:
             return False
         from ctx.agent.skills import render_skill_prompt

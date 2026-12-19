@@ -14,11 +14,11 @@ That tells ctx's skill system that the `vx` package owns a `builtin_skills/` dir
 
 vx's bundled skills live at `packages/code/src/ctx/code/builtin_skills/<category>/<skill>/SKILL.md`. There is exactly one today:
 
-| Skill | Category | `register_cmd` | Purpose |
-|---|---|---|---|
-| `swarm` | `meta` | `true` (`cmd_info: run several agents at once`) | The coordinator playbook for the swarm feature: how to split work, brief workers, keep the board moving, use channels, workspaces, forks, and models. See [swarm.md](swarm.md) |
+| Skill | Category | Purpose |
+|---|---|---|
+| `swarm` | `meta` | The coordinator playbook for the swarm feature: how to split work, brief workers, keep the board moving, use channels, workspaces, forks, and models. See [swarm.md](swarm.md) |
 
-Because `register_cmd: true`, typing `/swarm <task>` in vx renders the skill body through `render_skill_prompt` — `$ARGUMENTS` is replaced by the typed text — and runs it as a normal turn. The skill is also named in `<available_skills>` so the model can load it with the `skill` tool unprompted.
+Every skill is both context and a command: typing `/swarm <task>` in vx renders the skill body through `render_skill_prompt` (`$ARGUMENTS` is replaced by the typed text) and runs it as a normal turn, and the skill is also named in `<available_skills>` so the model can load it with the `skill` tool unprompted. There is no opt-in flag and no second class of skill.
 
 ## How discovery works
 
@@ -32,7 +32,7 @@ The on-disk sources are ctx's, unchanged:
 
 `sync_builtin_skills` copies registered package skills into `~/.ctx/skills/` on context load, so vx's `swarm` skill also appears there as a synced copy.
 
-Frontmatter is parsed by ctx's loader: `name`, `description` (required), `register_cmd` (`true`/`only`), `cmd_info`, `category`. See the repo-level `docs/skills.md` for the full schema; vx changes none of it.
+Frontmatter is parsed by ctx's loader: `name`, `description` (required), `category`. See the repo-level `docs/skills.md` for the full schema; vx changes none of it.
 
 `/skills` in the TUI lists whatever `runtime.context.skills` holds, grouped by category with `local ·` prefixed to non-bundled project skills, and prints any `skill_warnings` first (`commands/system.py:140`).
 
@@ -46,7 +46,7 @@ vx ships its own `SkillTool` (`tools/skill.py`) rather than reusing ctx's managi
 | `name` | Skill name as listed in `<available_skills>` |
 | `file` | Optional path inside the skill directory, instead of `SKILL.md` |
 
-The system prompt carries the **names only** (`<available_skills>a, b, c</available_skills>`), never the descriptions. Descriptions are the bulk of a catalog — 1.4k of its 2.1k tokens on a 23-skill install — and shipping them every turn invited loads on partial matches; one `skill(action="list")` call returns them, truncated to 110 chars each, so the prompt pays only for the skills a model actually chooses. The same table marks a `register_cmd: only` skill `(slash command only)`, which is the one kind the catalog omits.
+The system prompt carries the **names only** (`<available_skills>a, b, c</available_skills>`), never the descriptions. Descriptions are the bulk of a catalog — 1.4k of its 2.1k tokens on a 23-skill install — and shipping them every turn invited loads on partial matches; one `skill(action="list")` call returns them, truncated to 110 chars each, so the prompt pays only for the skills a model actually chooses.
 
 A loaded body is capped at 12k characters (`MAX_CONTENT_CHARS`); past that the result ends with the `read(path=…, start_line=…)` call that continues it.
 
@@ -56,7 +56,7 @@ The result is a `<skill_content name="...">` block containing the frontmatter-st
 
 ## Slash-command skills
 
-A skill with `register_cmd: true` doubles as `/<name>`: `_skill_command` in `commands/__init__.py` matches the typed command against `context.skills`, renders the body with `render_skill_prompt`, adds a `UserTurn` row for `/<name> <args>`, and enqueues it as a prompt. This is the only skill path that costs a model turn without the model choosing it.
+Every skill doubles as `/<name>`: `_skill_command` in `commands/__init__.py` matches the typed command against `context.skills`, renders the body with `render_skill_prompt`, adds a `UserTurn` row for `/<name> <args>`, and enqueues it as a prompt. This is the only skill path that costs a model turn without the model choosing it.
 
 Skill commands are tried **after** built-ins and extension commands, so a skill can never shadow `/model`, `/board`, or an extension's command — those names are claimed first.
 
