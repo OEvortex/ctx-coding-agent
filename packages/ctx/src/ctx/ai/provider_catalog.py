@@ -320,6 +320,19 @@ def _get_builtin_oauth_providers() -> dict[str, ProviderInfo]:
             models_endpoint="/models",
             headers=_junie_headers(),
         ),
+        "deepai": ProviderInfo(
+            slug="deepai",
+            display_name="DeepAI Code",
+            description=(
+                "DeepAI Code desktop app upstream API (OpenAI-compatible with lane protocol)."
+            ),
+            family="openai_compat",
+            base_url="https://api.deepai.org/deepai_code",
+            api_key_env="DEEPAI_API_KEY",
+            known_models=("glm-5.3-flash",),
+            fetch_models=True,
+            models_endpoint="/models",
+        ),
     }
 
 

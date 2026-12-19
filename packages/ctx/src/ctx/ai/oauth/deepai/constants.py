@@ -8,8 +8,9 @@ DeepAI Code app.
 from __future__ import annotations
 
 #: Billing lane. The lane gate is a server-side window, not a constant, so this
-#: tracks the current desktop protocol (0.3.59 / lane 9).
-LANE_VERSION = "9"
+#: tracks the current desktop protocol (0.3.59 / lane 10; lane 9 now answers
+#: 426 ``lane_version_unsupported`` and lane 11 does not exist yet).
+LANE_VERSION = "10"
 
 #: Client version reported in the beacon ``v=`` field and the check-in proof.
 APP_VERSION = "0.3.59"

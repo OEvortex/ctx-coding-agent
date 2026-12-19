@@ -2287,7 +2287,6 @@ class VxApp(_CommandBase):
     def _enqueue_or_run(self, prompt: str, images: list[Any] | None = None) -> None:
         if self._is_running:
             self._pending_queue.append(prompt)
-            self._notice(f"queued · {len(self._pending_queue)} pending")
             return
         self._clear_genui_focus()
         self._is_running = True
@@ -2347,12 +2346,10 @@ class VxApp(_CommandBase):
                 agent.steer(text)
             except Exception:  # noqa: BLE001
                 logging.getLogger(__name__).debug("steer failed", exc_info=True)
-            self._notice(text if len(text) <= 60 else f"{text[:57]}\u2026", topic="steer")
             self.viewport.touch()
             return
         # No live agent to steer: fall back to queueing for after the turn.
         self._pending_queue.append(expand_paths(text, self.cwd))
-        self._notice(f"queued \u00b7 {len(self._pending_queue)} pending")
 
     async def _run_agent(self, agent: Any, prompt: str, images: list[Any] | None = None) -> None:
         from ctx.code.cli import trace

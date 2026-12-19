@@ -34,6 +34,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `https://api.twigpine.com/v1` (using `TWIGPINE_API_KEY`) and removed the Zyloo
   provider entry.
 
+- **DeepAI moved out of `provider.yaml`** — its entry duplicated a provider
+  that already ships an OAuth package in `ctx.ai.oauth.deepai`, while the other
+  OAuth providers (`cline`, `codex`, `github-copilot`, `devin`, `junie`) are
+  injected by `_get_builtin_oauth_providers`. It now follows the same path: the
+  YAML entry is gone and the builtin dict declares its URL, `DEEPAI_API_KEY`,
+  fallback models and `/models` fetching. It is also recognised by
+  `is_oauth_provider` now, so its stored key is preferred over the env var like
+  the other OAuth logins. The per-model `api: openai-responses` note from the
+  YAML lives in the dynamic catalog (the `deepai` package's `catalog.py`).
+
+- **DeepAI's billing lane is now 10** — the compiled lane (9) started
+  answering `426 lane_version_unsupported`, which took DeepAI's model list and
+  check-in down with it. Probing showed lane 10 is the only accepted value
+  (11 and above are rejected, and the rejected app-version beacon makes no
+  difference), so `LANE_VERSION` is `10`. Verified against the live upstream:
+  `/models` returns 35 models again, `/theos` reports `lane_version=10`, and
+  `subq-savant-1.4` completes a chat request.
+
 - **The skill catalog is names only** — `formatted_skills` shipped every
   description into the system prompt (1,414 of its 2,121 tokens on a 23-skill
   install) and told upstream models they "MUST load" on partial relevance. It now

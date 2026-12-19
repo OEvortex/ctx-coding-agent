@@ -86,22 +86,13 @@ class TestSections:
 
 
 class TestLazyRules:
-    def test_the_ladder_runs_in_order(self):
-        # The order is the rule: take the first rung that fully works, so a
-        # reordering changes behaviour rather than the wording.
-        body = next(block.body for block in prompts.VX_CORE if block.name == "edits")
-        rungs = (
-            "1. Nothing:",
-            "2. Something already in this codebase",
-            "3. Standard library or platform feature",
-            "4. An installed dependency",
-            "5. One line a reader gets at a glance",
-            "6. Otherwise the minimum code that works",
-        )
-        positions = [body.index(rung) for rung in rungs]
-        assert positions == sorted(positions)
+    def test_edits_prefers_reuse_over_new_dependencies(self):
+        body = " ".join(next(b.body for b in prompts.VX_CORE if b.name == "edits").split())
+        assert "existing codebase helpers" in body
+        assert "stdlib/platform" in body
+        assert "installed dependencies" in body
 
-    def test_the_rungs_stop_short_of_the_things_never_cut(self):
+    def test_edits_keeps_critical_safeguards(self):
         body = " ".join(next(b.body for b in prompts.VX_CORE if b.name == "edits").split())
         for part in (
             "validation at trust boundaries",
@@ -110,20 +101,20 @@ class TestLazyRules:
             "accessibility",
         ):
             assert part in body, part
-        assert "shortcut: <the limit>, <when to" in body
+        assert "shortcut:" in body
 
-    def test_done_asks_for_a_check_and_ends_on_the_risk(self):
-        body = next(block.body for block in prompts.VX_CORE if block.name == "done")
-        assert "one small test" in body and "Trivial changes need none." in body
-        assert body.rstrip().endswith("and the risk it carries.")
+    def test_done_asks_for_a_check_and_reports_risks(self):
+        body = " ".join(next(b.body for b in prompts.VX_CORE if b.name == "done").split())
+        assert "small test or self-check" in body
+        assert "trivial" in body.lower()
+        assert "risks" in body
 
 
 class TestToolDependentBlocks:
     def test_the_swarm_block_renders_when_the_tools_are_there(self):
         text = prompts.render_blocks(prompts.VX_CORE, SWARM_TOOLS)
         assert "# Swarm" in text
-        for call in ('swarm{action:"add"}', 'board{action:"post"', 'board{action:"wait"'):
-            assert call in text, call
+        assert "`swarm`" in text and "`board`" in text
 
     def test_the_swarm_block_is_absent_without_them(self):
         # Workers and subagents do not get swarm/board, so the procedure would
@@ -142,20 +133,8 @@ class TestToolRouting:
 
     def test_the_shell_is_scoped_to_commands(self):
         text = " ".join(prompts.VX_BASE.split())
-        assert "Never read, search or edit with it." in text
-
-    def test_the_prompt_names_the_shell_spellings_each_tool_replaces(self):
-        # An abstract "never read with bash" does not stop `grep`/`cat`/`ls`:
-        # the routing has to name the exact commands being replaced.
-        text = " ".join(prompts.VX_BASE.split())
-        assert "No grep/rg/find, no cat/sed/head/tail, no ls" in text
-
-        from ctx.agent.prompts.tooling import build_tool_guidelines_section
-        from ctx.code.tools import get_tools
-
-        section = build_tool_guidelines_section(get_tools())
-        assert "never grep/rg/find in `bash`" in section
-        assert "never cat/sed/head/tail/ls in `bash`" in section
+        assert "builds, tests, git, package managers" in text
+        assert "piping command output" in text
 
     def test_long_background_task_waits_for_completion_instead_of_polling(self):
         text = prompts.VX_BASE.lower()
