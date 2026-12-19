@@ -87,3 +87,14 @@ class TestExecute:
         assert result.success
         ui = result.ui_data or {}
         assert ui["paged"] is True
+
+    @pytest.mark.asyncio
+    async def test_inverted_range_is_an_error(self, tmp_path):
+        f = tmp_path / "a.txt"
+        f.write_text("hello\n")
+        result = await ReadTool().execute(ReadParams(path=str(f), start_line=10, end_line=5))
+        assert not result.success
+        assert "Invalid line range" in (result.result or "")
+        assert "end_line (5)" in (result.result or "")
+        assert "start_line (10)" in (result.result or "")
+        assert (result.ui_summary or "").startswith("[red]")

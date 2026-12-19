@@ -237,6 +237,17 @@ class ReadTool(BaseTool):
     async def execute(
         self, params: ReadParams, cancel_event: asyncio.Event | None = None
     ) -> ToolResult:
+        if (
+            params.start_line is not None
+            and params.end_line is not None
+            and params.end_line < params.start_line
+        ):
+            msg = (
+                f"Invalid line range: end_line ({params.end_line}) is before "
+                f"start_line ({params.start_line})"
+            )
+            return ToolResult(success=False, result=msg, ui_summary=f"[red]{msg}[/red]")
+
         # ~ and $VARS expand so home-dir and env paths work like they do in a shell.
         file_path = Path(os.path.expandvars(os.path.expanduser(params.path)))
 
