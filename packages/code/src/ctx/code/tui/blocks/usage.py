@@ -47,17 +47,31 @@ CARD_GAP = 2
 
 
 def _usage_colors() -> Any:
-    """ctx's palette, so ``/usage`` matches the reference byte for byte."""
-    from ctx.core.config import config
+    """The active terminal theme, the palette every usage row draws from."""
+    from ctx.term import theme as _theme
 
-    return config.ui.colors
+    return _theme.current()
+
+
+#: Theme role name -> the attribute that carries it. The theme exposes ready
+#: style strings, not hex colours, so a role maps straight to its escape.
+_USAGE_ROLES = {
+    "fg": "subtitle_style",
+    "dim": "dim_style",
+    "border": "divider_style",
+    "accent": "tag_style",
+    "green": "green_style",
+    "warning": "warning_style",
+}
 
 
 def _usage_style(role: str, *, bold: bool = False) -> str:
-    from ctx.term.theme import _fg
-
     with suppress(Exception):
-        return _fg(getattr(_usage_colors(), role, ""), bold=bold)
+        t = _usage_colors()
+        style = getattr(t, _USAGE_ROLES.get(role, role), "") or ""
+        if bold and style:
+            return "\x1b[1m" + style
+        return style
     return "\x1b[1m" if bold else ""
 
 
@@ -221,14 +235,17 @@ def _usage_heatmap(report: Any, days: int, width: int) -> list[str]:
 
 
 def _heat_shade(level: int) -> str:
-    """Blends of the background toward the accent, one per heat level."""
-    from ctx.code.tui.styles import _blend_hex
-    from ctx.term.theme import _fg
-
-    weights = (0.0, 0.25, 0.45, 0.7, 1.0)
+    """One style per heat level, dimmest to brightest, from the syntax palette."""
     with suppress(Exception):
-        colors = _usage_colors()
-        return _fg(_blend_hex(colors.bg, colors.accent, overlay_weight=weights[level]))
+        syntax = _usage_colors().syntax
+        ramp = (
+            "comment_style",
+            "operator_style",
+            "string_style",
+            "function_style",
+            "keyword_style",
+        )
+        return getattr(syntax, ramp[max(0, min(level, len(ramp) - 1))])
     return _usage_style("accent")
 
 
