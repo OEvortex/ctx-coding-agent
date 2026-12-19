@@ -34,12 +34,6 @@ class TestPersistentForeground:
         assert os.path.realpath(str(tmp_path)) in (here.result or "")
 
     @pytest.mark.asyncio
-    async def test_an_explicit_cwd_still_wins(self, tool: BashTool, tmp_path):
-        result = await tool.execute(BashParams(command="pwd", wait_ms=0, cwd=str(tmp_path)))
-        assert result.success
-        assert os.path.realpath(str(tmp_path)) in (result.result or "")
-
-    @pytest.mark.asyncio
     async def test_stderr_exit_code_and_output_shape_match_fresh_runs(self, tool: BashTool):
         ok = await tool.execute(BashParams(command="printf out; printf err >&2", wait_ms=0))
         assert ok.success

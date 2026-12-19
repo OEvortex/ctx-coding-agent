@@ -21,9 +21,9 @@ def _schema() -> tuple[str, dict[str, dict]]:
 
 
 class TestNoDuplicatedProse:
-    def test_the_working_directory_rule_lives_in_its_field_only(self):
+    def test_there_is_no_cwd_field_in_the_schema(self):
         description, fields = _schema()
-        assert "cd …" in fields["cwd"]["description"]
+        assert "cwd" not in fields
         assert "instead of" not in description
 
     def test_the_action_list_is_not_repeated(self):
@@ -76,15 +76,12 @@ class TestMinimalButAccurate:
         assert size <= 1200, f"bash schema grew to {size} chars"
 
 
-class TestCwdRuleInThePrompt:
-    def test_the_rule_renders_into_the_tool_usage_section(self):
-        # A field description alone did not stop models prefixing `cd … &&`:
-        # the rule also lives in the system prompt, via prompt_guidelines.
+class TestNoCwdRuleInThePrompt:
+    def test_the_cwd_rule_is_not_in_the_tool_usage_section(self):
         from ctx.agent.prompts.tooling import build_tool_guidelines_section
 
         section = build_tool_guidelines_section([BashTool()])
-        assert "`cwd`" in section
-        assert "cd …" in section
+        assert "`cwd`" not in section
 
 
 class TestNoDeadPlumbing:

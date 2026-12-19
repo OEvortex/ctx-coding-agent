@@ -28,9 +28,9 @@ import tempfile
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 from ctx.agent.shell_session import ShellSession, find_shell
 from ctx.agent.tools.base import BaseTool
@@ -278,39 +278,6 @@ def _write_full_output_to_temp(output: str) -> str:
 JOB_READ_LINES = 200
 
 
-#: A leading ``cd <dir> &&`` is the spelling models reach for out of training,
-#: whatever the schema says, so it is folded into ``cwd`` at validation (see
-#: ``BashParams._fold_leading_cd``) instead of being argued with in prose.
-_LEADING_CD_RE = re.compile(
-    r"^\s*cd\s+(?:--\s+)?(?P<target>\"[^\"]+\"|'[^']+'|[^\s;&|]+)"
-    r"(?:\s*&&\s*|\s*;\s*|\s*\n\s*)(?P<rest>\S.*)$",
-    re.DOTALL,
-)
-
-
-def _cd_target(raw: str) -> str | None:
-    """The literal directory in a leading ``cd``, or None to leave it to the shell.
-
-    ``cd -``, ``$VAR``, backticks, globs and escapes need a shell to mean
-    anything, so they stay in the command rather than being guessed at.
-    """
-    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
-        if raw[0] == '"' and ("$" in raw or "`" in raw):
-            return None
-        target = raw[1:-1]
-    elif any(c in raw for c in "$`\\*?"):
-        return None
-    else:
-        target = raw
-    return target if target and target != "-" else None
-
-
-def _fold_cwd(base: str, target: str) -> str:
-    if Path(target).expanduser().is_absolute():
-        return target
-    return str(Path(base) / target) if base else target
-
-
 class BashParams(BaseModel):
     action: str = Field(
         default="",
@@ -323,12 +290,8 @@ class BashParams(BaseModel):
         default="",
         description=(
             "The command line; with action='send_input', the text to send. "
-            "Required except for list/status. Do not prefix with `cd ...`; pass `cwd` instead."
+            "Required except for list/status."
         ),
-    )
-    cwd: str = Field(
-        default="",
-        description=("Directory to run in (relative to the session cwd); use instead of `cd …`."),
     )
     wait_ms: int = Field(
         default=DEFAULT_WAIT_MS,
@@ -341,23 +304,6 @@ class BashParams(BaseModel):
         default="",
         description="Task id (j1, j2…) that `action` acts on; omit for the latest running task.",
     )
-
-    @model_validator(mode="after")
-    def _fold_leading_cd(self) -> Self:
-        """Fold a leading ``cd <dir> &&`` into ``cwd``; leave the rest to run.
-
-        Runs are the only case folded: with an action, ``command`` is text for
-        a task's stdin, and a ``cd`` the model sends there is its business.
-        """
-        if self.resolved_action():
-            return self
-        while True:
-            match = _LEADING_CD_RE.match(self.command)
-            target = _cd_target(match.group("target")) if match else None
-            if match is None or target is None:
-                return self
-            self.cwd = _fold_cwd(self.cwd.strip(), target)
-            self.command = match.group("rest")
 
     def resolved_action(self) -> str:
         """The action, normalized; empty means run ``command``."""
@@ -376,7 +322,6 @@ class BashTool(BaseTool):
     #: as a field description models skim past: it renders into the system
     #: prompt's `# Tool usage` section (see ctx.agent.prompts.tooling).
     prompt_guidelines = (
-        "For `bash`, set `cwd` to run in a subdirectory; never prefix the command with `cd … &&`.",
         "Reserve `bash` for builds, tests, git and package managers; reading or "
         "searching files belongs to `read` and `search`.",
     )
@@ -414,8 +359,7 @@ class BashTool(BaseTool):
             extra = f" · {params.command}" if params.command else ""
             return f"{action} {params.target()}{extra}".strip()
         suffix = f" · wait {params.wait_ms}ms" if params.wait_ms != DEFAULT_WAIT_MS else ""
-        where = f" · in {params.cwd}" if params.cwd.strip() else ""
-        return f"{params.command}{where}{suffix}"
+        return f"{params.command}{suffix}"
 
     # -- entry --------------------------------------------------------------
 
@@ -615,10 +559,7 @@ class BashTool(BaseTool):
         if not params.command.strip():
             return self._fail("Command cannot be empty")
         session = self._shell_session
-        base = Path(session.current_cwd) if session is not None else None
-        workdir = self._resolve_cwd(params, base=base)
-        if isinstance(workdir, ToolResult):
-            return workdir
+        workdir = Path(session.current_cwd) if session is not None else Path.cwd()
         # Hand the job the session's state: a background build started after
         # `. .venv/bin/activate` or `cd src` should see both.
         env = await session.snapshot_env() if session is not None else None
@@ -626,23 +567,6 @@ class BashTool(BaseTool):
         if job is None:
             return self._fail("No shell to run the command in")
         return job
-
-    def _resolve_cwd(self, params: BashParams, base: Path | None = None) -> Path | ToolResult:
-        """The command's working directory, or a refusal when it does not exist.
-
-        ``base`` is what a relative ``cwd`` resolves against -- the persistent
-        shell's current directory when there is one, else the process cwd.
-        """
-        origin = base if base is not None else Path.cwd()
-        raw = params.cwd.strip()
-        if not raw:
-            return origin
-        target = Path(raw).expanduser()
-        if not target.is_absolute():
-            target = origin / target
-        if not target.is_dir():
-            return self._fail(f"Working directory does not exist: {target}")
-        return target
 
     async def _run_foreground(
         self,
@@ -672,9 +596,6 @@ class BashTool(BaseTool):
         if not params.command.strip():
             return self._fail("Command cannot be empty")
         session = self._get_shell_session()
-        workdir = self._resolve_cwd(params, base=Path(session.current_cwd))
-        if isinstance(workdir, ToolResult):
-            return workdir
 
         def _forward(text: str) -> None:
             if on_output is None:
@@ -684,12 +605,9 @@ class BashTool(BaseTool):
                 on_output(clean)
 
         try:
-            result = await self._get_shell_session().exec(
+            result = await session.exec(
                 params.command,
-                # Only an explicit cwd (or a folded leading ``cd``) moves the
-                # shell; with none, wherever the last call left it is where
-                # this one runs -- that persistence is the point.
-                cwd=str(workdir) if params.cwd.strip() else None,
+                cwd=None,
                 cancel_event=cancel_event,
                 on_stdout=_forward if on_output else None,
             )
@@ -727,9 +645,7 @@ class BashTool(BaseTool):
             return self._fail("Command cannot be empty")
 
         command = params.command
-        workdir = self._resolve_cwd(params)
-        if isinstance(workdir, ToolResult):
-            return workdir
+        workdir = Path.cwd()
 
         proc = None
         #: The child's process group, kept from before it could exit.
