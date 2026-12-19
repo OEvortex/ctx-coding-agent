@@ -19,24 +19,6 @@ if TYPE_CHECKING:
     pass
 
 
-def _get_theme_ids() -> list[str]:
-    try:
-        from ctx.core.themes import get_theme_ids
-
-        return get_theme_ids()
-    except Exception:  # noqa: BLE001
-        return []
-
-
-def _get_theme(name: str) -> Any:
-    try:
-        from ctx.core.themes import get_theme
-
-        return get_theme(name)
-    except Exception:  # noqa: BLE001
-        return None
-
-
 CONFIG_DIR_NAME: str = "ctx"
 
 OnOverflowMode = Literal["continue", "pause"]
@@ -80,7 +62,6 @@ THINKING_LINES_OPTIONS: tuple[ThinkingLinesOption, ...] = get_args(ThinkingLines
 
 
 class UIConfig(BaseModel):
-    theme: str = "gruvbox-dark"
     # When true, finalized thinking blocks are collapsed to a single line summary.
     # Set to false to always show the full thinking content.
     collapse_thinking: bool = True
@@ -107,18 +88,6 @@ class UIConfig(BaseModel):
     # When true, replies may include fenced ```genui blocks that render as
     # interactive terminal UIs (see ctx.term.genui). Off by default.
     genui: bool = False
-
-    @field_validator("theme")
-    @classmethod
-    def _validate_theme(cls, value: str) -> str:
-        valid_ids = _get_theme_ids()
-        if valid_ids and value not in valid_ids:
-            raise ValueError(f"Unknown theme: {value}")
-        return value
-
-    @property
-    def colors(self) -> Any:
-        return _get_theme(self.theme).colors
 
 
 class SystemPromptConfig(BaseModel):
@@ -993,25 +962,6 @@ def _set_config_version(data: dict[str, Any]) -> None:
         meta["config_version"] = CURRENT_CONFIG_VERSION
 
 
-def set_theme(theme: str) -> Config:
-    _get_theme(theme)
-
-    config_file = _ensure_config_file()
-    data = _read_config_data(config_file)
-
-    ui = data.get("ui")
-    if not isinstance(ui, dict):
-        ui = {}
-        data["ui"] = ui
-
-    ui["theme"] = theme
-    ui.pop("colors", None)
-    _set_config_version(data)
-
-    _atomic_write_text(config_file, _serialize_config_yaml(data))
-    return reload_config()
-
-
 def _update_config_value(value: Any, *path: str) -> Config:
     """Write one nested config value and reload.
 
@@ -1051,6 +1001,10 @@ def set_thinking_lines(lines: ThinkingLinesOption) -> Config:
 
 def set_git_context(enabled: bool) -> Config:
     return _update_config_value(enabled, "llm", "system_prompt", "git_context")
+
+
+def set_prompt_tier(tier: Literal["full", "lite"]) -> Config:
+    return _update_config_value(tier, "llm", "system_prompt", "prompt_tier")
 
 
 def set_colored_tool_badge(enabled: bool) -> Config:

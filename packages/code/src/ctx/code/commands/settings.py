@@ -1,4 +1,4 @@
-"""``/settings``, ``/themes``, ``/permissions``, ``/mode``, ``/thinking``,
+"""``/settings``, ``/permissions``, ``/mode``, ``/thinking``,
 ``/notifications`` — the settings surface, ported from ctx-code's settings
 mixin, plus the vx-native /mode command."""
 
@@ -19,14 +19,13 @@ from ctx.core.config import (
     set_git_context,
     set_notifications_enabled,
     set_permissions_mode,
+    set_prompt_tier,
     set_recap_enabled,
     set_recap_idle_seconds,
     set_show_welcome_shortcuts,
-    set_theme,
     set_thinking_lines,
 )
 from ctx.core.config import PermissionMode as CtxPermissionMode
-from ctx.term import theme as theme_module
 
 #: What each effort level buys, so the picker is a menu and not a wall of names.
 THINKING_LEVEL_DESCRIPTIONS = {
@@ -234,47 +233,6 @@ class SettingsCommands(CommandSupport):
             return
         rt.set_thinking_level(level)
 
-    def _handle_themes_command(self, args: str) -> None:
-        requested = args.strip()
-        if requested:
-            self._select_theme(requested)
-            return
-        options = theme_module.list_themes()
-        current = theme_module.current().name
-        items = [
-            footer.MenuItem(
-                label=f"{name} ✓" if name == current else name,
-                detail=label,
-                metadata="current" if name == current else "",
-                value=name,
-            )
-            for name, label in options
-        ]
-        index = next((i for i, (name, _) in enumerate(options) if name == current), 0)
-        self._open_menu(
-            items,
-            noun="Themes",
-            on_select=lambda item: self._select_theme(item.value or item.label),
-            selected=index,
-            filterable=True,
-        )
-
-    def _select_theme(self, name: str) -> None:
-        try:
-            applied = theme_module.apply_named(name)
-        except ValueError as exc:
-            self._fail(str(exc))
-            return
-        # vx's own palettes are not ctx themes, so only ctx ids are persisted
-        # — otherwise the next ctx-code run would read a theme it never wrote.
-        if applied.name not in ("vx-dark", "vx-light"):
-            try:
-                set_theme(applied.name)
-            except Exception as exc:  # noqa: BLE001
-                self._warn(f"theme applied but not saved: {exc}")
-        self._ok(f"theme changed to {applied.name}", topic="theme")
-        self._draw(force=True)
-
     # -- /diff -----------------------------------------------------------
 
     def _current_diff_style(self) -> str:
@@ -362,6 +320,11 @@ class SettingsCommands(CommandSupport):
                 detail="on" if config.llm.system_prompt.git_context else "off",
                 value="git-context",
             ),
+            footer.MenuItem(
+                label="prompt-tier",
+                detail=config.llm.system_prompt.prompt_tier,
+                value="prompt-tier",
+            ),
             footer.MenuItem(label="history", detail=prefs.history_label(), value="history"),
             footer.MenuItem(
                 label="notifications",
@@ -384,7 +347,6 @@ class SettingsCommands(CommandSupport):
             footer.MenuItem(
                 label="permissions", detail=config.permissions.mode, value="permissions"
             ),
-            footer.MenuItem(label="themes", detail=theme_module.current().name, value="themes"),
             footer.MenuItem(label="diff-ui", detail=self._current_diff_style(), value="diff-ui"),
             footer.MenuItem(label="thinking", detail=thinking, value="thinking"),
             footer.MenuItem(
@@ -444,9 +406,11 @@ class SettingsCommands(CommandSupport):
             set_git_context(enabled)
             self._ok(f"git context turned {'on' if enabled else 'off'}", topic="settings")
             self._warn("git context applies to new conversations (/new) or after a restart")
-        elif value == "themes":
-            self._handle_themes_command("")
-            return
+        elif value == "prompt-tier":
+            tier = "lite" if config.llm.system_prompt.prompt_tier == "full" else "full"
+            set_prompt_tier(tier)
+            self._ok(f"prompt tier set to {tier}", topic="settings")
+            self._warn("prompt tier applies to new conversations (/new) or after a restart")
         elif value == "diff-ui":
             self._handle_diff_command("")
             return

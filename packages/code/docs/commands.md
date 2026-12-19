@@ -94,6 +94,7 @@ OAuth providers open a browser and print the authorization URL. API keys are ent
 
 | Command | Arguments | What it does |
 |---|---|---|
+| `/dream` | `[--dry-run \| --reset]` | Review this folder's recent sessions with one model call and propose edits to `AGENTS.md` and on-demand skills (project `.agents/skills/`, global `~/.ctx/`). Shows the plan, asks before writing, backs up to `~/.ctx/dream-backups/`. `--dry-run` previews only; `--reset` clears this folder's review history. Refuses while a turn runs |
 | `/skills` | | List loaded skills grouped by category, `local ·` marking project skills, plus any `skill_warnings` |
 | `/tools` | | List loaded tools: `built-in (n)` first, then one section per MCP server as `server > tool` |
 
@@ -111,6 +112,8 @@ OAuth providers open a browser and print the authorization URL. API keys are ent
 | `/update` | | Self-update vx to the latest release; restart to apply |
 
 `/mcp` servers are configured in `mcp.json` under the ctx config dir; the list view prints an example when none exist.
+
+`/dream` runs the consolidation pass in `ctx/core/dream.py`. It digests up to 10 sessions newer than the folder's last review (skipping sessions shorter than 4 messages, the current one, and any that ran `/dream`), asks the active model for a JSON plan, and validates it locally: paths stay on the two harness surfaces, `AGENTS.md` stays under 8000 chars and non-empty, every skill needs a `description:` frontmatter line and a mention in its `AGENTS.md` (a missing trigger line is added automatically), and referenced `scripts/` files must be in the proposal. A plan that fails validation gets one correction round; then it is shown and written only after you pick Yes. Per-folder review state lives in `ctx.db` under the `dream:<hash>` meta key.
 
 ## Appearance (via `/settings`)
 

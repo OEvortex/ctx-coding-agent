@@ -19,6 +19,14 @@
 - Test only those files that are relevant to the changes made. If you are unsure, ask the user for clarification.
 - Don't run tests that are not relevant to the changes made. If you are unsure, ask the user for clarification.
 
+## Tooling gotchas
+
+- The `bash` tool runs commands under `zsh`: use `=` (not `==`) in `[ ... ]`/`[[ ... ]]` comparisons, and quote variables.
+- Prefer a short single-purpose command or a small `uv run python` script over long `&&` chains and multi-step heredocs; when a heredoc fails midway, fix the failing assumption instead of re-running the whole chain.
+- Before scripting against a module, confirm the API exists (`rg "def name" packages/...`); ad-hoc scripts have failed on assumed attributes like `DiffOutput.render` and assumed dict keys like `payload`/`seq`.
+- Before `pytest <path>`, confirm the file exists (`rg --files | rg test_...`); runs against missing test files waste a turn.
+- `apply_patch` ops must each include `path` plus the exact current search text; read the file first instead of guessing content or whitespace.
+
 ## Skills
 
 - Ctx supports registering a skill as a slash command by setting `register_cmd: true` in the SKILL.md frontmatter. If a user asks for a "registered" skill, include this field.

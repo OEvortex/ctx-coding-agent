@@ -11,6 +11,7 @@ picker, or the composer used as a one-line prompt.
 - sessions.py — /new, /clear, /session, /handoff, /compact,
   /export, /copy, /usage, /recap
 - agents.py   — /agent, /switch
+- dream.py    — /dream
 - auth.py     — /login, /logout
 - system.py   — /skills, /tools, /reload, /update
 """
@@ -22,6 +23,7 @@ from typing import Any
 from ctx.code.commands.agents import AgentCommands
 from ctx.code.commands.auth import AuthCommands
 from ctx.code.commands.base import CommandSupport
+from ctx.code.commands.dream import DreamCommands
 from ctx.code.commands.models import ModelCommands
 from ctx.code.commands.sessions import SessionCommands
 from ctx.code.commands.settings import SettingsCommands
@@ -57,6 +59,7 @@ SLASH_COMMANDS: list[tuple[str, str, str]] = [
     ("/board", "the swarm board: every worker, its channel, and the feed", "Agents"),
     ("/skills", "list the loaded skills", "Workspace"),
     ("/tools", "list the available tools", "Workspace"),
+    ("/dream", "review recent sessions to tighten AGENTS.md and skills", "Workspace"),
     ("/reload", "reload config and tools", "System"),
     ("/update", "update vx to the latest release", "System"),
     ("/quit", "exit vx", "General"),
@@ -123,6 +126,7 @@ NEEDS_RUNTIME = frozenset(
         "new",
         "clear",
         "compact",
+        "dream",
         "session",
         "usage",
         "export",
@@ -144,6 +148,7 @@ class CommandsMixin(
     AgentCommands,
     AuthCommands,
     SystemCommands,
+    DreamCommands,
     CommandSupport,
 ):
     """``/command`` handling for the vx app."""
@@ -180,6 +185,7 @@ class CommandsMixin(
             "clear": self._handle_clear_command,
             "attach": lambda: self._handle_attach_command(args),
             "compact": lambda: self._handle_compact_command(args),
+            "dream": lambda: self._handle_dream_command(args),
             "session": self._handle_session_command,
             "usage": self._handle_usage_command,
             "export": self._handle_export_command,

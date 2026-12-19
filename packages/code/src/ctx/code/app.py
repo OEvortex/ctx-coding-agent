@@ -565,10 +565,6 @@ class VxApp(_CommandBase):
         trace("runtime initialized")
         self._warm_model_catalog()
         with suppress(Exception):
-            # ctx's config carries the theme the user last chose; the splash
-            # painted with the default before ctx was importable.
-            theme.apply_named(config.ui.theme)
-        with suppress(Exception):
             from ctx.ai.models import get_model
 
             info = get_model(
