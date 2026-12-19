@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **Commit attribution, in `/settings` and as `vx attribution`** — a managed
+  `commit-msg` hook appends a `Co-Authored-By` trailer (default
+  `Jarvis <noreply@jarvis>`; override with `--trailer`) to commits made from an
+  agent session, and chains any hook it replaced instead of clobbering it. The
+  `/settings` row toggles it on or off and syncs the current repo's hook at once;
+  `vx attribution status|install|remove` does the same from a shell. Off is a
+  real removal (and a chained hook is restored), never just a flag.
+- **`/settings` is filterable** — the picker was a scroll list capped at 6 rows,
+  so a setting below the fold was easy to miss; typing now narrows it by name.
 - **`skill(action="list")` is now how the model reads a description** — the
   catalog in the system prompt ships skill **names only**
   (`<available_skills>a, b, c</available_skills>`); `list` returns every name

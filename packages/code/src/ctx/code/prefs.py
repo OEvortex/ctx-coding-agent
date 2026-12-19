@@ -1,12 +1,14 @@
-"""vx's own preferences, kept beside the thing they configure.
+"""vx's own preferences, stored in ``ctx.db``.
 
 ctx's config file holds what every front end shares; this holds what only vx
-cares about, so a setting here cannot surprise ctx. Today that is the
-transcript scrollback: how many rows vx keeps before it drops the oldest ones,
-the way tmux's ``history-limit`` bounds a pane's scrollback.
+cares about, so a setting here cannot surprise ctx. They live in the database's
+``meta`` table under one key (``vx_prefs``) rather than a JSON file beside it:
+one store, one writer, no parse cost that grows with the file.
 
-Zero means keep everything, which is the default: a transcript is the record of
-a session and dropping it should be a choice, not an accident.
+Today that is the transcript scrollback: how many rows vx keeps before it
+drops the oldest ones, the way tmux's ``history-limit`` bounds a pane's
+scrollback. Zero means keep everything, which is the default: a transcript is
+the record of a session and dropping it should be a choice, not an accident.
 
 The terminal's measured glyph width is here because it is a fact about *this*
 machine's terminal, measured once by asking it and then reused: see
@@ -24,7 +26,6 @@ import json
 import os
 import time
 from collections.abc import Mapping
-from pathlib import Path
 from typing import Any
 
 #: Rows of transcript to keep. 0 disables pruning entirely.
@@ -42,21 +43,21 @@ AMBIGUOUS_TTL_SECONDS = 30 * 24 * 60 * 60
 AMBIGUOUS_CACHE_LIMIT = 24
 
 
-def prefs_path() -> Path:
-    """Where vx keeps its own preferences."""
+#: One ``meta`` row holds the whole preference map, as JSON.
+_PREF_KEY = "vx_prefs"
+
+#: The legacy file beside the database is imported once per process.
+_LEGACY_CHECKED = False
+
+
+def _read_db() -> dict[str, Any]:
+    from ctx.core import store
+
     try:
-        from ctx.core.paths import get_config_dir
-
-        return get_config_dir() / "vx-prefs.json"
-    except Exception:  # pragma: no cover - the config dir is there in practice  # noqa: BLE001
-        return Path.home() / ".config" / "ctx" / "vx-prefs.json"
-
-
-def _read() -> dict[str, Any]:
-    path = prefs_path()
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError:
+        raw = store.get_meta(_PREF_KEY)
+    except Exception:  # noqa: BLE001 - preferences must never crash the UI
+        return {}
+    if not raw:
         return {}
     try:
         value = json.loads(raw)
@@ -65,15 +66,43 @@ def _read() -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _write(data: dict[str, Any]) -> None:
-    path = prefs_path()
+def _write_db(data: dict[str, Any]) -> None:
+    from ctx.core import store
+
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        temp.replace(path)
-    except OSError:
+        store.set_meta(_PREF_KEY, json.dumps(data))
+    except Exception:  # noqa: BLE001
         return
+
+
+def _migrate_legacy() -> None:
+    """Fold the old ``vx-prefs.json`` (beside the DB) in once, then delete it."""
+    global _LEGACY_CHECKED
+    if _LEGACY_CHECKED:
+        return
+    _LEGACY_CHECKED = True
+    try:
+        from ctx.core import store
+
+        legacy = store.db_path().parent / "vx-prefs.json"
+        if not legacy.exists():
+            return
+        data = json.loads(legacy.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data:
+            _write_db({**data, **_read_db()})  # the database wins on conflicts
+        legacy.unlink()
+    except Exception:  # noqa: BLE001 - a broken legacy file is left in place
+        return
+
+
+def _read() -> dict[str, Any]:
+    _migrate_legacy()
+    return _read_db()
+
+
+def _write(data: dict[str, Any]) -> None:
+    _migrate_legacy()
+    _write_db(data)
 
 
 def _flag(value: Any, default: bool) -> bool:
@@ -121,6 +150,17 @@ def history_label(rows: int | None = None) -> str:
     """``unlimited`` or ``5,000 rows``, as the settings picker prints it."""
     value = history_rows() if rows is None else rows
     return "unlimited" if value <= 0 else f"{value:,} rows"
+
+
+def attribution_enabled() -> bool:
+    """Whether agent commits get the ``Co-Authored-By`` trailer (default on)."""
+    return _flag(_read().get("attribution"), True)
+
+
+def set_attribution_enabled(enabled: bool) -> None:
+    data = _read()
+    data["attribution"] = bool(enabled)
+    _write(data)
 
 
 def terminal_identity(environ: Mapping[str, str] | None = None) -> str:

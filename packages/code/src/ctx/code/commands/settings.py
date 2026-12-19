@@ -325,6 +325,11 @@ class SettingsCommands(CommandSupport):
                 detail=config.llm.system_prompt.prompt_tier,
                 value="prompt-tier",
             ),
+            footer.MenuItem(
+                label="attribution",
+                detail="on" if prefs.attribution_enabled() else "off",
+                value="attribution",
+            ),
             footer.MenuItem(label="history", detail=prefs.history_label(), value="history"),
             footer.MenuItem(
                 label="notifications",
@@ -366,7 +371,11 @@ class SettingsCommands(CommandSupport):
         items = self._settings_rows()
         index = next((i for i, item in enumerate(items) if item.value == selected_value), 0)
         self._open_menu(
-            items, noun="Settings", on_select=self._handle_settings_select, selected=index
+            items,
+            noun="Settings",
+            on_select=self._handle_settings_select,
+            selected=index,
+            filterable=True,
         )
 
     def _handle_settings_select(self, item: footer.MenuItem) -> None:
@@ -398,6 +407,15 @@ class SettingsCommands(CommandSupport):
                 RECAP_IDLE_DESCRIPTIONS,
             )
             return
+        elif value == "attribution":
+            enabled = not prefs.attribution_enabled()
+            prefs.set_attribution_enabled(enabled)
+            from ctx.code.commands.attribution import apply_preference
+
+            problem = apply_preference(enabled)
+            self._ok(f"commit attribution turned {'on' if enabled else 'off'}", topic="settings")
+            if problem:
+                self._warn(problem, topic="settings")
         elif value == "history":
             self._select_history_rows()
             return
