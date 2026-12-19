@@ -142,7 +142,10 @@ def _terminate_pid(pid: int) -> None:
     with contextlib.suppress(Exception):
         if IS_WINDOWS:
             subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                capture_output=True,
+                check=False,
+                timeout=5,
             )
         else:
             os.killpg(pid, signal.SIGKILL)

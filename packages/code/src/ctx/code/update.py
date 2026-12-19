@@ -29,15 +29,22 @@ Installer = Literal["source checkout", "uv tool", "pipx", "uv", "pip"]
 def _find_executable(name: str) -> bool:
     try:
         subprocess.run(
-            [name, "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
+            [name, "--version"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=15,
         )
         return True
-    except (FileNotFoundError, subprocess.CalledProcessError):
+    except (FileNotFoundError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return False
 
 
-def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, capture_output=True, text=True, errors="replace", check=False)
+def _run(cmd: list[str], timeout: float = 120) -> subprocess.CompletedProcess[str]:
+    """Run ``cmd``; ``TimeoutExpired`` propagates so callers report it."""
+    return subprocess.run(
+        cmd, capture_output=True, text=True, errors="replace", check=False, timeout=timeout
+    )
 
 
 def _is_uv_tool(package: str) -> bool:
