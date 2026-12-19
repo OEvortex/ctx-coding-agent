@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- **`VX_CORE` rewritten, tighter and closer to how the big CLIs brief an agent**
+  — grounding context now says how to weigh it (guidelines over prompt, user over
+  skill, skill over prompt); the loop adds persistence (finish authorized work,
+  do not stop to ask when the next step is clear) and a compaction note (a
+  summary does not end the task); the output block separates mid-work commentary
+  from the final answer; safety notes that authorization persists once granted.
+  Same block structure, 7.4k characters, still under the 10k guard.
+
 ### Added
 - **`vx gh-app` maintenance command** — GitHub App setup, status, tokens and
   repo push auth, run from `cli.py` without booting the TUI or plugin graph
