@@ -22,21 +22,24 @@ class TestGitBranchCache:
         # The hint row reads this every frame; blanking it while ``git status``
         # runs was the bottom-bar flicker, so an aged entry must keep serving
         # its last label until the worker lands a new one.
-        import ctx.code.app as app
+        from ctx.code.tui import app_helpers
 
-        monkeypatch.setattr(app, "_read_git_branch", lambda cwd: "main*")
-        app._BRANCH_STATE.clear()
-        app._BRANCH_PENDING.clear()
+        monkeypatch.setattr(app_helpers, "_read_git_branch", lambda cwd: "main*")
+        app_helpers._BRANCH_STATE.clear()
+        app_helpers._BRANCH_PENDING.clear()
         cwd = str(tmp_path)
         try:
-            assert app._git_branch(cwd) is None  # first call only kicks the fetch
+            assert app_helpers._git_branch(cwd) is None  # first call only kicks the fetch
             for _ in range(200):
-                if cwd in app._BRANCH_STATE:
+                if cwd in app_helpers._BRANCH_STATE:
                     break
                 time.sleep(0.01)
-            assert app._git_branch(cwd) == "main*"
-            app._BRANCH_STATE[cwd] = ("main*", time.monotonic() - app._BRANCH_TTL - 1)
-            assert app._git_branch(cwd) == "main*"
+            assert app_helpers._git_branch(cwd) == "main*"
+            app_helpers._BRANCH_STATE[cwd] = (
+                "main*",
+                time.monotonic() - app_helpers._BRANCH_TTL - 1,
+            )
+            assert app_helpers._git_branch(cwd) == "main*"
         finally:
-            app._BRANCH_STATE.pop(cwd, None)
-            app._BRANCH_PENDING.discard(cwd)
+            app_helpers._BRANCH_STATE.pop(cwd, None)
+            app_helpers._BRANCH_PENDING.discard(cwd)
