@@ -47,8 +47,12 @@ from ctx.code.tools.bash import (
 #: Lines kept per job. A dev server's whole life does not fit, and the tail is
 #: what anyone reads; the model gets the same window the drawer draws.
 MAX_LINES = 2000
-#: How often a poll looks for new output before it gives up waiting.
-_POLL_SECONDS = 0.05
+#: Bytes kept per job's log file. A chatty build can emit gigabytes; the log
+#: is for the model, not an archive, and the in-memory tail survives the cap.
+MAX_LOG_BYTES = 8 * 1024 * 1024
+#: How much a pipe reader takes per call: a chatty build should be a few
+#: big reads, not thousands of 4 KB ones.
+_READ_CHUNK_BYTES = 64 * 1024
 #: Where a job's full output lands. One file per job, appended as it speaks.
 LOG_DIR = Path(tempfile.gettempdir()) / "vx-jobs"
 
@@ -84,10 +88,22 @@ class Job:
     #: Where the full output goes, and the handle writing it.
     log_path: Path | None = None
     _log: Any = None
+    #: Bytes written to the log, and whether MAX_LOG_BYTES stopped it.
+    _log_bytes: int = 0
+    log_capped: bool = False
     #: Set once the output appears to be waiting for user input.
     asked_for_input: str | None = None
     #: The raw tail used to recognize prompts that may not end with a newline.
     _recent: str = ""
+    #: Set on every write or status change; ``wait_for`` sleeps on this
+    #: instead of polling, so a waiter wakes the moment there is something.
+    updated: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    #: Set only when the job reaches a terminal status; promotion waits here.
+    settled: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    #: Lines ever written per stream, so a status reply can lead with counts
+    #: and let the model decide whether to read the payload at all.
+    stdout_lines: int = 0
+    stderr_lines: int = 0
 
     # -- what every view asks ------------------------------------------------
 
@@ -140,10 +156,23 @@ class Job:
     # -- writing ------------------------------------------------------------
 
     def _log_write(self, text: str) -> None:
-        if self._log is None or not text:
+        if self._log is None or not text or self.log_capped:
             return
         with contextlib.suppress(Exception):
-            self._log.write(text)
+            size = len(text.encode("utf-8", "replace"))
+            room = MAX_LOG_BYTES - self._log_bytes
+            if size > room:
+                if room > 0:
+                    kept = text.encode("utf-8", "replace")[:room]
+                    self._log.write(kept.decode("utf-8", "ignore"))
+                self._log.write(
+                    f"\n[vx] log capped at {MAX_LOG_BYTES // (1024 * 1024)} MB; "
+                    "later output stays in the in-memory tail and job status.\n"
+                )
+                self.log_capped = True
+            else:
+                self._log.write(text)
+                self._log_bytes += size
             self._log.flush()
 
     def write(self, stream: str, text: str) -> None:
@@ -157,9 +186,15 @@ class Job:
         for line in parts:
             self.lines.append(line.rstrip("\r"))
             self.total += 1
+        if parts:
+            if stream == "err":
+                self.stderr_lines += len(parts)
+            else:
+                self.stdout_lines += len(parts)
         self.partial[stream] = partial
         self._recent = (self._recent + text)[-400:]
         self._note_input_request()
+        self.updated.set()
 
     def _note_input_request(self) -> None:
         """One model notice when the job's output turns into a question."""
@@ -187,12 +222,18 @@ class Job:
             if partial.strip():
                 self.lines.append(partial.rstrip("\r"))
                 self.total += 1
+                if stream == "err":
+                    self.stderr_lines += 1
+                else:
+                    self.stdout_lines += 1
             self.partial[stream] = ""
+        self.updated.set()
 
     def note(self, text: str) -> None:
         self.lines.append(text)
         self.total += 1
         self._log_write(text + "\n")
+        self.updated.set()
 
     def open_log(self, path: Path) -> None:
         self.log_path = path
@@ -255,9 +296,19 @@ class JobRegistry:
     # -- lifecycle -----------------------------------------------------------
 
     async def start(
-        self, command: str, owner: str = "", *, cwd: Path | str | None = None
+        self,
+        command: str,
+        owner: str = "",
+        *,
+        cwd: Path | str | None = None,
+        env: dict[str, str] | None = None,
     ) -> Job | None:
-        """Spawn ``command`` as a job. None when the shell could not be found."""
+        """Spawn ``command`` as a job. None when the shell could not be found.
+
+        ``env``/``cwd`` let the caller hand the job the persistent session's
+        state, so a background build sees the same venv, exports and
+        directory as the commands before it.
+        """
         job_id = self.new_id()
         argv = _get_spawn_argv(command)
         if argv is None:
@@ -267,7 +318,7 @@ class JobRegistry:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             stdin=asyncio.subprocess.PIPE,
-            env=_get_env(),
+            env=env if env is not None else _get_env(),
             cwd=str(cwd) if cwd else None,
             start_new_session=not _IS_WINDOWS,
             limit=_STREAM_LIMIT_BYTES,
@@ -327,6 +378,8 @@ class JobRegistry:
         # own output, not about vx narrating its bookkeeping.
         job._log_write(f"\n[vx] {job.id} {job.status} · exit {job.exit_code}\n")
         job.close_log()
+        job.settled.set()
+        job.updated.set()
 
     async def _read(self, job: Job, stream: str, reader: Any) -> None:
         if reader is None:
@@ -338,7 +391,7 @@ class JobRegistry:
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         while True:
             try:
-                chunk = await reader.read(4096)
+                chunk = await reader.read(_READ_CHUNK_BYTES)
             except (asyncio.LimitOverrunError, ValueError):
                 chunk = await reader.read(1 << 16)
             if not chunk:
@@ -363,6 +416,8 @@ class JobRegistry:
             job.exit_code = _shell_code(job.proc.returncode) or 143
         job.note(f"[vx] {job.id} terminated · exit {job.exit_code}")
         job.close_log()
+        job.settled.set()
+        job.updated.set()
 
     async def _settle(self, job: Job) -> None:
         """Give the watcher a moment to record the exit it is about to see."""
@@ -377,14 +432,33 @@ class JobRegistry:
             await self.kill(job)
 
     async def wait_for(self, job: Job, seconds: float) -> bool:
-        """Block until the job says something new or stops; True when it did."""
+        """Block until the job says something new or stops; True when it did.
+
+        Sleeps on the job's event rather than polling: a waiter wakes on the
+        write that produced the output, not on the next tick.
+        """
         deadline = time.monotonic() + max(0.0, seconds)
         while True:
             if job.unread() or job.status != "running":
                 return True
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 return False
-            await asyncio.sleep(_POLL_SECONDS)
+            job.updated.clear()
+            # Re-check after clearing: a write between the check and the
+            # clear would otherwise be lost until the next write.
+            if job.unread() or job.status != "running":
+                return True
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(job.updated.wait(), remaining)
+
+    async def wait_settled(self, job: Job, seconds: float) -> bool:
+        """Block until the job reaches a terminal status; False on timeout."""
+        if job.status != "running":
+            return True
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(job.settled.wait(), max(0.0, seconds))
+        return job.status != "running"
 
     def forget(self, job: Job) -> None:
         """Remove a finished task after its output has been delivered."""

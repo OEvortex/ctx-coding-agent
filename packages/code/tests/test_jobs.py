@@ -154,6 +154,23 @@ class TestRegistry:
         assert registry.running() == []
 
     @pytest.mark.asyncio
+    async def test_a_chatty_job_caps_its_log(self, monkeypatch):
+        import ctx.code.jobs as jobs_module
+
+        monkeypatch.setattr(jobs_module, "MAX_LOG_BYTES", 1000)
+        registry = JobRegistry()
+        job = await registry.start("seq 1 5000")
+        assert job is not None
+        await registry.wait_for(job, 5)
+        assert job.log_capped
+        assert job.log_path is not None
+        text = job.log_path.read_text(encoding="utf-8", errors="replace")
+        assert "log capped" in text
+        assert len(text) < 2000
+        # The in-memory tail survives the cap.
+        assert job.tail(1) == ["5000"]
+
+    @pytest.mark.asyncio
     async def test_a_killed_job_is_not_reported_twice(self):
         registry = JobRegistry()
         job = await registry.start("sleep 5")

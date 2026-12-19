@@ -387,6 +387,15 @@ class VxApp(_CommandBase):
                 from ctx.code.jobs import REGISTRY
 
                 await REGISTRY.kill_all()
+            # Tools that own long-lived resources end them here too: the bash
+            # tool's persistent shell is one process per session, not per call.
+            with suppress(Exception):
+                from ctx.agent.tools import get_all_tools
+
+                for tool in get_all_tools().values():
+                    close = getattr(tool, "aclose", None)
+                    if close is not None:
+                        await close()
             # Swarm workers die with the session too: their providers close and
             # their tasks are not orphaned.
             with suppress(Exception):

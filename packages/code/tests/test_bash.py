@@ -5,6 +5,7 @@ import os
 import time
 
 import pytest
+import pytest_asyncio
 from ctx.code.tools.bash import (
     MAX_OUTPUT_LINES,
     BashParams,
@@ -12,6 +13,14 @@ from ctx.code.tools.bash import (
     _sanitize_output,
     _truncate_tail,
 )
+
+
+@pytest_asyncio.fixture
+async def bash_tool():
+    """A BashTool whose persistent shell is closed when the test ends."""
+    tool = BashTool()
+    yield tool
+    await tool.aclose()
 
 
 class TestSanitize:
@@ -41,26 +50,26 @@ class TestTruncateTail:
 
 class TestExecute:
     @pytest.mark.asyncio
-    async def test_empty_command_fails(self):
-        result = await BashTool().execute(BashParams(command="   "))
+    async def test_empty_command_fails(self, bash_tool):
+        result = await bash_tool.execute(BashParams(command="   "))
         assert not result.success
 
     @pytest.mark.asyncio
-    async def test_runs_command(self):
-        result = await BashTool().execute(BashParams(command="printf hello"))
+    async def test_runs_command(self, bash_tool):
+        result = await bash_tool.execute(BashParams(command="printf hello"))
         assert result.success
         assert "hello" in (result.result or "")
 
     @pytest.mark.asyncio
-    async def test_cwd_runs_the_command_in_that_directory(self, tmp_path):
-        result = await BashTool().execute(BashParams(command="pwd", wait_ms=0, cwd=str(tmp_path)))
+    async def test_cwd_runs_the_command_in_that_directory(self, tmp_path, bash_tool):
+        result = await bash_tool.execute(BashParams(command="pwd", wait_ms=0, cwd=str(tmp_path)))
         assert result.success
         assert result.result is not None
         assert os.path.realpath(str(tmp_path)) in result.result
 
     @pytest.mark.asyncio
-    async def test_a_missing_cwd_is_refused(self):
-        result = await BashTool().execute(BashParams(command="pwd", wait_ms=0, cwd="/no/such/dir"))
+    async def test_a_missing_cwd_is_refused(self, bash_tool):
+        result = await bash_tool.execute(BashParams(command="pwd", wait_ms=0, cwd="/no/such/dir"))
         assert not result.success
         assert "does not exist" in (result.result or "")
 
@@ -69,22 +78,24 @@ class TestLeadingCdFolding:
     """A model's ``cd <dir> && …`` becomes ``cwd=<dir>`` before anything runs."""
 
     @pytest.mark.asyncio
-    async def test_an_absolute_cd_is_folded_and_runs_there(self, tmp_path):
+    async def test_an_absolute_cd_is_folded_and_runs_there(self, tmp_path, bash_tool):
         params = BashParams(command=f"cd {tmp_path} && pwd", wait_ms=0)
         assert params.command == "pwd"
         assert params.cwd == str(tmp_path)
-        result = await BashTool().execute(params)
+        result = await bash_tool.execute(params)
         assert result.success
         assert os.path.realpath(str(tmp_path)) in (result.result or "")
 
     @pytest.mark.asyncio
-    async def test_a_relative_cd_resolves_against_the_session_cwd(self, tmp_path, monkeypatch):
+    async def test_a_relative_cd_resolves_against_the_session_cwd(
+        self, tmp_path, monkeypatch, bash_tool
+    ):
         (tmp_path / "sub").mkdir()
         monkeypatch.chdir(tmp_path)
         params = BashParams(command="cd sub && pwd", wait_ms=0)
         assert params.command == "pwd"
         assert params.cwd == "sub"
-        result = await BashTool().execute(params)
+        result = await bash_tool.execute(params)
         assert result.success
         assert os.path.realpath(str(tmp_path / "sub")) in (result.result or "")
 
@@ -104,8 +115,8 @@ class TestLeadingCdFolding:
         assert params.cwd == os.path.join("pkg", "sub")
 
     @pytest.mark.asyncio
-    async def test_a_folded_missing_directory_is_refused(self, tmp_path):
-        result = await BashTool().execute(
+    async def test_a_folded_missing_directory_is_refused(self, tmp_path, bash_tool):
+        result = await bash_tool.execute(
             BashParams(command=f"cd {tmp_path}/nope && pwd", wait_ms=0)
         )
         assert not result.success
@@ -125,17 +136,17 @@ class TestLeadingCdFolding:
         assert not params.cwd
 
     @pytest.mark.asyncio
-    async def test_pipeline_output_does_not_stall_command_completion(self):
+    async def test_pipeline_output_does_not_stall_command_completion(self, bash_tool):
         chunks = []
-        result = await BashTool().execute(
+        result = await bash_tool.execute(
             BashParams(command="printf hello | cat", wait_ms=0), on_output=chunks.append
         )
         assert result.success
         assert "hello" in "".join(chunks)
 
     @pytest.mark.asyncio
-    async def test_nonzero_exit_fails(self):
-        result = await BashTool().execute(BashParams(command="exit 3"))
+    async def test_nonzero_exit_fails(self, bash_tool):
+        result = await bash_tool.execute(BashParams(command="exit 3"))
         assert not result.success
         assert "3" in (result.ui_summary or "")
 
@@ -149,17 +160,17 @@ class TestNotStuck:
     """
 
     @pytest.mark.asyncio
-    async def test_a_background_child_does_not_hold_up_the_call(self):
+    async def test_a_background_child_does_not_hold_up_the_call(self, bash_tool):
         started = time.monotonic()
-        result = await BashTool().execute(BashParams(command="sleep 60 & echo up", wait_ms=0))
+        result = await bash_tool.execute(BashParams(command="sleep 60 & echo up", wait_ms=0))
         assert time.monotonic() - started < 5
         assert result.success
         assert "up" in (result.result or "")
 
     @pytest.mark.asyncio
-    async def test_the_background_child_is_killed_with_the_call(self, tmp_path):
+    async def test_the_background_child_is_killed_with_the_call(self, tmp_path, bash_tool):
         pidfile = tmp_path / "pid"
-        await BashTool().execute(
+        await bash_tool.execute(
             BashParams(command=f"sleep 60 & echo $! > {pidfile}; echo up", wait_ms=0)
         )
         pid = int(pidfile.read_text().strip())
@@ -170,9 +181,9 @@ class TestNotStuck:
         assert not os.path.exists(f"/proc/{pid}")
 
     @pytest.mark.asyncio
-    async def test_one_long_line_is_output_not_an_error(self):
+    async def test_one_long_line_is_output_not_an_error(self, bash_tool):
         # Over the reader's 64 KiB line default: minified JSON, a base64 blob.
-        result = await BashTool().execute(
+        result = await bash_tool.execute(
             BashParams(command="head -c 200000 /dev/zero | tr '\\0' a", wait_ms=0)
         )
         assert result.success
@@ -186,13 +197,13 @@ class TestNotStuck:
         assert BashParams(command="echo hi").wait_ms == 30_000
 
     @pytest.mark.asyncio
-    async def test_no_timeout_a_long_foreground_command_completes(self):
-        result = await BashTool().execute(BashParams(command="sleep 2; echo done", wait_ms=0))
+    async def test_no_timeout_a_long_foreground_command_completes(self, bash_tool):
+        result = await bash_tool.execute(BashParams(command="sleep 2; echo done", wait_ms=0))
         assert result.success
         assert "done" in (result.result or "")
 
     @pytest.mark.asyncio
-    async def test_escape_aborts_a_running_command(self):
+    async def test_escape_aborts_a_running_command(self, bash_tool):
         cancel = asyncio.Event()
 
         async def press() -> None:
@@ -202,7 +213,7 @@ class TestNotStuck:
         task = asyncio.create_task(press())
         assert task
         started = time.monotonic()
-        result = await BashTool().execute(
+        result = await bash_tool.execute(
             BashParams(command="sleep 60", wait_ms=0), cancel_event=cancel
         )
         assert time.monotonic() - started < 3

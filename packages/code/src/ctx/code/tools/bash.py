@@ -1,10 +1,17 @@
 """Bash tool for vx — run shell commands, and manage the ones still running.
 
-Three ways to run something, all of them fresh processes, none with a timeout:
+Three ways to run something, none with a timeout:
 
 * ``bash(command=..., wait_ms=N)`` — foreground for N ms, then a background task.
 * ``bash(command=..., wait_ms=1)`` — returns the task almost at once.
-* ``bash(command=..., wait_ms=0)`` — foreground until it exits.
+* ``bash(command=..., wait_ms=0)`` — foreground until it exits, in the
+  session's persistent shell (:mod:`ctx.agent.shell_session`), so ``cd``
+  and exports carry into the next call. ``CTX_BASH_PERSISTENT=0`` opts
+  back into a fresh process per call.
+
+The background paths stay fresh processes per job: a long-running server
+must outlive the turn that started it, which a busy persistent shell
+cannot offer.
 
 And four actions on those jobs, in agy's vocabulary: ``status``, ``list``,
 ``send_input``, ``kill``.
@@ -25,6 +32,7 @@ from typing import Any, Self
 
 from pydantic import BaseModel, Field, model_validator
 
+from ctx.agent.shell_session import ShellSession, find_shell
 from ctx.agent.tools.base import BaseTool
 from ctx.code.notifications import FINISHED, NOTICES, drain_text
 from ctx.protocol.types import ToolResult
@@ -41,8 +49,11 @@ _PIPE_GRACE_SECONDS = 0.4
 #: limit has to be well past the default 64 KiB.
 _STREAM_LIMIT_BYTES = 8 * 1024 * 1024
 #: How often to look for the child's exit. Cheap, and it does not depend on the
-#: pipes, which is the whole point.
-_EXIT_POLL_SECONDS = 0.02
+#: pipes, which is the whole point. The poll starts fast and backs off: a
+#: handful of running jobs at a 5 ms cap is a negligible wakeup rate, and the
+#: exit is seen within a few ms instead of half a 20 ms tick on average.
+_EXIT_POLL_SECONDS = 0.005
+_EXIT_POLL_MIN_SECONDS = 0.001
 
 _IS_WINDOWS: bool = sys.platform == "win32"
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b[()][AB012]")
@@ -143,6 +154,19 @@ def _agy_body(text: str) -> tuple[str, bool]:
     return _elided(dropped, trunc.content), True
 
 
+def _merge_streams(stdout: str, stderr: str) -> str:
+    if not stdout and not stderr:
+        return ""
+    result = stdout or ""
+    if stderr:
+        result = f"{result}\n[stderr]\n{stderr}" if result else f"[stderr]\n{stderr}"
+    return result.rstrip()
+
+
+def _persistent_enabled() -> bool:
+    return os.environ.get("CTX_BASH_PERSISTENT", "1").strip().lower() not in ("0", "false", "no")
+
+
 def _exit_block(exit_code: int | None, output: str) -> str:
     """``The command exited with code N.`` + the output agy shows under it."""
     if exit_code is None:
@@ -164,12 +188,19 @@ async def _wait_exit(proc: asyncio.subprocess.Process, timeout: float | None = N
     lets go of the pipes. That is what a transcript stuck on "running bash"
     for three minutes was.
     ``returncode`` is set the moment the child is reaped, so that is the clock.
+
+    The poll backs off (1 ms doubling to 20 ms): a short command is seen in a
+    millisecond or two, while a long one costs almost nothing. ``pidfd`` would
+    make this truly event-driven, but ``os.pidfd_open`` is not available in
+    every Linux Python build, so the backoff stays portable.
     """
     deadline = None if timeout is None else time.monotonic() + timeout
+    delay = _EXIT_POLL_MIN_SECONDS
     while proc.returncode is None:
         if deadline is not None and time.monotonic() > deadline:
             return False
-        await asyncio.sleep(_EXIT_POLL_SECONDS)
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, _EXIT_POLL_SECONDS)
     return True
 
 
@@ -350,13 +381,30 @@ class BashTool(BaseTool):
         "searching files belongs to `read` and `search`.",
     )
     description = (
-        "Run a shell command in a fresh process (builds, tests, git, package managers; exports "
-        "don't persist between calls). A run that outlives "
-        "wait_ms becomes a task you can poll, feed or kill. Output keeps the last "
+        "Run a shell command (builds, tests, git, package managers). With wait_ms=0 the shell "
+        "persists, so cd/exports carry between calls; a run that outlives wait_ms becomes a "
+        "task you can poll, feed or kill. Output keeps the last "
         f"{MAX_OUTPUT_LINES} lines/{MAX_OUTPUT_BYTES // 1024}KB and returns the full log path. "
         "Not for reading, searching or editing files, or fetching URLs — use read, search, "
         "apply_patch, web."
     )
+
+    def __init__(self) -> None:
+        #: The persistent shell behind ``wait_ms=0`` runs, spawned lazily so
+        #: merely constructing the tool (tests, catalogs) costs no process.
+        self._shell_session: ShellSession | None = None
+
+    def _get_shell_session(self) -> ShellSession:
+        if self._shell_session is None:
+            self._shell_session = ShellSession(env=_get_env(), cwd=str(Path.cwd()))
+        return self._shell_session
+
+    async def aclose(self) -> None:
+        """End the persistent shell, if one was started. Background jobs are
+        owned by the job registry, not by this tool, and are not touched."""
+        if self._shell_session is not None:
+            await self._shell_session.close()
+            self._shell_session = None
 
     def format_call(self, params: BashParams) -> str:
         action = params.resolved_action()
@@ -480,10 +528,20 @@ class BashTool(BaseTool):
 
     @staticmethod
     def _job_status_block(job, *, tail: int = 0, body: str | None = None) -> str:
-        """agy's task block: what it is, how it is doing, where its log lives."""
+        """agy's task block: what it is, how it is doing, where its log lives.
+
+        Metadata first: the model reads the size of an answer (per-stream
+        line counts, elapsed, unread) before any payload, so it can decide
+        to read the log file instead of pulling lines into context.
+        """
         out = f"Task: {job.id}\nStatus: {job.status_word()}"
         if job.exit_code is not None:
             out += f" (exit {job.exit_code})"
+        out += f"\nElapsed: {job.elapsed():.1f}s"
+        out += (
+            f"\nOutput: {job.stdout_lines} stdout lines, {job.stderr_lines} stderr lines"
+            f" ({job.total} total, {job.unread()} unread)"
+        )
         out += f"\nLog: {job.log_path if job.log_path else '(in memory)'}"
         if body is None and tail:
             body = "\n".join(job.tail(tail))
@@ -501,18 +559,26 @@ class BashTool(BaseTool):
         if isinstance(started, ToolResult):
             return started
         job = started
-        deadline = time.monotonic() + params.wait_ms / 1000.0
-        while time.monotonic() < deadline:
-            if cancel_event is not None and cancel_event.is_set():
-                await REGISTRY.kill(job)
-                return ToolResult(
-                    success=False,
-                    result="Command aborted",
-                    ui_summary="[yellow]Command aborted by user[/yellow]",
-                )
-            if job.status != "running":
-                break
-            await asyncio.sleep(_EXIT_POLL_SECONDS * 5)
+        # Sleep on the job's settle event (and the cancel event) instead of
+        # ticking: the reply lands the moment the command exits.
+        wait_task = asyncio.create_task(REGISTRY.wait_settled(job, params.wait_ms / 1000.0))
+        cancel_task = (
+            asyncio.create_task(cancel_event.wait()) if cancel_event is not None else None
+        )
+        waits = [wait_task] + ([cancel_task] if cancel_task is not None else [])
+        done, _pending = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        for task in waits:
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        if cancel_event is not None and cancel_task in done and cancel_event.is_set():
+            await REGISTRY.kill(job)
+            return ToolResult(
+                success=False,
+                result="Command aborted",
+                ui_summary="[yellow]Command aborted by user[/yellow]",
+            )
         # Past the wait: the job lives on in the registry either way.
         exit_code = None if job.status == "running" else job.exit_code
         job.cursor = job.total
@@ -548,28 +614,109 @@ class BashTool(BaseTool):
 
         if not params.command.strip():
             return self._fail("Command cannot be empty")
-        workdir = self._resolve_cwd(params)
+        session = self._shell_session
+        base = Path(session.current_cwd) if session is not None else None
+        workdir = self._resolve_cwd(params, base=base)
         if isinstance(workdir, ToolResult):
             return workdir
-        job = await REGISTRY.start(params.command, cwd=workdir)
+        # Hand the job the session's state: a background build started after
+        # `. .venv/bin/activate` or `cd src` should see both.
+        env = await session.snapshot_env() if session is not None else None
+        job = await REGISTRY.start(params.command, cwd=workdir, env=env)
         if job is None:
             return self._fail("No shell to run the command in")
         return job
 
-    def _resolve_cwd(self, params: BashParams) -> Path | ToolResult:
-        """The command's working directory, or a refusal when it does not exist."""
-        base = Path.cwd()
+    def _resolve_cwd(self, params: BashParams, base: Path | None = None) -> Path | ToolResult:
+        """The command's working directory, or a refusal when it does not exist.
+
+        ``base`` is what a relative ``cwd`` resolves against -- the persistent
+        shell's current directory when there is one, else the process cwd.
+        """
+        origin = base if base is not None else Path.cwd()
         raw = params.cwd.strip()
         if not raw:
-            return base
+            return origin
         target = Path(raw).expanduser()
         if not target.is_absolute():
-            target = base / target
+            target = origin / target
         if not target.is_dir():
             return self._fail(f"Working directory does not exist: {target}")
         return target
 
     async def _run_foreground(
+        self,
+        params: BashParams,
+        *,
+        cancel_event: asyncio.Event | None,
+        on_output: Callable[[str], None] | None,
+    ) -> ToolResult:
+        """Foreground (``wait_ms=0``) runs in the persistent shell when one is
+        available; ``CTX_BASH_PERSISTENT=0`` or no shell falls back to a
+        fresh process per call."""
+        if _persistent_enabled() and find_shell() is not None:
+            return await self._run_foreground_persistent(
+                params, cancel_event=cancel_event, on_output=on_output
+            )
+        return await self._run_foreground_fresh(
+            params, cancel_event=cancel_event, on_output=on_output
+        )
+
+    async def _run_foreground_persistent(
+        self,
+        params: BashParams,
+        *,
+        cancel_event: asyncio.Event | None,
+        on_output: Callable[[str], None] | None,
+    ) -> ToolResult:
+        if not params.command.strip():
+            return self._fail("Command cannot be empty")
+        session = self._get_shell_session()
+        workdir = self._resolve_cwd(params, base=Path(session.current_cwd))
+        if isinstance(workdir, ToolResult):
+            return workdir
+
+        def _forward(text: str) -> None:
+            if on_output is None:
+                return
+            clean = _sanitize_output(text)
+            if clean:
+                on_output(clean)
+
+        try:
+            result = await self._get_shell_session().exec(
+                params.command,
+                # Only an explicit cwd (or a folded leading ``cd``) moves the
+                # shell; with none, wherever the last call left it is where
+                # this one runs -- that persistence is the point.
+                cwd=str(workdir) if params.cwd.strip() else None,
+                cancel_event=cancel_event,
+                on_stdout=_forward if on_output else None,
+            )
+        except Exception as e:  # noqa: BLE001
+            return self._fail(f"Error running command: {e}")
+
+        if result.cancelled:
+            return ToolResult(
+                success=False,
+                result="Command aborted",
+                ui_summary="[yellow]Command aborted by user[/yellow]",
+            )
+
+        stdout = _sanitize_output(result.stdout)
+        stderr = _sanitize_output(result.stderr)
+        full_output = _merge_streams(stdout, stderr)
+        body, cut = _agy_body(full_output)
+        if cut:
+            body += f"\n\nFull output: {_write_full_output_to_temp(full_output)}"
+        result_text = _exit_block(result.exit_code, body)
+        return ToolResult(
+            success=result.exit_code == 0,
+            result=self._with_notices(result_text),
+            ui_summary=self._summary_for(result.exit_code, body),
+        )
+
+    async def _run_foreground_fresh(
         self,
         params: BashParams,
         *,
@@ -694,18 +841,7 @@ class BashTool(BaseTool):
             stdout = _sanitize_output(stdout_raw)
             stderr = _sanitize_output(stderr_raw)
 
-            def _merge(so: str, se: str) -> str:
-                if not so and not se:
-                    return ""
-                result = so or ""
-                if se:
-                    if result:
-                        result += f"\n[stderr]\n{se}"
-                    else:
-                        result = f"[stderr]\n{se}"
-                return result.rstrip()
-
-            full_output = _merge(stdout, stderr)
+            full_output = _merge_streams(stdout, stderr)
 
             body, cut = _agy_body(full_output)
             if cut:
