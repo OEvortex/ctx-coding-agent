@@ -489,7 +489,7 @@ def _render_table(
         header = [
             max(1, max((ansi.width(s) for s in segments), default=0)) for segments in styled[0]
         ]
-        weights = [min(n, max(share, h)) for h, n in zip(header, natural)]
+        weights = [min(n, max(share, h)) for h, n in zip(header, natural, strict=True)]
     else:
         weights = natural
 

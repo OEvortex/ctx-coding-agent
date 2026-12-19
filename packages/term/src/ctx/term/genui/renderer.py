@@ -179,7 +179,8 @@ class _Renderer:
         )
         marker = self._focus_marker(index)
         if kind == "textarea":
-            limit = int(_num(_arg(args, 3))) if _is_number(_arg(args, 3)) else 3
+            rows_arg = _arg(args, 3)
+            limit = int(rows_arg) if _is_number(rows_arg) else 3
             limit = max(1, min(12, limit))
             pos = len(shown) if cursor is None else max(0, min(len(shown), cursor))
             lines = shown.split("\n")

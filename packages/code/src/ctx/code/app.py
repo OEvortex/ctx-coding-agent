@@ -517,7 +517,6 @@ class VxApp(_CommandBase):
 
         from ctx.agent.agents import AgentRegistry, load_all_agents
         from ctx.agent.runtime import ConversationRuntime
-        from ctx.core.config import config
         from ctx.plugins.bootstrap import active_host
         from ctx.plugins.bus import ExtensionBus
 

@@ -72,7 +72,10 @@ class TestViewportRowMapping:
         assert rows
         found = viewport.block_row_at(0)
         assert found is not None and found[0] is first and found[1] == 0
-        last_block, last_local = viewport.block_row_at(len(rows) - 1)
+        # rows is non-empty and len(rows) - 1 is a valid row, so the lookup hits.
+        last = viewport.block_row_at(len(rows) - 1)
+        assert last is not None
+        last_block, last_local = last
         assert last_block is second
         assert last_local == len(second.rows(60)) - 1
         assert viewport.block_row_at(len(rows) + 5) is None

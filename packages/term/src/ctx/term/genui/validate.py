@@ -99,8 +99,8 @@ def validate(source: str) -> list[dict]:
         problems.append({"line": line, "message": message, "hint": _hint_for(message)})
 
     lines_of: dict[str, int] = {}
-    for lineno, line in enumerate(source.splitlines(), 1):
-        match = _ASSIGN_RE.match(line)
+    for lineno, source_line in enumerate(source.splitlines(), 1):
+        match = _ASSIGN_RE.match(source_line)
         if match:
             lines_of.setdefault(match.group(1), lineno)
 
