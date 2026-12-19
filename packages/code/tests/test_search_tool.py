@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 from ctx.code.tools import search
+from ctx.code.tools.search import ast as search_ast
+from ctx.code.tools.search import shared as search_shared
 from ctx.code.tools.search import SearchParams, SearchTool
 
 TOOL = SearchTool()
@@ -13,9 +15,9 @@ TOOL = SearchTool()
 
 @pytest.fixture(autouse=True)
 def _fresh_git_cache():
-    search._GIT_ROOTS.clear()
+    search_shared._GIT_ROOTS.clear()
     yield
-    search._GIT_ROOTS.clear()
+    search_shared._GIT_ROOTS.clear()
 
 
 @pytest.fixture
@@ -33,7 +35,7 @@ def tree(tmp_path: Path) -> Path:
 
 def hide(*names: str):
     """Take binaries away the way a bare machine has them away."""
-    real = search._which
+    real = search_shared._which
     return lambda name: None if name in names else real(name)
 
 
@@ -52,14 +54,14 @@ def paths(result) -> list[str]:
 
 class TestLadder:
     def test_ripgrep_is_the_first_rung(self, tree: Path):
-        if search._which("rg") is None:
+        if search_shared._which("rg") is None:
             pytest.skip("rg not installed")
         result = find(pattern="needle", path=str(tree))
         assert result.success
         assert result.ui_data["backend"] == "rg"
 
     def test_git_grep_when_ripgrep_is_missing(self, tree: Path, monkeypatch):
-        monkeypatch.setattr(search, "_which", hide("rg"))
+        monkeypatch.setattr(search_shared, "_which", hide("rg"))
         result = find(pattern="needle", path=str(tree))
         assert result.success
         # no git repo here, so the Python rung answers
@@ -67,20 +69,20 @@ class TestLadder:
         assert len(result.ui_data["rows"]) == 3
 
     def test_python_floor_with_no_tools_at_all(self, tree: Path, monkeypatch):
-        monkeypatch.setattr(search, "_which", lambda name: None)
+        monkeypatch.setattr(search_shared, "_which", lambda name: None)
         result = find(pattern="needle", path=str(tree))
         assert result.success
         assert result.ui_data["backend"] == "python"
         assert len(result.ui_data["rows"]) == 3
 
     def test_the_floor_skips_build_and_vendored_dirs(self, tree: Path, monkeypatch):
-        monkeypatch.setattr(search, "_which", lambda name: None)
+        monkeypatch.setattr(search_shared, "_which", lambda name: None)
         result = find(pattern="needle", path=str(tree))
         assert not any("skip.py" in path for path in paths(result))
         assert len(result.ui_data["rows"]) == 3
 
     def test_files_mode_uses_fd(self, tree: Path):
-        if search._which("fd") is None:
+        if search_shared._which("fd") is None:
             pytest.skip("fd not installed")
         result = find(mode="files", pattern="*.py", path=str(tree))
         assert result.success
@@ -88,7 +90,7 @@ class TestLadder:
         assert len(result.ui_data["files"]) == 2
 
     def test_files_mode_falls_back_to_python(self, tree: Path, monkeypatch):
-        monkeypatch.setattr(search, "_which", lambda name: None)
+        monkeypatch.setattr(search_shared, "_which", lambda name: None)
         result = find(mode="files", pattern="*.py", path=str(tree))
         assert result.success
         assert sorted(result.ui_data["files"]) == [
@@ -106,7 +108,7 @@ class TestGitRung:
 
     @pytest.fixture
     def repo(self, tree: Path) -> Path:
-        if search._which("git") is None:
+        if search_shared._which("git") is None:
             pytest.skip("git not installed")
         subprocess.run(["git", "init", "-q"], cwd=tree, check=True)
         subprocess.run(["git", "add", "alpha.py"], cwd=tree, check=True)
@@ -114,7 +116,7 @@ class TestGitRung:
 
     def test_alternation_needs_extended_regex(self, repo: Path, monkeypatch):
         # BRE reads `|` as a literal: the wrong answer, silently, and fast.
-        monkeypatch.setattr(search, "_which", hide("rg"))
+        monkeypatch.setattr(search_shared, "_which", hide("rg"))
         result = find(pattern="needle|alpha", path=str(repo))
         assert result.success
         assert result.ui_data["backend"] == "git grep"
@@ -122,14 +124,14 @@ class TestGitRung:
 
     def test_untracked_files_are_searched(self, repo: Path, monkeypatch):
         (repo / "fresh.py").write_text("needle in a brand new file\n")
-        monkeypatch.setattr(search, "_which", hide("rg"))
+        monkeypatch.setattr(search_shared, "_which", hide("rg"))
         result = find(pattern="brand new", path=str(repo))
         assert result.ui_data["backend"] == "git grep"
         assert any("fresh.py" in path for path in paths(result))
 
     def test_untracked_file_found_by_the_floor_too(self, repo: Path, monkeypatch):
         (repo / "fresh.py").write_text("needle in a brand new file\n")
-        monkeypatch.setattr(search, "_which", lambda name: None)
+        monkeypatch.setattr(search_shared, "_which", lambda name: None)
         result = find(pattern="brand new", path=str(repo))
         assert any("fresh.py" in path for path in paths(result))
 
@@ -172,10 +174,10 @@ class TestAnswers:
         (tree / ".hidden.py").write_text("needle hidden\n")
         (tree / ".github").mkdir()
         (tree / ".github" / "ci.yml").write_text("needle ci\n")
-        real = search._which
+        real = search_shared._which
         for hide_these in ((), ("git",), ("rg", "git")):
             monkeypatch.setattr(
-                search, "_which", lambda name, h=hide_these: None if name in h else real(name)
+                search_shared, "_which", lambda name, h=hide_these: None if name in h else real(name)
             )
             result = find(pattern="needle", path=str(tree))
             found = paths(result)
@@ -192,14 +194,14 @@ class TestAnswers:
         assert row["text"].endswith("…")
 
     def test_the_python_rung_counts_past_the_display_limit(self, tmp_path: Path, monkeypatch):
-        monkeypatch.setattr(search, "_which", lambda name: None)
+        monkeypatch.setattr(search_shared, "_which", lambda name: None)
         (tmp_path / "many.txt").write_text("".join(f"needle {i}\n" for i in range(60)))
         result = find(pattern="needle", path=str(tmp_path))
         assert result.ui_data["truncated"] is True
         assert "showing 50 of 60 matches" in result.result
 
     def test_past_the_count_cap_the_total_is_a_lower_bound(self, tmp_path: Path, monkeypatch):
-        monkeypatch.setattr(search, "_which", lambda name: None)
+        monkeypatch.setattr(search_shared, "_which", lambda name: None)
         (tmp_path / "many.txt").write_text(
             "".join(f"needle {i}\n" for i in range(search.COUNT_CAP + 50))
         )
@@ -209,14 +211,14 @@ class TestAnswers:
 
 class TestAlternatives:
     def test_counts_every_alternative_including_the_zero(self, tree: Path, monkeypatch):
-        monkeypatch.setattr(search, "_which", lambda name: None)
+        monkeypatch.setattr(search_shared, "_which", lambda name: None)
         result = find(pattern="needle|absent", path=str(tree))
         counts = dict(result.ui_data["counts"])
         assert counts["absent"] == 0
         assert counts["needle"] == 3
 
     def test_the_counts_line_leads_the_answer(self, tree: Path, monkeypatch):
-        monkeypatch.setattr(search, "_which", lambda name: None)
+        monkeypatch.setattr(search_shared, "_which", lambda name: None)
         result = find(pattern="needle|absent", path=str(tree))
         assert result.result.splitlines()[1] == "needle 3 · absent 0"
 
@@ -237,7 +239,7 @@ class TestAlternatives:
         assert params.query() == r"a\.c|b\(c"
 
     def test_patterns_find_literals(self, tree: Path, monkeypatch):
-        monkeypatch.setattr(search, "_which", lambda name: None)
+        monkeypatch.setattr(search_shared, "_which", lambda name: None)
         result = find(pattern=["needle_fn", "needle too"], literal=True, path=str(tree))
         assert len(result.ui_data["rows"]) == 2
 
@@ -265,8 +267,8 @@ class TestAstMode:
 
     def test_languages_are_inferred_per_file(self, tree: Path, monkeypatch):
         (tree / "app.ts").write_text("const x = 1\n")
-        monkeypatch.setattr(search, "_which", lambda name: None)
-        monkeypatch.setattr(search, "_AST_GREP", {})
+        monkeypatch.setattr(search_shared, "_which", lambda name: None)
+        monkeypatch.setattr(search_ast, "_AST_GREP", {})
         result = find(mode="ast", pattern="def $F($$$A): $$$B", path=str(tree))
         assert result.success, result.result
         # .py files ran on the built-in rung; the .ts file was skipped
@@ -275,16 +277,16 @@ class TestAstMode:
 
     def test_a_scope_with_only_missing_engine_files_says_so(self, tmp_path: Path, monkeypatch):
         (tmp_path / "app.ts").write_text("const x = 1\n")
-        monkeypatch.setattr(search, "_which", lambda name: None)
-        monkeypatch.setattr(search, "_AST_GREP", {})
+        monkeypatch.setattr(search_shared, "_which", lambda name: None)
+        monkeypatch.setattr(search_ast, "_AST_GREP", {})
         result = find(mode="ast", pattern="const $X = $Y", path=str(tmp_path))
         assert not result.success
         assert "needs ast-grep" in (result.result or "")
 
     def test_a_non_python_language_without_ast_grep_says_so(self, tmp_path: Path, monkeypatch):
         (tmp_path / "lib.rs").write_text("fn main() {}\n")
-        monkeypatch.setattr(search, "_which", lambda name: None)
-        monkeypatch.setattr(search, "_AST_GREP", {})
+        monkeypatch.setattr(search_shared, "_which", lambda name: None)
+        monkeypatch.setattr(search_ast, "_AST_GREP", {})
         result = find(mode="ast", pattern="fn $F() {}", path=str(tmp_path))
         assert not result.success
         assert "needs ast-grep" in (result.result or "")
@@ -312,7 +314,7 @@ class TestRefusals:
         assert "give a pattern" in result.result
 
     def test_a_bad_regex_is_an_error(self, tree: Path, monkeypatch):
-        monkeypatch.setattr(search, "_which", lambda name: None)
+        monkeypatch.setattr(search_shared, "_which", lambda name: None)
         result = find(pattern="a(b", path=str(tree))
         assert result.success is False
         assert "bad pattern" in result.result
@@ -384,9 +386,9 @@ class TestPatternLists:
             assert len(result.ui_data["rows"]) == 4, result.ui_data["backend"]
 
     def test_a_literal_list_via_ripgrep_is_not_the_pipe_string(self, tree: Path, monkeypatch):
-        if search._which("rg") is None:
+        if search_shared._which("rg") is None:
             pytest.skip("rg not installed")
-        monkeypatch.setattr(search, "_which", hide("git"))
+        monkeypatch.setattr(search_shared, "_which", hide("git"))
         result = find(pattern=["needle", "alpha"], literal=True, path=str(tree))
         assert result.ui_data["backend"] == "rg"
         assert len(result.ui_data["rows"]) == 4  # three needled files, plus alpha.py's own line
@@ -425,7 +427,7 @@ class TestPatternLists:
     def test_files_mode_unions_the_patterns_on_fd(self, tree: Path, monkeypatch):
         # `--glob` is a flag in fd and its pattern is one positional: handing it
         # two would make the second a search path, and fd answers partly.
-        if search._which("fd") is None:
+        if search_shared._which("fd") is None:
             pytest.skip("fd not installed")
         monkeypatch.setattr(search, "_which", hide("rg", "git"))
         result = find(mode="files", pattern=["alpha", "gamma"], path=str(tree))
@@ -443,7 +445,7 @@ class TestEmptyStates:
         assert "no_ignore" not in result.result
 
     def test_a_tree_scope_still_counts_and_hints(self, tree: Path, monkeypatch):
-        monkeypatch.setattr(search, "_which", lambda name: None)
+        monkeypatch.setattr(search_shared, "_which", lambda name: None)
         result = find(pattern="absent_word", path=str(tree))
         assert "3 files" in result.ui_summary
         assert "Ignored files were skipped" in result.result
