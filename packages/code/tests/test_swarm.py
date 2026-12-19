@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from ctx.code.swarm import engine as engine_mod
+from ctx.code.swarm import engine_support as engine_support_mod
 from ctx.code.swarm.board import STOPPED, WAITING, WORKING, Board, MemberRow
 from ctx.code.swarm.engine import SwarmEngine, SwarmError, close_all_engines, engine_for
 from ctx.code.swarm.mentions import addressed, group_of, mentions
@@ -511,7 +512,7 @@ class TestGrownUpSwarm:
         repo.mkdir()
         (repo / "readme.md").write_text("hello\n")
         for args in (("init", "-q"), ("add", "."), ("commit", "-qm", "init")):
-            code, out = await engine_mod._git(*args, cwd=str(repo))
+            code, out = await engine_support_mod._git(*args, cwd=str(repo))
             assert code == 0, out
 
         engine = make_engine(repo)
