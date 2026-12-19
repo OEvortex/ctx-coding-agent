@@ -789,3 +789,16 @@ providers:
     models_endpoint: /models
     model_parser:
       cooldown_minutes: 60
+
+  - slug: subq
+    display_name: SubQ
+    description: SubQ OpenAI-compatible API.
+    family: openai_compat
+    api: openai-responses
+    base_url: https://api.subq.ai/v1
+    api_key_env: SUBQ_API_KEY
+    known_models: []
+    fetch_models: true
+    models_endpoint: /models
+    model_parser:
+      cooldown_minutes: 60

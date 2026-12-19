@@ -92,73 +92,47 @@ class TestWidthContract:
                 assert ansi.width(row) <= width, (width, ansi.strip_ansi(row))
 
 
-class TestDiffFold:
-    """A finished diff prints a preview; the rest waits behind ctrl+o.
-
-    The whole diff used to print collapsed, so creating a long file flooded
-    the transcript with it and pushed the conversation off screen.
-    """
+class TestDiffFullRender:
+    """A finished diff always prints in full, with no ctrl+o fold."""
 
     LINES: ClassVar[list[tuple[str, str, str]]] = [
         ("+", str(index + 1), f"line {index + 1}") for index in range(30)
     ]
 
-    def test_a_finished_diff_folds_to_a_preview_when_collapsed(self):
+    def test_a_finished_diff_prints_every_row(self):
         blocks.set_expanded(False)
         out = rows(blocks.DiffOutput(lines=self.LINES, path="a.py"))
-        assert len(out) == 1 + blocks.DIFF_PREVIEW_ROWS + 1  # header + preview + hint
+        assert len(out) == 31  # header + every diff row
         assert out[0].startswith("  ± a.py")
-        assert "line 1" in out[1]
-        assert "line 30" not in "\n".join(out)
-        assert "more rows (ctrl+o to view)" in out[-1]
+        assert "line 30" in out[-1]
+        assert "ctrl+o" not in "\n".join(out)
 
-    def test_expanded_shows_the_whole_diff(self):
+    def test_expansion_does_not_change_a_diff(self):
+        folded = rows(blocks.DiffOutput(lines=self.LINES, path="a.py"))
         blocks.set_expanded(True)
         try:
-            out = rows(blocks.DiffOutput(lines=self.LINES, path="a.py"))
+            unfolded = rows(blocks.DiffOutput(lines=self.LINES, path="a.py"))
         finally:
             blocks.set_expanded(False)
-        assert len(out) == 31
-        assert "line 30" in out[-1]
-        assert "ctrl+o to view" not in "\n".join(out)
+        assert folded == unfolded
 
-    def test_a_small_diff_prints_in_full_when_collapsed(self):
-        blocks.set_expanded(False)
-        out = rows(blocks.DiffOutput(lines=self.LINES[:2], path="a.py"))
-        assert len(out) == 3
-        assert "ctrl+o to view" not in "\n".join(out)
-
-    def test_a_diff_without_a_path_still_folds(self):
-        blocks.set_expanded(False)
+    def test_a_diff_without_a_path_prints_every_row(self):
         out = rows(blocks.DiffOutput(lines=self.LINES))
-        assert len(out) == blocks.DIFF_PREVIEW_ROWS + 1
+        assert len(out) == 30
 
-    def test_a_zero_preview_shows_only_the_header_and_the_hint(self):
-        # A later file in a multi-file patch: its share of the patch's one
-        # preview budget is spent, so collapsed it is its header and the hint.
-        blocks.set_expanded(False)
-        out = rows(blocks.DiffOutput(lines=self.LINES, path="b.py", preview_rows=0))
-        assert len(out) == 2
-        assert out[0].startswith("  ± b.py")
-        assert "30 more rows (ctrl+o to view)" in out[1]
-        assert "line 1" not in "\n".join(out)
+    def test_every_style_prints_every_row(self, monkeypatch):
+        for style in blocks.diff.DIFF_STYLES:
+            monkeypatch.setattr(blocks.diff, "_diff_style", style)
+            out = rows(blocks.DiffOutput(lines=self.LINES, path="a.py"))
+            assert "line 30" in "\n".join(out), style
+            assert "ctrl+o" not in "\n".join(out), style
 
-    def test_a_partial_preview_spends_only_its_share(self):
-        blocks.set_expanded(False)
-        out = rows(blocks.DiffOutput(lines=self.LINES, path="b.py", preview_rows=3))
-        assert len(out) == 1 + 3 + 1
-        assert "27 more rows (ctrl+o to view)" in out[-1]
-
-    def test_a_streaming_diff_is_not_folded(self):
-        # The arriving rows are the live preview: folding them would hide the
-        # very thing streaming exists to show.
-        blocks.set_expanded(False)
+    def test_a_streaming_diff_prints_every_row(self):
         out = rows(blocks.DiffOutput(lines=self.LINES, path="a.py", streaming=True))
         assert len(out) == 31
-        assert "line 30" in out[-1]
+        assert "line 30" in "\n".join(out)
 
-    def test_the_fold_hint_fits_every_width(self):
-        blocks.set_expanded(False)
+    def test_a_full_diff_fits_every_width(self):
         for width in (20, 40, 80, 140):
             for row in blocks.DiffOutput(lines=self.LINES, path="a.py").rows(width):
                 assert ansi.width(row) <= width, (width, ansi.strip_ansi(row))

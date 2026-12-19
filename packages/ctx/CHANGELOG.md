@@ -27,6 +27,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `https://api.twigpine.com/v1` (using `TWIGPINE_API_KEY`) and removed the Zyloo
   provider entry.
 
+### Added
+- **`subq` provider** — added SubQ (`https://api.subq.ai/v1`) to
+  `provider.yaml`: `openai_compat` family with `api: openai-responses`, so it
+  leaves via the OpenAI Responses API; `SUBQ_API_KEY`, and `fetch_models`
+  against `/models` so its catalog appears in the model picker without a code
+  change.
+
 
 - **The skill catalog is names only** — `formatted_skills` shipped every
   description into the system prompt (1,414 of its 2,121 tokens on a 23-skill

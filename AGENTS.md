@@ -1,5 +1,11 @@
 # Agent Guidelines
 
+## Repo layout
+
+- Repo root: `/home/vortex/Desktop/CODEBASE/Projects/Agent/VTX` (run commands from here).
+- Workspace packages: `packages/ctx` (core), `packages/code` (ctx-code TUI), `packages/term` (terminal UI library), `packages/vx` (vx TUI).
+- SDK base types such as `GenerationConfig` live under `ctx.ai.sdk` (for example `ctx.ai.sdk.base`); there is no `ctx.agent.sdk` package.
+
 ## Code Style
 
 - Don't add trivial docstrings. Only add docstrings when explaining complex functionality.
@@ -34,12 +40,10 @@
 
 ## Codebase Search
 
-Use vortexa in bash (instead of repo-wide grep/rg) to search code or understand a repo. It
-indexes the current directory (or pass --root <dir>).
-Vortexa is super fast and accurate at code searching and finding relevant context. It can be used to find code, understand code, and explore code relationships so prefer using it.
+- Do not use vortexa. Use `rg`/`grep` and read the relevant files instead.
 
-  vortexa resolve "<query>" --plain          # default: matches + tests + callers/callees + deps
-  vortexa search "<query>" --hybrid --plain  # ranked hits + per-file graph context
-  vortexa explain "<file>:<line>|<symbol>"   # deep dive into a known location
+## vx
 
-Use vortexa to find code, understand code, and explore code relationships so prefer using it over grep/rg to find exact code files and lines and then use rg to search within those files if needed and read necessary files to understand the code. Vortexa is super fast and accurate at code searching and finding relevant context.
+- New vx UI/feature additions (for example ads or status-line items) should be implemented through plugins, not hard-coded in `app.py`.
+- When Tag, publish to PyPI, and create GitHub release for Ctx with validation and rollback-safe steps, read `.agents/skills/ctx-release-publish/SKILL.md` and follow it.
+- When E2E testing of ctx using tmux sessions; IMPORTANT: only trigger this skill when user asks for e2e testing of ctx, read `.agents/skills/ctx-tmux-test/SKILL.md` and follow it.

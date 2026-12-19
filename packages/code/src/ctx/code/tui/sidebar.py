@@ -119,11 +119,6 @@ class Sidebar:
     #: is not offered -- a closed plan is done, not folded).
     tasks_hidden: bool = False
 
-    def has_content(self) -> bool:
-        """Anything worth a column: a live plan, a command running, or live stats."""
-        plan = bool(self.todos) and not self.tasks_hidden
-        return bool(plan or self.jobs or self.stats.live or self.stats.has_data())
-
     @seam("sidebar.rows")
     def rows(self, width: int, height: int) -> list[str]:
         """Exactly ``height`` rows: the plan, the terminals, then the stats line."""

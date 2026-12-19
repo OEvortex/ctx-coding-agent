@@ -69,15 +69,15 @@ def make_app(cols: int = 100, rows: int = 26) -> VxApp:
 
 
 def give_plan(app: VxApp, *todos: Todo) -> VxApp:
-    """Put work in the panel and let it follow, the way a tool result does."""
+    """Put work in the panel, opened the way only alt+t opens it."""
     app._sidebar.todos = list(todos)
-    app._sync_sidebar()
+    app._show_sidebar = True
     return app
 
 
 def give_jobs(app: VxApp, *rows: JobRow) -> VxApp:
     app._sidebar.jobs = list(rows)
-    app._sync_sidebar()
+    app._show_sidebar = True
     return app
 
 
@@ -225,6 +225,8 @@ def test_a_finished_task_lingers_then_drops():
     app = make_app(100, 26)
     REGISTRY.jobs["j1"] = Job(id="j1", command="npm run dev", proc=None, group=None)
     REGISTRY._next = 1
+    assert not has_panel(app)  # a running job alone never opens the panel
+    app._handle_key("alt+t")
     assert has_panel(app)  # running: it shows in Terminals
     # Finished just now: it lingers so its final state is readable.
     REGISTRY.jobs["j1"].status = "done"
@@ -238,13 +240,16 @@ def test_a_finished_task_lingers_then_drops():
     assert "TERMINALS" not in "\n".join(plain(app._frame))
 
 
-def test_a_user_closed_panel_stays_closed_through_new_work():
-    app = give_plan(make_app(100, 26), Todo("read", "active"))
+def test_the_panel_opens_only_on_alt_t():
+    app = make_app(100, 26)
+    app._sidebar.todos = [Todo("read", "active")]
+    assert not app._show_sidebar  # work arriving never opens it
+    app._handle_key("alt+t")
     assert app._show_sidebar
-    app._handle_key("alt+t")  # the user closes it
+    app._handle_key("alt+t")  # the user closes it again
     assert not app._show_sidebar
-    give_plan(app, Todo("read", "active"), Todo("write it", "active"))  # new work arrives
-    assert not app._show_sidebar  # still closed: the user's choice is respected
+    app._sidebar.todos.append(Todo("write it", "active"))  # new work arrives
+    assert not app._show_sidebar  # still closed: alt+t is the only door
 
 
 # -- the frame -------------------------------------------------------------
@@ -290,7 +295,7 @@ def test_alt_t_hides_and_restores_the_whole_panel():
     app._handle_key("alt+t")
     assert not has_panel(app)
     # While hidden, new work does not force the panel back open.
-    give_plan(app, Todo("read", "active"), Todo("write", "active"))
+    app._sidebar.todos = [Todo("read", "active"), Todo("write", "active")]
     assert not has_panel(app)
     app._handle_key("alt+t")
     assert has_panel(app)
@@ -300,9 +305,10 @@ def test_alt_t_is_session_scoped():
     app = give_plan(make_app(100, 26), Todo("read", "active"))
     app._handle_key("alt+t")
     assert not has_panel(app)
-    # A fresh session is not born hidden.
-    fresh = give_plan(make_app(100, 26), Todo("read", "active"))
-    assert has_panel(fresh)
+    # A fresh session is born closed again: alt+t in another session is not saved.
+    fresh = make_app(100, 26)
+    assert not fresh._show_sidebar
+    assert not has_panel(fresh)
 
 
 def test_a_small_terminal_hides_the_panel_without_losing_it():
@@ -434,10 +440,12 @@ def test_the_plan_comes_from_the_todo_tool():
     ]
 
 
-def test_a_started_job_opens_the_panel_by_itself():
+def test_a_started_job_does_not_open_the_panel():
     app = make_app(100, 26)
     REGISTRY.jobs["j1"] = Job(id="j1", command="npm run dev", proc=None, group=None)
     REGISTRY._next = 1
+    assert not has_panel(app)
+    app._handle_key("alt+t")
     assert has_panel(app)
 
 
@@ -459,7 +467,7 @@ def test_a_replayed_session_gets_its_plan_back():
 # -- the panel follows the work --------------------------------------------
 
 
-def test_the_panel_follows_the_work_by_default():
+def test_the_panel_starts_closed():
     assert make_app(100, 26)._show_sidebar is False
 
 
@@ -594,10 +602,14 @@ def test_stats_footer_is_absent_without_data():
     assert "tok/s" not in rows
 
 
-def test_the_panel_opens_for_live_stats_without_a_plan():
+def test_live_stats_do_not_open_the_panel():
     app = make_app(100, 26)
     app._is_running = True
     app._tps_history.append(150.0)
+    app._draw(force=True)
+    assert not app._show_sidebar
+    assert not any("tok/s" in ansi.strip_ansi(row) for row in app._frame)
+    app._handle_key("alt+t")
     app._draw(force=True)
     assert app._show_sidebar
     assert any("tok/s" in ansi.strip_ansi(row) for row in app._frame)
@@ -684,6 +696,7 @@ def _todo_result(*items: tuple[str, str]):
 def test_a_finished_plan_lingers_then_hides():
     app = make_app(100, 26)
     app._note_result(_todo_result(("a", "done")))
+    app._handle_key("alt+t")  # a finished plan alone never opens the panel
     app._draw(force=True)
     assert any("PLAN" in ansi.strip_ansi(row) for row in app._frame)
     # The linger runs out -> the plan section hides, the panel stays open.

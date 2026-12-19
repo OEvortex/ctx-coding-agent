@@ -242,12 +242,9 @@ class VxApp(_CommandBase):
         #: Posts that named the coordinator while a turn was running, as
         #: ``(monotonic arrival, post)``: the pump injects them into that turn.
         self._swarm_mentions: deque[tuple[float, Any]] = deque()
-        #: The panel belongs to the work: it opens when the agent has a plan or
-        #: terminals, and closes when it has neither.
+        #: The panel is opt-in and session-scoped: closed at birth, opened and
+        #: closed only by alt+t. Work arriving never opens it.
         self._show_sidebar = False
-        #: A session-scoped override that hides the panel outright, on top of the
-        #: automatic show-when-there-is-content rule. Toggled with alt+t.
-        self._sidebar_hidden = False
         #: A user-dragged panel width (columns), or None for the automatic quarter.
         #: Set by dragging the divider; session-scoped.
         self._sidebar_width: int | None = None
@@ -1414,11 +1411,9 @@ class VxApp(_CommandBase):
             self._save_folds()
             return
         if key == "alt+t":
-            # Fully close or open the panel for the rest of the session; the
-            # per-section folds (ctrl+g) are left as they were. This is the only
-            # thing that closes the panel -- it never closes itself.
-            self._sidebar_hidden = not self._sidebar_hidden
-            self._show_sidebar = not self._sidebar_hidden
+            # The panel's only door, both ways; the per-section folds (ctrl+g)
+            # are left as they were. Nothing else opens or closes it.
+            self._show_sidebar = not self._show_sidebar
             self.viewport.touch()
             return
         if key == "ctrl+y":
@@ -2159,7 +2154,6 @@ class VxApp(_CommandBase):
     def _submit(self) -> None:
         # A new prompt is new work; the note about the last one is not part of it.
         self._dismiss_recap()
-        self._sync_sidebar()
         if self._prompt is not None:
             prompt = self._prompt
             self._prompt = None
@@ -2695,17 +2689,11 @@ class VxApp(_CommandBase):
                     if detail is not None:
                         self._place_detail(ev.tool_call_id, detail)
                 if block.name == "apply_patch" and ok and result and result.ui_data:
-                    # One collapsed preview per patch, spent in file order:
-                    # a patch creating several long files prints the first
-                    # files' rows and header-and-hint for the rest, not a
-                    # full preview under every file.
-                    budget = blocks.DIFF_PREVIEW_ROWS
+                    # Every file's diff prints in full under the row.
                     for path, lines in _diff_sections(result.ui_data):
                         self._place_detail(
-                            ev.tool_call_id,
-                            blocks.DiffOutput(lines=lines, path=path, preview_rows=budget),
+                            ev.tool_call_id, blocks.DiffOutput(lines=lines, path=path)
                         )
-                        budget = max(0, budget - len(lines))
             return
         if isinstance(ev, ToolApprovalEvent):
             self._request_approval(ev)
@@ -2950,21 +2938,6 @@ class VxApp(_CommandBase):
         self._sidebar.todos.clear()
         self._sidebar.tasks_hidden = False
         self._plan_hide_at = None
-        self._sync_sidebar()
-
-    def _sync_sidebar(self) -> None:
-        """Open the panel when there is work, then keep it open until the user
-        closes it with alt+t. A finished task or an empty plan must not yank the
-        column away from under the reader."""
-        if self._sidebar_hidden:
-            wanted = False
-        elif self._sidebar.has_content():
-            wanted = True
-        else:
-            wanted = self._show_sidebar
-        if wanted != self._show_sidebar:
-            self._show_sidebar = wanted
-            self.viewport.touch()
 
     def _panel_cols(self, cols: int, rows: int) -> int:
         """The panel width: the user-dragged size, else the automatic quarter."""
@@ -3004,7 +2977,6 @@ class VxApp(_CommandBase):
             else:
                 self._plan_hide_at = None
                 self._sidebar.tasks_hidden = False
-        self._sync_sidebar()
 
     def _expire_plan(self) -> None:
         """Hide a finished plan once its linger has run out."""
@@ -3884,12 +3856,11 @@ class VxApp(_CommandBase):
         # rules are drawn to the transcript column, so they stop at the sidebar's
         # rule instead of running underneath it. The panel gives way first -- it
         # is a summary, and a summary beside a two-word-wide transcript is not
-        # worth the columns. It is a view of the registry, so it appears with the
-        # first job and (see _sync_sidebar) stays until the user closes it.
+        # worth the columns. It is closed unless the user opened it with alt+t;
+        # its rows are refreshed here either way, ready for the next open.
         self._expire_plan()
         self._sidebar.stats = self._stats_snapshot()
         self._sidebar.jobs = _job_rows()
-        self._sync_sidebar()
         panel_cols = self._panel_cols(cols, rows)
         main = cols - (panel_cols + sidebar.SIDEBAR_CHROME + _RULE_GAP) if panel_cols else cols
         foot, caret = self._footer(main, rows)

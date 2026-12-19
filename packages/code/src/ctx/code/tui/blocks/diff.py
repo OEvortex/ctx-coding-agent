@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from ctx.code.tui.blocks.base import Block, expanded
+from ctx.code.tui.blocks.base import Block
 from ctx.code.tui.blocks.tools import _display_path
 from ctx.term import ansi
 from ctx.term import theme as _theme
@@ -53,8 +53,8 @@ class DiffOutput(Block):
     """A patch's diff in one column, with a ruler gutter and wrapped lines.
 
     Long lines wrap instead of being cut: a diff is the one place where the
-    end of a line matters. A finished diff is folded to a preview behind
-    ctrl+o (see :data:`DIFF_PREVIEW_ROWS`); a streaming one is not.
+    end of a line matters. A patch always prints its whole diff: it is the
+    record of what the tool changed, not a preview to be unfolded.
     """
 
     lines: list[tuple[str, str, str]] = field(default_factory=list)
@@ -63,11 +63,6 @@ class DiffOutput(Block):
     """The file the lines belong to; empty when the block holds one file's diff."""
     #: The patch is still being written: the last row is left open with a caret.
     streaming: bool = False
-    #: This section's share of the collapsed preview budget; ``None`` is the
-    #: full :data:`DIFF_PREVIEW_ROWS`. A multi-file patch spends one budget
-    #: across its sections in file order, so it prints one preview per patch,
-    #: not one per file.
-    preview_rows: int | None = None
     #: Its own kind, so spacing can keep it welded under the row that edited.
     kind: str = "diff"
 
@@ -78,17 +73,12 @@ class DiffOutput(Block):
         t = _theme.current()
         style = diff_style()
         out: list[str] = []
-        header = 0
         if style == "card":
-            out.extend(self._card(lines, width, t))
-            header = 1 if self.path else 0
-            return self._fold(out, width, header, t)
+            return self._card(lines, width, t)
         if style == "split":
             if self.path:
                 out.append(_header_rule(self.path, width, t))
-                header = 1
-            out.extend(self._split(lines, width, t))
-            return self._fold(out, width, header, t)
+            return [*out, *self._split(lines, width, t)]
 
         if self.path:
             if style == "minimal":
@@ -100,27 +90,8 @@ class DiffOutput(Block):
                 )
             else:
                 out.append(_header_rule(self.path, width, t))
-            header = 1
         out.extend(self._unified(lines, width, t, style))
-        return self._fold(out, width, header, t)
-
-    def _fold(self, rows: list[str], width: int, header: int, t: Any) -> list[str]:
-        """A finished diff's preview: the first rows, the rest behind ctrl+o.
-
-        Collapsed, a patch prints :data:`DIFF_PREVIEW_ROWS` rendered diff rows
-        (the ``± path`` header always prints) and a fold hint for the rest, so
-        creating a long file does not flood the transcript and push the
-        conversation off screen. Streaming is exempt: the arriving rows are
-        the live preview, already capped where they are built.
-        """
-        if self.streaming or expanded():
-            return rows
-        shown = DIFF_PREVIEW_ROWS if self.preview_rows is None else max(0, self.preview_rows)
-        if len(rows) - header <= shown:
-            return rows
-        hidden = len(rows) - header - shown
-        hint = f"  {t.dim_style}… {hidden} more rows (ctrl+o to view){ansi.RESET}"
-        return [*rows[: header + shown], ansi.clip_ellipsis(hint, width)]
+        return out
 
     def _with_caret(self) -> list[tuple[str, str, str]]:
         """The rows so far, with a caret on the line the stream is still writing.
@@ -267,13 +238,6 @@ class DiffOutput(Block):
                 out.append(f"  {left} {t.dim_style}│{ansi.RESET} {right}")
         return out
 
-
-#: Rows of diff a finished patch prints before "ctrl+o to view" (the ``± path``
-#: header row is printed on top of this budget, and a fold hint replaces the
-#: rest). The budget is per patch, spent across its files in order. Long
-#: enough for a small hunk with its context; short enough that a created file
-#: cannot take over the transcript.
-DIFF_PREVIEW_ROWS = 10
 
 #: The cursor on a half-written row of a diff whose patch is still arriving.
 STREAMING_CARET = "\u258f"

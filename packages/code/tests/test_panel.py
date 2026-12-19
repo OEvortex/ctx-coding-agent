@@ -162,7 +162,7 @@ def test_the_drawer_sits_over_the_transcript_and_leaves_the_panel_alone():
     REGISTRY.jobs["j1"] = make_job(*[f"l{i}" for i in range(20)])
     REGISTRY._next = 1
     app._sidebar.jobs = [panels_job_row()]
-    app._sync_sidebar()
+    app._show_sidebar = True
     app._open_terminal("j1")
     app._draw(force=True)
     frame = plain(app._frame)

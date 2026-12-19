@@ -32,6 +32,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   back to that when it cannot find a match, and the tool had no such action, so
   the instruction was a dead end.
 
+### Changed
+- **The sidebar is opt-in** — the panel used to open itself the moment the agent
+  had a plan, a running job or live stats, and stay until the user closed it.
+  That column arrived unasked mid-turn and reflowed the transcript under the
+  reader. It is now closed when a session starts and `alt+t` is the only thing
+  that opens or closes it; a new plan, a finished task or a token counter no
+  longer moves it. `Sidebar.has_content()` and the automatic
+  `_sync_sidebar()` rule behind it are gone, and the panel's rows are still
+  refreshed every frame so the next `alt+t` opens on current data.
+
+### Changed
+- **A patch's diff always prints in full** — an `apply_patch` diff was folded
+  to a 10-row preview per patch with a `… N more rows (ctrl+o to view)` hint,
+  and a multi-file patch spent that one budget in file order, so later files
+  showed only a header. The diff is the record of what the tool changed, so it
+  now prints every row of every file and no longer reacts to `ctrl+o`;
+  `DIFF_PREVIEW_ROWS` and the per-block `preview_rows` budget are gone.
+  `ctrl+o` still expands `!cmd` output and search hits.
+
 ### Removed
 - **`/undo` and `/redo`** — both stepped the transcript back and forward, but
   neither restored a file. File restore depended on `ctx.agent.snapshot`, which

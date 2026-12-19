@@ -23,7 +23,7 @@ from ctx.code.tui.blocks.base import (
     thinking_line_budget,
 )
 from ctx.code.tui.blocks.compaction import CompactionCard
-from ctx.code.tui.blocks.diff import DIFF_PREVIEW_ROWS, DiffOutput
+from ctx.code.tui.blocks.diff import DiffOutput
 from ctx.code.tui.blocks.recap import RecapCard
 from ctx.code.tui.blocks.tools import (
     ApplyPatchToolStatus,
@@ -43,7 +43,6 @@ from ctx.code.tui.blocks.tools import (
 from ctx.code.tui.blocks.usage import Usage
 
 __all__ = [
-    "DIFF_PREVIEW_ROWS",
     "GUTTER",
     "USER_RAIL",
     "ApplyPatchToolStatus",
