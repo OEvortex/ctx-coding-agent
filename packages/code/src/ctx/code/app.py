@@ -4223,6 +4223,9 @@ def _populate_tool_block_args(block: blocks.Block, tool_name: str, args: Any) ->
         cmd = a.get("command", a.get("cmd", a.get("value", "")))
         if cmd:
             block.command = str(cmd)
+        commentary = a.get("commentary", "")
+        if commentary:
+            block.commentary = str(commentary)
     elif isinstance(block, blocks.ApplyPatchToolStatus):
         ops = a.get("ops", a.get("edits", []))
         paths = [

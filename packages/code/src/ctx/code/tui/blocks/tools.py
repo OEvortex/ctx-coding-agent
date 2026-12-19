@@ -442,6 +442,7 @@ class BashToolStatus(ToolRow):
 
     name: str = "bash"
     command: str = ""
+    commentary: str = ""
     exit_code: int | None = None
     status: str = "running"
     reason: str = ""
@@ -460,9 +461,11 @@ class BashToolStatus(ToolRow):
         else:
             label = "Ran"
         out = f"{t.dim_style}{label}{ansi.RESET}"
+        summary = " ".join(self.commentary.split())
         command = " ".join(self.command.split())
-        if command:
-            out += f" {t.tool_stdout_style}{command}{ansi.RESET}"
+        display = command if self.status == "error" and command else (summary or command)
+        if display:
+            out += f" {t.tool_stdout_style}{display}{ansi.RESET}"
         if self.reason:
             out += f"{t.dim_style} · {self.reason}{ansi.RESET}"
         return out + self.duration()

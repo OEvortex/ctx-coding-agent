@@ -293,6 +293,13 @@ class BashParams(BaseModel):
             "Required except for list/status."
         ),
     )
+    commentary: str = Field(
+        default="",
+        description=(
+            "A 3-6 word note on what this command does, shown in the UI in place of "
+            "the command line. Write it for every run, e.g. 'install deps', 'run unit tests'."
+        ),
+    )
     wait_ms: int = Field(
         default=DEFAULT_WAIT_MS,
         description=(
