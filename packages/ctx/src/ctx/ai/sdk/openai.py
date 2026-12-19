@@ -125,6 +125,53 @@ def _downgrade_body(
     return None
 
 
+#: Optional params a provider has already rejected, keyed by
+#: ``(base_url, provider, model, transport)``. A gateway's quirks are a
+#: property of the endpoint, not of one request: re-probing them on every call
+#: cost a 400 round trip per rejected field before any token was generated.
+_REJECTED_PARAMS: dict[tuple[str, str, str, str], set[str]] = {}
+
+
+def _rejected_params(sdk: Any, model: str, transport: str) -> set[str]:
+    """The persistent rejection set for this endpoint/model/transport."""
+    key = (
+        str(getattr(sdk, "base_url", "") or ""),
+        str(getattr(sdk, "_provider_slug", "") or "openai"),
+        model,
+        transport,
+    )
+    return _REJECTED_PARAMS.setdefault(key, set())
+
+
+def reset_rejected_params() -> None:
+    """Forget every probed rejection (tests, or after an endpoint change)."""
+    _REJECTED_PARAMS.clear()
+
+
+def _apply_rejected_params(
+    body: dict[str, Any], tried: set[str], params: tuple[tuple[str, str | None], ...] | None = None
+) -> dict[str, Any]:
+    """Pre-apply what earlier calls learned, so the 400 dance runs once.
+
+    Drops (or renames) every rejected top-level field and re-flattens tool
+    schemas if that was the rejection. Returns ``body`` unchanged when
+    nothing is known yet.
+    """
+    if not tried:
+        return body
+    current = dict(body)
+    if "tools" in tried and current.get("tools"):
+        tools = copy.deepcopy(current["tools"])
+        if _flatten_tool_schemas(tools):
+            current["tools"] = tools
+    for key, replacement in params if params is not None else _PARAM_FALLBACKS:
+        if key in current and key in tried:
+            value = current.pop(key)
+            if replacement is not None and replacement not in tried:
+                current.setdefault(replacement, value)
+    return current
+
+
 def _is_transient_error(e: Exception) -> bool:
     msg = str(e).lower()
     # Status codes appear in the message built by the transport; a retryable
@@ -657,9 +704,9 @@ class OpenAISDK(BaseLLMSDK):
         before a single token arrived. Retrying happens only while nothing has
         been read, so no output is ever duplicated.
         """
-        tried: set[str] = set()
+        tried = _rejected_params(self, str(body.get("model") or ""), "chat")
         for attempt in range(_MAX_PARAM_FALLBACKS + 1):
-            current = body
+            current = _apply_rejected_params(body, tried)
 
             async def _open(current: dict[str, Any] = current) -> aiohttp.ClientResponse:
                 return await stack.enter_async_context(self._post_stream(url, current, headers))
@@ -676,9 +723,9 @@ class OpenAISDK(BaseLLMSDK):
     async def _request_completion(
         self, url: str, body: dict[str, Any], headers: dict[str, str]
     ) -> dict[str, Any]:
-        tried: set[str] = set()
+        tried = _rejected_params(self, str(body.get("model") or ""), "chat")
         for attempt in range(_MAX_PARAM_FALLBACKS + 1):
-            current = body
+            current = _apply_rejected_params(body, tried)
 
             async def _do_generate(current: dict[str, Any] = current) -> dict[str, Any]:
                 async with self.client.post(url, json=current, headers=headers) as resp:

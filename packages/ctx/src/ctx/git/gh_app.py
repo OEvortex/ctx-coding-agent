@@ -25,6 +25,8 @@ import asyncio
 import base64
 import json
 import os
+import re
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -117,6 +119,16 @@ class GitHubAppConfig:
     @property
     def pem(self) -> str:
         return Path(self.pem_path).read_text()
+
+
+def config_path() -> Path:
+    """Where the app config lives (``~/.ctx/gh_app/config.json``)."""
+    return _CONFIG_PATH
+
+
+def bot_id_cache_path() -> Path:
+    """Where the resolved bot user id is cached."""
+    return _BOT_ID_CACHE
 
 
 def is_configured() -> bool:
@@ -314,36 +326,90 @@ def committer_identity(cfg: GitHubAppConfig) -> tuple[str, str, int]:
     return name, email, bot_id
 
 
-def committer_env_vars(cfg: GitHubAppConfig) -> dict[str, str]:
-    """Env vars to inject into bash so git commits are attributed to the bot.
+# ── Repo wiring ──────────────────────────────────────────────────────────────
 
-    Returned keys: ``GIT_AUTHOR_NAME``, ``GIT_AUTHOR_EMAIL``,
-    ``GIT_COMMITTER_NAME``, ``GIT_COMMITTER_EMAIL``. Empty dict on failure.
-    """
-    if not cfg.commit_as_bot:
-        return {}
+#: ``git@github.com:owner/repo.git``, ``https://github.com/owner/repo``, and
+#: ``ssh://git@github.com/owner/repo.git`` all land on the same pair.
+_REMOTE_RE = re.compile(r"github\.com[:/](?P<owner>[^/]+)/(?P<repo>[^/]+?)(?:\.git)?/?$")
+
+
+def parse_remote(url: str) -> tuple[str, str] | None:
+    """``(owner, repo)`` from a GitHub remote URL, or None."""
+    match = _REMOTE_RE.search(url.strip())
+    return (match.group("owner"), match.group("repo")) if match else None
+
+
+def _git(path: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(path), *args], capture_output=True, text=True, timeout=15
+    )
+    if done.returncode != 0:
+        raise RuntimeError(done.stderr.strip() or f"git {' '.join(args)} failed")
+    return done.stdout.strip()
+
+
+def repo_root(path: Path | None = None) -> Path:
+    """The work tree containing ``path`` (defaults to the cwd)."""
+    return Path(_git(path or Path.cwd(), "rev-parse", "--show-toplevel"))
+
+
+def remote_owner_repo(path: Path) -> tuple[str, str] | None:
+    """``(owner, repo)`` of the repo's ``origin`` remote, when it is GitHub."""
     try:
-        name, email, _ = committer_identity(cfg)
-    except Exception:  # noqa: BLE001
-        # Never let identity resolution block a bash command. Fall back to the
-        # user's existing git config instead of failing.
-        return {}
-    return {
-        "GIT_AUTHOR_NAME": name,
-        "GIT_AUTHOR_EMAIL": email,
-        "GIT_COMMITTER_NAME": name,
-        "GIT_COMMITTER_EMAIL": email,
-    }
+        url = _git(path, "remote", "get-url", "origin")
+    except RuntimeError:
+        return None
+    return parse_remote(url)
 
 
-def resolve_committer_vars() -> dict[str, str]:
-    """Public entry point used by the bash tool's environment builder.
+def token_for(owner: str = "", repo: str = "") -> str:
+    """A fresh installation token for owner/repo.
 
-    Cheap fast-path: returns cached env vars (or ``{}``) without network on
-    cache hits. Only does an API call on the first run in a process (or when the
-    disk cache is cold/stale), and fails closed (returns ``{}``) on any error.
+    Falls back to the push target saved by :func:`configure_repo`, then to the
+    cwd's origin remote. This is what a git credential helper calls per push.
     """
     cfg = GitHubAppConfig.load()
-    if cfg is None or not cfg.commit_as_bot:
-        return {}
-    return committer_env_vars(cfg)
+    if cfg is None:
+        raise RuntimeError("GitHub App is not configured; run `vx gh-app setup` first")
+    if not owner or not repo:
+        owner = owner or cfg.push_remote_owner
+        repo = repo or cfg.push_remote_repo
+    if not owner or not repo:
+        found = remote_owner_repo(Path.cwd())
+        if found is not None:
+            owner, repo = found
+    if not owner or not repo:
+        raise RuntimeError("no GitHub owner/repo: pass --owner/--repo or run configure-repo")
+    return get_installation_token(cfg, owner, repo)
+
+
+def configure_repo(
+    path: Path | None = None,
+    *,
+    owner: str = "",
+    repo: str = "",
+    token_command: str = "ctx gh-app token",
+) -> tuple[str, str]:
+    """Point the app at a repo and install a refreshing push credential.
+
+    The helper asks ``token_command`` for a new 1h installation token on every
+    push, so no token is ever written into ``.git/config`` or the remote URL.
+    The empty helper first resets any inherited ones, per git's documented
+    convention.
+    """
+    root = repo_root(path)
+    if not owner or not repo:
+        found = remote_owner_repo(root)
+        if found is None:
+            raise RuntimeError("could not read a GitHub owner/repo from the 'origin' remote")
+        owner, repo = found
+    cfg = GitHubAppConfig.load()
+    if cfg is None:
+        raise RuntimeError("GitHub App is not configured; run `vx gh-app setup` first")
+    cfg.push_remote_owner = owner
+    cfg.push_remote_repo = repo
+    cfg.save()
+    helper = f'!f() {{ echo username=x-access-token; echo "password=$({token_command})"; }}; f'
+    _git(root, "config", "--local", "--add", "credential.https://github.com.helper", "")
+    _git(root, "config", "--local", "--add", "credential.https://github.com.helper", helper)
+    return owner, repo

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from .checkin import ensure_check_in
+from .checkin import ensure_check_in, needs_check_in
 from .constants import CODE_SESSION_BUSY
 from .credentials import load_deepai_credentials
 from .http import build_headers, mark_relay
@@ -72,13 +72,18 @@ def register_deepai_headers_listener() -> None:
             return
         # The check-in is what moves the account from the substitute model
         # branch to the real one; it is cadence-gated and failure-tolerant.
-        await asyncio.to_thread(ensure_check_in, creds)
+        # Test the gate first: paying a thread hop (and any /theos round trip)
+        # on every request made the fast path as slow as the rare one.
+        if needs_check_in(creds):
+            await asyncio.to_thread(ensure_check_in, creds)
         h = build_headers(creds)
         # Model calls carry a tag over the exact body sent, signed with the
-        # nonce of the last check-in (desktop ``callProof``).
+        # nonce of the last check-in (desktop ``callProof``). In the default
+        # "off" mode this is a no-op; it is pure hashing otherwise, so it runs
+        # inline instead of through the thread pool.
         payload = context.get("payload")
         if isinstance(payload, dict):
-            proof = await asyncio.to_thread(build_call_proof, creds, payload)
+            proof = build_call_proof(creds, payload)
             if proof:
                 h["X-DeepAI-Code-Proof"] = proof
         # Remove the default "Authorization: Bearer" header — DeepAI uses Api-Key

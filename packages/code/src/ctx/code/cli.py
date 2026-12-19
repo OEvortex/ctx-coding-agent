@@ -120,6 +120,16 @@ def main() -> None:
     if argv and all(arg in ("--version", "-V") for arg in argv):
         print(f"{PROGRAM_NAME} {VERSION}")
         return
+    # `gh-app` and `attribution` are maintenance commands, not sessions:
+    # they run without booting the TUI or the plugin graph.
+    if argv and argv[0] == "gh-app":
+        from ctx.code.commands.gh_app import main as gh_app_main
+
+        raise SystemExit(gh_app_main(argv[1:]))
+    if argv and argv[0] == "attribution":
+        from ctx.code.commands.attribution import main as attribution_main
+
+        raise SystemExit(attribution_main(argv[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.provider:
@@ -127,6 +137,12 @@ def main() -> None:
 
     if args.prompt is not None and (args.continue_recent or args.resume_session):
         parser.error("-c/--continue and -r/--resume are not supported with -p/--prompt")
+
+    # Commit attribution is on by default: keep this repo's hook in sync with
+    # the /settings toggle. No repo or a broken hook never blocks boot.
+    from ctx.code.commands.attribution import apply_preference
+
+    apply_preference()
 
     if args.prompt is not None:
         raise SystemExit(_run_headless(args))

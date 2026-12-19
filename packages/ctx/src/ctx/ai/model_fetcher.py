@@ -55,7 +55,7 @@ class FetchedModel:
     thinking_level_map: dict[str, str | None] | None = None
     is_free: bool = False
     hidden: bool = False
-    # Per-model endpoint override (e.g. Junie's multi-route gateway). Empty =
+    # Per-model endpoint override (a provider's multi-route gateway). Empty =
     # use the provider-level base_url.
     base_url: str = ""
     # Per-model transport override (e.g. "openai-responses"). Empty = use the
@@ -162,7 +162,7 @@ def _write_cache(provider_slug: str, models: list[FetchedModel], cooldown_minute
     _MODELS_CACHE.pop(provider_slug, None)
     _LITE_CACHE.pop(provider_slug, None)
     _IDS_CACHE.pop(provider_slug, None)
-    # A fetch landing here (devin/junie/sync paths) must not leave the
+    # A fetch landing here (devin/sync paths) must not leave the
     # whole-catalog memo in ctx.ai.models serving the pre-fetch list.
     invalidate_all_models_cache()
     try:
@@ -378,45 +378,10 @@ def _fetch_devin_models(provider) -> list[FetchedModel]:
     return models
 
 
-def _fetch_junie_models(provider) -> list[FetchedModel]:
-    """Fetch Junie models the current license can run.
-
-    ingrazzio exposes one OpenAI-compatible route per vendor (``/v1``), so the
-    per-model ``base_url`` from the listing wins; the transport is chosen per
-    model too (``/responses`` for ``gpt-6*``, ``/messages`` for Claude).
-    """
-    try:
-        from ctx.ai.oauth.junie import list_junie_models_sync
-
-        raw = list_junie_models_sync()
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("Error fetching junie models: %s", exc)
-        return []
-    models = [
-        FetchedModel(
-            id=m["id"],
-            name=m.get("name") or m["id"],
-            supports_thinking=True,
-            is_free=bool(m.get("is_free", True)),
-            base_url=str(m.get("base_url") or "")
-            or str(m.get("route_url") or "")
-            .removesuffix("/chat/completions")
-            .removesuffix("/responses"),
-            api=m.get("api") or "",
-        )
-        for m in raw
-        if m.get("id")
-    ]
-    _write_cache(provider.slug, models, provider.model_parser.cooldown_minutes)
-    return models
-
-
 def _fetch_models_sync(provider) -> list[FetchedModel]:
     """Fetch models from a provider's /models endpoint (sync, with network)."""
     if provider.slug == "devin":
         return _fetch_devin_models(provider)
-    if provider.slug == "junie":
-        return _fetch_junie_models(provider)
     if not provider.fetch_models or not provider.base_url:
         return []
 

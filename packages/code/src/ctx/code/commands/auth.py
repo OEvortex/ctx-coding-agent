@@ -29,7 +29,6 @@ from ctx.ai import (
     is_copilot_logged_in,
     is_deepai_logged_in,
     is_devin_logged_in,
-    junie_login,
     list_providers,
     save_api_key,
 )
@@ -77,7 +76,6 @@ def _oauth_providers() -> list[tuple[str, str, bool]]:
         ("codex", "OpenAI Codex", _logged_in("codex", is_codex_logged_in)),
         ("cline", "Cline (WorkOS)", _logged_in("cline", is_cline_logged_in)),
         ("devin", "Devin", _logged_in("devin", is_devin_logged_in)),
-        ("junie", "Junie (JetBrains)", False),
         ("deepai", "DeepAI", _logged_in("deepai", is_deepai_logged_in)),
     ]
 
@@ -257,7 +255,6 @@ class AuthCommands(CommandSupport):
             "github-copilot": copilot_login,
             "codex": codex_login,
             "cline": cline_login,
-            "junie": junie_login,
             "deepai": deepai_login,
         }
         flow = flows.get(provider_id)

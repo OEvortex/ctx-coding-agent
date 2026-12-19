@@ -88,6 +88,9 @@ def set_ambiguous(wide: bool | None) -> None:
     global _ambiguous_override
     _ambiguous_override = wide
     char_width.cache_clear()
+    # width() caches whole strings too: leaving that layer warm reported the
+    # old measurement for every row already drawn once.
+    _width_cached.cache_clear()
 
 
 def ambiguous_pinned() -> bool:

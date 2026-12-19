@@ -101,9 +101,23 @@ def new_machine_uuid() -> str:
     return str(uuid.uuid4())
 
 
+#: The OS probe, memoized. On Windows it runs PowerShell and the registry, on
+#: macOS ``ioreg``; it used to run on every request that built headers.
+_RAW_MACHINE_ID: str | None = None
+
+
 def _detected_fingerprint() -> str:
-    """Fingerprint of the OS machine id, or ``""`` when it cannot be read."""
-    raw = os_env_machine_id() or _detect_machine_raw()
+    """Fingerprint of the OS machine id, or ``""`` when it cannot be read.
+
+    ``DEEPAI_MACHINE_ID`` is checked live so an override still wins; the
+    expensive OS detection behind it runs once per process.
+    """
+    global _RAW_MACHINE_ID
+    raw = os_env_machine_id()
+    if not raw:
+        if _RAW_MACHINE_ID is None:
+            _RAW_MACHINE_ID = _detect_machine_raw()
+        raw = _RAW_MACHINE_ID
     return machine_fingerprint(raw) if raw else ""
 
 

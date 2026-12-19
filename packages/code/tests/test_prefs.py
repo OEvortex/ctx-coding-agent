@@ -1,4 +1,4 @@
-"""vx preferences file: history rows."""
+"""vx preferences: stored in ctx.db, migrated from the old JSON file."""
 
 import json
 
@@ -7,91 +7,137 @@ from ctx.code import prefs
 
 
 @pytest.fixture
-def prefs_file(tmp_path, monkeypatch):
-    path = tmp_path / "vx-prefs.json"
-    monkeypatch.setattr(prefs, "prefs_path", lambda: path)
-    return path
+def prefs_store(tmp_path, monkeypatch):
+    """An isolated ctx.db for this test."""
+    from ctx.core import store
+
+    monkeypatch.setattr(store, "db_path", lambda: tmp_path / "ctx.db")
+    monkeypatch.setattr(prefs, "_LEGACY_CHECKED", False)
+    return store
+
+
+def stored(store) -> dict:
+    raw = store.get_meta(prefs._PREF_KEY)
+    return json.loads(raw) if raw else {}
+
+
+def seed(store, value) -> None:
+    store.set_meta(prefs._PREF_KEY, value if isinstance(value, str) else json.dumps(value))
 
 
 class TestDefaults:
-    def test_history_rows_default_zero(self, prefs_file):
+    def test_history_rows_default_zero(self, prefs_store):
         assert prefs.history_rows() == prefs.DEFAULT_HISTORY_ROWS == 0
 
 
 class TestRoundTrip:
-    def test_set_and_read_history_rows(self, prefs_file):
+    def test_set_and_read_history_rows(self, prefs_store):
         prefs.set_history_rows(5000)
         assert prefs.history_rows() == 5000
-        assert json.loads(prefs_file.read_text())["history_rows"] == 5000
+        assert stored(prefs_store)["history_rows"] == 5000
 
-    def test_negative_clamped_to_zero(self, prefs_file):
+    def test_negative_clamped_to_zero(self, prefs_store):
         prefs.set_history_rows(-5)
         assert prefs.history_rows() == 0
 
-    def test_preserves_other_keys(self, prefs_file):
-        prefs_file.write_text(json.dumps({"other": 1}))
+    def test_preserves_other_keys(self, prefs_store):
+        seed(prefs_store, {"other": 1})
         prefs.set_history_rows(100)
-        data = json.loads(prefs_file.read_text())
+        data = stored(prefs_store)
         assert data["other"] == 1 and data["history_rows"] == 100
 
 
 class TestCorrupt:
-    def test_bad_json_returns_defaults(self, prefs_file):
-        prefs_file.write_text("{not json")
+    def test_bad_json_returns_defaults(self, prefs_store):
+        seed(prefs_store, "{not json")
         assert prefs.history_rows() == 0
 
-    def test_non_dict_json_returns_defaults(self, prefs_file):
-        prefs_file.write_text("[1,2]")
+    def test_non_dict_json_returns_defaults(self, prefs_store):
+        seed(prefs_store, "[1,2]")
         assert prefs.history_rows() == 0
 
-    def test_wrong_type_history_falls_back(self, prefs_file):
-        prefs_file.write_text(json.dumps({"history_rows": "lots"}))
+    def test_wrong_type_history_falls_back(self, prefs_store):
+        seed(prefs_store, {"history_rows": "lots"})
         assert prefs.history_rows() == 0
+
+
+class TestLegacyMigration:
+    def test_the_old_json_file_is_imported_and_removed(self, prefs_store, tmp_path):
+        legacy = tmp_path / "vx-prefs.json"
+        legacy.write_text(json.dumps({"history_rows": 500, "sidebar_plan_open": False}))
+
+        assert prefs.history_rows() == 500
+        assert prefs.sidebar_folds()[0] is False
+        assert not legacy.exists()
+
+    def test_the_database_wins_on_a_conflict(self, prefs_store, tmp_path):
+        seed(prefs_store, {"history_rows": 100})
+        (tmp_path / "vx-prefs.json").write_text(json.dumps({"history_rows": 500, "other": 1}))
+
+        assert prefs.history_rows() == 100
+        assert stored(prefs_store)["other"] == 1
+
+    def test_a_corrupt_legacy_file_is_left_alone(self, prefs_store, tmp_path):
+        legacy = tmp_path / "vx-prefs.json"
+        legacy.write_text("{not json")
+
+        assert prefs.history_rows() == 0
+        assert legacy.exists()
+
+
+class TestAttribution:
+    def test_on_by_default(self, prefs_store):
+        assert prefs.attribution_enabled() is True
+
+    def test_round_trip(self, prefs_store):
+        prefs.set_attribution_enabled(False)
+        assert prefs.attribution_enabled() is False
+        assert stored(prefs_store)["attribution"] is False
 
 
 class TestLabel:
-    def test_unlimited(self, prefs_file):
+    def test_unlimited(self, prefs_store):
         assert prefs.history_label(0) == "unlimited"
 
-    def test_formatted(self, prefs_file):
+    def test_formatted(self, prefs_store):
         assert prefs.history_label(5000) == "5,000 rows"
 
 
 class TestAmbiguousWidthCache:
     """The remembered terminal measurement: ask once, not on every start."""
 
-    def test_unknown_terminal_has_no_answer(self, prefs_file):
+    def test_unknown_terminal_has_no_answer(self, prefs_store):
         assert prefs.ambiguous_width("xterm") is None
 
-    def test_round_trips_a_measurement(self, prefs_file):
+    def test_round_trips_a_measurement(self, prefs_store):
         prefs.set_ambiguous_width("xterm-kitty", 2)
         assert prefs.ambiguous_width("xterm-kitty") == 2
 
-    def test_a_silent_terminal_is_remembered_as_zero(self, prefs_file):
+    def test_a_silent_terminal_is_remembered_as_zero(self, prefs_store):
         prefs.set_ambiguous_width("dumb", 0)
         assert prefs.ambiguous_width("dumb") == 0
 
-    def test_a_stale_answer_is_asked_again(self, prefs_file):
+    def test_a_stale_answer_is_asked_again(self, prefs_store):
         prefs.set_ambiguous_width("xterm", 2)
-        data = json.loads(prefs_file.read_text())
+        data = stored(prefs_store)
         data["ambiguous_width"]["xterm"]["checked"] -= prefs.AMBIGUOUS_TTL_SECONDS + 1
-        prefs_file.write_text(json.dumps(data))
+        seed(prefs_store, data)
         assert prefs.ambiguous_width("xterm") is None
 
-    def test_nonsense_entries_are_ignored(self, prefs_file):
+    def test_nonsense_entries_are_ignored(self, prefs_store):
         for bad in ("2", {"cells": 7, "checked": 1}, {"cells": True, "checked": 9}, 3):
-            prefs_file.write_text(json.dumps({"ambiguous_width": {"xterm": bad}}))
+            seed(prefs_store, {"ambiguous_width": {"xterm": bad}})
             assert prefs.ambiguous_width("xterm") is None
 
-    def test_keeps_the_newest_terminals_only(self, prefs_file):
+    def test_keeps_the_newest_terminals_only(self, prefs_store):
         for index in range(prefs.AMBIGUOUS_CACHE_LIMIT + 4):
             prefs.set_ambiguous_width(f"term-{index}", 1)
-        data = json.loads(prefs_file.read_text())["ambiguous_width"]
+        data = stored(prefs_store)["ambiguous_width"]
         assert len(data) == prefs.AMBIGUOUS_CACHE_LIMIT
         assert "term-0" not in data
         assert f"term-{prefs.AMBIGUOUS_CACHE_LIMIT + 3}" in data
 
-    def test_forget_clears_every_answer(self, prefs_file):
+    def test_forget_clears_every_answer(self, prefs_store):
         prefs.set_ambiguous_width("xterm", 2)
         prefs.forget_ambiguous_widths()
         assert prefs.ambiguous_width("xterm") is None

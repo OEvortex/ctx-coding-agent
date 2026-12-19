@@ -33,7 +33,10 @@ class StubTerminal:
 
 @pytest.fixture(autouse=True)
 def _own_prefs(tmp_path, monkeypatch):
-    monkeypatch.setattr(prefs, "prefs_path", lambda: tmp_path / "vx-prefs.json")
+    from ctx.core import store
+
+    monkeypatch.setattr(store, "db_path", lambda: tmp_path / "ctx.db")
+    monkeypatch.setattr(prefs, "_LEGACY_CHECKED", False)
 
 
 @pytest.fixture(autouse=True)

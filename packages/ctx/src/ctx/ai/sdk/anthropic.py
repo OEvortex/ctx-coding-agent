@@ -16,7 +16,7 @@ import aiohttp
 from ctx.ai.provider_hooks import prepare_request
 from ctx.ai.sdk._sse import SSEState, StreamTruncatedError, iter_sse_json
 from ctx.ai.sdk.base import BaseLLMSDK, GenerationConfig, GenerationResponse, Message, ToolCall
-from ctx.ai.sdk.openai import _flatten_tool_schemas
+from ctx.ai.sdk.openai import _apply_rejected_params, _flatten_tool_schemas, _rejected_params
 from ctx.ai.thinking import ANTHROPIC_MESSAGES, resolve_reasoning_params
 
 logger = logging.getLogger(__name__)
@@ -534,9 +534,9 @@ class AnthropicSDK(BaseLLMSDK):
             provider=self._provider_slug or "anthropic", payload=payload
         )
         model = payload["model"]
-        tried: set[str] = set()
+        tried = _rejected_params(self, model, "messages")
         for attempt in range(_MAX_PARAM_FALLBACKS + 1):
-            current = payload
+            current = _apply_rejected_params(payload, tried, _PARAM_FALLBACKS)
 
             async def _do(current: dict[str, Any] = current) -> dict[str, Any]:
                 async with self.client.post(
@@ -618,9 +618,9 @@ class AnthropicSDK(BaseLLMSDK):
     async def _open_stream(
         self, stack: AsyncExitStack, payload: dict[str, Any], headers: dict[str, str] | None
     ) -> aiohttp.ClientResponse:
-        tried: set[str] = set()
+        tried = _rejected_params(self, str(payload.get("model") or ""), "messages")
         for attempt in range(_MAX_PARAM_FALLBACKS + 1):
-            current = payload
+            current = _apply_rejected_params(payload, tried, _PARAM_FALLBACKS)
 
             async def _open(current: dict[str, Any] = current) -> aiohttp.ClientResponse:
                 return await stack.enter_async_context(self._post_stream(current, headers))

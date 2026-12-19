@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **`vx gh-app` maintenance command** — GitHub App setup, status, tokens and
+  repo push auth, run from `cli.py` without booting the TUI or plugin graph
+  (alongside `vx attribution`).
+- **AST search in the `search` tool** (`mode="ast"`) — pure-stdlib structural
+  search for Python source with metavariables (`$X` one node, `$$$X` many),
+  backed by `ast-grep` when it is installed, plus per-file Python AST matching.
 - **Commit attribution, in `/settings` and as `vx attribution`** — a managed
   `commit-msg` hook appends a `Co-Authored-By` trailer (default
   `Jarvis <noreply@jarvis>`; override with `--trailer`) to commits made from an

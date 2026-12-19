@@ -51,7 +51,7 @@ A command handler that raises is reported as `/<cmd> failed: <exc>` in the trans
 
 | Command | Arguments | What it does |
 |---|---|---|
-| `/login` | | Three-way picker: OAuth (GitHub Copilot, OpenAI Codex, Cline, Devin, Junie, DeepAI), API key for any keyed provider, or keyless/local providers. `/login <provider>` jumps straight to that provider's flow |
+| `/login` | | Three-way picker: OAuth (GitHub Copilot, OpenAI Codex, Cline, Devin, DeepAI), API key for any keyed provider, or keyless/local providers. `/login <provider>` jumps straight to that provider's flow |
 | `/logout` | | Picker of providers with stored credentials; `/logout <provider>` clears one directly |
 
 OAuth providers open a browser and print the authorization URL. API keys are entered through a secret prompt; when a stored key already exists the prompt offers Update / Clear / Cancel. After any login vx refreshes that provider's model list.

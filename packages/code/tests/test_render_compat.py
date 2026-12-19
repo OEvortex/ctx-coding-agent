@@ -341,8 +341,10 @@ class TestWidthPolicyResolution:
     @pytest.fixture(autouse=True)
     def clean(self, tmp_path, monkeypatch):
         from ctx.code import prefs
+        from ctx.core import store
 
-        monkeypatch.setattr(prefs, "prefs_path", lambda: tmp_path / "vx-prefs.json")
+        monkeypatch.setattr(store, "db_path", lambda: tmp_path / "ctx.db")
+        monkeypatch.setattr(prefs, "_LEGACY_CHECKED", False)
         monkeypatch.delenv("VX_AMBIGUOUS_WIDTH", raising=False)
         for name in ("LC_ALL", "LC_CTYPE", "LANG"):
             monkeypatch.delenv(name, raising=False)

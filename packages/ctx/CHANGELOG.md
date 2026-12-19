@@ -8,6 +8,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Rejected optional params are remembered per endpoint** — a gateway that
+  400s on `temperature`, `top_p` or an unflattened tool schema made every call
+  re-probe it: one round trip per rejected field before a token was generated.
+  The OpenAI, Responses and Anthropic transports now share one rejection set
+  keyed by `(base_url, provider, model, transport)` and pre-apply it
+  (`_apply_rejected_params`), so the fallback dance runs once per endpoint.
+  `reset_rejected_params()` forgets it (tests, or after an endpoint change).
+
+### Changed
+
+- **DeepAI headers stop re-probing the machine on every request** — the OS
+  machine id (PowerShell + registry on Windows, `ioreg` on macOS) is now
+  detected once per process (`DEEPAI_MACHINE_ID` is still read live so an
+  override wins), and a check-in only takes a thread hop when it is actually
+  due; the call proof runs inline since it is pure hashing.
+
+### Removed
+
+- **The Junie (JetBrains) OAuth provider** — it never worked end to end, so
+  `ctx.ai.oauth.junie`, its `ProviderInfo` entry (ingrazzio base URL,
+  `JUNIE_API_KEY`, GPT-6 Luna), its token/availability probes, its model fetcher
+  and its `/login` row and flow are gone. Its two tests are removed with it.
+
+### Added
+
 - **`load_skills` caches its discovery** — every caller (prompt builder, skill
   tool, `/skills`, `/reload`) re-walked each skills directory and re-parsed every
   frontmatter: 58 ms cold, and the tool called it twice per lookup. Results are

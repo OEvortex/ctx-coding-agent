@@ -49,8 +49,7 @@ class ProviderInfo:
     known_models: tuple[str, ...] = ()
     supports_tools: bool = True
     supports_vision: bool = False
-    #: Models that see images on a provider whose default is text-only, e.g.
-    #: junie serves Qwen (text) and GPT-6 Luna (vision) behind one slug.
+    #: Models that see images on a provider whose default is text-only.
     #: Entries match the full model id, its bare name, or an ``fnmatch`` glob.
     vision_models: tuple[str, ...] = ()
     api_key_optional: bool = False
@@ -180,16 +179,6 @@ def is_oauth_provider(slug: str) -> bool:
     return slug in _get_builtin_oauth_providers()
 
 
-def _junie_headers() -> dict[str, str]:
-    """Junie/ingrazzio client + license headers, or bare defaults if unavailable."""
-    try:
-        from ctx.ai.oauth.junie import junie_provider_headers
-
-        return junie_provider_headers()
-    except Exception:  # noqa: BLE001
-        return {"User-Agent": "junie-cli:26.11.3", "X-LLM-Model": "openai"}
-
-
 def _freepi_headers() -> dict[str, str]:
     """FreePi client headers: the CLI's version and the ``pi`` user agent.
 
@@ -302,23 +291,6 @@ def _get_builtin_oauth_providers() -> dict[str, ProviderInfo]:
             fetch_models=True,
             models_endpoint="/exa.api_server_pb.ApiServerService/GetCascadeModelConfigs",
             headers={},
-        ),
-        "junie": ProviderInfo(
-            slug="junie",
-            display_name="Junie (JetBrains)",
-            description="Junie CLI / JetBrains Junie Lite free tier (GPT-6 Luna).",
-            family="openai_compat",
-            api="openai-responses",
-            base_url="https://ingrazzio-cloud-prod.labs.jb.gg/v1",
-            api_key_env="JUNIE_API_KEY",
-            known_models=("gpt-6-luna",),
-            supports_tools=True,
-            supports_vision=False,
-            vision_models=("gpt-6-luna",),
-            supports_thinking=True,
-            fetch_models=True,
-            models_endpoint="/models",
-            headers=_junie_headers(),
         ),
         "deepai": ProviderInfo(
             slug="deepai",
@@ -435,14 +407,6 @@ def detect_provider_from_env() -> ProviderInfo:
                     return p
             except Exception:  # noqa: BLE001
                 logger.debug("devin login probe failed", exc_info=True)
-        elif slug == "junie":
-            try:
-                from ctx.ai.oauth.junie import is_junie_logged_in
-
-                if is_junie_logged_in():
-                    return p
-            except Exception:  # noqa: BLE001
-                logger.debug("junie login probe failed", exc_info=True)
 
     for slug in order:
         p = providers[slug]
@@ -483,13 +447,6 @@ def is_provider_configured(p: ProviderInfo) -> bool:
             from ctx.ai.oauth.devin import is_devin_logged_in
 
             return is_devin_logged_in()
-        except Exception:  # noqa: BLE001
-            return False
-    if p.slug == "junie":
-        try:
-            from ctx.ai.oauth.junie import is_junie_logged_in
-
-            return is_junie_logged_in()
         except Exception:  # noqa: BLE001
             return False
     from ctx.ai.oauth.dynamic import has_api_key

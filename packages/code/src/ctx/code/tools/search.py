@@ -44,6 +44,18 @@ MAX_RESULTS = 200
 #: A search that has not finished in this long is a search with the wrong scope.
 TIMEOUT_SECONDS = 20.0
 _EXIT_POLL_SECONDS = 0.02
+#: The exit poll starts fast and backs off: a backend that exits in ms is
+#: noticed in ms, while a long one costs almost nothing to watch.
+_EXIT_POLL_MIN_SECONDS = 0.001
+
+#: Longest hit text kept per line: a minified blob or a base64 image must not
+#: ride into context. A clipped line says so, so the model knows to `read` it.
+MAX_HIT_TEXT = 400
+
+#: Past this many matches the Python rung stops counting. The number reported
+#: is then a lower bound (rendered with a ``+``), instead of pretending the
+#: limit+1 hits it gave up at are all there is.
+COUNT_CAP = MAX_RESULTS * 10
 
 #: Enough for any real answer; a cap so a runaway pattern cannot eat memory.
 MAX_OUTPUT_BYTES = 8 * 1024 * 1024
@@ -115,6 +127,24 @@ def _first_str(data: dict[str, Any], keys: tuple[str, ...]) -> str:
     return ""
 
 
+def _ext_alias_glob(value: str) -> str:
+    """``ext: py`` / ``ext: py,md`` mean ``*.py`` / ``*.{py,md}``.
+
+    A bare word is an extension, not a file name: passing ``py`` to rg as
+    ``--glob py`` matches a file literally called ``py`` and silently answers
+    nothing for a model that asked for Python files.
+    """
+    items = [item.strip().lstrip(".") for item in value.split(",") if item.strip()]
+    if not items:
+        return value
+    globs = [item if any(ch in item for ch in "*?[") else f"*.{item}" for item in items]
+    if len(globs) == 1:
+        return globs[0]
+    if all(glob.startswith("*.") and not any(ch in glob[2:] for ch in "*?[{,") for glob in globs):
+        return "*.{" + ",".join(glob[2:] for glob in globs) + "}"
+    return globs[0]
+
+
 def _which(name: str) -> str | None:
     """Separate so a test can take a tool away without touching PATH."""
     return shutil.which(name)
@@ -152,13 +182,15 @@ class SearchParams(BaseModel):
     pattern: str | list[str] = Field(
         default="",
         description=(
-            "Search regex in content mode; filename glob (e.g. `*.md`) in files mode. "
-            "Use a list for multiple patterns; `a|b` is regex OR, not glob OR."
+            "Search regex in content mode; filename glob in files mode; code in ast mode "
+            "(`$X` = one node, `$$$X` = many). A list runs each pattern; in content mode "
+            "`a|b` is regex OR."
         ),
     )
 
-    mode: Literal["content", "files"] = Field(
-        default="content", description="content searches text; files finds paths."
+    mode: Literal["content", "files", "ast"] = Field(
+        default="content",
+        description="content searches text; files finds paths; ast matches code structure.",
     )
     path: str = Field(default="", description="Where to search; defaults to the cwd")
     glob: str = Field(default="", description="Only files matching this glob, e.g. `*.py`")
@@ -186,9 +218,15 @@ class SearchParams(BaseModel):
             if found:
                 out["path"] = found
         if not out.get("glob"):
-            found = _first_str(out, _GLOB_ALIASES)
-            if found:
-                out["glob"] = found
+            for key in _GLOB_ALIASES:
+                value = out.get(key)
+                if isinstance(value, str) and value.strip():
+                    out["glob"] = (
+                        _ext_alias_glob(value.strip())
+                        if key in ("extension", "ext")
+                        else value.strip()
+                    )
+                    break
         if out.get("mode") in (None, ""):
             out["mode"] = "content"
         return out
@@ -211,6 +249,8 @@ class SearchParams(BaseModel):
         flat = str(value or "content").strip().lower()
         if flat in ("file", "files", "paths", "path", "list", "name"):
             return "files"
+        if flat in ("ast", "ast-grep", "structural", "syntax", "code"):
+            return "ast"
         return "content"
 
     def pattern_list(self) -> list[str]:
@@ -254,8 +294,11 @@ class SearchParams(BaseModel):
         """The top-level alternatives of the pattern, or [] if it is one thing.
 
         Only a clean ``a|b`` splits: a ``|`` inside ``(…)`` or ``[…]`` is not
-        something the user is asking to be counted separately.
+        something the user is asking to be counted separately. In ast mode the
+        pattern is code, where ``|`` is a bitwise-or operator, not a union.
         """
+        if self.mode == "ast":
+            return []
         if isinstance(self.pattern, list):
             items = self.pattern_list()
             return items if len(items) > 1 else []
@@ -321,6 +364,8 @@ class Outcome:
     #: The backend produced more than MAX_OUTPUT_BYTES and was killed: what is
     #: here is real, just incomplete.
     byte_capped: bool = False
+    #: ``total`` is a lower bound (work stopped before the end), rendered ``N+``.
+    total_at_least: bool = False
 
     def empty(self) -> bool:
         return not self.hits and not self.files
@@ -398,12 +443,14 @@ async def _run(argv: list[str], cwd: Path, timeout: float = TIMEOUT_SECONDS) -> 
 
     timed_out = False
     deadline = time.monotonic() + timeout
+    delay = _EXIT_POLL_MIN_SECONDS
     while proc.returncode is None:
         if time.monotonic() >= deadline:
             timed_out = True
             _kill(proc)
             break
-        await asyncio.sleep(_EXIT_POLL_SECONDS)
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, _EXIT_POLL_SECONDS)
 
     with_grace = 0.3
     for task in (reader, err_reader):
@@ -464,17 +511,35 @@ def _ignore_glob(params: SearchParams) -> str:
 
 def _is_ignored(path: Path, scope: Path) -> bool:
     try:
-        parts = path.resolve().relative_to(scope.resolve()).parts[:-1]
+        parts = Path(os.path.abspath(path)).relative_to(os.path.abspath(scope)).parts[:-1]
     except ValueError:
         parts = path.parts[:-1]
     return any(part in IGNORED_DIRS for part in parts)
 
 
 def _rel(path: Path, cwd: Path) -> str:
+    """``path`` as the model should read it: relative to ``cwd`` when under it.
+
+    Deliberately no ``Path.resolve()``: it stats every component of every hit,
+    and a 2,700-hit search spent ~800 ms in ``lstat`` alone (157 ms after this
+    change). ``abspath`` only normalizes strings plus one ``getcwd``.
+    """
+    absolute = Path(os.path.abspath(path))
+    base = Path(os.path.abspath(cwd))
     try:
-        return str(path.resolve().relative_to(cwd.resolve()))
+        return str(absolute.relative_to(base))
     except ValueError:
+        # Outside the cwd: keep the caller's form (usually absolute) rather
+        # than a `../../..` that is worse than the real path.
         return str(path)
+
+
+def _clip(text: str) -> str:
+    """One hit's text, trimmed and marked when it was cut at MAX_HIT_TEXT."""
+    text = text.rstrip()
+    if len(text) <= MAX_HIT_TEXT:
+        return text
+    return text[: MAX_HIT_TEXT - 1] + "…"
 
 
 def _refusal(scope: Path, params: SearchParams) -> str:
@@ -518,7 +583,7 @@ def _git_files(scope: Path) -> list[Path] | None:
     for raw in done.stdout.split(b"\0"):
         if not raw:
             continue
-        rel = Path(raw.decode("utf-8", "replace"))
+        rel = Path(os.fsdecode(raw))
         if prefix.parts and rel.parts[: len(prefix.parts)] != prefix.parts:
             continue
         out.append(root / rel)
@@ -589,7 +654,11 @@ def _rg_args(params: SearchParams) -> list[str]:
     rg = _which("rg")
     if rg is None:
         return []
-    args = [rg, "--line-number", "--no-heading", "--color=never", "--no-messages"]
+    # ``--hidden``: dotfiles and dot-directories (.github, .gitignore, …) are
+    # ordinary search targets for an agent, and without it the rg rung
+    # silently disagreed with the Python floor about the same query. The
+    # exclusion glob below keeps .git/.venv out.
+    args = [rg, "--line-number", "--no-heading", "--color=never", "--no-messages", "--hidden"]
     if params.literal_single():
         args.append("--fixed-strings")
     if not params.case_sensitive:
@@ -617,7 +686,7 @@ def _parse_lines(text: str, scope: Path, cwd: Path) -> list[Hit]:
             Hit(
                 path=_rel(scope / parts[0].removeprefix("./"), cwd),
                 line=int(parts[1]),
-                text=parts[2].rstrip()[:400],
+                text=_clip(parts[2]),
             )
         )
     return hits
@@ -643,6 +712,8 @@ async def _rg_search(params: SearchParams, scope: Path, cwd: Path) -> Outcome | 
         hits, counts = _parse_lines(text, scope, cwd), {}
     outcome = _trim(params, Outcome(hits=hits, backend="rg", counts=counts))
     outcome.byte_capped = run.capped
+    # Killed at the byte cap: more matches existed past what was parsed.
+    outcome.total_at_least = run.capped
     return outcome
 
 
@@ -661,11 +732,7 @@ def _parse_json(text: str, scope: Path, cwd: Path) -> tuple[list[Hit], dict[str,
         line = data.get("line_number") or 0
         body = ((data.get("lines") or {}).get("text") or "").rstrip("\n")
         hits.append(
-            Hit(
-                path=_rel(scope / path.removeprefix("./"), cwd),
-                line=line,
-                text=body.rstrip()[:400],
-            )
+            Hit(path=_rel(scope / path.removeprefix("./"), cwd), line=line, text=_clip(body))
         )
         # One per line, like the row's own "3 matches": a line that says
         # `needle = needle_fn(1)` is one match, not two, and the counts have to
@@ -714,6 +781,7 @@ async def _git_grep(params: SearchParams, scope: Path, cwd: Path) -> Outcome | N
         hits = [hit for hit in hits if fnmatch.fnmatch(Path(hit.path).name, params.glob)]
     outcome = _trim(params, Outcome(hits=hits, backend="git grep"))
     outcome.byte_capped = run.capped
+    outcome.total_at_least = run.capped
     return outcome
 
 
@@ -733,6 +801,7 @@ def _scan(params: SearchParams, files: list[Path], cwd: Path, backend: str) -> O
         return Outcome(backend=backend, error=f"bad pattern: {exc}")
     hits: list[Hit] = []
     limit = params.limit()
+    counted = 0
     for path in files:
         try:
             data = path.read_bytes()
@@ -743,16 +812,23 @@ def _scan(params: SearchParams, files: list[Path], cwd: Path, backend: str) -> O
         text = data.decode("utf-8", "replace")
         for number, line in enumerate(text.splitlines(), 1):
             if regex.search(line):
-                hits.append(Hit(path=_rel(path, cwd), line=number, text=line.rstrip()[:400]))
-                if len(hits) > limit:
+                counted += 1
+                if len(hits) < limit:
+                    hits.append(Hit(path=_rel(path, cwd), line=number, text=_clip(line)))
+                if counted >= COUNT_CAP:
+                    # Keep the answer bounded, but say the number is a floor.
                     return Outcome(
-                        hits=hits[:limit], backend=backend, truncated=True, total=len(hits)
+                        hits=hits,
+                        backend=backend,
+                        truncated=True,
+                        total=counted,
+                        total_at_least=True,
                     )
-    return Outcome(hits=hits, backend=backend)
+    return Outcome(hits=hits, backend=backend, truncated=counted > limit, total=counted)
 
 
-def _trim(params: SearchParams, outcome: Outcome) -> Outcome:
-    limit = params.limit()
+def _trim(params: SearchParams, outcome: Outcome, limit: int | None = None) -> Outcome:
+    limit = params.limit() if limit is None else limit
     outcome.total = len(outcome.hits) or len(outcome.files)
     if len(outcome.hits) > limit:
         outcome.hits = outcome.hits[:limit]
@@ -800,7 +876,11 @@ async def _fd_files(params: SearchParams, scope: Path, cwd: Path) -> Outcome | N
     if params.no_ignore:
         args.append("--unrestricted")
     else:
-        args += ["--exclude", _ignore_glob(params).removeprefix("!")]
+        # Hidden entries included, one --exclude per build/VCS dir (fd takes a
+        # glob per flag; no brace-syntax dependency).
+        args.append("--hidden")
+        for name in sorted(IGNORED_DIRS):
+            args += ["--exclude", name]
     if params.case_sensitive:
         args.append("--case-sensitive")
     globs = _name_globs(params) or [""]
@@ -827,7 +907,7 @@ async def _rg_files(params: SearchParams, scope: Path, cwd: Path) -> Outcome | N
     if params.no_ignore:
         args.append("--no-ignore")
     else:
-        args += ["--glob", _ignore_glob(params)]
+        args += ["--hidden", "--glob", _ignore_glob(params)]
     run = await _run([*args, "."], scope)
     if run.timed_out:
         return Outcome(backend="rg --files", timed_out=True)
@@ -849,6 +929,225 @@ async def _files_ladder(params: SearchParams, scope: Path, cwd: Path) -> Outcome
     backend = "git files" if _git_root(scope) is not None else "python"
     files = [_rel(path, cwd) for path in _candidates(scope, params)]
     return _trim(params, Outcome(files=sorted(files), backend=backend))
+
+
+# =================================================================================================
+# Rungs: ast
+# =================================================================================================
+
+#: Extension -> language name, for per-file inference in ast mode.
+_EXT_LANG = {
+    ".py": "python",
+    ".pyi": "python",
+    ".ts": "ts",
+    ".tsx": "tsx",
+    ".js": "js",
+    ".jsx": "jsx",
+    ".rs": "rust",
+    ".go": "go",
+    ".rb": "ruby",
+    ".java": "java",
+    ".c": "c",
+    ".h": "c",
+    ".cc": "cpp",
+    ".cpp": "cpp",
+    ".hpp": "cpp",
+    ".cs": "csharp",
+    ".kt": "kotlin",
+    ".swift": "swift",
+    ".php": "php",
+    ".lua": "lua",
+    ".scala": "scala",
+    ".sh": "bash",
+    ".bash": "bash",
+}
+
+#: ast-grep binary, resolved and verified once. `sg` on a Linux PATH is often
+#: `newgrp`, so an `sg` only counts when its version says ast-grep.
+_AST_GREP: dict[str, str | None] = {}
+
+
+def _ast_grep_binary() -> str | None:
+    if "path" in _AST_GREP:
+        return _AST_GREP["path"]
+    found = _which("ast-grep")
+    if found is None:
+        sg = _which("sg")
+        if sg is not None:
+            try:
+                done = subprocess.run([sg, "--version"], capture_output=True, text=True, timeout=5)
+            except Exception:  # noqa: BLE001
+                done = None
+            if done is not None and "ast-grep" in (done.stdout + done.stderr).lower():
+                found = sg
+    _AST_GREP["path"] = found
+    return found
+
+
+def _ast_jobs(files: int) -> int:
+    """Fork for a big scan; small ones are not worth the pool setup."""
+    if files < 32:
+        return 1
+    return min(4, os.cpu_count() or 1)
+
+
+def _parse_ast_grep_json(text: str, base: Path, cwd: Path) -> list[Hit]:
+    hits: list[Hit] = []
+    for row in text.splitlines():
+        try:
+            event = json.loads(row)
+        except ValueError:
+            continue
+        path = event.get("file") or ""
+        line = (event.get("range") or {}).get("start", {}).get("line")
+        body = event.get("lines") or event.get("text") or ""
+        if not path or line is None:
+            continue
+        first = body.strip().splitlines()[0] if body.strip() else ""
+        # An absolute path survives the join; a relative one is under `base`.
+        hits.append(
+            Hit(path=_rel(base / path.removeprefix("./"), cwd), line=line + 1, text=_clip(first))
+        )
+    return hits
+
+
+async def _ast_grep_hits(
+    binary: str, params: SearchParams, lang: str, targets: list[Path], cwd: Path, limit: int
+) -> Outcome:
+    """One ast-grep language over an explicit file list.
+
+    The files are batched (a repo can name more files than argv allows) and
+    run with absolute paths, so the subprocess cwd cannot shift their meaning.
+    """
+    invocations: list[list[str]] = []
+    for pattern in params.pattern_list():
+        args = [
+            binary,
+            "run",
+            "--color",
+            "never",
+            "--json=stream",
+            "--pattern",
+            pattern,
+            "--lang",
+            lang,
+        ]
+        if params.glob:
+            args += ["--globs", params.glob]
+        for start in range(0, len(targets), 200):
+            batch = [str(path.absolute()) for path in targets[start : start + 200]]
+            invocations.append([*args, *batch])
+
+    hits: list[Hit] = []
+    capped = False
+    for argv in invocations:
+        run = await _run(argv, cwd)
+        if run.timed_out:
+            return Outcome(backend="ast-grep", timed_out=True)
+        if run.failed and not run.capped:
+            detail = run.err.strip().splitlines()[0] if run.err.strip() else f"exit {run.code}"
+            return Outcome(backend="ast-grep", error=f"ast-grep failed: {detail}")
+        text = _whole_lines(_text(run.out), run.capped)
+        hits.extend(_parse_ast_grep_json(text, cwd, cwd))
+        capped = capped or run.capped
+
+    seen: set[tuple[str, int, str]] = set()
+    unique: list[Hit] = []
+    for hit in hits:
+        key = (hit.path, hit.line, hit.text)
+        if key not in seen:
+            seen.add(key)
+            unique.append(hit)
+    outcome = _trim(params, Outcome(hits=unique, backend="ast-grep"), limit=limit)
+    outcome.byte_capped = capped
+    outcome.total_at_least = capped
+    return outcome
+
+
+def _python_ast_outcome(params: SearchParams, files: list[Path], cwd: Path) -> Outcome:
+    """The built-in rung: pure stdlib, every .py file, no binary needed."""
+    from ctx.code.tools import ast_search
+
+    found = ast_search.search_files(
+        params.pattern_list(), files, cwd=cwd, max_hits=MAX_RESULTS, jobs=_ast_jobs(len(files))
+    )
+    return Outcome(
+        hits=[Hit(path=hit.path, line=hit.line, text=hit.text) for hit in found.hits],
+        backend="python-ast",
+        scanned=found.scanned,
+        total=found.total,
+        truncated=found.truncated,
+        error=found.error,
+    )
+
+
+def _combine_ast(params: SearchParams, outcomes: list[Outcome]) -> Outcome:
+    """Union per-language results, then apply the caller's limit once."""
+    cap = params.limit()
+    hits: list[Hit] = []
+    total = scanned = 0
+    backends: list[str] = []
+    capped = at_least = False
+    error = ""
+    for outcome in outcomes:
+        hits.extend(outcome.hits)
+        total += outcome.total or len(outcome.hits)
+        scanned += outcome.scanned
+        capped = capped or outcome.byte_capped
+        at_least = at_least or outcome.total_at_least
+        if outcome.backend and outcome.backend not in backends:
+            backends.append(outcome.backend)
+        error = error or outcome.error
+    hits.sort(key=lambda hit: (hit.path, hit.line))
+    return Outcome(
+        hits=hits[:cap],
+        backend="+".join(backends) or "ast",
+        total=total,
+        scanned=scanned,
+        truncated=total > cap,
+        byte_capped=capped,
+        total_at_least=at_least,
+        error=error,
+    )
+
+
+async def _ast_ladder(params: SearchParams, scope: Path, cwd: Path) -> Outcome:
+    """Structural search with no language argument.
+
+    Every candidate file is grouped by its extension: Python runs on the
+    built-in stdlib engine, the other languages run through ast-grep when it
+    is installed.
+    """
+    if not params.pattern_list():
+        return Outcome(backend="ast", error="give a pattern")
+    files = [scope] if scope.is_file() else _candidates(scope, params)
+    groups: dict[str, list[Path]] = {}
+    for path in files:
+        language = _EXT_LANG.get(path.suffix)
+        if language:
+            groups.setdefault(language, []).append(path)
+    if not groups:
+        return Outcome(backend="ast", error="no source files to search")
+
+    outcomes: list[Outcome] = []
+    python_files = groups.pop("python", [])
+    if python_files:
+        outcomes.append(_python_ast_outcome(params, python_files, cwd))
+    if groups:
+        binary = _ast_grep_binary()
+        if binary is None:
+            names = ", ".join(sorted(groups))
+            if not any(outcome.hits for outcome in outcomes):
+                return Outcome(
+                    backend="ast-grep",
+                    error=(f"ast mode for {names} needs ast-grep installed (Python is built in)"),
+                )
+        else:
+            for language, paths in sorted(groups.items()):
+                outcomes.append(
+                    await _ast_grep_hits(binary, params, language, paths, cwd, limit=MAX_RESULTS)
+                )
+    return _combine_ast(params, outcomes)
 
 
 # =================================================================================================
@@ -885,9 +1184,9 @@ def _files_word(count: int) -> str:
 
 
 def _pattern_label(params: SearchParams) -> str:
-    # `a|b` is the union in content mode; in files mode these are names, so a
-    # comma-word list reads as one.
-    label = (", " if params.mode == "files" else "|").join(params.pattern_list())
+    # `a|b` is the union in content mode; in files/ast mode these are names or
+    # separate patterns, so a comma-word list reads as one.
+    label = (", " if params.mode in ("files", "ast") else "|").join(params.pattern_list())
     return label if len(label) <= 80 else label[:77] + "..."
 
 
@@ -952,7 +1251,7 @@ def _result(params: SearchParams, outcome: Outcome, elapsed: float) -> ToolResul
             )
         body = "\n".join(outcome.files)
         if outcome.truncated:
-            body += f"\n… showing {shown} of {total}; raise max_results for more."
+            body += f"\n… showing {shown} of {total}; narrow the pattern or add a glob."
         if outcome.byte_capped:
             body += "\n… output passed the byte cap; narrow the scope or add a glob."
         return ToolResult(
@@ -964,6 +1263,7 @@ def _result(params: SearchParams, outcome: Outcome, elapsed: float) -> ToolResul
 
     total = len(outcome.hits)
     found = outcome.total or total
+    at_least = "+" if outcome.total_at_least else ""
     file_count = len(dict.fromkeys(hit.path for hit in outcome.hits))
     if not total:
         # A file scope scans no files, so it is named instead of counted, and
@@ -972,7 +1272,9 @@ def _result(params: SearchParams, outcome: Outcome, elapsed: float) -> ToolResul
         where = params.scope().name if single else _files_word(outcome.scanned)
         hint = ""
         if not params.no_ignore and not single:
-            hint = " Ignored files were skipped; pass no_ignore=true to include them."
+            # No "pass no_ignore=true": that field is deliberately not in the
+            # schema (see SearchParams), so a hint naming it is a dead end.
+            hint = " Ignored files were skipped."
         return ToolResult(
             success=True,
             result=f"No matches for {pattern!r} in {where} · {outcome.backend}.{hint}",
@@ -985,7 +1287,7 @@ def _result(params: SearchParams, outcome: Outcome, elapsed: float) -> ToolResul
         lines.insert(0, counts)
     if outcome.truncated:
         lines.append(
-            f"… showing {total} of {found} matches; narrow the pattern or raise max_results."
+            f"… showing {total} of {found}{at_least} matches; narrow the pattern or add a glob."
         )
     if outcome.byte_capped:
         lines.append("… output passed the byte cap; narrow the pattern or add a glob.")
@@ -1047,7 +1349,9 @@ class SearchTool(BaseTool[SearchParams]):
             return _failed(params, f"no such path: {params.path or scope}")
         cwd = Path.cwd()
 
-        if scope.is_file():
+        if params.mode == "ast":
+            outcome = await _ast_ladder(params, scope, cwd)
+        elif scope.is_file():
             outcome = (
                 _scan(params, [scope], cwd, "python")
                 if params.mode == "content"

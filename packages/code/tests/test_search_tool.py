@@ -168,6 +168,44 @@ class TestAnswers:
         result = find(pattern="needle", path=str(tree / "alpha.py"))
         assert paths(result) == [str(tree / "alpha.py")]
 
+    def test_hidden_files_are_searched_on_every_rung(self, tree: Path, monkeypatch):
+        (tree / ".hidden.py").write_text("needle hidden\n")
+        (tree / ".github").mkdir()
+        (tree / ".github" / "ci.yml").write_text("needle ci\n")
+        real = search._which
+        for hide_these in ((), ("git",), ("rg", "git")):
+            monkeypatch.setattr(
+                search, "_which", lambda name, h=hide_these: None if name in h else real(name)
+            )
+            result = find(pattern="needle", path=str(tree))
+            found = paths(result)
+            backend = result.ui_data["backend"]
+            assert any(".hidden.py" in path for path in found), backend
+            assert any(".github" in path for path in found), backend
+            assert not any("skip.py" in path for path in found), backend
+
+    def test_a_long_line_is_clipped_with_a_marker(self, tree: Path):
+        (tree / "long.txt").write_text("needle " + "x" * 1000 + "\n")
+        result = find(pattern="needle", path=str(tree / "long.txt"))
+        row = result.ui_data["rows"][0]
+        assert len(row["text"]) == search.MAX_HIT_TEXT
+        assert row["text"].endswith("…")
+
+    def test_the_python_rung_counts_past_the_display_limit(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setattr(search, "_which", lambda name: None)
+        (tmp_path / "many.txt").write_text("".join(f"needle {i}\n" for i in range(60)))
+        result = find(pattern="needle", path=str(tmp_path))
+        assert result.ui_data["truncated"] is True
+        assert "showing 50 of 60 matches" in result.result
+
+    def test_past_the_count_cap_the_total_is_a_lower_bound(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setattr(search, "_which", lambda name: None)
+        (tmp_path / "many.txt").write_text(
+            "".join(f"needle {i}\n" for i in range(search.COUNT_CAP + 50))
+        )
+        result = find(pattern="needle", path=str(tmp_path))
+        assert f"of {search.COUNT_CAP}+ matches" in result.result
+
 
 class TestAlternatives:
     def test_counts_every_alternative_including_the_zero(self, tree: Path, monkeypatch):
@@ -204,6 +242,54 @@ class TestAlternatives:
         assert len(result.ui_data["rows"]) == 2
 
 
+class TestAstMode:
+    def test_python_ast_is_built_in(self, tree: Path):
+        result = find(mode="ast", pattern="def $F($$$A): $$$B", path=str(tree))
+        assert result.success, result.result
+        assert result.ui_data["backend"] == "python-ast"
+        assert any("gamma.py" in path for path in paths(result))
+
+    def test_the_engine_is_not_fooled_by_comments(self, tree: Path):
+        (tree / "trap.py").write_text('# raise X\ns = "raise X"\nraise X\n')
+        result = find(mode="ast", pattern="raise $E", path=str(tree / "trap.py"))
+        assert [row["line"] for row in result.ui_data["rows"]] == [3]
+
+    def test_a_mode_alias_is_accepted(self):
+        assert SearchParams(mode="structural").mode == "ast"
+        assert SearchParams(mode="AST").mode == "ast"
+
+    def test_an_invalid_pattern_is_an_error(self, tree: Path):
+        result = find(mode="ast", pattern="a(b", path=str(tree))
+        assert not result.success
+        assert "not valid Python" in (result.result or "")
+
+    def test_languages_are_inferred_per_file(self, tree: Path, monkeypatch):
+        (tree / "app.ts").write_text("const x = 1\n")
+        monkeypatch.setattr(search, "_which", lambda name: None)
+        monkeypatch.setattr(search, "_AST_GREP", {})
+        result = find(mode="ast", pattern="def $F($$$A): $$$B", path=str(tree))
+        assert result.success, result.result
+        # .py files ran on the built-in rung; the .ts file was skipped
+        # because ast-grep is absent and Python already answered.
+        assert result.ui_data["backend"] == "python-ast"
+
+    def test_a_scope_with_only_missing_engine_files_says_so(self, tmp_path: Path, monkeypatch):
+        (tmp_path / "app.ts").write_text("const x = 1\n")
+        monkeypatch.setattr(search, "_which", lambda name: None)
+        monkeypatch.setattr(search, "_AST_GREP", {})
+        result = find(mode="ast", pattern="const $X = $Y", path=str(tmp_path))
+        assert not result.success
+        assert "needs ast-grep" in (result.result or "")
+
+    def test_a_non_python_language_without_ast_grep_says_so(self, tmp_path: Path, monkeypatch):
+        (tmp_path / "lib.rs").write_text("fn main() {}\n")
+        monkeypatch.setattr(search, "_which", lambda name: None)
+        monkeypatch.setattr(search, "_AST_GREP", {})
+        result = find(mode="ast", pattern="fn $F() {}", path=str(tmp_path))
+        assert not result.success
+        assert "needs ast-grep" in (result.result or "")
+
+
 class TestRefusals:
     def test_the_root_is_refused(self):
         result = find(pattern="hint_row", path="/")
@@ -237,7 +323,15 @@ class TestParameters:
         params = SearchParams.model_validate({"query": "needle", "directory": "src", "ext": "py"})
         assert params.pattern == "needle"
         assert params.path == "src"
-        assert params.glob == "py"
+        # `ext` is an extension, not a file literally named "py".
+        assert params.glob == "*.py"
+
+    def test_a_comma_ext_alias_is_one_brace_glob(self):
+        assert SearchParams.model_validate({"query": "x", "ext": "py,md"}).glob == "*.{py,md}"
+        assert SearchParams.model_validate({"query": "x", "ext": ".py"}).glob == "*.py"
+
+    def test_an_explicit_glob_is_not_padded(self):
+        assert SearchParams(pattern="x", glob="tests").glob == "tests"
 
     def test_files_mode_aliases(self):
         assert SearchParams(mode="files").mode == "files"
@@ -249,7 +343,7 @@ class TestParameters:
 
     def test_model_schema_omits_fixed_search_options(self):
         properties = SearchParams.model_json_schema()["properties"]
-        assert not {"case_sensitive", "context_lines", "max_results", "no_ignore"} & set(
+        assert not {"case_sensitive", "context_lines", "lang", "max_results", "no_ignore"} & set(
             properties
         )
 
@@ -352,7 +446,9 @@ class TestEmptyStates:
         monkeypatch.setattr(search, "_which", lambda name: None)
         result = find(pattern="absent_word", path=str(tree))
         assert "3 files" in result.ui_summary
-        assert "no_ignore=true" in result.result
+        assert "Ignored files were skipped" in result.result
+        # The hint must not name a field the schema does not offer.
+        assert "no_ignore" not in result.result
 
 
 class TestAlternativeCounts:

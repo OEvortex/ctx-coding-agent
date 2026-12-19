@@ -37,7 +37,12 @@ import aiohttp
 from ctx.ai.provider_hooks import ProviderRetryableError, before_provider_retry, prepare_request
 from ctx.ai.sdk._sse import SSEState, StreamTruncatedError, iter_sse_json
 from ctx.ai.sdk.base import BaseLLMSDK, GenerationConfig, GenerationResponse, Message, ToolCall
-from ctx.ai.sdk.openai import _downgrade_body, _retry_on_transient
+from ctx.ai.sdk.openai import (
+    _apply_rejected_params,
+    _downgrade_body,
+    _rejected_params,
+    _retry_on_transient,
+)
 from ctx.ai.thinking import clamp_thinking_level, get_supported_thinking_levels, is_budget_level
 
 logger = logging.getLogger(__name__)
@@ -698,9 +703,9 @@ class OpenAIResponsesSDK(BaseLLMSDK):
         self, body: dict[str, Any], headers: dict[str, str]
     ) -> aiohttp.ClientResponse:
         """Open the streaming response, shedding optional params the gateway rejects."""
-        tried: set[str] = set()
+        tried = _rejected_params(self, str(body.get("model") or ""), "responses")
         for attempt in range(_MAX_PARAM_FALLBACKS + 1):
-            current = body
+            current = _apply_rejected_params(body, tried, _PARAM_FALLBACKS)
 
             async def _open(current: dict[str, Any] = current) -> aiohttp.ClientResponse:
                 response = await self.client.post(

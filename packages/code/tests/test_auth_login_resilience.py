@@ -27,7 +27,7 @@ class TestLoginResilience:
 
         assert providers["deepai"] is False  # broken check reads as signed out
         assert providers["codex"] is True  # other providers unaffected
-        assert set(providers) == {"github-copilot", "codex", "cline", "devin", "junie", "deepai"}
+        assert set(providers) == {"github-copilot", "codex", "cline", "devin", "deepai"}
 
     def test_status_label_survives_raising_status(self, monkeypatch):
         def boom(provider: str):
