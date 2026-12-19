@@ -1,19 +1,4 @@
-"""
-Session - persistence layer for agent conversations.
-
-Sessions are rows in ``ctx.db`` (see :mod:`ctx.core.store`): one ``session``
-row per conversation (the picker's index) and one ``entry`` row per entry, in
-sequence order. The old append-only JSONL shape still describes an entry:
-
-    {"type": "header", "id": "...", "version": 1, "timestamp": "...",
-     "cwd": "...", "system_prompt": "...", "tools": ["read", "apply_patch", ...]}
-    {"type": "message", "id": "...", "parent_id": "...", "timestamp": "...", "message": {...}}
-    ...
-
-Each session keeps its historical ``sessions/<slug>/<ts>_<id>.jsonl`` path as
-its identity, so callers that hold a path keep working, but that file is only
-written by the one-way legacy import.
-"""
+"""The Session: persistence, branching, messages and token totals."""
 
 from __future__ import annotations
 
@@ -22,12 +7,10 @@ import contextlib
 import json
 import re
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
-
-from pydantic import BaseModel
+from typing import Any
 
 from ctx.core import store
 from ctx.core.paths import get_config_dir
@@ -41,172 +24,30 @@ from ctx.protocol.types import (
     UserMessage,
 )
 
-CURRENT_VERSION = 1
+from .entries import (
+    ENTRY_TYPES,
+    REFINEMENT_NOTICE_CUSTOM_TYPE,
+    SUBAGENT_USAGE_CUSTOM_TYPE,
+    CompactionEntry,
+    CustomMessageEntry,
+    HarnessStateEntry,
+    LeafEntry,
+    MessageEntry,
+    ModelChangeEntry,
+    RuntimeCheckpointEntry,
+    SessionEntry,
+    SessionHeader,
+    SessionInfo,
+    SessionInfoEntry,
+    SessionTokenTotals,
+    ThinkingLevelChangeEntry,
+)
+
 _SKILL_TRIGGER_HEADER_RE = re.compile(r"^\[([a-z0-9-]+)\]\s*$")
 
 
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
-
-
-class SessionHeader(BaseModel):
-    type: Literal["header"] = "header"
-    version: int = CURRENT_VERSION
-    id: str
-    timestamp: str
-    cwd: str
-    system_prompt: str | None = None
-    tools: builtins.list[str] | None = None
-    initial_thinking_level: str = "high"
-
-
-class EntryBase(BaseModel):
-    id: str
-    parent_id: str | None
-    timestamp: str
-
-
-class MessageEntry(EntryBase):
-    type: Literal["message"] = "message"
-    message: Message
-
-
-class ThinkingLevelChangeEntry(EntryBase):
-    type: Literal["thinking_level_change"] = "thinking_level_change"
-    thinking_level: str
-
-
-class ModelChangeEntry(EntryBase):
-    type: Literal["model_change"] = "model_change"
-    provider: str
-    model_id: str
-    base_url: str | None = None
-
-
-class CompactionEntry(EntryBase):
-    type: Literal["compaction"] = "compaction"
-    summary: str
-    first_kept_entry_id: str  # Retained for compaction metadata; messages use entry order.
-    tokens_before: int
-    tokens_after: int | None = None
-    details: dict[str, Any] | None = None
-    #: Entry id where the verbatim recent tail starts (None = legacy compaction
-    #: with no preserved messages). Kept as a field so resumed sessions work.
-    preserved_from_id: str | None = None
-    preserved_tokens: int = 0
-
-
-class CustomMessageEntry(EntryBase):
-    type: Literal["custom_message"] = "custom_message"
-    custom_type: str
-    content: str
-    display: bool = True
-    details: dict[str, Any] | None = None
-
-
-#: Custom entry whose content is model-facing rather than audit-only.
-#:
-#: Most custom entries (handoff links, audit records) exist for the transcript
-#: and must never reach the provider. A refinement notice was the
-#: exception -- the model was meant to read it, so `Session.messages` converted
-#: it back into a conversation message. Nothing writes one any more, but the
-#: read path stays so a session recorded before the harness was removed still
-#: shows the notices the model was given at the time.
-REFINEMENT_NOTICE_CUSTOM_TYPE = "refinement_notice"
-
-#: Custom entry charging a sub-agent's token usage to the session that
-#: dispatched it. Not model-facing and not display-facing: it exists so
-#: `Session.token_totals` can report what this session actually cost, which a
-#: sub-agent's own session log cannot contribute.
-SUBAGENT_USAGE_CUSTOM_TYPE = "subagent_usage"
-
-
-class HarnessStateEntry(EntryBase):
-    """Retired: the continual-harness write record.
-
-    Kept so a session file written before the harness was removed still parses.
-    An old branch will replay these entries and find them inert -- nothing reads
-    the state any more. The model validates any ``{"type": "harness_state"}``
-    record it meets, so deleting the class would make those sessions
-    unloadable, which is a worse outcome than carrying a few dead lines.
-    """
-
-    type: Literal["harness_state"] = "harness_state"
-    set: dict[str, dict[str, Any]] = field(default_factory=dict)
-    delete: builtins.list[str] = field(default_factory=list)
-    refinements: builtins.list[dict[str, Any]] = field(default_factory=list)
-
-
-class SessionInfoEntry(EntryBase):
-    type: Literal["session_info"] = "session_info"
-    name: str | None = None
-
-
-class LeafEntry(EntryBase):
-    type: Literal["leaf"] = "leaf"
-    target_id: str | None = None
-
-
-class RuntimeCheckpointEntry(EntryBase):
-    """Snapshot of partial in-flight turn state for cancel/resume.
-
-    Written while a turn runs (after each tool batch) and cleared when the
-    turn completes normally. If the user cancels (``/stop``) mid-turn, the
-    latest active checkpoint is what resume restores — so partial assistant
-    text / tool results aren't lost. Old readers ignore unknown ``type``.
-    """
-
-    type: Literal["runtime_checkpoint"] = "runtime_checkpoint"
-    is_active: bool = True
-    partial_content: builtins.list[dict[str, Any]] = field(default_factory=list)
-    tool_results: builtins.list[dict[str, Any]] = field(default_factory=list)
-    text_so_far: str = ""
-
-
-SessionEntry = (
-    MessageEntry
-    | ThinkingLevelChangeEntry
-    | ModelChangeEntry
-    | CompactionEntry
-    | CustomMessageEntry
-    | HarnessStateEntry
-    | SessionInfoEntry
-    | LeafEntry
-    | RuntimeCheckpointEntry
-)
-
-
-class SessionInfo(BaseModel):
-    id: str
-    path: Path
-    cwd: str
-    name: str | None = None
-    created: datetime
-    modified: datetime
-    message_count: int
-    first_message: str
-    parent_session_id: str | None = None
-
-
-@dataclass(frozen=True)
-class SessionTokenTotals:
-    input_tokens: int = 0
-    output_tokens: int = 0
-    context_tokens: int = 0
-    cache_read_tokens: int = 0
-    cache_write_tokens: int = 0
-
-    @property
-    def total_tokens(self) -> int:
-        return (
-            self.input_tokens
-            + self.output_tokens
-            + self.cache_read_tokens
-            + self.cache_write_tokens
-        )
-
-
-ENTRY_TYPES: dict[str, type[SessionEntry]] = {}
 
 
 def _entry_from_data(data: dict[str, Any]) -> SessionEntry | None:
@@ -1200,6 +1041,8 @@ class Session:
             # written by a build that predates the database.
             if not path.exists():
                 raise FileNotFoundError(f"Session not found: {path}")
+            from ._legacy import import_session_file
+
             import_session_file(path)
             meta = store.session_meta(str(path))
             if meta is None:
@@ -1248,6 +1091,8 @@ class Session:
         system_prompt: str | None = None,
     ) -> Session:
         sessions_dir = cls.get_sessions_dir(cwd)
+        from ._legacy import import_legacy_sessions
+
         import_legacy_sessions(sessions_dir)
         most_recent = store.recent_session(sessions_dir.name)
         if most_recent is None:
@@ -1267,6 +1112,8 @@ class Session:
             raise ValueError("Session ID cannot be empty")
 
         sessions_dir = cls.get_sessions_dir(cwd)
+        from ._legacy import import_legacy_sessions
+
         import_legacy_sessions(sessions_dir)
         matches = store.find_sessions_by_id(sessions_dir.name, normalized_id)
         if len(matches) == 1:
@@ -1279,9 +1126,13 @@ class Session:
     @classmethod
     def list(cls, cwd: str) -> builtins.list[SessionInfo]:
         sessions_dir = cls.get_sessions_dir(cwd)
+        from ._legacy import import_legacy_sessions
+
         import_legacy_sessions(sessions_dir)
         sessions: builtins.list[SessionInfo] = []
         for row in store.list_sessions(sessions_dir.name):
+            from ._legacy import _info_from_row
+
             info = _info_from_row(row)
             if info is not None:
                 sessions.append(info)
@@ -1294,8 +1145,12 @@ class Session:
         if root.is_dir():
             for bucket in sorted(root.iterdir()):
                 if bucket.is_dir():
+                    from ._legacy import import_legacy_sessions
+
                     with contextlib.suppress(Exception):
                         import_legacy_sessions(bucket)
+        from ._legacy import _info_from_row
+
         infos = (_info_from_row(row) for row in store.list_all_sessions())
         return [info for info in infos if info is not None]
 
@@ -1333,8 +1188,12 @@ class Session:
         if row is None:
             if not Path(path).exists():
                 return None
+            from ._legacy import import_session_file
+
             import_session_file(Path(path))
             row = store.session_meta(str(path))
+        from ._legacy import _info_from_row
+
         return _info_from_row(row) if row else None
 
     @classmethod
@@ -1356,99 +1215,3 @@ class Session:
             system_prompt=system_prompt,
             tools=tools,
         )
-
-
-def _info_from_row(row: dict[str, Any]) -> SessionInfo | None:
-    try:
-        created = datetime.fromisoformat(row["created"]) if row.get("created") else None
-        modified = datetime.fromisoformat(row["modified"]) if row.get("modified") else created
-    except (TypeError, ValueError):
-        return None
-    if created is None or modified is None:
-        return None
-    return SessionInfo(
-        id=row["id"],
-        path=Path(row["path"]),
-        cwd=row["cwd"],
-        name=row.get("name"),
-        created=created,
-        modified=modified,
-        message_count=int(row.get("message_count") or 0),
-        first_message=row.get("first_message") or "(no messages)",
-        parent_session_id=row.get("parent_id"),
-    )
-
-
-def _import_meta(
-    path: Path, header: SessionHeader, entries: builtins.list[SessionEntry]
-) -> dict[str, Any]:
-    message_count = 0
-    first_message: str | None = None
-    name: str | None = None
-    parent_id: str | None = None
-    for entry in entries:
-        if isinstance(entry, MessageEntry):
-            message_count += 1
-            if entry.message.role == "user" and not first_message:
-                first_message = _message_preview(entry.message)
-        name = _entry_name(entry) or name
-        parent_id = _entry_parent(entry) or parent_id
-    modified = entries[-1].timestamp if entries else header.timestamp
-    return {
-        "path": str(path),
-        "id": header.id,
-        "cwd": header.cwd,
-        "slug": path.parent.name,
-        "created": header.timestamp,
-        "modified": modified,
-        "name": name,
-        "parent_id": parent_id,
-        "first_message": first_message,
-        "message_count": message_count,
-        "system_prompt": header.system_prompt,
-        "tools": json.dumps(header.tools) if header.tools else None,
-        "initial_thinking_level": header.initial_thinking_level,
-    }
-
-
-def import_session_file(path: Path) -> bool:
-    """Move one legacy JSONL log into the database, then park the file.
-
-    Returns ``False`` when the log is already known or cannot be parsed. The
-    file is renamed to ``*.imported`` rather than deleted: it is the only copy
-    of a transcript an older build could still read, and renaming costs nothing.
-    """
-    where = str(path)
-    if store.session_meta(where) is not None:
-        return False
-    header, entries = _parse_session_file(path)
-    if header is None:
-        return False
-    meta = _import_meta(path, header, entries)
-    # Live sessions are counted from their entries, so any ledger row this
-    # file already contributed becomes a duplicate the moment it imports.
-    root = path.parent.parent
-    try:
-        ledger_key = path.relative_to(root).as_posix()
-    except ValueError:
-        ledger_key = path.as_posix()
-    with store.write() as conn:
-        store.put_session(meta, conn)
-        for seq, entry in enumerate(entries):
-            store.put_entry(where, seq, entry.model_dump(mode="json"), conn)
-        conn.execute("DELETE FROM usage_day WHERE file_key = ?", (ledger_key,))
-        conn.execute("DELETE FROM usage_file WHERE key = ?", (ledger_key,))
-    with contextlib.suppress(OSError):
-        path.rename(path.with_name(path.name + ".imported"))
-    return True
-
-
-def import_legacy_sessions(sessions_dir: Path) -> None:
-    """Import one project folder's logs the first time anything reads it."""
-    flag = f"sessions_imported:{sessions_dir.name}"
-    if store.get_meta(flag) == "1":
-        return
-    for path in sorted(sessions_dir.glob("*.jsonl")):
-        with contextlib.suppress(Exception):
-            import_session_file(path)
-    store.set_meta(flag, "1")
