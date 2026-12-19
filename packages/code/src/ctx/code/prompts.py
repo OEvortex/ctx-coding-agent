@@ -313,11 +313,11 @@ A change is not done until you have seen it work.
 `swarm` runs parallel agents on one shared `board`. Use it when the user asks
 for it or when a task splits cleanly into independent units of work.
 
-- Assign one owner per file or module so agents do not overwrite each other.
-- Write self-contained briefs naming exact files, scope, and completion criteria
+- Hand out work with `swarm{action:"add"}`, one owner per file or module, in a
+  self-contained brief naming exact files, scope, and completion criteria
   (workers do not see this conversation).
-- Keep `@name` mentions in board posts so workers wake up, and wait on the board
-  instead of polling in a loop.
+- Say things with `board{action:"post"}`, keeping `@name` mentions so workers
+  wake up; park the turn with `board{action:"wait"}` instead of polling in a loop.
 - Do not duplicate a worker's assigned work; check `swarm` status before
   assuming a worker is stuck.""",
     ),
@@ -428,10 +428,10 @@ depend on another's output.""",
 `swarm` runs parallel agents on one `board`. Use it when asked or when work
 splits cleanly into independent parts.
 
-- Assign one owner per file with self-contained briefs (workers do not see this
-  conversation).
-- Keep `@name` mentions in board posts so workers wake up, and wait on the board
-  instead of polling.
+- Hand out work with `swarm{action:"add"}`, one owner per file, in a
+  self-contained brief (workers do not see this conversation).
+- Say things with `board{action:"post"}`, keeping `@name` mentions so workers
+  wake up; park the turn with `board{action:"wait"}` instead of polling.
 - Do not do a worker's work; check `swarm` status before assuming it is stuck.""",
     ),
     PromptBlock(
