@@ -320,7 +320,10 @@ class Selection:
             line = ansi.strip_ansi(rows[doc])
             low = start_col if doc == start_row else 0
             high = end_col if doc == end_row else ansi.width(line) + 1
-            piece = _cells_text(line, low, high).rstrip()
+            if low <= 0 and high > ansi.width(line):
+                piece = line.rstrip()
+            else:
+                piece = _cells_text(line, low, high).rstrip()
             if pieces:
                 join = _join_between(rows, blocks, doc - 1, doc, cols)
                 if join != "\n":
@@ -356,7 +359,12 @@ class Selection:
                 continue
             low = start_col if doc == start_row else 0
             high = end_col if doc == end_row else ansi.width(rows[screen]) + 1
-            out[screen] = _reverse_cells(rows[screen], low, high)
+            if low <= 0 and high > ansi.width(rows[screen]):
+                # The whole row is selected, which is all but the two edge
+                # rows: no cell walk is needed to reverse it.
+                out[screen] = f"{ansi.REVERSE}{rows[screen]}{ansi.REVERSE_OFF}"
+            else:
+                out[screen] = _reverse_cells(rows[screen], low, high)
         return out
 
 
@@ -417,14 +425,15 @@ def _join_between(
         # A row with no gap in it was cut inside one token -- how a long URL,
         # path or hash wraps. A space there would make the copy unusable.
         return ""
-    tail = _glyph_spans(before_plain)
-    head = _glyph_spans(after_plain)
-    if not tail or not head:
+    trimmed = before_plain.rstrip()
+    head = after_plain.lstrip()
+    if not trimmed or not head:
         return ""
-    if tail[-1][3] != 1 or head[0][3] != 1:
-        return ""
-    if before_plain[tail[-1][0] : tail[-1][1]].isspace():
+    if len(trimmed) != len(before_plain):
         # The space the wrap broke at is already the last cell of the row.
+        return ""
+    if ansi.char_width(trimmed[-1]) != 1 or ansi.char_width(head[0]) != 1:
+        # A wide glyph or an emoji edge: the break carried no space.
         return ""
     return " "
 
