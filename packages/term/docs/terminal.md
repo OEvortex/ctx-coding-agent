@@ -24,7 +24,7 @@ with term:
     term.write(frame_string)
 ```
 
-### `class Terminal(stdin=None, stdout=None)` (`terminal.py:324`)
+### `class Terminal(stdin=None, stdout=None, *, alternate_screen=True, mouse=True, focus_events=False)`
 
 Context manager: `__enter__` calls `enter()`, `__exit__` calls `exit()`.
 
@@ -32,6 +32,50 @@ Context manager: `__enter__` calls `enter()`, `__exit__` calls `exit()`.
 |---|---|---|
 | `stdin` | `None` → `sys.stdin` | Injected in tests. |
 | `stdout` | `None` → `sys.stdout` | |
+| `alternate_screen` | `True` | `True` owns the whole screen (1049). `False` paints **inline**: no screen switch, the cursor is never hidden, autowrap stays on, so rows land in the terminal's own scrollback and survive exit. |
+| `mouse` | `True` | `enter()` turns on button/drag/wheel reporting (1000/1002/1006) and `exit()` restores it. `False` leaves the terminal's native drag-select alone and emits no mouse sequence at all. |
+| `focus_events` | `False` | `enter()` asks for focus in/out reports (1004). The toolkit does not decode them; the host reads `ESC [ I` / `ESC [ O` (see [follow-ups](#follow-ups)). |
+
+The options are read by `enter()`/`exit()`; set them before `enter()`.
+
+#### The option matrix
+
+`enter()` writes only the rows marked "yes", in this order (bracketed paste
+is input handling, not painting, so it is on in every combination):
+
+| `alternate_screen` | `mouse` | `focus_events` | enter writes | exit writes |
+|---|---|---|---|---|
+| on | on | off | `1049h 25l` `2004h` `1000h 1002h 1006h` `7l`, then `2J H` | `1006l 1002l 1000l` `2004l` `25h` `7h` `1049l` |
+| on | off | on | `1049h 25l` `2004h` `1004h` `7l`, then `2J H` | `1004l` `2004l` `25h` `7h` `1049l` |
+| off | on | off | `2004h` `1000h 1002h 1006h` | `1006l 1002l 1000l` `2004l` |
+| off | off | off | `2004h` | `2004l` |
+
+Notes that follow from the table: inline mode never emits `1049`, `25l` or
+`7l`, so the cursor stays visible and ordinary line wrapping keeps working;
+mouse-off never emits `1000`/`1002`/`1006` in either direction, so a
+terminal left in the caller's own mouse mode is not disturbed; and the
+default row is byte-identical to the sequence the toolkit emitted before
+the options existed. Inline hosts should **not** pad rows to the full width
+(the autowrap trade-off only applies to a padded, screen-owning frame).
+
+#### Capability fallbacks
+
+Window-level escapes go through one gate (`_escapes_ok()`): stdout must be a
+tty and the theme's colour gate must be on (`NO_COLOR`, `TERM=dumb`). On top
+of that each feature checks whether the terminal advertises the protocol —
+nothing here raises, it just goes quiet:
+
+| Method | Emitted when | Silent when |
+|---|---|---|
+| `set_title(text)` | tty + colour, `TERM` is not `dumb`/`unknown`/`linux`/`cons25`/`ansi`/`vt100`/`vt220`/`vt52`, title is non-empty after cleaning | anything else; the title is never sent unescaped, controls are stripped so it cannot terminate the OSC early |
+| `notify(text, title=…)` | OSC 777 for `TERM` containing `rxvt`/`foot`; OSC 9 for `TERM` containing `kitty`/`wezterm`/`ghostty`, `TERM_PROGRAM` = iTerm.app/WezTerm/ghostty, `KITTY_WINDOW_ID`, `WT_SESSION`, `ConEmuANSI=ON` | every other terminal (xterm, VS Code, tmux-only hosts), non-tty, `NO_COLOR`, `TERM=dumb` |
+| `set_progress(fraction)` | `TERM` kitty/wezterm/ghostty, `TERM_PROGRAM` WezTerm/ghostty, `KITTY_WINDOW_ID`, `WT_SESSION`, `ConEmuANSI=ON`, `VTE_VERSION ≥ 6800` | everywhere else — OSC 9;4 has no fallback |
+| `bell()` | tty + colour | non-tty, `NO_COLOR`, `TERM=dumb` |
+| `write_scrollback(rows)` | any stdout; SGR is kept only when the escape gate is on, otherwise rows are written as plain text | never silent unless every row is blank |
+
+`exit()` clears the title (OSC 0 with an empty title) and the progress bar
+(state 0) **only if this run set them**, so a crashed re-entry does not have
+to guess, and a shell prompt never inherits `ctx`'s title.
 
 | Attribute | Description |
 |---|---|
@@ -42,7 +86,8 @@ Context manager: `__enter__` calls `enter()`, `__exit__` calls `exit()`.
 
 POSIX path: save `termios` attrs, `tty.setraw(fd)`, write the alternate
 screen sequence (1049, hide cursor, bracketed paste 2004, mouse 1000+1006,
-autowrap off, clear+home).
+autowrap off, clear+home). The option matrix above says what that
+sequence drops when an option is off.
 
 The fd is **not** made non-blocking. Stdin and stdout usually share one
 terminal file description, so `O_NONBLOCK` would also apply to stdout and
@@ -63,10 +108,55 @@ Raises `TerminalError` if there's no POSIX support, stdin isn't a TTY, or
 `-p/--prompt`. That's written for the Ctx CLI — catch the exception type
 and print something of your own.
 
-#### `exit() -> None`
+#### `exit(replay: Sequence[str] | None = None) -> None`
 
 Teardown sequence (mouse/paste off, cursor shown, autowrap on, leave
 alternate screen), restore saved attrs. No-op if not running.
+
+`replay` is the host's last frame: in **inline** mode its rows are written
+after the teardown and before the cursor is shown, so the transcript stays
+above the shell prompt. In alternate-screen mode the replay is ignored —
+leaving the screen discards the rows anyway.
+
+#### `write_scrollback(rows, *, cols=None) -> bool`
+
+The helper behind `exit(replay=…)`, callable on its own (for example right
+after `exit()` in alt-screen mode, to print a transcript into the normal
+screen):
+
+- trailing all-blank rows are dropped (frames are padded to the screen height);
+- each row is clipped to `cols` cells (the terminal width by default) with
+  `ansi.clip`, so a row painted at a wider size cannot wrap and any SGR it
+  still has open is closed at the cut;
+- each line is written as `"\r" + row + "\r\n"` — raw mode has the kernel's
+  newline translation off, so a bare `"\n"` would not return to column 0;
+- styles are stripped when the output cannot carry colour (redirected
+  stdout, `NO_COLOR`, `TERM=dumb`).
+
+Returns whether anything was written.
+
+#### `set_title(text) -> None`
+
+OSC 0 (`ESC ] 0 ; text BEL`). The text is flattened to one line of printable
+characters first. Cleared on `exit()`.
+
+#### `notify(text, *, title="ctx") -> None`
+
+Desktop notification, protocol chosen by the capability table above:
+`ESC ] 777 ; notify ; title ; text BEL` (rxvt-unicode, foot) or
+`ESC ] 9 ; text BEL` (iTerm2, kitty, WezTerm, Windows Terminal, ConEmu).
+This is how a three-minute turn says "done" without the user polling the
+screen. Nothing is emitted on a terminal that does not advertise one.
+
+#### `set_progress(fraction) -> None`
+
+OSC 9;4 taskbar/tab progress: `ESC ] 9 ; 4 ; 1 ; <percent> BEL`, value
+clamped to 0–100. `None` clears the bar (`ESC ] 9 ; 4 ; 0 BEL`). Silent
+where progress is not advertised. `exit()` clears a bar this run set.
+
+#### `bell() -> None`
+
+One `BEL`. Silent on a non-tty / `TERM=dumb` / `NO_COLOR` like the rest.
 
 #### `write(data: str) -> None`
 
@@ -100,6 +190,75 @@ user bytes read meanwhile; feed them to your decoder. The glyph gets
 erased after (`"\r  \r"`). Hosts pass a measured `2` to
 `ansi.set_ambiguous(True)`; policy order is in
 [text-and-layout.md](text-and-layout.md#ambiguous-width-policy).
+
+## Recipes
+
+### Inline agent transcript
+
+No alternate screen, no mouse capture: the conversation stays in the
+terminal's own scrollback with the user's native drag-select and scrolling,
+and the last frame is replayed above the prompt on the way out.
+
+```python
+from ctx.term import terminal
+
+term = terminal.Terminal(alternate_screen=False, mouse=False)
+term.set_title("ctx — running")
+term.enter()
+rows: list[str] = []
+try:
+    while not term.eof:
+        term.read_available()                 # hand the bytes to keys.KeyDecoder
+        repaint = f"\x1b[{len(rows)}A" if rows else ""   # cursor back to the top
+        rows = paint(cols=term.size()[1])     # your frame; do not pad rows
+        term.write(repaint + "\r" + "\r\n".join(rows))
+finally:
+    term.exit(replay=rows)                    # transcript survives above the prompt
+    term.notify("turn finished")              # silent where the terminal can't
+```
+
+Inline rules of thumb:
+
+- don't pad rows to the width (autowrap is on here, so padding wraps and
+  scrolls);
+- use `\r\n` in anything you emit while raw mode is on;
+- keep the last frame, so `exit(replay=…)` has something to leave behind;
+- `mouse=False` is what keeps the terminal's drag-select alive, and
+  `alternate_screen=False` is what keeps the history.
+
+### Full-screen dashboard
+
+Own the screen, report the pointer, and treat title/progress/notify as
+best-effort extras that cost nothing when unsupported.
+
+```python
+from ctx.term import terminal
+
+term = terminal.Terminal()                    # alt screen + mouse, no focus reports
+term.set_title("ctx — dashboard")
+term.enter()
+try:
+    rows, cols = term.size()
+    term.set_progress(0.62)                   # OSC 9;4 where advertised
+    term.write(render(rows, cols))            # padded, absolutely positioned rows
+    if done:
+        term.bell()
+        term.notify("turn finished")
+finally:
+    term.exit()                               # replay is ignored in this mode
+```
+
+### Follow-ups
+
+- **Focus reports are stored, not decoded.** `focus_events=True` asks the
+  terminal to send `ESC [ I` / `ESC [ O`; `keys.py` does not turn those into
+  events yet, so a host that needs them must scan the raw bytes itself.
+- **Scrollback rows are clipped, not reflowed.** `write_scrollback` cuts each
+  row at the current width; a frame painted at a wider size is truncated
+  rather than re-rendered. Replaying through the renderer at the new width is
+  the next step.
+- **No resize handling in inline mode.** The replay uses the width at exit
+  time; a host that tracks resizes should keep rows from its own last paint.
 
 ## `keys.KeyDecoder` (`keys.py:119`)
 
