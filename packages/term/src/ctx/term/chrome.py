@@ -724,3 +724,97 @@ class Log:
             note = f"… {hidden} earlier {noun}"
             out.insert(0, ansi.pad(ansi.clip(f"{t.dim_style}{note}{ansi.RESET}", width), width))
         return out
+
+
+#: Sparkline ramps, low to high: eight eighths-blocks, then an ASCII fallback.
+SPARK_BLOCKS = "▁▂▃▄▅▆▇█"
+SPARK_ASCII = ".:-=+*#@"
+
+
+def sparkline(values: Sequence[float | int | None], width: int, *, style: str = "blocks") -> str:
+    """A sparkline exactly ``width`` cells wide, normalised over the window.
+
+    The newest ``width`` values are drawn (the tail), left-padded with spaces
+    when there are fewer, so a streamed series grows in from the right edge.
+    ``None`` and non-finite values read as a gap. A flat series sits on the
+    lowest step rather than a middle one, so "nothing changed" looks flat.
+    ``style`` is ``blocks`` (``▁▂▃▄▅▆▇█``) or ``ascii`` (``.:-=+*#@``); empty
+    input returns ``""``.
+    """
+    ramps = {"blocks": SPARK_BLOCKS, "ascii": SPARK_ASCII}
+    if style not in ramps:
+        raise ValueError(f"Unknown sparkline style {style!r}. Choose from: blocks, ascii")
+    ramp = ramps[style]
+    cells = max(0, int(width))
+    series = list(values)
+    if not series or cells == 0:
+        return ""
+    series = series[-cells:]
+
+    def level_of(value: float | int | None) -> float | None:
+        if value is None:
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
+
+    numbers = [n for n in (level_of(v) for v in series) if n is not None]
+    glyphs: list[str] = []
+    if numbers:
+        low, high = min(numbers), max(numbers)
+        span = high - low
+        for value in series:
+            number = level_of(value)
+            if number is None:
+                glyphs.append(" ")
+            elif span <= 0:
+                glyphs.append(ramp[0])
+            else:
+                step = int((number - low) / span * (len(ramp) - 1) + 0.5)
+                glyphs.append(ramp[max(0, min(len(ramp) - 1, step))])
+    else:
+        glyphs = [" "] * len(series)
+    return " " * (cells - len(glyphs)) + "".join(glyphs)
+
+
+#: Seven-segment glyphs, three rows of three cells each (blank, top, middle,
+#: bottom and both sides), the classic `` _ `` / ``|_|`` shape.
+_SEVEN_SEGMENT: dict[str, tuple[str, str, str]] = {
+    "0": (" _ ", "| |", "|_|"),
+    "1": ("   ", "  |", "  |"),
+    "2": (" _ ", " _|", "|_ "),
+    "3": (" _ ", " _|", " _|"),
+    "4": ("   ", "|_|", "  |"),
+    "5": (" _ ", "|_ ", " _|"),
+    "6": (" _ ", "|_ ", "|_|"),
+    "7": (" _ ", "  |", "  |"),
+    "8": (" _ ", "|_|", "|_|"),
+    "9": (" _ ", "|_|", " _|"),
+    "-": ("   ", " _ ", "   "),
+    ".": ("   ", "   ", " . "),
+    ",": ("   ", "   ", " , "),
+    ":": ("   ", " . ", " . "),
+    " ": ("   ", "   ", "   "),
+}
+
+
+def digits(number: object, *, style: str = "plain") -> list[str]:
+    """``number`` as display rows: one plain row or three seven-segment rows.
+
+    ``style="plain"`` formats with thousands separators (``1,234.5``).
+    ``style="seven"`` draws every digit, sign and separator as a three-row
+    seven-segment glyph (``█``-free, box characters and spaces only) for a big
+    counter or a clock. Characters with no glyph become blanks.
+    """
+    if style not in ("plain", "seven"):
+        raise ValueError(f"Unknown digits style {style!r}. Choose from: plain, seven")
+    try:
+        text = f"{number:,}"  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        text = str(number)
+    if style == "plain":
+        return [text]
+    glyphs = [_SEVEN_SEGMENT.get(char, _SEVEN_SEGMENT[" "]) for char in text]
+    return ["".join(glyph[row] for glyph in glyphs).rstrip() for row in range(3)]

@@ -638,3 +638,58 @@ class TestLog:
         log = chrome.Log(rows=3, max_lines=2)
         log.append("\n".join("x" * 5 for _ in range(5)) + "\n")
         assert all(ansi.width(row) == 8 for row in log.rows(8))
+
+
+class TestSparkline:
+    def test_empty_input_is_empty(self):
+        assert chrome.sparkline([], 10) == ""
+        assert chrome.sparkline([1, 2], 0) == ""
+
+    @pytest.mark.parametrize("width", [1, 2, 7, 20])
+    def test_the_row_is_exactly_width_cells(self, width):
+        assert ansi.width(chrome.sparkline([1, 5, 2, 9], width)) == width
+
+    def test_the_ramp_covers_low_to_high(self):
+        assert chrome.sparkline([0, 1], 2) == "▁█"
+        assert chrome.sparkline([0, 1], 9)[:1] == " "
+        assert chrome.sparkline([0, 1], 9).endswith("█")
+
+    def test_a_flat_series_sits_on_the_lowest_step(self):
+        assert chrome.sparkline([5, 5, 5], 3) == "▁▁▁"
+
+    def test_the_window_is_the_newest_values(self):
+        assert chrome.sparkline([1, 2, 3, 100], 2) == "▁█"
+
+    def test_gaps_for_none_and_non_finite(self):
+        assert chrome.sparkline([None, 1, float("nan"), 3], 4) == " ▁ █"
+
+    def test_the_ascii_style(self):
+        assert chrome.sparkline([0, 1], 2, style="ascii") == ".@"
+
+    def test_an_unknown_style_is_refused(self):
+        with pytest.raises(ValueError, match="Unknown sparkline style"):
+            chrome.sparkline([1], 4, style="dots")
+
+
+class TestDigits:
+    def test_plain_formats_with_thousands_separators(self):
+        assert chrome.digits(1234567890) == ["1,234,567,890"]
+        assert chrome.digits(1234.5) == ["1,234.5"]
+
+    def test_seven_segment_is_three_rows(self):
+        rows = chrome.digits(8, style="seven")
+        assert rows == [" _", "|_|", "|_|"]
+
+    def test_seven_segment_draws_a_clock(self):
+        rows = chrome.digits(1234.5, style="seven")
+        assert len(rows) == 3
+        assert ansi.width(rows[2]) == 21  # one three-cell glyph per character
+        assert rows[2].count("_") == 3
+
+    def test_unknown_characters_read_as_blanks(self):
+        rows = chrome.digits("a", style="seven")
+        assert [row.strip() for row in rows] == ["", "", ""]
+
+    def test_an_unknown_style_is_refused(self):
+        with pytest.raises(ValueError, match="Unknown digits style"):
+            chrome.digits(1, style="roman")
