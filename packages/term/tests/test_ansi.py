@@ -139,6 +139,24 @@ class TestClip:
         assert ansi.width(out) <= 3
         assert plain(out).endswith("…")
 
+    def test_clip_ellipsis_measures_the_mark_in_ambiguous_wide_mode(self):
+        # ``…`` is East-Asian-Ambiguous: two cells in a terminal set to
+        # ambiguous=double. Budgeting it as one returned limit + 1 cells there.
+        ansi.set_ambiguous(True)
+        try:
+            assert ansi.width("…") == 2
+            for text in ("hello", "héllo wörld", "日本語のテキスト", "a\tb", "· · · · ·"):
+                for limit in range(0, 14):
+                    out = ansi.clip_ellipsis(text, limit)
+                    assert ansi.width(out) <= limit, (text, limit, out)
+            # Still a truncation, not the whole string: content plus a mark.
+            out = ansi.clip_ellipsis("hello", 4)
+            assert ansi.width(out) == 4 and plain(out) == "he…"
+            # One cell cannot hold a two-cell mark: nothing overflows.
+            assert ansi.clip_ellipsis("hello", 1) == ""
+        finally:
+            ansi.set_ambiguous(None)
+
     def test_clip_zwj_sequence_is_one_glyph(self):
         family = "👨‍👩‍👧‍👦"
         out = ansi.clip(family * 3, 2)

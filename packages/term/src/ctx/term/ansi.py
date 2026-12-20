@@ -411,14 +411,22 @@ def clip(text: str, limit: int) -> str:
 
 
 def clip_ellipsis(text: str, limit: int) -> str:
-    """vx's trailing ellipsis projection: ``abc…`` inside ``limit`` cells."""
+    """vx's trailing ellipsis projection: ``abc…`` inside ``limit`` cells.
+
+    The mark is measured, not assumed: ``…`` is East-Asian-Ambiguous and costs
+    two cells in a terminal set to ambiguous=double, where budgeting one cell
+    returned ``limit + 1`` cells and every row that clipper painted overflowed.
+    A limit too narrow for the mark itself returns ``""`` rather than the mark.
+    """
     if limit <= 0:
         return ""
     if width(text) <= limit:
         return text
-    if limit == 1:
-        return "…"
-    return clip(text, limit - 1) + "…"
+    mark = "…"
+    mark_cells = width(mark)
+    if limit < mark_cells:
+        return ""
+    return clip(text, limit - mark_cells) + mark
 
 
 REVERSE = "\x1b[7m"
