@@ -115,7 +115,7 @@ Each layer only uses the ones below it, plus `theme` and `cache`.
 | Painting | `canvas`, `cache`, `theme` | changed-row diff, paint generation, palettes |
 | Text & layout | `ansi`, `layout`, `fuzzy`, `formatting` | cell widths, wrapping/clipping, rect allocation, matching |
 | Widgets | `composer`, `menu`, `viewport`, `chrome` | editing, picking, scrolling, frame furniture |
-| Renderers | `markdown`, `diff`, `html`, `latex`, `graphics` | source text/images/diffs → styled rows |
+| Renderers | `markdown`, `diff`, `table`, `genui`, `html`, `latex`, `graphics` | source text/images/diffs → styled rows |
 
 Source is under `packages/term/src/ctx/term/`; `latex/` and `graphics/`
 are subpackages. `ctx.term.__version__` reads `2.0.1` from the installed package metadata.
