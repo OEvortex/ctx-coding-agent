@@ -15,6 +15,7 @@ from typing import Any
 from ctx.code.tui.ext import seam
 from ctx.term import ansi, chrome
 from ctx.term import theme as _theme
+from ctx.term.formatting import duration as _duration
 from ctx.term.formatting import format_tokens
 from ctx.term.menu import MENU_LABEL_GAP, MENU_MAX_ROWS, MenuItem
 from ctx.term.menu import column_widths as _picker_columns
@@ -165,13 +166,8 @@ def _workspace_identity(workspace: str, branch: str | None, cols: int) -> str:
 
 
 def elapsed_note(seconds: float) -> str:
-    """``7s``, ``1m 20s``, ``2h 5m`` -- short enough for the status row."""
-    total = round(seconds)
-    if total < 60:
-        return f"{total}s"
-    if total < 3600:
-        return f"{total // 60}m {total % 60}s"
-    return f"{total // 3600}h {(total % 3600) // 60}m"
+    """A span for the status row: ``7.0s``, ``1m 20s``, ``2h 05m``."""
+    return _duration(seconds)
 
 
 @seam("footer.activity_note")

@@ -68,13 +68,13 @@ class TestCompactModel:
 
 class TestElapsedNote:
     def test_seconds(self):
-        assert footer.elapsed_note(7) == "7s"
+        assert footer.elapsed_note(7) == "7.0s"
 
     def test_minutes(self):
         assert footer.elapsed_note(80) == "1m 20s"
 
     def test_hours(self):
-        assert footer.elapsed_note(7500) == "2h 5m"
+        assert footer.elapsed_note(7500) == "2h 05m"
 
 
 class TestMenuWindow:

@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ctx.term.formatting import bytes as _bytes
+
 if TYPE_CHECKING:
     # Annotation only: ctx.protocol drags aiohttp and ~200 ms of models in.
     from ctx.protocol.types import ImageContent
@@ -54,12 +56,7 @@ class Attachment:
             raw = base64.b64decode(self.data, validate=False)
         except Exception:  # noqa: BLE001
             return ""
-        n = len(raw)
-        if n >= 1024 * 1024:
-            return f"{n / (1024 * 1024):.1f} MB"
-        if n >= 1024:
-            return f"{n / 1024:.0f} KB"
-        return f"{n} B"
+        return _bytes(len(raw))
 
     def content(self) -> ImageContent:
         from ctx.protocol.types import ImageContent

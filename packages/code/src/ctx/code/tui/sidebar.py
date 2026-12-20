@@ -154,12 +154,6 @@ class Sidebar:
 
     # -- the live stats ----------------------------------------------------
 
-    @staticmethod
-    def _center(text: str, width: int) -> str:
-        """A line padded to sit in the middle of ``width`` cells."""
-        lead = max(0, (width - ansi.width(text)) // 2)
-        return ansi.clip(" " * lead + text, width)
-
     def _idle(self, width: int, height: int) -> list[str]:
         """No plan and no jobs: a centred, dim dashboard instead of a bare column.
 
@@ -178,11 +172,11 @@ class Sidebar:
             dot = f"{t.tag_style}●{ansi.RESET} {t.dim_style}LIVE{ansi.RESET}"
         else:
             dot = f"{t.dim_style}○ IDLE{ansi.RESET}"
-        lines.append(self._center(dot, width))
+        lines.append(ansi.center(dot, width))
         series = [value for value in st.tps_series if value]
         if len(series) >= 2:
             bars = _spark(series, min(max(4, width - 4), 12))
-            lines.append(self._center(f"{t.hint_style}{bars}{ansi.RESET}", width))
+            lines.append(ansi.center(f"{t.hint_style}{bars}{ansi.RESET}", width))
         parts: list[str] = []
         if st.tps is not None:
             parts.append(
@@ -193,11 +187,11 @@ class Sidebar:
             pct = f"{st.cache * 100:.1f}".rstrip("0").rstrip(".")
             parts.append(f"{t.green_style}{pct}%{ansi.RESET}{t.dim_style} cache{ansi.RESET}")
         if parts:
-            lines.append(self._center(f" {t.dim_style}·{ansi.RESET} ".join(parts), width))
+            lines.append(ansi.center(f" {t.dim_style}·{ansi.RESET} ".join(parts), width))
         elif st.live:
             # A turn that has just started: a faint baseline so the column reads
             # as "warming up", not as a bug.
-            lines.append(self._center(f"{t.dim_style}▁▁▁▁▁▁{ansi.RESET}", width))
+            lines.append(ansi.center(f"{t.dim_style}▁▁▁▁▁▁{ansi.RESET}", width))
         out = [""] * height
         top = max(0, (height - len(lines)) // 2)
         for index, line in enumerate(lines):
