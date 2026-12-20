@@ -38,6 +38,343 @@ total = Text(@Format(10000 * @Pow(1.05, $years), "currency", 0))
 - `@functions` compute; `@Each(list, "x", template)` maps a list (the loop variable exists **only** inside the template). A bad argument makes a call evaluate to `null`.
 - Actions: `@Set($var, value)`, `@Reset($vars...)`, `@ToAssistant(msg, context?)`, `@CopyToClipboard(text)`, `@OpenUrl(url)`, `@Reveal(path)`, `@Export(text, filename)`, `@Prefill(text)`, `@Ask(text)`, combined with `Action([...])`. A `Button` with no action sends its label via `@ToAssistant`.
 
+## The `@function` surface
+
+`@functions` are the language's whole library — no imports, no methods. Each
+takes positional arguments (`@Join(items, ", ")`) or named ones
+(`@Join(items: $tags, separator: ", ")`) and returns one value. The tables
+below give each builtin's signature and return; `?` marks an optional
+argument. `_FUNCTION_PARAMS` in `params.py` is the machine-readable copy of
+the names, and `prompt.py` the list the model is told to stick to.
+
+### How a call behaves
+
+A call follows four rules, and they are what most "why is this row blank?"
+questions come down to:
+
+- **A null in, a null out.** An argument that is null, of the wrong type, or
+  missing makes the *whole call* null — `@Format(null)` is null, and so is
+  `@Sum([1, null])`, because `@Sum` numbers must all be numbers. Null in a
+  text position paints as the empty string, so the line disappears rather
+  than showing `None`.
+- **Null is not an error.** None of this is recorded: a wrong-typed argument
+  is a silent null (`@Pow("x", 2)`), it does not appear in `errors` or
+  `last_errors`, and the rest of the page paints. Only an unknown function, an
+  undefined reference, an unknown component, or an argument name a component
+  does not take is recorded (see [Errors](#errors-and-the-blank-page)).
+- **Elementwise where it makes sense.** `@Abs`, `@Floor`, `@Ceil`, `@Sqrt`,
+  `@Round`, `@Log`, `@Exp`, `@Upper`, `@Lower`, `@Trim`, `@Capitalize`,
+  `@Split`, `@Replace`, `@Truncate`, `@StartsWith` and `@EndsWith` apply to
+  each item when the first argument is a list (`@Median` and the
+  `@Sum`/`@Avg`/`@Min`/`@Max` family are reductions and return one number):
+  `@Round([1.234, 5.678], 1)` is `[1.2, 5.7]`, `@Upper(["a", "b"])` is
+  `["A", "B"]`.
+- **Whole numbers lose their point.** A float with no fraction paints as an
+  integer: `@Pow(2, 10)` is `1024`, not `1024.0`.
+
+### Values in a text position
+
+Every text position — a `Title`, `Text`, `Caption`, `Label`, `Quote`, `Badge`,
+`Link`, `List` item, a `+` operand, a `@Join` item — stringifies through one
+function, so a value paints the same way wherever it lands:
+
+| value | painted as | example |
+|---|---|---|
+| `null` | empty string | `Text(null)` paints nothing |
+| `true` / `false` | `true` / `false` | `Text(2 > 1)` → `true` |
+| number | no thousands separator, no trailing `.0` | `Text(4.0)` → `4` |
+| string | itself | |
+| list | its items' text, separated by one space, empties dropped | `Text([1, 2, 3])` → `1 2 3`; `Text([[1,2],[3]])` → `1 2 3` |
+| record | each `key: value`, separated by `, ` | `Text({n: 1, m: "b"})` → `n: 1, m: b` |
+
+### Text
+
+| call | returns |
+|---|---|
+| `@Concat(value...)` | every argument's text joined with no separator; a null argument contributes nothing rather than nulling the call, and a list contributes its items at any depth, so `@Concat([a, b])`, `@Concat(a, b)` and `@Concat([@Split($csv, ",")])` agree |
+| `@Join(items, separator=", "?, field?)` | items joined; `field` reads that key from each record; a null item is dropped. Null if `items` is not a list |
+| `@Split(text, separator=","?)` | list of trimmed, non-empty pieces |
+| `@Replace(text, old, new)` | text with every `old` replaced; all three arguments are needed |
+| `@Upper / @Lower / @Trim / @Capitalize(text)` | text; `Capitalize` is title case (`hello world` → `Hello World`) |
+| `@Truncate(text, length, suffix="…"?)` | text of at most `length` characters *including* the suffix: `@Truncate("abcdef", 4)` → `abc…` |
+| `@Pad(text, width, fill)` | text right-justified to `width`, padded with `fill`'s first character. The fill is required in practice: two arguments make the call null |
+| `@Plural(count, singular, plural?)` | `"1 year"`, `"3 years"`; `plural` defaults to `singular + "s"`. Null if `count` is a list or record |
+| `@StartsWith(text, prefix)` / `@EndsWith(text, suffix)` | `true` / `false` |
+| `@Includes(haystack, needle)` | true when `needle` is a substring of a string haystack or an item of a list one |
+| `@Find(rows, field, value)` | the first record whose `field` equals `value`, or null; an empty `field` matches the row itself |
+| `@IndexOf(list, value)` | the index of the first match, `-1` when absent |
+| `@Format(value, style="number"?, decimals?, currency="USD"?)` | formatted text; see below |
+| `@Default(value, fallback)` | `fallback` when `value` is null, `""` or NaN, else `value` |
+| `@Duration(seconds, format?)` | `42s`, `1m 35s`, `1h 02m`; `format: "clock"` gives `1:35` / `1:00:05` |
+| `@MixColor(from, to, t)` | `#rrggbb` at fraction `t` (0–1) between two hex colours |
+
+`@Format` styles: `number` (default, thousands separators), `currency`
+(symbol before the number, `$-1,234` for a negative), `percent` (appends `%`
+— **it does not multiply by 100**, so pass 18.5 to see `18.5%`), `compact`
+(`1.2M`, `18.0K`), `bytes` (`2 KB`, `1.5 MB`), `ordinal` (`2nd`). `decimals`
+defaults to 0 for number/percent/ordinal, 1 for compact/bytes, 2 for
+currency. A three-letter currency code outside the built-in table paints as
+the code plus a space (`XYZ 12.00`).
+
+Worked example — four `@Format`/`@Plural`/`@Upper`/`@Truncate` calls in one
+card:
+
+```text
+root = Card([a, b, c, d], "outline", 1, 2)
+$n = 3
+a = Text(@Format(1250000, "currency", 0) + " raised")
+b = Text(@Plural($n, "backer") + " · " + @Upper(@Join(@Split("growth, trust, speed", ", "), " / ")))
+c = Text(@Truncate("A headline that will not fit", 20))
+d = Caption(@Format(0.1234, "percent", 1) + " conversion")
+```
+
+```text
+╭──────────────────────────────────────────────────────────────────────────────╮
+│  $1,250,000 raised                                                           │
+│                                                                              │
+│  3 backers · GROWTH / TRUST / SPEED                                          │
+│                                                                              │
+│  A headline that wil…                                                        │
+│                                                                              │
+│  0.1% conversion                                                             │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+`0.1%` is right for the rule above: the `percent` style appends the sign to a
+number that is already a percentage. `@Percent(part, total)` does the ×100
+when you start from a fraction, and the two compose:
+`@Format(@Percent(123, 100000), "percent", 1)` is also `0.1%`.
+
+### Math and money
+
+| call | returns |
+|---|---|
+| `@Abs / @Floor / @Ceil / @Sqrt(value)` | number (or list). `@Sqrt` of a negative is null |
+| `@Round(value, decimals=0)` | number (or list) |
+| `@Pow(base, exponent)` | number |
+| `@Clamp(value, min, max)` | `value` limited to the range |
+| `@Percent(part, total)` | `part / total * 100` |
+| `@Lerp(a, b, t)` | `a + (b - a) * t` |
+| `@Change(current, previous)` | percent change from `previous`; null when `previous` is 0 |
+| `@Log(value, base=e?)` | natural log, or log in `base`; null at `value <= 0` |
+| `@Exp(value)` | `e ** value` |
+| `@Median(values)` | middle value (mean of the two middles); a bare number comes back unchanged |
+| `@Random(min, max, integers=false?)` | float in the range, or an integer when `integers` is true |
+| `@Convert(value, from, to)` | unit conversion; null for incompatible dimensions or an unknown unit |
+| `@Allocate(total, weights, decimals=2?)` | list of amounts proportioned by `weights` that sum *exactly* to `total` (largest remainders get the last cent) |
+| `@Payment(principal, rate, periods)` | payment per period for `rate` percent per period; `rate` 0 gives `principal / periods` |
+
+`@Convert` knows length (`mm cm m km in ft yd mi`), mass (`mg g kg oz lb st`),
+volume (`ml l tsp tbsp floz cup pt qt gal`), speed (`m/s km/h mph kn`), area
+(`m2 km2 ft2 ha acre`) and temperature (`c f k`).
+
+Worked example:
+
+```text
+root = Col([head, table], 1)
+head = Title("A $200,000 loan at 6% over 30 years", "md")
+table = Table(["Metric", "Value"], [
+  ["Monthly payment", @Format(@Payment(200000, 6, 360), "currency", 2)],
+  ["Growth vs last year", @Format(@Change(1180, 1000), "percent", 1)],
+  ["Fair split of 100", @Join(@Allocate(100, [2, 1, 1]), " / ")],
+  ["26.2 miles", @Format(@Convert(26.2, "mi", "km"), "number", 1) + " km"]
+])
+```
+
+```text
+A $200,000 loan at 6% over 30 years
+
+Metric               Value
+───────────────────  ────────────
+Monthly payment      $12,000.00
+Growth vs last year  18.0%
+Fair split of 100    50 / 25 / 25
+26.2 miles           42.2 km
+```
+
+### Lists
+
+| call | returns |
+|---|---|
+| `@Count(list)` / `@First` / `@Last` | length / first / last item. `@Count` of a non-list is null; `@First`/`@Last` of an empty list are null |
+| `@Sum / @Avg / @Min / @Max(list)` | reduction over a list of numbers. `@Sum([])` is `0`; the other three of an empty (or non-numeric) list are null |
+| `@Stats(numbers)` | `{count, min, max, mean, median, stdev}` (population stdev); anything that is not a list of numbers gives all-zero counters, never null |
+| `@Append(list, value)` / `@Prepend(list, value)` | a new list with the value at the end / start |
+| `@Remove(rows, field, value)` | rows whose `field` is not `value`; an empty `field` compares the row itself |
+| `@RemoveAt(rows, index)` | a copy without that index (negative counts from the end) |
+| `@Update(rows, field, value, setField, setValue)` | records: the row whose `field` equals `value` gets `setField: setValue` |
+| `@Toggle(list, value)` | the list with `value` removed if present, appended if not |
+| `@Take(list, count)` | up to `count` items; a negative count keeps the last `-count` |
+| `@Slice(value, start, end?)` | list or string slice; end-exclusive |
+| `@Unique(list)` | deduplicated, first-seen order |
+| `@Reverse(list)` / `@Shuffle(list)` / `@Pick(list)` | reversed / shuffled copy / one random item |
+| `@Flatten(list)` | one level of nesting removed |
+| `@Chunk(list, size)` | lists of `size` items; null for `size <= 0` |
+| `@Range(start, end, step=1?)` | numbers from `start` up to but **not including** `end` |
+
+Worked example:
+
+```text
+root = Col([head, list, tail], 0)
+$tags = ["beta", "alpha", "beta"]
+head = Text("Unique, sorted:")
+list = List(@Each(@Sort(@Unique($tags), ""), "t", t), "number")
+tail = Text(@Count(@Unique($tags)) + " of " + @Count($tags) + " tags survive")
+```
+
+```text
+Unique, sorted:
+1. alpha
+2. beta
+2 of 3 tags survive
+```
+
+### Dates
+
+Dates arrive as ISO strings (`"2026-03-04"`, `"2026-03-04T14:05:00"`) or as
+epoch seconds; anything else is null in and null out.
+
+| call | returns |
+|---|---|
+| `@Today()` / `@Now()` | today's ISO date / the current time as ISO seconds |
+| `@FormatDate(value, style="date"?)` | text in that style — see below |
+| `@AddDays(date, days)` / `@AddMonths(date, months)` | ISO date; `@AddMonths` clamps to the month's last day (`Jan 31 + 1` → `Feb 28`) |
+| `@DaysBetween(start, end)` | whole days from start to end (negative when earlier) |
+| `@MonthsBetween(start, end)` | whole calendar months between the two |
+| `@StartOf(date, unit)` | ISO date of the start of that `week` (Monday), `month` or `year` |
+| `@Weekday(date, style?)` | `Wednesday` / `Wed` (`"short"`) / ISO number 1–7 (`"number"`) |
+| `@RelativeDate(date, from=@Today()?)` | `today`, `tomorrow`, `in 16 days`, `3 months ago`, `in 1 year` |
+
+`@FormatDate` styles: `date` (`Mar 4, 2026`), `iso`, `short` (`Mar 4`),
+`long` (`Wednesday, March 4, 2026`), `weekday` (`Wed`), `month` (`Mar 2026`),
+`time` and `datetime`.
+
+**Known defect:** `time` and `datetime` paint `12:00 AM` for every ISO
+timestamp. `values._parse_date` tries the first ten characters as a plain
+date first, so the clock is dropped before `_fn_format_date` looks for it —
+`@FormatDate(@Now(), "time")` → `12:00 AM`, not the current time. Until that
+is fixed, format the date half only (`@FormatDate(x, "short")`) and leave the
+clock to the host.
+
+`@Today`, `@Now` and `@RelativeDate` (with no `from`) are the
+nondeterministic set together with `@Random`, `@Shuffle` and `@Pick`: they
+are never memoised, so they answer fresh on every render.
+
+Worked example:
+
+```text
+root = Col([a, b, c], 0)
+a = Text(@FormatDate("2026-03-04", "long"))
+b = Text("ships " + @RelativeDate("2026-03-20", "2026-03-04"))
+c = Text(@Weekday("2026-03-04") + ", " + @DaysBetween("2026-03-04", "2026-04-01") + " days left")
+```
+
+```text
+Wednesday, March 4, 2026
+ships in 16 days
+Wednesday, 28 days left
+```
+
+### Aggregates and row shaping
+
+These take a list of records and return another list — the shapes `Table`,
+`Chart`, `List` and `@Each` consume — except the `…By` helpers, which collapse
+one field to a single number. `agg` is one of `sum` (default), `avg`, `min`,
+`max`, `count`.
+
+| call | returns |
+|---|---|
+| `@GroupBy(rows, key, field?, agg="sum"?)` | `[{key, value}]` in first-seen key order |
+| `@Pivot(rows, rowKey, colKey, field, agg="sum"?)` | one record per `rowKey`, holding one `colKey`-named column per distinct column value |
+| `@Bucket(rows, dateField, unit, field?, agg="sum"?)` | `[{key: "YYYY-MM-DD", value}]` per `day`, `week` or `month`, with empty periods filled with `0` |
+| `@Histogram(numbers, bins, min?, max?, format?)` | `[{key, value, label}]` per bin, `label` naming the range (`1–3.66667`); `format: "percent"` makes each value its share of the total |
+| `@Sort(rows, field, direction?)` / `@SortBy(...)` | sorted copy; `direction: "desc"` for largest first; nulls sort last ascending, first descending |
+| `@Filter(rows, field, op, value)` | rows where the field satisfies the comparison |
+| `@Top(rows, field, count, direction?)` | the `count` largest by `field` (`"asc"` for smallest) |
+| `@Between(rows, field, min?, max?)` | rows with the field inside the range (dates compare by day) |
+| `@Cumulative(rows, field)` | running total per row; an empty field totals a list of numbers |
+| `@MovingAvg(rows, field, window)` or `@MovingAvg(numbers, window)` | trailing mean over the window |
+| `@SumBy / @AvgBy / @MinBy / @MaxBy(rows, field)` | one number, ignoring non-numeric cells |
+| `@CountBy(rows, field)` | count of non-null cells |
+
+`@Filter` operators: `>`, `<`, `>=`, `<=`, `==`, `!=` and `contains` (a
+substring test between two strings). An operator it does not know makes the
+call null.
+
+Worked example:
+
+```text
+root = Col([head, table], 0)
+rows = [{team: "core", amount: 120}, {team: "web", amount: 80}, {team: "core", amount: 40}]
+head = Title("Spend by team", "lg")
+table = Table(["Team", "Amount"], @Each(@GroupBy(rows, "team", "amount"), "g", [g.key, @Format(g.value, "currency", 0)]))
+```
+
+```text
+Spend by team
+Team  Amount
+────  ──────
+core  $160
+web   $80
+```
+
+### Chart data
+
+`Chart` is a component, not a function, but its `data` argument has a shape
+the aggregate functions above produce: rows keyed by the `x` field with one
+numeric series column per series name. `@GroupBy` feeds a bar/column chart,
+`@Bucket` a line or area chart over time, `@Histogram` a distribution, and
+`@Cumulative`/`@MovingAvg` a running or smoothed series. `Chart(type, data,
+x, series?, format?, stacked?, height?)` takes `bar`/`column`, `line`/`area`,
+`scatter`, `pie`/`donut`.
+
+```text
+root = Col([title, chart], 1)
+rows = [{team: "core", amount: 120}, {team: "web", amount: 80}, {team: "core", amount: 40}]
+title = Title("Spend by team", "md")
+chart = Chart("bar", @GroupBy(rows, "team", "amount"), "key", ["value"], "currency")
+```
+
+```text
+Spend by team
+
+core ██████████████████████████████████████████████████████████████████████ 160
+web  ███████████████████████████████████ 80
+```
+
+Every example on this page is the actual output of `genui.render(source, 80)`
+with the SGR sequences stripped, run against this checkout.
+
+## Errors and the blank page
+
+Two lists and one row are the whole diagnostics surface:
+
+- `GenUI.errors` — the *parse* problems of the source right now, as
+  `line N: message`. A statement that does not parse is skipped, and the
+  statements around it still paint.
+- `GenUI.last_errors` — what the most recent `render` could not make sense
+  of: the parse problems first, then evaluation ones (`undefined reference:
+  b`, `unknown function: @Nope`, `unknown component: Foo`, `unknown argument
+  ... for component X`), sorted. This is a host's completion signal.
+- The `⚠ genui: <reason>` row — painted only when a **finished**
+  (`streaming=False`) page produces no rows at all, so a host that ignores
+  both lists does not show a blank block instead of an answer. A page can be
+  blank with an empty `last_errors` too; then the row says `root rendered
+  nothing`.
+
+During streaming an incomplete or broken page stays blank on purpose — a
+definition has not arrived yet, so there is nothing wrong to report yet:
+
+```python
+ui = genui.GenUI()
+ui.feed('root = Col([a], 0\na = Text("x")')
+ui.render(60, streaming=True)     # [] — mid-stream, nothing to admit yet
+ui.render(60, interactive=True)   # ['⚠ genui: line 1: unexpected end of statement']
+ui.errors                         # ['line 1: unexpected end of statement']
+```
+
+None of this raises. An unfinished answer must always paint something.
+
 ## API
 
 | Symbol | Purpose |
