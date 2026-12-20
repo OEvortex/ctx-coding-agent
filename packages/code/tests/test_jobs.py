@@ -1,6 +1,7 @@
 """Background jobs: a name to poll, a buffer to read once, a group to kill."""
 
 import asyncio
+import contextlib
 
 import pytest
 from ctx.code.jobs import Job, JobRegistry, _shell_code
@@ -161,7 +162,7 @@ class TestRegistry:
         registry = JobRegistry()
         job = await registry.start("seq 1 5000")
         assert job is not None
-        await registry.wait_for(job, 5)
+        assert await registry.wait_settled(job, 5)
         assert job.log_capped
         assert job.log_path is not None
         text = job.log_path.read_text(encoding="utf-8", errors="replace")
@@ -169,6 +170,62 @@ class TestRegistry:
         assert len(text) < 2000
         # The in-memory tail survives the cap.
         assert job.tail(1) == ["5000"]
+
+    @pytest.mark.asyncio
+    async def test_the_final_chunk_is_there_the_moment_the_job_is_finished(self):
+        registry = JobRegistry()
+        count = 4000
+        job = await registry.start(f"seq 1 {count}")
+        assert job is not None
+        assert await registry.wait_settled(job, 5)
+        # The terminal state is published only after the readers drained, so
+        # the tail, the count and the closed log all already hold the last line.
+        assert job.drained.is_set()
+        assert job.status == "done"
+        assert job.total == count
+        assert job.tail(1) == [str(count)]
+        assert job.log_path is not None
+        text = job.log_path.read_text(encoding="utf-8", errors="replace")
+        assert text.split("[vx]")[0].strip().splitlines()[-1] == str(count)
+
+    @pytest.mark.asyncio
+    async def test_a_killed_job_is_drained_before_it_reads_as_stopped(self):
+        registry = JobRegistry()
+        job = await registry.start("seq 1 5000; sleep 30")
+        assert job is not None
+        # Killed straight away, while the pipe still holds output the reader
+        # has not copied: the job must not read as stopped until it has.
+        stopping = asyncio.create_task(registry.kill(job))
+        for _ in range(5000):
+            if job.status != "running":
+                break
+            await asyncio.sleep(0.001)
+        else:
+            pytest.fail("the job never reached a terminal status")
+        seen = job.total
+        await stopping
+        assert job.status == "stopped"
+        assert job.drained.is_set()
+        assert job.total == seen
+        assert job.tail(1)[0].startswith("[vx] j1 terminated")
+
+    @pytest.mark.asyncio
+    async def test_a_watcher_that_breaks_still_settles_the_job(self, monkeypatch):
+        import ctx.code.jobs as jobs_module
+
+        async def broken(_proc, **_kwargs):
+            raise RuntimeError("watcher gave up")
+
+        monkeypatch.setattr(jobs_module, "_wait_exit", broken)
+        registry = JobRegistry()
+        job = await registry.start("printf 'hello\\n'")
+        assert job is not None
+        assert await registry.wait_settled(job, 5)
+        assert job.drained.is_set()
+        assert job.status == "failed"
+        assert job.take_unread() == ["hello"]
+        with contextlib.suppress(Exception):
+            await registry.kill(job)
 
     @pytest.mark.asyncio
     async def test_a_killed_job_is_not_reported_twice(self):
