@@ -9,7 +9,7 @@ from typing import Any
 
 from ctx.code.tui.blocks.base import DAY_INITIALS, DAY_LABELLED, HEAT_GLYPHS, Block
 from ctx.code.tui.ext import seam
-from ctx.term import ansi, chrome
+from ctx.term import ansi, chrome, theme
 
 #: Cells one heatmap square takes: two, so the grid stays square whether the
 #: terminal draws ``█`` narrow or double-width.
@@ -46,13 +46,6 @@ CARD_MAX_WIDTH = 34
 CARD_GAP = 2
 
 
-def _usage_colors() -> Any:
-    """The active terminal theme, the palette every usage row draws from."""
-    from ctx.term import theme as _theme
-
-    return _theme.current()
-
-
 #: Theme role name -> the attribute that carries it. The theme exposes ready
 #: style strings, not hex colours, so a role maps straight to its escape.
 _USAGE_ROLES = {
@@ -66,13 +59,8 @@ _USAGE_ROLES = {
 
 
 def _usage_style(role: str, *, bold: bool = False) -> str:
-    with suppress(Exception):
-        t = _usage_colors()
-        style = getattr(t, _USAGE_ROLES.get(role, role), "") or ""
-        if bold and style:
-            return "\x1b[1m" + style
-        return style
-    return "\x1b[1m" if bold else ""
+    """One usage role's escape, bold on request and empty on a plain terminal."""
+    return theme.style(_USAGE_ROLES.get(role, role), bold=bold)
 
 
 def _total_line(usage: Any) -> str:
@@ -226,7 +214,7 @@ def _usage_heatmap(report: Any, days: int, width: int) -> list[str]:
 def _heat_shade(level: int) -> str:
     """One style per heat level, dimmest to brightest, from the syntax palette."""
     with suppress(Exception):
-        syntax = _usage_colors().syntax
+        syntax = theme.current().syntax
         ramp = (
             "comment_style",
             "operator_style",
