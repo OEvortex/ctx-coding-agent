@@ -273,6 +273,16 @@ class TestReferences:
         rows = stripped_rows("Body.\n\n[^1]: never used")
         assert rows == ["Body."]
 
+    def test_a_footnote_body_resolves_its_own_reference_links(self):
+        md = "A note[^1]\n\n[^1]: see [docs][d]\n\n[d]: https://e.example"
+        rows = markdown.render(md, 40)
+        assert ansi.strip_ansi(rows[2]) == "[1] see docs"
+        assert "\x1b]8;;https://e.example\x1b\\" in rows[2]
+
+    def test_a_footnote_body_may_cite_another_footnote(self):
+        rows = stripped_rows("A[^1]\n\n[^1]: cites[^2]\n[^2]: second")
+        assert rows == ["A[1]", "", "[1] cites[2]", "[2] second"]
+
     def test_unresolved_footnote_stays_literal(self):
         rows = stripped_rows("Broken[^nope] here.")
         assert rows == ["Broken[^nope] here."]

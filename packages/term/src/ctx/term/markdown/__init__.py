@@ -521,13 +521,31 @@ def _apply_references(
             lines[index] = _resolve_refs(raw, links, notes, numbers)
 
 
-def _footnote_rows(notes: dict[str, str], numbers: dict[str, int], cols: int) -> list[str]:
+def _footnote_bodies(
+    notes: dict[str, str], numbers: dict[str, int], links: dict[str, str]
+) -> dict[str, str]:
+    """Each referenced note's text, with its own references resolved.
+
+    A note may itself carry a reference link or cite another footnote, which
+    only gets a number once the note is read. Resolving note by note until
+    nothing new appears keeps that numbering in reading order.
+    """
+    bodies: dict[str, str] = {}
+    while True:
+        fresh = [key for key in numbers if key not in bodies]
+        if not fresh:
+            return bodies
+        for key in fresh:
+            bodies[key] = _resolve_refs(notes[key], links, notes, numbers)
+
+
+def _footnote_rows(bodies: dict[str, str], numbers: dict[str, int], cols: int) -> list[str]:
     """The numbered block every referenced footnote collects into."""
     rows: list[str] = []
     for key, number in numbers.items():
         marker = f"{ansi.dim()}[{number}]{ansi.RESET}"
         width = max(1, cols - ansi.width(marker) - 1)
-        body = ansi.wrap_cached(_inline(notes[key]), width) or [""]
+        body = ansi.wrap_cached(_inline(bodies.get(key, "")), width) or [""]
         for index, row in enumerate(body):
             rows.append(f"{marker} {row}" if index == 0 else " " * (ansi.width(marker) + 1) + row)
     return rows
@@ -1238,7 +1256,7 @@ def _render(
     if numbers:
         if rows and rows[-1] != "":
             rows.append("")
-        rows.extend(_footnote_rows(notes, numbers, cols))
+        rows.extend(_footnote_rows(_footnote_bodies(notes, numbers, links), numbers, cols))
 
     while rows and rows[-1] == "":
         rows.pop()
