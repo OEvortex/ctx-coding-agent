@@ -104,7 +104,7 @@ theme.list_themes()        # [('vx-dark', 'vx dark'), ('vx-light', 'vx light')]
 Each slot is a complete escape, e.g. `"\x1b[38;5;255m"`. Append
 `ansi.RESET` yourself. Note `green_style`/`red_style` are grey in both
 built-ins (`252` dark, `238` light). The chromatic slots in vx-dark are
-the diff colours, `link_style` (`75`), and the swarm palette.
+the diff colours, `link_style` (`117`), and the swarm palette.
 
 `SyntaxPalette` (`theme.py:20`): `keyword_style`, `string_style`,
 `number_style`, `comment_style`, `function_style`, `variable_style`,
