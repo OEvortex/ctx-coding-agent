@@ -1,11 +1,38 @@
-"""Terminal: mouse reporting is always on, alt-screen lifecycle constants."""
+"""Terminal: the screen/mouse/focus options and the alt-screen lifecycle."""
 
+import contextlib
+import fcntl
+import io
 import os
 import pty
+import struct
+import termios
 
 import pytest
 from ctx.term import terminal
 from ctx.term.terminal import Terminal, TerminalError
+
+
+@contextlib.contextmanager
+def _fake_tty(**options):
+    """A Terminal on a real pty slave (so enter() passes) with captured writes.
+
+    The pty is never read from, so nothing can block; 24x20 is written to the
+    window size so size() is deterministic without depending on the host.
+    """
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 20, 0, 0))
+
+    class Stdin:
+        def fileno(self):
+            return slave
+
+    out = io.StringIO()
+    try:
+        yield Terminal(stdin=Stdin(), stdout=out, **options), out
+    finally:
+        os.close(master)
+        os.close(slave)
 
 
 class TestMouseReporting:
@@ -48,6 +75,89 @@ class TestMouseReporting:
             assert called is True
         finally:
             terminal._ACTIVE_TERMINALS.discard(dummy)
+
+
+class TestScreenOptions:
+    """Default options reproduce the old lifecycle; each option removes its escapes."""
+
+    def test_defaults_are_byte_identical_to_the_old_sequences(self):
+        term = Terminal()
+        assert term.alternate_screen is True
+        assert term.mouse is True
+        assert term.focus_events is False
+        assert term._enter_sequences() == terminal._ALTERNATE_SCREEN_ON
+        assert term._exit_sequences() == terminal._ALTERNATE_SCREEN_OFF
+
+    def test_enter_and_exit_write_only_the_historical_sequences(self):
+        with _fake_tty() as (term, out):
+            term.enter()
+            assert out.getvalue() == terminal._ALTERNATE_SCREEN_ON + "\x1b[2J\x1b[H"
+            _reset(out)
+            term.exit()
+            assert out.getvalue() == terminal._ALTERNATE_SCREEN_OFF
+
+    def test_inline_mode_skips_the_screen_switch_and_keeps_the_cursor(self):
+        with _fake_tty(alternate_screen=False) as (term, out):
+            term.enter()
+            written = out.getvalue()
+            assert written == terminal._PASTE_ON + terminal._MOUSE_ON
+            assert "?1049h" not in written  # no alternate screen
+            assert "?25l" not in written  # cursor stays visible
+            assert "?7l" not in written  # ordinary wrapping stays on
+            _reset(out)
+            term.exit()
+            assert out.getvalue() == terminal._MOUSE_OFF + terminal._PASTE_OFF
+            assert "?1049l" not in out.getvalue()
+
+    def test_mouse_off_emits_and_restores_no_mouse_mode(self):
+        with _fake_tty(mouse=False) as (term, out):
+            term.enter()
+            assert "?1000h" not in out.getvalue()
+            _reset(out)
+            term.exit()
+            assert "?1000l" not in out.getvalue()
+            # Everything other than the mouse pair is unchanged.
+            assert out.getvalue() == terminal._ALTERNATE_SCREEN_OFF.replace(
+                terminal._MOUSE_OFF, ""
+            )
+
+    def test_focus_events_are_opt_in_and_restored(self):
+        with _fake_tty(focus_events=True) as (term, out):
+            term.enter()
+            assert terminal._FOCUS_ON in out.getvalue()
+            _reset(out)
+            term.exit()
+            assert out.getvalue() == (
+                terminal._MOUSE_OFF
+                + terminal._FOCUS_OFF
+                + terminal._PASTE_OFF
+                + terminal._CURSOR_SHOW
+                + terminal._NO_WRAP_ON
+                + terminal._SCREEN_OFF
+            )
+
+    def test_inline_and_mouse_off_is_paste_only(self):
+        term = Terminal(alternate_screen=False, mouse=False)
+        assert term._enter_sequences() == terminal._PASTE_ON
+        assert term._exit_sequences() == terminal._PASTE_OFF
+
+    def test_non_tty_still_raises_before_any_escape_is_written(self):
+        stdin, read_fd, write_fd = _pipe_stdin()
+        out = io.StringIO()
+        try:
+            term = Terminal(stdin=stdin, stdout=out, alternate_screen=False, mouse=False)
+            with pytest.raises(TerminalError, match="not a terminal"):
+                term.enter()
+            assert out.getvalue() == ""
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
+
+def _reset(out):
+    """Clear the captured output between enter() and exit()."""
+    out.seek(0)
+    out.truncate()
 
 
 def test_enter_keeps_the_tty_blocking():

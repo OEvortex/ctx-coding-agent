@@ -31,7 +31,7 @@ except ImportError:  # non-POSIX (e.g. Windows): the TUI cannot run
     termios = None  # type: ignore[assignment]
     tty = None  # type: ignore[assignment]
 
-#: Button events (clicks and the wheel) plus SGR coordinates. Always on:
+#: Button events (clicks and the wheel) plus SGR coordinates. On by default:
 #: reporting the pointer is what lets the wheel scroll the transcript, and
 #: shift+drag remains the terminal's own drag-select escape hatch.
 _MOUSE_ON = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
@@ -44,8 +44,22 @@ _MOUSE_OFF = "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
 _NO_WRAP_OFF = "\x1b[?7l"
 _NO_WRAP_ON = "\x1b[?7h"
 
-_ALTERNATE_SCREEN_ON = "\x1b[?1049h\x1b[?25l\x1b[?2004h" + _MOUSE_ON + _NO_WRAP_OFF
-_ALTERNATE_SCREEN_OFF = _MOUSE_OFF + "\x1b[?2004l" + "\x1b[?25h" + _NO_WRAP_ON + "\x1b[?1049l"
+#: The individual pieces the enter/exit sequences are built from, so a host
+#: can ask for any subset (see the ``Terminal`` options).
+_SCREEN_ON = "\x1b[?1049h"
+_SCREEN_OFF = "\x1b[?1049l"
+_CURSOR_HIDE = "\x1b[?25l"
+_CURSOR_SHOW = "\x1b[?25h"
+_PASTE_ON = "\x1b[?2004h"
+_PASTE_OFF = "\x1b[?2004l"
+#: Focus reports: ``ESC [ I`` in, ``ESC [ O`` out. Emitted only on request;
+#: decoding them stays in ``keys.py``.
+_FOCUS_ON = "\x1b[?1004h"
+_FOCUS_OFF = "\x1b[?1004l"
+
+#: The default (full-screen, mouse-reporting) lifecycle, byte for byte.
+_ALTERNATE_SCREEN_ON = _SCREEN_ON + _CURSOR_HIDE + _PASTE_ON + _MOUSE_ON + _NO_WRAP_OFF
+_ALTERNATE_SCREEN_OFF = _MOUSE_OFF + _PASTE_OFF + _CURSOR_SHOW + _NO_WRAP_ON + _SCREEN_OFF
 
 #: Device Status Report: the terminal answers with its cursor position.
 _CPR_QUERY = "\x1b[6n"
@@ -322,15 +336,43 @@ class TerminalError(RuntimeError):
 
 
 class Terminal:
-    """Owns the tty in raw mode while the app runs."""
+    """Owns the tty in raw mode while the app runs.
 
-    def __init__(self, stdin: Any = None, stdout: Any = None) -> None:
+    The screen lifecycle is configurable so a host can choose between owning
+    the whole screen and painting inline above the prompt:
+
+    * ``alternate_screen`` (default ``True``) switches to the alternate screen
+      on :meth:`enter` and back on :meth:`exit`. Turn it off to keep the
+      transcript in the terminal's own scrollback and history; inline mode
+      never hides the cursor and leaves wrapping alone.
+    * ``mouse`` (default ``True``) turns on button/drag/wheel reporting and
+      restores it on exit. Turn it off to keep the terminal's native
+      drag-select; reports are then neither requested nor expected.
+    * ``focus_events`` (default ``False``) asks the terminal for focus in/out
+      reports. Decoding them is the host's job (``ESC [ I`` / ``ESC [ O``).
+
+    The options are read by :meth:`enter` and :meth:`exit`; set them before
+    :meth:`enter`.
+    """
+
+    def __init__(
+        self,
+        stdin: Any = None,
+        stdout: Any = None,
+        *,
+        alternate_screen: bool = True,
+        mouse: bool = True,
+        focus_events: bool = False,
+    ) -> None:
         self.stdin = stdin or sys.stdin
         self.stdout = stdout or sys.stdout
         try:
             self._fd = self.stdin.fileno()
         except (AttributeError, OSError, ValueError):
             self._fd = -1
+        self.alternate_screen = alternate_screen
+        self.mouse = mouse
+        self.focus_events = focus_events
         self._saved_attrs: Any = None
         self._win_saved: tuple[Any, ...] | None = None
         #: The Windows console backend; lazily the real one, injectable in tests.
@@ -339,6 +381,9 @@ class Terminal:
         self._eof = False
         #: Keys that arrived during a startup probe, for the app's decoder.
         self.early_input: bytes = b""
+        #: Whether a title/progress was set, so exit can clear what it set.
+        self._title_set = False
+        self._progress_set = False
 
     def _is_windows(self) -> bool:
         return _on_windows()
@@ -387,8 +432,9 @@ class Terminal:
         # apply to stdout. A full output buffer then makes flush() raise and
         # the whole frame is silently dropped, leaving torn, half-painted
         # screens. select() below already guarantees a read cannot block.
-        self.write(_ALTERNATE_SCREEN_ON)
-        self.write("\x1b[2J\x1b[H")
+        self.write(self._enter_sequences())
+        if self.alternate_screen:
+            self.write("\x1b[2J\x1b[H")
 
     def _enter_windows(self) -> None:
         if not _stdin_is_tty(self.stdin, self._fd):
@@ -411,15 +457,48 @@ class Terminal:
         self._set_utf8(self.stdout)
         self._running = True
         _ACTIVE_TERMINALS.add(self)
-        self.write(_ALTERNATE_SCREEN_ON)
-        self.write("\x1b[2J\x1b[H")
+        self.write(self._enter_sequences())
+        if self.alternate_screen:
+            self.write("\x1b[2J\x1b[H")
+
+    def _enter_sequences(self) -> str:
+        """The screen/paste/mouse/focus escapes :meth:`enter` writes.
+
+        With every default the result is :data:`_ALTERNATE_SCREEN_ON`, byte for
+        byte. Inline mode drops the screen switch, the cursor hide and the
+        autowrap toggle the full-screen frame depends on; bracketed paste is
+        input, not painting, so it stays on in both.
+        """
+        parts: list[str] = []
+        if self.alternate_screen:
+            parts.append(_SCREEN_ON + _CURSOR_HIDE)
+        parts.append(_PASTE_ON)
+        if self.mouse:
+            parts.append(_MOUSE_ON)
+        if self.focus_events:
+            parts.append(_FOCUS_ON)
+        if self.alternate_screen:
+            parts.append(_NO_WRAP_OFF)
+        return "".join(parts)
+
+    def _exit_sequences(self) -> str:
+        """The exact teardown counterpart of :meth:`_enter_sequences`."""
+        parts: list[str] = []
+        if self.mouse:
+            parts.append(_MOUSE_OFF)
+        if self.focus_events:
+            parts.append(_FOCUS_OFF)
+        parts.append(_PASTE_OFF)
+        if self.alternate_screen:
+            parts.append(_CURSOR_SHOW + _NO_WRAP_ON + _SCREEN_OFF)
+        return "".join(parts)
 
     def exit(self) -> None:
         if not self._running:
             return
         self._running = False
         _ACTIVE_TERMINALS.discard(self)
-        self.write(_ALTERNATE_SCREEN_OFF)
+        self.write(self._exit_sequences())
         if self._is_windows():
             if self._win_saved is not None:
                 with contextlib.suppress(Exception):
