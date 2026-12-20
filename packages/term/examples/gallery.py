@@ -37,9 +37,10 @@ driven from the keyboard anyway. ``Terminal.exit`` is in a ``finally``, so
 ``q``, ``esc``, ``ctrl+c``, stdin closing and an exception all restore the
 tty, mouse mode, bracketed paste and the cursor.
 
-**Capture mode.** ``--capture`` prints exactly three frames (markdown, diff,
-table) as plain text at the requested size: no colour, every row padded to
-``--cols`` cells. It is what ``docs/gallery.md`` and
+**Capture mode.** ``--capture`` prints one frame per pane -- ten of them, in
+tab order -- as plain text at the requested size: no colour, every row padded
+to ``--cols`` cells, and the same bytes on every run (the stream starts from
+its seed, not a clock). It is what ``docs/gallery.md`` and
 ``tests/test_gallery.py`` read, and it needs no tty. ``--styled`` keeps the
 SGR/OSC-8 escapes so the escape-sanitising test can prove untrusted content
 never smuggles a screen-clearing sequence through.
@@ -91,8 +92,8 @@ PANES: tuple[tuple[str, str, str], ...] = (
 #: The key that jumps to each pane, in tab order: ``0`` is the tenth.
 _KEY_ORDER = "1234567890"
 
-#: The three panes ``--capture`` prints, in order.
-CAPTURE_PANES: tuple[str, ...] = ("markdown", "diff", "table")
+#: Every pane ``--capture`` prints, in tab order: one frame each.
+CAPTURE_PANES: tuple[str, ...] = tuple(name for name, _label, _module in PANES)
 
 #: Quitting keys.
 QUIT_KEYS = frozenset({"q", "esc", "ctrl+c"})
@@ -611,11 +612,14 @@ class Gallery:
         label, depth, _is_last = visible[self.tree_row] if visible else ("", 0, True)
         # A node has children when the next visible row sits a level deeper.
         following = visible[self.tree_row + 1] if self.tree_row + 1 < len(visible) else None
-        has_children = following is not None and following[1] > depth
-        if not has_children or node is None:
-            folded = "—"
+        # A node is folded when the tree says so, open when a deeper row follows
+        # it, and a leaf otherwise: the tree exposes no "has children" question.
+        if node is not None and not tree.is_expanded(node):
+            folded = "folded"
+        elif following is not None and following[1] > depth:
+            folded = "open"
         else:
-            folded = "open" if tree.is_expanded(node) else "folded"
+            folded = "—"
 
         def tree_column(width: int) -> list[str]:
             return [
@@ -678,8 +682,7 @@ class Gallery:
         badge = chrome.box(
             [f"{t.tag_style}⏸ frozen{ansi.RESET}", "PgDn to follow"], 16, title="follow"
         )
-        log_width = dict(layout.split(cols, [("log", "72%"), ("meter", None)], gap=2))["log"].width
-        layers = layout.overlay(rows, badge, x=max(0, log_width - 18), y=1)
+        layers = layout.overlay(rows, badge, x=max(0, cols - 18), y=1)
         return canvas.compose(layers, cols, len(rows))
 
     def log_view(self) -> chrome.Log:
@@ -835,10 +838,12 @@ class Gallery:
             selection.begin(scroll, 0)
             self.select_col = 0
             self.notice = ""
+            self.dirty = True
             return True
         if event == "y":
             text = selection.selected_text()
             self.notice = self._copy(text) if text else "nothing selected yet"
+            self.dirty = True
             return True
         if selection.anchor is None or event not in ("up", "down", "left", "right"):
             return False
@@ -850,6 +855,7 @@ class Gallery:
         selection.extend_to(row, self.select_col)
         self._reveal(row)
         self.notice = ""
+        self.dirty = True
         return True
 
     def _copy(self, text: str) -> str:
@@ -880,13 +886,15 @@ class Gallery:
         """The footer's note: how much is selected, or what the last key did."""
         if self.pane != "markdown":
             return ""
+        if self.notice:
+            return self.notice
         selection = self.markdown_reader().selection
         if selection.active:
             count = len(selection.selected_text())
             return f"selection: {count} chars · y copies · esc clears"
         if selection.anchor is not None:
             return "selecting · arrows extend · esc clears"
-        return self.notice
+        return ""
 
     @property
     def width(self) -> int:
@@ -1089,7 +1097,12 @@ def paint(rows: list[str]) -> str:
 
 
 def capture_text(cols: int, rows: int, *, styled: bool = False) -> str:
-    """Exactly three frames as text, headed so a test can split them."""
+    """One frame per pane as text, headed so a test can split them.
+
+    Two runs of the same command print the same bytes: nothing in a frame
+    reads the clock or the environment, so the stream pane starts from its
+    seed rather than a timer and ``docs/gallery.md`` has a stable fixture.
+    """
     out: list[str] = []
     for index, name in enumerate(CAPTURE_PANES, start=1):
         gallery = Gallery(cols=cols, rows=rows, pane=name)
@@ -1147,7 +1160,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--capture",
         action="store_true",
-        help="print three frames as plain text (no tty needed) and exit",
+        help="print one frame per pane as plain text (no tty needed) and exit",
     )
     parser.add_argument(
         "--styled", action="store_true", help="with --capture, keep SGR colour and OSC 8 links"
