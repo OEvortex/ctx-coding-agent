@@ -86,7 +86,7 @@ theme.apply_named("light").name # 'vx-light'
 theme.list_themes()        # [('vx-dark', 'vx dark'), ('vx-light', 'vx light')]
 ```
 
-### `Theme` fields (`theme.py:69`)
+### `Theme` fields (`theme.py:70`)
 
 `name: str`, `light: bool`, then one SGR slot per role: `divider_style`,
 `hint_style`, `statusline_style`, `tag_style`, `subtitle_style`,
@@ -106,11 +106,11 @@ Each slot is a complete escape, e.g. `"\x1b[38;5;255m"`. Append
 built-ins (`252` dark, `238` light). The chromatic slots in vx-dark are
 the diff colours, `link_style` (`75`), and the swarm palette.
 
-`SyntaxPalette` (`theme.py:19`): `keyword_style`, `string_style`,
+`SyntaxPalette` (`theme.py:20`): `keyword_style`, `string_style`,
 `number_style`, `comment_style`, `function_style`, `variable_style`,
 `operator_style`. The markdown highlighter uses the first four.
 
-`SwarmPalette` (`theme.py:30`): `accent`, `working`, `blocked`, `waiting`,
+`SwarmPalette` (`theme.py:31`): `accent`, `working`, `blocked`, `waiting`,
 `killed`, `ok`, `fail`, `clock`, one colour per tool family (`bash`,
 `read`, `edit`, `search`, `web`, `task`, `board`, `tool`), and `people`
 (one colour per board member, chosen by name so it doesn't move between
@@ -123,19 +123,25 @@ state colours that stay coloured even where `green`/`red` are grey.
 runs. Renderers read `theme.current().<slot>` directly; that's the whole
 mechanism.
 
-`apply_theme(theme: Theme | None = None) -> Theme` (`theme.py:501`) — set
+`apply_theme(theme: Theme | None = None) -> Theme` (`theme.py:527`) — set
 the active theme (`None` re-resolves from the environment), return it.
 Two side effects: if colours are disabled, every slot is emptied
 (`syntax` field by field, `swarm.people` becomes `()`), and the paint
 generation is bumped so cached rows rebuild. Use this, not a bare
 assignment, when the palette changes.
 
+`style(role: str, *, bold: bool = False) -> str` (`theme.py:423`) — a
+slot by name, optionally bolded: `theme.style("dim_style", bold=True)`.
+Use it instead of prefixing `\x1b[1m` by hand — on a no-colour terminal
+the slot is `""` and the result stays empty, where a hand-written prefix
+would spend a bold escape nobody asked to see.
+
 `apply_named(name: str) -> Theme` (`theme.py:398`) — switch by id.
 Lowercased first. `dark`/`vx-dark`/`default`/`""` → dark,
 `light`/`vx-light` → light. Anything else is a host theme id, and an
 unknown one raises `ValueError("Unknown theme: <name>")`.
 
-`resolve_theme() -> Theme` (`theme.py:452`) — resolve without applying:
+`resolve_theme() -> Theme` (`theme.py:478`) — resolve without applying:
 `VX_THEME` pin first (`light`/`vx-light`/anything ending `-light` → light,
 any other non-empty value → dark), then `COLORFGBG` (last `;`-field ≥ 7 →
 light, unparseable → dark), then dark. Note this is not the same rule as
@@ -146,9 +152,12 @@ light, unparseable → dark), then dark. Note this is not the same rule as
 `(id, label)`, plus whatever the host listing returns. A listing that
 raises contributes nothing.
 
-`color_enabled() -> bool` — `False` if `NO_COLOR` is present in the
-environment (any value) or `TERM` is `dumb`. Layout doesn't change; only
-the escapes go away, at `apply_theme` time.
+`color_enabled() -> bool` (`theme.py:444`) — `FORCE_COLOR`/
+`CLICOLOR_FORCE` win first (any value but `0`), then a non-empty
+`NO_COLOR` (`NO_COLOR=""` is ignored, per no-color.org), then
+`TERM=dumb`. There is no `isatty` test: whether stdout is a terminal is
+the host's decision. Layout doesn't change; only the escapes go away, at
+`apply_theme` time.
 
 `reduced_motion() -> bool` — `True` if `VX_REDUCED_MOTION` is set to
 something other than `0`/`false`/`off`/`no`.

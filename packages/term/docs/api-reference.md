@@ -23,8 +23,8 @@ it. Conventions used on those pages:
 | `ctx.term.clipboard` | [terminal.md](terminal.md#ctxtermclipboard) | `copy_text`, `read_image` |
 | `ctx.term.canvas` | [painting.md](painting.md) | `Painter` |
 | `ctx.term.cache` | [painting.md](painting.md#ctxtermcache) | `generation`, `bump_generation`, `Revisioned` |
-| `ctx.term.theme` | [painting.md](painting.md#ctxtermtheme) | `Theme`, `SyntaxPalette`, `SwarmPalette`, `VX_DARK`, `VX_LIGHT`, `current`, `apply_theme`, `apply_named`, `resolve_theme`, `list_themes`, `set_theme_source`, `make_theme`, `color_enabled`, `reduced_motion` |
-| `ctx.term.ansi` | [text-and-layout.md](text-and-layout.md) | `RESET`…`TAB_CELLS`, `style`, `dim`, `tag`, `strip_ansi`, `char_width`, `width`, `set_ambiguous`, `ambiguous`, `ambiguous_pinned`, `clip`, `clip_ellipsis`, `pad`, `repeat`, `fit_widths`, `wrap`, `hard_wrap`, `wrap_cached`, `hard_wrap_cached`, `mark_matches`, `osc8`, `link_at`, `markup_to_ansi` |
+| `ctx.term.theme` | [painting.md](painting.md#ctxtermtheme) | `Theme`, `SyntaxPalette`, `SwarmPalette`, `VX_DARK`, `VX_LIGHT`, `current`, `style`, `apply_theme`, `apply_named`, `resolve_theme`, `list_themes`, `set_theme_source`, `make_theme`, `color_enabled`, `reduced_motion` |
+| `ctx.term.ansi` | [text-and-layout.md](text-and-layout.md) | `RESET`…`TAB_CELLS`, `style`, `dim`, `tag`, `strip_ansi`, `sanitize_text`, `char_width`, `width`, `set_ambiguous`, `ambiguous`, `ambiguous_pinned`, `clip`, `clip_ellipsis`, `pad`, `repeat`, `fit_widths`, `wrap`, `hard_wrap`, `wrap_cached`, `hard_wrap_cached`, `mark_matches`, `osc8`, `link_at`, `markup_to_ansi`, `fg`, `bg`, `truecolor` |
 | `ctx.term.layout` | [text-and-layout.md](text-and-layout.md#ctxtermlayout) | `Rect`, `Item`, `flex_row`, `flex_column`, `flex`, `grid`, `grid_tracks` |
 | `ctx.term.fuzzy` | [text-and-layout.md](text-and-layout.md#ctxtermfuzzy) | `fuzzy_match`, `fuzzy_filter`, `NO_MATCH` |
 | `ctx.term.formatting` | [text-and-layout.md](text-and-layout.md#ctxtermformatting) | `format_tokens`, `plain_line` |
@@ -37,7 +37,7 @@ it. Conventions used on those pages:
 | `ctx.term.html` | [html.md](html.md) | `render`, `HTMLView`, `CSS`, `HTML`, `raw`, `b`, `i`, `u`, `s`, `mark`, `small`, `code`, `span`, `link` |
 | `ctx.term.latex` | [latex.md](latex.md) | `render`, `preprocess_latex`, `render_display`, `DISPLAY_BREAK` |
 | `ctx.term.graphics` | [graphics.md](graphics.md) | `Caps`, `detect`, `render`, `load`, `DEFAULT_CELL`, `RGBA`, plus submodules `png`, `blocks`, `quadrants`, `braille`, `gif`, `palette`, `protocols` |
-| `ctx.term` | [README.md](README.md) | `__version__ = "0.1.0"` |
+| `ctx.term` | [README.md](README.md) | `__version__ = "2.0.0"` |
 
 ## Exceptions
 
@@ -57,8 +57,9 @@ All of them. The `VX_`/`VTX_` spellings are what the code reads.
 |---|---|---|
 | `VX_THEME` | `theme.resolve_theme` | Pin: `light`/`vx-light`/`*-light` → light built-in; any other non-empty value → dark. Unset → `COLORFGBG`, then dark. |
 | `COLORFGBG` | `theme.resolve_theme` | Last `;`-field ≥ 7 → light. Unparseable → dark. |
-| `NO_COLOR` | `theme.color_enabled`, latex styling | Presence (any value) → `apply_theme` strips every style slot to `""`. |
-| `TERM=dumb` | `theme.color_enabled`, latex | Same: no colour escapes, ASCII math. |
+| `NO_COLOR` | `theme.color_enabled`, latex styling | Non-empty → `apply_theme` strips every style slot to `""`. An empty value is ignored (no-color.org). |
+| `FORCE_COLOR`, `CLICOLOR_FORCE` | `theme.color_enabled` | Any value but `0` forces colour on, beating `NO_COLOR` and `TERM=dumb`. |
+| `TERM=dumb` | `theme.color_enabled`, latex | No colour escapes, ASCII math — unless `FORCE_COLOR` says otherwise. |
 | `VX_REDUCED_MOTION` | `theme.reduced_motion` | Non-empty and not `0`/`false`/`off`/`no` → reduced motion. |
 | `VX_AMBIGUOUS_WIDTH` | `ansi.ambiguous` | `wide`/`double`/`2` → ambiguous glyphs are 2 cells; `narrow`/`single`/`1` → 1 cell. Beats the locale check, loses to `set_ambiguous`. |
 | `LC_ALL`, `LC_CTYPE`, `LANG` | `ansi.ambiguous` | First set value with language `ja`/`zh`/`ko` → ambiguous-wide. |
