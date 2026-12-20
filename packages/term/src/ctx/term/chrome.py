@@ -17,6 +17,7 @@ streamed tool output (:class:`Log`), and two number displays
 
 from __future__ import annotations
 
+import bisect
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -610,4 +611,116 @@ class Tree:
             if cursor is not None and index == cursor:
                 row = f"{t.selected_completion_style}{row}{ansi.RESET}"
             out.append(row)
+        return out
+
+
+class Log:
+    """A rolling scrollback pane for streamed tool output.
+
+    ``append`` takes raw stream chunks and splits them on newlines, so a
+    partial line can arrive in pieces and is shown as soon as it has cells.
+    Completed lines live in a ring buffer of ``max_lines`` rows; the oldest
+    lines are dropped (and counted) once it overflows. ``rows`` paints at most
+    ``rows`` terminal rows of the tail, hard-wrapped -- log output is literal
+    text, so a path or a traceback keeps its columns instead of reflowing at
+    word breaks.
+
+    Scrolling is measured in rows from the bottom, so a frozen view slides
+    with new output instead of holding one line still. ``scroll_up`` freezes
+    the pane (``at_bottom`` goes false), ``scroll_down`` back onto the last row
+    and ``to_bottom`` resume follow mode. When the pane is scrolled up or the
+    ring dropped lines, the first row becomes a dim ``… N earlier lines``
+    marker, which spends one of the rows the pane was given.
+    """
+
+    def __init__(self, *, rows: int = 10, max_lines: int = 1000) -> None:
+        self._height = max(1, int(rows))
+        self._max_lines = max(1, int(max_lines))
+        self._lines: list[str] = []
+        self._partial = ""
+        self._dropped = 0
+        self._offset = 0
+        self._follow = True
+
+    @property
+    def lines(self) -> list[str]:
+        """The finished lines still in the ring, oldest first."""
+        return list(self._lines)
+
+    @property
+    def count(self) -> int:
+        return len(self._lines)
+
+    @property
+    def dropped(self) -> int:
+        """Lines evicted by the ring buffer."""
+        return self._dropped
+
+    @property
+    def at_bottom(self) -> bool:
+        return self._offset == 0
+
+    def append(self, text: str) -> None:
+        """Feed a stream chunk: completed lines land in the ring at once."""
+        if not text:
+            return
+        data = self._partial + text.replace("\r\n", "\n").replace("\r", "")
+        if "\n" not in data:
+            self._partial = data
+            return
+        pieces = data.split("\n")
+        self._partial = pieces.pop()
+        self._lines.extend(pieces)
+        overflow = len(self._lines) - self._max_lines
+        if overflow > 0:
+            del self._lines[:overflow]
+            self._dropped += overflow
+
+    def scroll_up(self, n: int = 1) -> None:
+        self._offset += max(0, int(n))
+        self._follow = False
+
+    def scroll_down(self, n: int = 1) -> None:
+        self._offset = max(0, self._offset - max(0, int(n)))
+        if self._offset == 0:
+            self._follow = True
+
+    def to_bottom(self) -> None:
+        self._offset = 0
+        self._follow = True
+
+    def _flat(self, width: int) -> tuple[list[str], list[int]]:
+        """Every line hard-wrapped to ``width``, and each line's first row."""
+        rows: list[str] = []
+        starts: list[int] = []
+        pending = [self._partial] if self._partial else []
+        for line in (*self._lines, *pending):
+            starts.append(len(rows))
+            rows.extend(ansi.hard_wrap(line, width))
+        return rows, starts
+
+    def rows(self, cols: int, *, follow: bool = True) -> list[str]:
+        """At most the pane's height of rows, each exactly ``cols`` cells.
+
+        ``follow=True`` honours the scroll offset; ``follow=False`` paints the
+        tail regardless, for a snapshot or a preview.
+        """
+        width = max(0, int(cols))
+        if width <= 0:
+            return []
+        t = _theme.current()
+        body, starts = self._flat(width)
+        total = len(body)
+        offset = min(self._offset, max(0, total - 1)) if follow else 0
+        end = max(0, total - offset)
+        start = max(0, end - self._height)
+        marker = (start > 0 or self._dropped > 0) and self._height >= 3
+        if marker:
+            start = max(0, end - max(0, self._height - 1))
+        out = [ansi.pad(ansi.clip(row, width), width) for row in body[start:end]]
+        if marker:
+            hidden = self._dropped + bisect.bisect_left(starts, start)
+            noun = "line" if hidden == 1 else "lines"
+            note = f"… {hidden} earlier {noun}"
+            out.insert(0, ansi.pad(ansi.clip(f"{t.dim_style}{note}{ansi.RESET}", width), width))
         return out

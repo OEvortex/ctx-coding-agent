@@ -546,3 +546,95 @@ class TestTree:
     def test_an_unknown_guides_style_is_refused(self):
         with pytest.raises(ValueError, match="Unknown tree guides"):
             chrome.Tree(TREE).rows(20, guides="braille")
+
+
+class TestLog:
+    def test_partial_lines_arrive_in_pieces(self):
+        log = chrome.Log(rows=4)
+        log.append("hel")
+        assert plain_rows(log.rows(20))[0] == "hel"
+        log.append("lo\n")
+        assert log.lines == ["hello"]
+        log.append("partial")
+        assert plain_rows(log.rows(20))[-1] == "partial"
+
+    def test_the_tail_fills_the_pane(self):
+        log = chrome.Log(rows=3)
+        log.append("\n".join(f"line {i}" for i in range(1, 8)) + "\n")
+        rows = plain_rows(log.rows(20))
+        assert rows[0].startswith("… 5 earlier")
+        assert rows[1:] == ["line 6", "line 7"]
+
+    def test_every_row_is_exactly_cols(self):
+        log = chrome.Log(rows=3)
+        log.append("a long line that will wrap\nshort\n中文行中文行中文行\n")
+        for cols in (1, 2, 10, 20):
+            assert all(ansi.width(row) == cols for row in log.rows(cols))
+
+    def test_the_ring_evicts_and_counts(self):
+        log = chrome.Log(rows=4, max_lines=4)
+        log.append("\n".join(f"l{i}" for i in range(6)) + "\n")
+        assert log.lines == ["l2", "l3", "l4", "l5"]
+        assert log.count == 4
+        assert log.dropped == 2
+
+    def test_the_truncation_marker_reports_the_hidden_lines(self):
+        log = chrome.Log(rows=3, max_lines=3)
+        log.append("\n".join(f"l{i}" for i in range(10)) + "\n")
+        rows = plain_rows(log.rows(20))
+        assert rows[0].startswith("…")
+        assert "earlier" in rows[0]
+        assert rows[1:] == ["l8", "l9"]
+
+    def test_no_marker_when_nothing_is_hidden(self):
+        log = chrome.Log(rows=5)
+        log.append("one\ntwo\n")
+        assert not any("earlier" in plain(row) for row in log.rows(20))
+
+    def test_scrolling_up_freezes_and_returning_reenables_follow(self):
+        log = chrome.Log(rows=3)
+        log.append("\n".join(f"line {i}" for i in range(1, 10)) + "\n")
+        assert log.at_bottom
+        log.scroll_up(2)
+        assert not log.at_bottom
+        assert plain_rows(log.rows(20))[1:] == ["line 6", "line 7"]
+        log.append("line 10\n")
+        assert plain_rows(log.rows(20))[1:] == ["line 7", "line 8"]
+        log.scroll_down(2)
+        assert log.at_bottom
+        assert plain_rows(log.rows(20))[-1] == "line 10"
+
+    def test_scrolling_past_the_top_shows_the_first_row(self):
+        log = chrome.Log(rows=3)
+        log.append("one\ntwo\n")
+        log.scroll_up(99)
+        assert plain_rows(log.rows(20)) == ["one"]
+
+    def test_to_bottom_resumes_follow(self):
+        log = chrome.Log(rows=2)
+        log.append("a\nb\nc\n")
+        log.scroll_up(5)
+        log.to_bottom()
+        assert log.at_bottom
+        assert plain_rows(log.rows(20)) == ["b", "c"]
+
+    def test_follow_false_ignores_the_scroll_offset(self):
+        log = chrome.Log(rows=2)
+        log.append("a\nb\nc\n")
+        log.scroll_up(2)
+        assert plain_rows(log.rows(20)) == ["a"]
+        assert plain_rows(log.rows(20, follow=False)) == ["b", "c"]
+
+    def test_an_empty_log_paints_nothing(self):
+        assert chrome.Log(rows=3).rows(20) == []
+
+    def test_carriage_returns_do_not_leave_control_bytes(self):
+        log = chrome.Log(rows=2)
+        log.append("spin\nstep\r\n")
+        assert log.lines == ["spin", "step"]
+        assert all("\r" not in row for row in log.rows(20))
+
+    def test_the_marker_keeps_the_row_width(self):
+        log = chrome.Log(rows=3, max_lines=2)
+        log.append("\n".join("x" * 5 for _ in range(5)) + "\n")
+        assert all(ansi.width(row) == 8 for row in log.rows(8))
