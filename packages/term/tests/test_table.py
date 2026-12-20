@@ -94,7 +94,7 @@ class TestWidths:
     def test_the_wide_column_gives_up_more(self):
         rows = [["a" * 10, "b" * 30]]
         out = table.render(rows, 20, style="ascii")
-        assert widths(out) == [20]
+        assert set(widths(out)) == {20}
         first, second = plain(out)[0].split("|")
         # Proportional: 10:30 of 19 cells is a quarter vs three quarters.
         assert len(first) / len(second) == pytest.approx(10 / 30, abs=0.2)
@@ -108,17 +108,35 @@ class TestWidths:
         assert len(cells) == 3
         assert all(ansi.width(cell) >= 1 for cell in cells)
 
-    def test_cut_cells_end_in_an_ellipsis(self):
+    def test_a_shrunk_cell_wraps_instead_of_losing_text(self):
         out = table.render([["pytest-is-fine", "812"]], 12, style="ascii")
+        assert plain(out) == ["pytest-is|81", "-fine    |2 "]
+        assert "…" not in "".join(plain(out))
+        assert all(ansi.width(row) == 12 for row in out)
+
+    def test_a_long_word_is_hard_split_on_a_glyph_boundary(self):
+        out = table.render([["abcdefghijk", "x"]], 8, style="ascii")
+        assert plain(out) == ["abcdef|x", "ghijk | "]
+        assert all(ansi.width(row) == 8 for row in out)
+
+    def test_wrap_off_cuts_the_cell_with_an_ellipsis(self):
+        out = table.render([["pytest-is-fine", "812"]], 12, style="ascii", wrap=False)
         cells = plain(out)[0].split("|")
+        assert len(out) == 1
         assert cells[0].endswith("…")
         assert ansi.width(out[0]) <= 12
 
+    def test_a_one_cell_column_cuts_a_wide_glyph_with_an_ellipsis(self):
+        # A two-cell glyph cannot fit a one-cell column, so wrapping cannot
+        # help: the cell is cut with the mark rather than the glyph halved.
+        out = table.render([["你好", "ab", "cd"]], 5, style="ascii")
+        assert plain(out) == [" |a|c", "…|b|d", "…| | "]
+        assert all(ansi.width(row) == 5 for row in out)
+
     def test_a_wide_glyph_is_never_halved(self):
         out = table.render([["你好，世界", "x"]], 8, style="ascii")
-        cell = plain(out)[0].split("|")[0]
-        assert cell.rstrip() == "你好…"
-        assert ansi.width(out[0]) <= 8
+        assert plain(out) == ["你好，|x", "世界  | "]
+        assert all(ansi.width(row) == 8 for row in out)
 
     def test_cjk_and_emoji_measure_in_cells(self):
         rows = [["表", "値"], ["🐕 dog", "12"], ["你好，世界", "345"]]
@@ -128,13 +146,13 @@ class TestWidths:
 
     def test_cols_of_one_does_not_raise(self):
         out = table.render([["abc"], ["de"]], 1)
-        assert len(out) == 2
+        assert plain(out) == ["a", "b", "c", "d", "e"]
         assert all(ansi.width(row) <= 1 for row in out)
 
     def test_cols_of_zero_is_treated_as_one(self):
         out = table.render([["abc"]], 0)
-        assert len(out) == 1
-        assert ansi.width(out[0]) <= 1
+        assert plain(out) == ["a", "b", "c"]
+        assert all(ansi.width(row) <= 1 for row in out)
 
     def test_a_cols_too_narrow_for_every_column_drops_the_tail(self):
         rows = [["aaa", "bbb", "ccc"]]
@@ -159,10 +177,9 @@ class TestSanitizing:
         assert out[0].startswith("\x1b[31mred" + ansi.RESET)
         assert ansi.width(out[0]) == 5
 
-    def test_a_newline_in_a_cell_stays_on_one_row(self):
+    def test_a_newline_in_a_cell_is_a_hard_break(self):
         out = table.render([["a\nb", "c"]], 30, style="ascii")
-        assert len(out) == 1
-        assert plain(out)[0] == "ab|c"
+        assert plain(out) == ["a|c", "b| "]
 
     def test_hyperlink_is_kept(self):
         link = ansi.osc8("https://example.com", "docs")

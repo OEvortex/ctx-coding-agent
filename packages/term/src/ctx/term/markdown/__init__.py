@@ -697,14 +697,14 @@ def _table_alignments(sep_line: str, columns: int) -> list[str]:
 
 
 def _cell_markup(cell: str) -> str:
-    """One table cell as a single styled line.
+    """One table cell, styled, with its ``<br>``s as hard line breaks.
 
     Tabs expand in-cell because the terminal's tab stops are row-absolute
     and would tear the column alignment; only spaces/tabs are stripped at
-    the edges, so NBSP padding survives. A ``<br>`` reads as a space: a
-    cell is one row in a terminal table.
+    the edges, so NBSP padding survives. ``_inline`` turns the hard-break
+    sentinel into a newline, which the table renderer keeps as a break.
     """
-    text = cell.replace(_BR_LINE, " ").strip(" \t")
+    text = cell.strip(" \t")
     return _inline(text.expandtabs(ansi.TAB_CELLS))
 
 

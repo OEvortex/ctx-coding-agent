@@ -42,6 +42,7 @@ def render(
     align: str | Sequence[str] = "l",
     style: str = "light",
     theme: _theme.Theme | None = None,
+    wrap: bool = True,
 ) -> list[str]:
     """``rows`` as terminal rows at most ``cols`` cells wide.
 
@@ -54,10 +55,17 @@ def render(
 
     No column grows past its natural width, so a narrow table stays narrow.
     When the natural widths do not fit, each column shrinks in proportion to
-    its width and any cell that no longer fits is cut with a trailing ``…``.
-    Every column keeps at least one cell plus one separator; if even that does
-    not fit in ``cols``, the trailing columns are dropped rather than the row
-    overflowing. Empty input returns ``[]``.
+    its width. A shrunk cell then *wraps* its text at word boundaries over as
+    many lines as it needs (``ansi.wrap``), rows grow taller and the cells
+    beside a taller one are padded at the top, so content is never lost --
+    only a glyph that cannot fit a one-cell column is cut, with a trailing
+    ``…``. ``wrap=False`` keeps every cell on one line and cuts it with ``…``
+    instead, which is right for dense numeric listings and machine output.
+
+    A newline inside a cell is a hard line break. Every column keeps at least
+    one cell plus one separator; if even that does not fit in ``cols``, the
+    trailing columns are dropped rather than the row overflowing. Empty input
+    returns ``[]``.
     """
     if style not in _BORDERS:
         raise ValueError(f"Unknown table style {style!r}. Choose from: {', '.join(_BORDERS)}")
@@ -77,7 +85,7 @@ def render(
     # Every column keeps one cell plus one separator; past that, drop columns.
     kept = min(ncols, max(1, (width + 1) // (1 + separator)))
     available = width - (kept - 1) * separator
-    naturals = [max(1, *(ansi.width(row[index]) for row in grid)) for index in range(kept)]
+    naturals = [max(1, *_column_widths(grid, index)) for index in range(kept)]
     widths = _fit(naturals, available)
     aligns = _alignments(align, ncols)[:kept]
 
@@ -87,21 +95,28 @@ def render(
 
     out: list[str] = []
     if head is not None:
-        out.append(_join(head, widths, aligns, t, separator=vertical, color=t.tag_style))
+        out.extend(
+            _join(head, widths, aligns, t, separator=vertical, color=t.tag_style, wrap=wrap)
+        )
         if across:
             rule = [f"{t.divider_style}{ansi.repeat(across, w)}{ansi.RESET}" for w in widths]
             out.append(f"{t.divider_style}{junction}{ansi.RESET}".join(rule))
     for row in body:
-        out.append(_join(row, widths, aligns, t, separator=vertical, color=""))
+        out.extend(_join(row, widths, aligns, t, separator=vertical, color="", wrap=wrap))
     if style == "none":
         return [row.rstrip() for row in out]
     return out
 
 
+def _column_widths(grid: list[list[str]], index: int) -> list[int]:
+    """The width of every line of every cell in one column, at least one cell."""
+    return [ansi.width(line) for row in grid for line in row[index].split("\n")] or [1]
+
+
 def _cell_text(cell: object) -> str:
-    """One cell's text as a single sanitized row (numbers are welcome)."""
+    """One cell's text, sanitized, with a newline kept as a hard break."""
     text = cell if isinstance(cell, str) else ("" if cell is None else str(cell))
-    return _expand_tabs(ansi.sanitize_line(text))
+    return "\n".join(_expand_tabs(part) for part in ansi.sanitize_text(text).split("\n"))
 
 
 def _expand_tabs(text: str) -> str:
@@ -173,15 +188,52 @@ def _join(
     *,
     separator: str,
     color: str,
-) -> str:
-    """One rendered row: padded cells between the style's separators."""
+    wrap: bool,
+) -> list[str]:
+    """One table row's lines: each cell wrapped, the shorter ones padded on top."""
     joiner = " " if separator == " " else f"{t.divider_style}{separator}{ansi.RESET}"
     cells = [row[index] if index < len(row) else "" for index in range(len(widths))]
-    parts = [
-        _padded(text, width, align, color)
-        for text, width, align in zip(cells, widths, aligns, strict=True)
-    ]
-    return joiner.join(parts)
+    blocks = [_cell_lines(text, width, wrap) for text, width in zip(cells, widths, strict=True)]
+    height = max(len(lines) for lines in blocks)
+    out: list[str] = []
+    for line_no in range(height):
+        parts = [
+            _padded(lines[line_no] if line_no < len(lines) else "", width, align, color)
+            for lines, width, align in zip(blocks, widths, aligns, strict=True)
+        ]
+        out.append(joiner.join(parts))
+    return out
+
+
+def _cell_lines(text: str, width: int, wrap: bool) -> list[str]:
+    """One cell's text as the lines it occupies at *width*.
+
+    A newline is a hard break; with *wrap* each hard-break segment then
+    wraps at word boundaries, and a word wider than the column is hard-split
+    on a glyph boundary, as prose is. Only a glyph too wide for even an
+    empty line (a CJK glyph in a one-cell column) is cut, with ``…``.
+    """
+    if not wrap:
+        return [ansi.clip_ellipsis(" ".join(text.split("\n")), width)]
+    lines: list[str] = []
+    for hard in text.split("\n"):
+        if ansi.width(hard) <= width:
+            lines.append(hard)
+            continue
+        wrapped = ansi.wrap_cached(hard, width) or [""]
+        index = 0
+        while index < len(wrapped):
+            line = wrapped[index]
+            # A wrapped line can end on a zero-width joiner, with the glyph
+            # it joins starting the next one. The cell is measured with that
+            # glyph joined on (it would cost nothing there), so leaving the
+            # joiner at the end would make this row measure a cell short.
+            while line.endswith("\u200d") and index + 1 < len(wrapped):
+                index += 1
+                line += wrapped[index]
+            lines.append(ansi.clip_ellipsis(line, width))
+            index += 1
+    return lines or [""]
 
 
 def _padded(text: str, width: int, align: str, color: str) -> str:
