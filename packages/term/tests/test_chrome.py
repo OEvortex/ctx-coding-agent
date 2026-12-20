@@ -207,6 +207,53 @@ class TestBox:
         assert "\x1b[38;5;98m T " in row
 
 
+class TestBoxFoot:
+    def test_a_foot_paints_the_bottom_rule(self):
+        rows = plain_rows(chrome.box(["x"], 20, foot="3 files"))
+        assert rows[-1] == "╰─ 3 files ────────╯"
+
+    def test_a_foot_and_a_note_share_the_bottom_rule(self):
+        rows = plain_rows(chrome.box(["x"], 40, foot="keys", foot_right="2/3"))
+        assert rows[-1] == "╰─ keys " + "─" * 25 + " 2/3 ─╯"
+
+    def test_title_and_foot_paint_different_rules(self):
+        rows = plain_rows(chrome.box(["x"], 30, title="Plan", foot="done"))
+        assert rows[0].startswith("╭─ Plan ")
+        assert rows[-1].startswith("╰─ done ")
+
+    @pytest.mark.parametrize("cols", [1, 2, 8, 40])
+    def test_every_row_is_exactly_cols_with_a_foot(self, cols):
+        rows = chrome.box(["body"], cols, title="T", right="1/2", foot="F", foot_right="9/9")
+        assert {ansi.width(row) for row in rows} == {cols}
+
+    def test_an_over_long_foot_is_clipped_not_overflowed(self):
+        rows = plain_rows(chrome.box(["x"], 12, foot="a very long foot indeed"))
+        assert ansi.width(rows[-1]) == 12
+        assert "…" in rows[-1]
+
+    def test_a_cjk_foot_stays_cell_exact(self):
+        rows = chrome.box(["x"], 24, foot="已编辑 3 个文件", foot_right="完成")
+        assert all(ansi.width(row) == 24 for row in rows)
+
+    def test_no_foot_keeps_the_plain_bottom_rule(self):
+        rows = plain_rows(chrome.box(["x"], 10))
+        assert rows[-1] == "╰────────╯"
+
+    def test_note_share_gives_a_long_note_more_room(self):
+        tight = plain_rows(chrome.box(["x"], 24, title="Title", right="a long note here"))[0]
+        # note_share=3 (default) clips the note to a third; note_share=2 to half.
+        loose = plain_rows(
+            chrome.box(["x"], 24, title="Title", right="a long note here", note_share=2)
+        )[0]
+        assert "long" not in tight
+        assert "long" in loose
+
+    def test_omitting_note_share_matches_three(self):
+        a = chrome.box(["x"], 30, title="Plan", right="2/3")
+        b = chrome.box(["x"], 30, title="Plan", right="2/3", note_share=3)
+        assert a == b
+
+
 class TestCard:
     def test_it_insets_the_body_and_adds_air(self):
         rows = plain_rows(chrome.card(["one", "two"], 20, title="Card"))

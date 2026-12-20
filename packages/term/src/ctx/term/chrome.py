@@ -134,24 +134,33 @@ def box(
     *,
     title: str | None = None,
     right: str | None = None,
+    foot: str | None = None,
+    foot_right: str | None = None,
     style: str = "round",
     theme: _theme.Theme | None = None,
+    note_share: int = 3,
 ) -> list[str]:
-    """``body`` inside a frame ``cols`` cells wide, with a titled top rule.
+    """``body`` inside a frame ``cols`` cells wide, rules top and bottom.
 
-    ``title`` and ``right`` share the top rule, the title first and the note
-    pinned to the right end (``╭─ Plan ────── 2/3 ─╮``); either may be
-    omitted. Both are clipped with :func:`ctx.term.ansi.clip_ellipsis`, so a
+    ``title``/``right`` share the top rule, the title first and the note pinned
+    to the right end (``╭─ Plan ────── 2/3 ─╮``); ``foot``/``foot_right`` do
+    the same on the bottom one (``╰─ 3 files ────── 2/3 ─╯``). Every slot may
+    be omitted. All are clipped with :func:`ctx.term.ansi.clip_ellipsis`, so a
     long name costs its own text and never pushes a corner off the row. Body
     rows are clipped and padded to the inner width, so every returned row is
-    exactly ``cols`` cells -- including on a CJK title and at widths too
-    narrow to hold a frame (below three columns the box degrades to a rule,
-    clipped rows and a rule).
+    exactly ``cols`` cells -- including on a CJK title and at widths too narrow
+    to hold a frame (below three columns the box degrades to a rule, clipped
+    rows and a rule).
+
+    ``note_share`` is the divisor a right-hand note is clipped to when it and
+    its left label do not both fit: ``3`` (default) always let the title keep
+    two-thirds, but a caller that wants the note to hold half passes ``2``.
+    With no note on a rule it has no effect.
 
     ``style`` chooses the corners: ``round`` (default), ``heavy``, ``ascii``
     or ``none``. ``none`` drops the frame entirely and returns the body rows
-    on their own. Borders paint in the theme's divider slot, the title bold,
-    the note dim.
+    on their own. Borders paint in the theme's divider slot, the labels bold,
+    the notes dim.
     """
     if style not in _BORDERS:
         raise ValueError(f"Unknown box style {style!r}. Choose from: {', '.join(_BORDERS)}")
@@ -169,17 +178,16 @@ def box(
             f"{t.divider_style}{ansi.repeat(across, width)}{ansi.RESET}",
         ]
     inner = width - 2
-    rule = _top_rule(inner, title, right, across, t)
-    out = [f"{t.divider_style}{top_left}{rule}{top_right}{ansi.RESET}"]
+    top = _edge_rule(inner, title, right, across, t, note_share)
+    bottom = _edge_rule(inner, foot, foot_right, across, t, note_share)
+    out = [f"{t.divider_style}{top_left}{top}{top_right}{ansi.RESET}"]
     for row in rows:
         out.append(
             f"{t.divider_style}{down}{ansi.RESET}"
             f"{ansi.pad(ansi.clip(row, inner), inner)}"
             f"{t.divider_style}{down}{ansi.RESET}"
         )
-    out.append(
-        f"{t.divider_style}{bottom_left}{ansi.repeat(across, inner)}{bottom_right}{ansi.RESET}"
-    )
+    out.append(f"{t.divider_style}{bottom_left}{bottom}{bottom_right}{ansi.RESET}")
     return out
 
 
@@ -189,8 +197,11 @@ def card(
     *,
     title: str | None = None,
     right: str | None = None,
+    foot: str | None = None,
+    foot_right: str | None = None,
     style: str = "round",
     theme: _theme.Theme | None = None,
+    note_share: int = 3,
 ) -> list[str]:
     """A :func:`box` with breathing room: one blank row inside each edge and a
     one-cell inset for the body, the shape a summary panel wants.
@@ -199,28 +210,40 @@ def card(
     wide and every body row is clipped at the inset.
     """
     inset = [text if not text else f" {text}" for text in body]
-    return box(["", *inset, ""], cols, title=title, right=right, style=style, theme=theme)
+    return box(
+        ["", *inset, ""],
+        cols,
+        title=title,
+        right=right,
+        foot=foot,
+        foot_right=foot_right,
+        style=style,
+        theme=theme,
+        note_share=note_share,
+    )
 
 
-def _top_rule(
-    inner: int, title: str | None, right: str | None, across: str, t: _theme.Theme
+def _edge_rule(
+    inner: int, left: str | None, right: str | None, across: str, t: _theme.Theme, note_share: int
 ) -> str:
-    """The inner cells of the top rule: ``─ title ───── right ─``.
+    """The inner cells of a rule: ``─ left ───── right ─``.
 
     One horizontal cell sits at each end, so the corners read as continuation.
-    The note is clipped to half the room before the title spends what is left,
-    which keeps the name recognisable in a narrow box.
+    The note is clipped to ``1/note_share`` of the room before the label spends
+    what is left, which keeps the name recognisable in a narrow box. The same
+    shape paints the top rule (``title``/``right``) and the bottom
+    (``foot``/``foot_right``).
     """
-    label = f" {title} " if title else ""
+    label = f" {left} " if left else ""
     note = f" {right} " if right else ""
     room = inner - 2
     if room <= 0 or not (label or note):
         return ansi.repeat(across, max(0, inner))
     if label and note:
         if ansi.width(label) + ansi.width(note) > room:
-            # Two cells of note read as a bare ellipsis; the title is worth
+            # Two cells of note read as a bare ellipsis; the label is worth
             # more than that, so a share under three cells drops it.
-            share = room // 3
+            share = room // max(1, note_share)
             note = "" if share < 3 else ansi.clip_ellipsis(note, share)
             label = ansi.clip_ellipsis(label, max(0, room - ansi.width(note)))
     elif label:
@@ -230,9 +253,8 @@ def _top_rule(
     fill = max(0, room - ansi.width(label) - ansi.width(note))
     # ``tag_style`` is the bold foreground both built-ins and host palettes
     # already carry, so a passed-in theme styles its own title.
-    title_style = t.tag_style
     return (
-        f"{across}{title_style}{label}{ansi.RESET}{t.divider_style}"
+        f"{across}{t.tag_style}{label}{ansi.RESET}{t.divider_style}"
         f"{ansi.repeat(across, fill)}{ansi.RESET}{t.dim_style}{note}{ansi.RESET}"
         f"{t.divider_style}{across}"
     )
