@@ -50,20 +50,20 @@ Fixtures (`packages/term/benchmarks/corpus.py`) are generated from fixed seeds:
 Two runs of `uv run python packages/term/benchmarks/bench.py --budget 0.5
 --repeat 5`, Linux x86_64, CPython 3.13.14, 8 CPUs. µs per call, lower is
 better. "Before" is the harness's first measurement at `34ec5015`, before any
-optimisation; "after" is `66442fb8`.
+optimisation; "after" is `f5f6cd7d`.
 
 | case | before | after | |
 | --- | ---: | ---: | --- |
-| markdown.cold | 63641.6 | 59321.0 | 7% faster |
-| markdown.warm | 26779.0 | 28634.4 | see below |
+| markdown.cold | 63641.6 | 58162.9 | 9% faster |
+| markdown.warm | 26779.0 | 26522.9 | unchanged |
 | canvas.quiet | 10.7 | 3.1 | 3.5x faster |
 | canvas.one_dirty_row | 11.7 | 4.1 | 2.9x faster |
-| canvas.all_new_rows | 31.5 | 30.6 | unchanged (nothing to reuse) |
-| table.200x8@100 | 5222.7 | 4271.7 | 18% faster |
-| diff.400_lines | 64930.3 | 61836.1 | 5% faster |
-| latex.mixed | 377.9 | 385.9 | unchanged (not this package's code) |
-| genui.parse+render | 3203.5 | 3416.8 | unchanged (not this package's code) |
-| viewport.selected_text | 60.1 | 51.5 | 14% faster |
+| canvas.all_new_rows | 31.5 | 30.7 | unchanged (nothing to reuse) |
+| table.200x8@100 | 5222.7 | 3927.5 | 25% faster |
+| diff.400_lines | 64930.3 | 61114.2 | 6% faster |
+| latex.mixed | 377.9 | 389.2 | unchanged (not this package's code) |
+| genui.parse+render | 3203.5 | 3262.4 | unchanged (not this package's code) |
+| viewport.selected_text | 60.1 | 49.9 | 17% faster |
 | viewport.hit_test | 1.3 | 1.3 | unchanged |
 
 Three of those rows move without the optimisations touching them:
@@ -90,6 +90,7 @@ Measured with the same command, on the same fixtures, by swapping only the
 | `ansi.width` x50 rows | 11.4 µs plain / 6.8 styled | 3.0 / 2.9 µs |
 | `ansi.clip_ellipsis` x1600 table cells | 744 µs | 259 µs |
 | `ansi.pad` x1600 table cells | 746 µs | 237 µs |
+| `ansi.width` x50 rows (after the width memo was folded in) | 11.4 / 6.8 µs | 3.0 / 2.9 µs |
 | canvas full 50x100 repaint | 19.8 µs | 17.1 µs |
 | canvas quiet frame | 10.7 µs | 3.1 µs |
 | canvas one-dirty-row frame | 11.7 µs | 4.1 µs |
