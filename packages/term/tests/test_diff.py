@@ -320,6 +320,30 @@ class TestWrapping:
         assert all(ansi.width(row) <= 40 for row in rows)
         assert bodies(rows) == text
 
+    def test_a_row_that_fits_is_one_row(self):
+        # 39 cells in a 40-column view: the row fits and takes the no-tokenizer
+        # exit, so it must come back whole -- trailing spaces still trimmed,
+        # inner runs of spaces still kept.
+        assert plain(diff.render("x    = 39" + " " * 30 + "\n", "x    = 40\n", 40)) == [
+            "  1 │- x    = 39",
+            "  1 │+ x    = 40",
+        ]
+        # Past the column it wraps, as before.
+        assert plain(diff.render("x    = " + "y " * 40 + "\n", "", 40))[:2] == [
+            "  1 │- x    = y y y y y y y y y y y y y",
+            "    │↪ y y y y y y y y y y y y y y y y",
+        ]
+
+    def test_a_very_long_single_line_wraps_without_blowing_up(self):
+        """A minified file is one huge line: building it must stay linear."""
+        text = "".join(f"w{index} " for index in range(12000))
+        rows = diff.render("", text + "\n", 40)
+        painted = "".join(
+            body.split("│", 1)[1].lstrip("-+↪ ").rstrip() + " " for body in plain(rows)
+        )
+        assert painted.split() == text.split()
+        assert all(ansi.width(row) <= 40 for row in rows)
+
     def test_no_row_passes_the_column(self):
         cases = [
             ("", "one\ntwo\n"),

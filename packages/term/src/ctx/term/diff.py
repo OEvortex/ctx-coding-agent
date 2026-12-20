@@ -634,32 +634,37 @@ def _wrap_body(text: str, width: int) -> list[str]:
     prose and wrong for code: ``x    = 1`` is aligned on purpose, and a tab
     expanded to its real stop has to survive as cells, not collapse to one.
     """
+    if len(text) <= width and text.isascii() and text.isprintable() and "\t" not in text:
+        # Plain ASCII of at most ``width`` cells: one cell per character, so
+        # every token fits and the row is the line without its trailing
+        # spaces. Most rows of a diff take this exit, before the tokenizer.
+        return [text.rstrip()]
     lines: list[str] = []
-    current = ""
+    #: Tokens of the row being built. A list because ``row += token`` rebuilds
+    #: the string on every word: quadratic over a long line, which a wrapped
+    #: minified file or a one-line JSON payload reaches straight away.
+    current: list[str] = []
     used = 0
     for token in _TOKEN_RE.findall(text):
         size = ansi.width(token)
-        if token.isspace():
-            if used + size <= width:
-                current += token
-                used += size
-                continue
-            lines.append(current.rstrip())
-            current = ""
-            used = 0
-            continue
         if used + size <= width:
-            current += token
+            current.append(token)
             used += size
             continue
-        if current.rstrip():
-            lines.append(current.rstrip())
+        row = "".join(current)
+        if token.isspace():
+            lines.append(row.rstrip())
+            current = []
+            used = 0
+            continue
+        if row.rstrip():
+            lines.append(row.rstrip())
         # A word wider than the row is split on cell boundaries instead.
         pieces = ansi.hard_wrap(token, width)
         lines.extend(pieces[:-1])
-        current = pieces[-1]
-        used = ansi.width(current)
-    lines.append(current.rstrip())
+        current = [pieces[-1]]
+        used = ansi.width(pieces[-1])
+    lines.append("".join(current).rstrip())
     return lines
 
 
