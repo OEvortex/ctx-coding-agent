@@ -1,0 +1,812 @@
+"""Diff rendering: unified, card and split rows for a terminal transcript.
+
+The library half of what ``ctx.code.tui.blocks.diff`` grew by hand: two texts
+(or a unified patch) become rows with a line-number gutter, ``-``/``+``
+markers, ``↪`` continuation rows for wrapped lines and folded runs. The diff
+itself comes from stdlib :mod:`difflib`; every row is cell-accurate through
+:mod:`ctx.term.ansi`, so a CJK glyph or an emoji never splits and no row is
+wider than the ``cols`` it was given.
+
+Three styles, chosen with ``style=``:
+
+``unified``
+    One column, ``-``/``+`` gutter. The shape the transcript paints today.
+``card``
+    The same rows inside a rounded box, one box per file.
+``split``
+    Old and new side by side, with a divider between the columns.
+
+Nothing here imports the agent or an application: pass ``styles=`` to swap
+palette slots for a host's own.
+"""
+
+from __future__ import annotations
+
+import difflib
+import os
+import re
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
+
+from ctx.term import ansi, theme
+
+__all__ = ["ADDED_TINT", "DEFAULT_CONTEXT", "REMOVED_TINT", "STYLES", "render", "render_patch"]
+
+#: The three shapes ``style=`` accepts.
+STYLES: tuple[str, ...] = ("unified", "card", "split")
+
+#: Unchanged rows shown either side of a change when ``context`` is not given.
+DEFAULT_CONTEXT = 3
+
+#: ``soft`` background tints, the two values the transcript already paints.
+#: They are constants until :mod:`ctx.term.theme` grows ``diff_added_bg`` and
+#: ``diff_removed_bg`` slots; ``styles={"added_bg": ..., "removed_bg": ...}``
+#: overrides them per call in the meantime.
+ADDED_TINT = "\x1b[48;2;22;52;32m"
+REMOVED_TINT = "\x1b[48;2;58;24;28m"
+
+#: Cells a tab advances to, the terminal's default tab stop.
+_TAB_CELLS = ansi.TAB_CELLS
+
+#: The style slots a host may override through ``styles=``.
+_SLOTS = (
+    "added",
+    "removed",
+    "added_marker",
+    "removed_marker",
+    "context",
+    "muted",
+    "border",
+    "added_bg",
+    "removed_bg",
+    "reset",
+)
+
+
+@dataclass(frozen=True)
+class _Row:
+    """One line of a diff body. ``0`` marks the column the line is absent from."""
+
+    op: str
+    old: int
+    new: int
+    text: str
+
+
+@dataclass(frozen=True)
+class _Hunk:
+    rows: tuple[_Row, ...]
+    fold: int
+    """Unchanged rows hidden immediately above this hunk."""
+
+
+@dataclass
+class _Section:
+    """One file's worth of diff: what a single ``render`` call paints."""
+
+    path: str = ""
+    binary: bool = False
+    hunks: list[_Hunk] = field(default_factory=list)
+    trailing: int = 0
+
+
+# -- public API --------------------------------------------------------------
+
+
+def render(
+    old: str,
+    new: str,
+    cols: int,
+    *,
+    path: str | None = None,
+    style: str = "unified",
+    context: int = DEFAULT_CONTEXT,
+    emphasis: bool = False,
+    styles: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Rows showing what ``new`` changed in ``old``.
+
+    Returns ``[]`` when the two texts are identical: an unchanged diff has
+    nothing to paint, and the host decides whether to say so. A side holding a
+    NUL byte is treated as binary and painted as a single ``binary`` row
+    rather than dumped.
+    """
+    palette = _palette(styles)
+    _check_style(style)
+    cols = max(1, int(cols))
+    section = _Section(path=path or "")
+    if "\x00" in old or "\x00" in new:
+        section.binary = True
+        return _render(section, cols, style, palette, emphasis)
+    section.hunks, section.trailing = _hunks(_diff_rows(old, new), max(0, int(context)))
+    if not section.hunks:
+        return []
+    return _render(section, cols, style, palette, emphasis)
+
+
+def render_patch(
+    patch: str,
+    cols: int,
+    *,
+    style: str = "unified",
+    context: int = DEFAULT_CONTEXT,
+    emphasis: bool = False,
+    styles: Mapping[str, str] | None = None,
+) -> list[str]:
+    """Rows for a unified diff, the kind ``git diff`` writes.
+
+    Every file in the patch gets its own header and hunk rows. ``context``
+    narrows a hunk that carries more unchanged rows than asked for, and the
+    rows the patch leaves out are counted from the ``@@`` ranges into
+    ``··· N unchanged lines`` rows.
+    """
+    palette = _palette(styles)
+    _check_style(style)
+    cols = max(1, int(cols))
+    rows: list[str] = []
+    for section in _parse_patch(patch, max(0, int(context))):
+        rows.extend(_render(section, cols, style, palette, emphasis))
+    return rows
+
+
+# -- diff computation --------------------------------------------------------
+
+
+def _lines(text: str) -> list[str]:
+    """The text's lines, without their terminators and without a phantom last one."""
+    if not text:
+        return []
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
+def _diff_rows(old: str, new: str) -> list[_Row]:
+    """Every row of the file-to-file diff, context and all."""
+    # Compare the rows as they will be painted: a difference the renderer
+    # strips (trailing spaces, a tab's cells) is not a difference on screen.
+    before = [_clean(line) for line in _lines(old)]
+    after = [_clean(line) for line in _lines(new)]
+    # autojunk drops a common line from the index once it repeats in more than
+    # 1% of a 200+ line file, which turns a file of repeated ``}`` into a
+    # whole-file replace; a diff wants every line weighed.
+    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+    rows: list[_Row] = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for offset in range(i2 - i1):
+                rows.append(_Row(" ", i1 + offset + 1, j1 + offset + 1, before[i1 + offset]))
+            continue
+        for offset in range(i2 - i1):
+            rows.append(_Row("-", i1 + offset + 1, 0, before[i1 + offset]))
+        for offset in range(j2 - j1):
+            rows.append(_Row("+", 0, j1 + offset + 1, after[j1 + offset]))
+    return rows
+
+
+def _hunks(rows: Sequence[_Row], context: int) -> tuple[list[_Hunk], int]:
+    """Group change rows with their context, and count what is left folded."""
+    hunks: list[_Hunk] = []
+    total = len(rows)
+    index = 0
+    previous_end = 0
+    while index < total:
+        if rows[index].op == " ":
+            index += 1
+            continue
+        start = max(0, index - context)
+        end = index
+        cursor = index
+        while cursor < total:
+            if rows[cursor].op == " ":
+                run = cursor
+                while run < total and rows[run].op == " ":
+                    run += 1
+                # A run the context can bridge stays whole; a longer one ends
+                # this hunk inside it and starts the next after it.
+                if run == total or run - cursor > 2 * context:
+                    end = min(total, cursor + context)
+                    break
+                cursor = run
+                continue
+            cursor += 1
+            end = cursor
+        body = tuple(rows[start:end])
+        hunks.append(_Hunk(rows=body, fold=start - previous_end))
+        previous_end = end
+        index = end
+    return hunks, total - previous_end
+
+
+def _end_of(rows: Sequence[_Row]) -> int:
+    """The last old line number a hunk covers."""
+    start, length, _new_start, _new_len = _bounds(rows)
+    return start + length
+
+
+# -- patch parsing -----------------------------------------------------------
+
+_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_GIT_RE = re.compile(r"^diff --git a/(.+) b/(.+)$")
+_PREFIX_RE = re.compile(r"^[ab]/")
+
+
+def _parse_patch(patch: str, context: int) -> list[_Section]:
+    """Split a unified patch into per-file sections of hunks.
+
+    The ``@@`` counts decide where a hunk ends, not the shape of a line: a
+    removed line reading ``-- x`` is written ``--- x``, which is
+    indistinguishable from a file header except by position.
+    """
+    sections: list[_Section] = []
+    section = _Section()
+    body: list[_Row] = []
+    old_line = 0
+    new_line = 0
+    old_left = 0
+    new_left = 0
+
+    def close_hunk() -> None:
+        nonlocal body, old_left, new_left
+        body = _trim(body, context) if body else []
+        if body:
+            rows = tuple(body)
+            start, _length, _new_start, _new_len = _bounds(rows)
+            above = section.hunks[-1] if section.hunks else None
+            fold = start - 1 if above is None else start - _end_of(above.rows)
+            section.hunks.append(_Hunk(rows=rows, fold=max(0, fold)))
+        body = []
+        old_left = new_left = 0
+
+    lines = patch.split("\n")
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        if line.endswith("\r"):
+            line = line[:-1]
+        if old_left <= 0 and new_left <= 0:
+            if line.startswith("diff --git ") or line.startswith("diff "):
+                close_hunk()
+                if section.hunks or section.binary:
+                    sections.append(section)
+                section = _Section()
+                match = _GIT_RE.match(line)
+                if match:
+                    section.path = _strip_prefix(match.group(2).strip())
+                continue
+            if line.startswith("Binary files ") or line.startswith("GIT binary patch"):
+                close_hunk()
+                section.binary = True
+                continue
+            if line.startswith(("rename to ", "copy to ")):
+                section.path = _strip_prefix(line.split(" ", 2)[2].strip())
+                continue
+            if line.startswith("+++ "):
+                name = line[4:].strip()
+                if name and name != "/dev/null":
+                    section.path = _strip_prefix(name)
+                continue
+            match = _HUNK_RE.match(line)
+            if match:
+                close_hunk()
+                old_line = int(match.group(1))
+                new_line = int(match.group(3))
+                old_left = int(match.group(2)) if match.group(2) else 1
+                new_left = int(match.group(4)) if match.group(4) else 1
+            continue
+        if line.startswith("\\"):
+            # ``\ No newline at end of file`` annotates the row above.
+            continue
+        op = line[0] if line else " "
+        if op not in " +-":
+            # The hunks counts lie: give the line back to the header pass.
+            close_hunk()
+            index -= 1
+            continue
+        text = _clean(line[1:])
+        if op == " ":
+            body.append(_Row(" ", old_line, new_line, text))
+            old_line += 1
+            new_line += 1
+            old_left -= 1
+            new_left -= 1
+        elif op == "-":
+            body.append(_Row("-", old_line, 0, text))
+            old_line += 1
+            old_left -= 1
+        else:
+            body.append(_Row("+", 0, new_line, text))
+            new_line += 1
+            new_left -= 1
+    close_hunk()
+    if section.hunks or section.binary:
+        sections.append(section)
+    return sections
+
+
+def _trim(rows: list[_Row], context: int) -> list[_Row]:
+    """Cut a hunk's context back to ``context`` rows on each side."""
+    leading = 0
+    while leading < len(rows) and rows[leading].op == " ":
+        leading += 1
+    if leading == len(rows):
+        return []
+    trailing = 0
+    while trailing < len(rows) and rows[len(rows) - 1 - trailing].op == " ":
+        trailing += 1
+    return rows[max(0, leading - context) : len(rows) - max(0, trailing - context)]
+
+
+def _strip_prefix(name: str) -> str:
+    """``b/src/x.py`` — the ``a/``/``b/`` git writes — back to ``src/x.py``."""
+    return _PREFIX_RE.sub("", name) if name not in ("a", "b") else name
+
+
+# -- row furniture -----------------------------------------------------------
+
+
+def _palette(styles: Mapping[str, str] | None) -> dict[str, str]:
+    """The style of every slot this module paints with."""
+    current = theme.current()
+    palette = {
+        "added": current.diff_added_style,
+        "removed": current.diff_removed_style,
+        "added_marker": current.diff_added_marker_style,
+        "removed_marker": current.diff_removed_marker_style,
+        "context": current.diff_ctx_style,
+        "muted": current.dim_style,
+        "border": current.divider_style,
+        "added_bg": ADDED_TINT,
+        "removed_bg": REMOVED_TINT,
+        "reset": ansi.RESET,
+    }
+    if not theme.color_enabled():
+        # A tint and a reset are SGRs like any other: a no-colour terminal
+        # gets none of them, not even the trailing one.
+        palette["added_bg"] = palette["removed_bg"] = palette["reset"] = ""
+    if styles:
+        unknown = sorted(set(styles) - set(_SLOTS))
+        if unknown:
+            raise ValueError(f"Unknown diff style slot(s): {', '.join(unknown)}")
+        palette.update({name: value for name, value in styles.items() if value is not None})
+    return palette
+
+
+def _check_style(style: str) -> None:
+    if style not in STYLES:
+        raise ValueError(f"Unknown diff style {style!r}. Choose from: {', '.join(STYLES)}")
+
+
+def _clean(text: str) -> str:
+    """A file line made safe to paint: no control bytes, tabs at real stops."""
+    return _expand_tabs(ansi.sanitize_text(text)).rstrip()
+
+
+def _expand_tabs(text: str) -> str:
+    """Tabs as spaces, to the next stop counted in cells rather than characters."""
+    if "\t" not in text:
+        return text
+    out: list[str] = []
+    used = 0
+    for char in text:
+        if char == "\t":
+            pad = _TAB_CELLS - (used % _TAB_CELLS)
+            out.append(" " * pad)
+            used += pad
+            continue
+        out.append(char)
+        used += ansi.char_width(char)
+    return "".join(out)
+
+
+def _display_path(path: str) -> str:
+    """A path as the transcript names it: relative to the folder we run in."""
+    if not path:
+        return path
+    with suppress(Exception):
+        cwd = os.getcwd()
+        absolute = os.path.abspath(path)
+        if absolute == cwd:
+            return "."
+        if absolute.startswith(cwd.rstrip(os.sep) + os.sep):
+            return os.path.relpath(absolute, cwd)
+    return path
+
+
+def _bold() -> str:
+    """Bold for a file name, and nothing at all on a no-colour terminal."""
+    return ansi.BOLD if theme.color_enabled() else ""
+
+
+def _label(path: str, cols: int, palette: Mapping[str, str]) -> str:
+    """``  ± path``: the one-row header the unified style paints."""
+    muted, reset = palette["muted"], palette["reset"]
+    return ansi.clip_ellipsis(f"  {muted}± {reset}{_bold()}{_display_path(path)}{reset}", cols)
+
+
+def _ruled_label(path: str, cols: int, palette: Mapping[str, str]) -> str:
+    """``── ± path ────────``: the header that stretches to the width."""
+    muted, reset = palette["muted"], palette["reset"]
+    prefix = f"  {muted}── ± {reset}{_bold()}{_display_path(path)}{reset}"
+    fill = max(0, cols - ansi.width(prefix) - 1)
+    return ansi.clip_ellipsis(f"{prefix} {muted}{ansi.repeat('─', fill)}{reset}", cols)
+
+
+def _gutter_width(rows: Sequence[_Row]) -> int:
+    """Cells every line-number column needs: the widest number in the diff."""
+    widest = 1
+    for row in rows:
+        if row.old:
+            widest = max(widest, len(str(row.old)))
+        if row.new:
+            widest = max(widest, len(str(row.new)))
+    return widest
+
+
+def _number(row: _Row) -> int:
+    """The one number the unified gutter shows: the old side for a removal."""
+    return row.old or row.new
+
+
+def _count_text(count: int) -> str:
+    noun = "line" if count == 1 else "lines"
+    return f"{count} {noun} unchanged"
+
+
+def _fold_text(count: int) -> str:
+    return f"··· {_count_text(count)}"
+
+
+def _fold_label(count: int, gutter: int, cols: int, palette: Mapping[str, str]) -> str:
+    """``··· N unchanged lines``, aligned under the unified gutter."""
+    text = f"{palette['muted']}  {' ' * gutter}   {_fold_text(count)}{palette['reset']}"
+    return ansi.clip_ellipsis(text, cols)
+
+
+def _boxed_fold(
+    count: int, gutter: int, inner: int, border: str, palette: Mapping[str, str]
+) -> str:
+    """A fold row inside a card, its dots standing in for the number column."""
+    message = f" {'·' * min(3, gutter)} │ {_count_text(count)}"
+    message = ansi.clip_ellipsis(message, inner)
+    pad = " " * max(0, inner - ansi.width(message))
+    return f"  {border}│{message}{pad}│{palette['reset']}"
+
+
+def _centred_fold(text: str, cols: int, muted: str, palette: Mapping[str, str]) -> str:
+    """A fold row across the full width, for the side-by-side shape."""
+    text = ansi.clip_ellipsis(text, max(1, cols - 2))
+    return f"  {muted}{text.center(max(1, cols - 2))}{palette['reset']}"
+
+
+def _hunk_label(bounds: tuple[int, int, int, int], palette: Mapping[str, str]) -> str:
+    """``@@ -a,b +c,d @@``: which slice of the file these rows come from."""
+    old_start, old_len, new_start, new_len = bounds
+    return (
+        f"{palette['muted']}  @@ -{_range(old_start, old_len)} "
+        f"+{_range(new_start, new_len)} @@{palette['reset']}"
+    )
+
+
+def _range(start: int, length: int) -> str:
+    return str(start) if length == 1 else f"{start},{length}"
+
+
+def _bounds(rows: Sequence[_Row]) -> tuple[int, int, int, int]:
+    """A hunk's ``@@`` numbers: where it starts in each side and how long it is."""
+    old_len = sum(1 for row in rows if row.op != "+")
+    new_len = sum(1 for row in rows if row.op != "-")
+    # A hunk that opens with a deletion has no new number yet in its first
+    # row, so each start is the first row that carries that side's number.
+    old_start = next((row.old for row in rows if row.old), 0) or rows[0].new - 1
+    new_start = next((row.new for row in rows if row.new), 0) or rows[0].old - 1
+    return old_start, old_len, new_start, new_len
+
+
+def _chunks(text: str, width: int) -> list[str]:
+    """Wrap a line to ``width`` cells, hanging continuation rows under its indent.
+
+    Word wrap first, so a sentence breaks at its spaces; a word too long for
+    the row is then split on cell boundaries, which never cuts a two-cell
+    glyph in half.
+    """
+    body = text.lstrip(" ")
+    indent = min(len(text) - len(body), max(width // 2, 0), max(width - 1, 0))
+    if not body:
+        return [""]
+    hang = " " * indent
+    return [hang + line for line in _wrap_body(body, max(width - indent, 1))]
+
+
+def _wrap_body(text: str, width: int) -> list[str]:
+    """Greedy word wrap that keeps a run of spaces when it fits on the row.
+
+    ``ansi.wrap`` joins words back with a single space, which is right for
+    prose and wrong for code: ``x    = 1`` is aligned on purpose, and a tab
+    expanded to its real stop has to survive as cells, not collapse to one.
+    """
+    lines: list[str] = []
+    current = ""
+    used = 0
+    for token in _TOKEN_RE.findall(text):
+        size = ansi.width(token)
+        if token.isspace():
+            if used + size <= width:
+                current += token
+                used += size
+                continue
+            lines.append(current.rstrip())
+            current = ""
+            used = 0
+            continue
+        if used + size <= width:
+            current += token
+            used += size
+            continue
+        if current.rstrip():
+            lines.append(current.rstrip())
+        # A word wider than the row is split on cell boundaries instead.
+        pieces = ansi.hard_wrap(token, width)
+        lines.extend(pieces[:-1])
+        current = pieces[-1]
+        used = ansi.width(current)
+    lines.append(current.rstrip())
+    return lines
+
+
+def _look(row: _Row, palette: Mapping[str, str]) -> tuple[str, str, str]:
+    """The marker, text style and background tint for one diff row."""
+    if row.op == "-":
+        return (
+            f"{palette['removed_marker']}-{palette['reset']}",
+            palette["removed"],
+            palette["removed_bg"],
+        )
+    if row.op == "+":
+        return (
+            f"{palette['added_marker']}+{palette['reset']}",
+            palette["added"],
+            palette["added_bg"],
+        )
+    return " ", palette["context"], ""
+
+
+def _binary_label(path: str, cols: int, palette: Mapping[str, str]) -> str:
+    where = f"± {_display_path(path)} · " if path else ""
+    return ansi.clip_ellipsis(f"  {palette['muted']}{where}binary{palette['reset']}", cols)
+
+
+# -- emphasis ----------------------------------------------------------------
+
+_TOKEN_RE = re.compile(r"\S+|\s+")
+
+
+def _emphasised(rows: Sequence[_Row]) -> tuple[_Row, ...]:
+    """Reverse-video the words that actually changed in paired -/+ rows."""
+    out = list(rows)
+    index = 0
+    while index < len(out):
+        if out[index].op != "-":
+            index += 1
+            continue
+        removed = index
+        while index < len(out) and out[index].op == "-":
+            index += 1
+        added = index
+        while index < len(out) and out[index].op == "+":
+            index += 1
+        for offset in range(min(index - added, added - removed)):
+            old_row = out[removed + offset]
+            new_row = out[added + offset]
+            old_text, new_text = _mark(old_row.text, new_row.text)
+            if old_text != old_row.text or new_text != new_row.text:
+                out[removed + offset] = replace(old_row, text=old_text)
+                out[added + offset] = replace(new_row, text=new_text)
+    return tuple(out)
+
+
+def _mark(old: str, new: str) -> tuple[str, str]:
+    """The two texts with their changed middle in reverse video."""
+    if not old or not new or "\x1b" in old or "\x1b" in new:
+        return old, new
+    old_tokens = _TOKEN_RE.findall(old)
+    new_tokens = _TOKEN_RE.findall(new)
+    prefix = 0
+    while (
+        prefix < len(old_tokens)
+        and prefix < len(new_tokens)
+        and old_tokens[prefix] == new_tokens[prefix]
+    ):
+        prefix += 1
+    suffix = 0
+    while (
+        suffix < len(old_tokens) - prefix
+        and suffix < len(new_tokens) - prefix
+        and old_tokens[-1 - suffix] == new_tokens[-1 - suffix]
+    ):
+        suffix += 1
+    if not prefix and not suffix:
+        # Nothing lines up word for word: the line is a rewrite, not an edit.
+        return old, new
+    old_head = sum(len(token) for token in old_tokens[:prefix])
+    new_head = sum(len(token) for token in new_tokens[:prefix])
+    old_tail = sum(len(token) for token in old_tokens[len(old_tokens) - suffix :])
+    new_tail = sum(len(token) for token in new_tokens[len(new_tokens) - suffix :])
+    return (
+        ansi.mark_matches(old, [(old_head, len(old) - old_tail)]),
+        ansi.mark_matches(new, [(new_head, len(new) - new_tail)]),
+    )
+
+
+# -- styles ------------------------------------------------------------------
+
+
+def _render(
+    section: _Section, cols: int, style: str, palette: Mapping[str, str], emphasis: bool
+) -> list[str]:
+    if style == "card":
+        return _card(section, cols, palette, emphasis)
+    if style == "split":
+        return _split(section, cols, palette, emphasis)
+    return _unified(section, cols, palette, emphasis)
+
+
+def _rows_of(section: _Section, emphasis: bool) -> list[tuple[_Hunk, Sequence[_Row]]]:
+    return [(hunk, _emphasised(hunk.rows) if emphasis else hunk.rows) for hunk in section.hunks]
+
+
+def _unified(
+    section: _Section, cols: int, palette: Mapping[str, str], emphasis: bool
+) -> list[str]:
+    """One column: gutter, marker, text -- the transcript's diff shape."""
+    if section.binary:
+        return [_binary_label(section.path, cols, palette)]
+    muted, reset = palette["muted"], palette["reset"]
+    out: list[str] = []
+    if section.path:
+        out.append(_label(section.path, cols, palette))
+    gutter = _gutter_width([row for hunk in section.hunks for row in hunk.rows])
+    width = max(1, cols - gutter - 7)
+    several = len(section.hunks) > 1
+    for hunk, rows in _rows_of(section, emphasis):
+        if hunk.fold:
+            out.append(_fold_label(hunk.fold, gutter, cols, palette))
+        if several:
+            out.append(_hunk_label(_bounds(rows), palette))
+        for row in rows:
+            mark, fg, _bg = _look(row, palette)
+            for index, chunk in enumerate(_chunks(row.text, width)):
+                number = str(_number(row)).rjust(gutter) if index == 0 else " " * gutter
+                sign = mark if index == 0 else f"{muted}↪{reset}"
+                out.append(f"{muted}  {number} │{reset}{sign} {fg}{chunk}{reset}")
+    if section.trailing:
+        out.append(_fold_label(section.trailing, gutter, cols, palette))
+    return out
+
+
+def _card(section: _Section, cols: int, palette: Mapping[str, str], emphasis: bool) -> list[str]:
+    """The unified rows inside a rounded box, one box per file."""
+    if section.binary:
+        return [_binary_label(section.path, cols, palette)]
+    inner = max(1, cols - 4)
+    muted = palette["muted"]
+    border = palette["border"]
+    out: list[str] = []
+    if section.path:
+        title = f" ± {_display_path(section.path)} "
+        fill = max(0, inner - ansi.width(title) - 1)
+        out.append(
+            ansi.clip_ellipsis(
+                f"  {muted}╭─{palette['reset']}{_bold()}{title}{palette['reset']}"
+                f"{muted}{ansi.repeat('─', fill)}╮{palette['reset']}",
+                cols,
+            )
+        )
+    else:
+        out.append(f"  {muted}╭{ansi.repeat('─', inner)}╮{palette['reset']}")
+    gutter = _gutter_width([row for hunk in section.hunks for row in hunk.rows])
+    width = max(1, inner - gutter - 7)
+    for hunk, rows in _rows_of(section, emphasis):
+        if hunk.fold:
+            out.append(_boxed_fold(hunk.fold, gutter, inner, border, palette))
+        for row in rows:
+            mark, fg, bg = _look(row, palette)
+            for index, chunk in enumerate(_chunks(row.text, width)):
+                number = str(_number(row)).rjust(gutter) if index == 0 else " " * gutter
+                sign = mark if index == 0 else f"{muted}↪{palette['reset']}"
+                pad = " " * max(0, width - ansi.width(chunk))
+                body = (
+                    f"{bg}{fg}{chunk}{pad}{palette['reset']}"
+                    if bg
+                    else f"{fg}{chunk}{pad}{palette['reset']}"
+                )
+                out.append(
+                    f"  {border}│{palette['reset']} {muted}{number} │{palette['reset']} {sign} "
+                    f"{body} {border}│{palette['reset']}"
+                )
+    if section.trailing:
+        out.append(_boxed_fold(section.trailing, gutter, inner, border, palette))
+    out.append(f"  {muted}╰{ansi.repeat('─', inner)}╯{palette['reset']}")
+    return out
+
+
+def _split(section: _Section, cols: int, palette: Mapping[str, str], emphasis: bool) -> list[str]:
+    """Old and new side by side, the same line pair sharing a row."""
+    if section.binary:
+        return [_binary_label(section.path, cols, palette)]
+    muted = palette["muted"]
+    divider = f"{muted}│{palette['reset']}"
+    out: list[str] = []
+    if section.path:
+        out.append(_ruled_label(section.path, cols, palette))
+    gutter = _gutter_width([row for hunk in section.hunks for row in hunk.rows])
+    column = max(1, (cols - 5) // 2)
+    width = max(1, column - gutter - 3)
+    for hunk, rows in _rows_of(section, emphasis):
+        if hunk.fold:
+            out.append(_centred_fold(_fold_text(hunk.fold), cols, muted, palette))
+        index = 0
+        while index < len(rows):
+            row = rows[index]
+            if row.op == " ":
+                left = _cell(row.old, " ", row.text, gutter, width, "context", "", palette)
+                right = _cell(row.new, " ", row.text, gutter, width, "context", "", palette)
+                out.append(f"  {left[0]} {divider} {right[0]}")
+                index += 1
+                continue
+            removed: list[_Row] = []
+            added: list[_Row] = []
+            while index < len(rows) and rows[index].op == "-":
+                removed.append(rows[index])
+                index += 1
+            while index < len(rows) and rows[index].op == "+":
+                added.append(rows[index])
+                index += 1
+            left_rows = [
+                _cell(item.old, "-", item.text, gutter, width, "removed", "removed_bg", palette)
+                for item in removed
+            ]
+            right_rows = [
+                _cell(item.new, "+", item.text, gutter, width, "added", "added_bg", palette)
+                for item in added
+            ]
+            for offset in range(max(len(left_rows), len(right_rows))):
+                left = left_rows[offset] if offset < len(left_rows) else [" " * column]
+                right = right_rows[offset] if offset < len(right_rows) else [" " * column]
+                for line_index in range(max(len(left), len(right))):
+                    pair_left = left[line_index] if line_index < len(left) else " " * column
+                    pair_right = right[line_index] if line_index < len(right) else " " * column
+                    out.append(f"  {pair_left} {divider} {pair_right}")
+    if section.trailing:
+        out.append(_centred_fold(_fold_text(section.trailing), cols, muted, palette))
+    return out
+
+
+def _cell(
+    number: int,
+    marker: str,
+    text: str,
+    gutter: int,
+    width: int,
+    slot: str,
+    tint: str,
+    palette: Mapping[str, str],
+) -> list[str]:
+    """One side of a split row: its number, marker and wrapped text."""
+    muted = palette["muted"]
+    fg = palette[slot]
+    bg = palette[tint] if tint else ""
+    column = gutter + width + 3
+    cells: list[str] = []
+    for index, chunk in enumerate(_chunks(text, width)):
+        label = str(number).rjust(gutter) if index == 0 else " " * gutter
+        sign = marker if index == 0 else f"{muted}↪{palette['reset']}"
+        pad = " " * max(0, width - ansi.width(chunk))
+        body = f"{fg}{sign} {chunk}{pad}{palette['reset']}"
+        cells.append(f"{muted}{label} {palette['reset']}{bg}{body}")
+        if ansi.width(cells[-1]) < column:
+            cells[-1] += " " * (column - ansi.width(cells[-1]))
+    return cells

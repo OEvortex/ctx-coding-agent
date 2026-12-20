@@ -61,6 +61,7 @@ __all__ = [
     "chrome",
     "clipboard",
     "composer",
+    "diff",
     "formatting",
     "fuzzy",
     "genui",
