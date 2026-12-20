@@ -355,9 +355,17 @@ def mark_matches(text: str, spans: list[tuple[int, int]]) -> str:
     the text with escapes removed; escapes are copied through untouched.
     """
     events: dict[int, list[str]] = {}
+    merged: list[tuple[int, int]] = []
     for start, end in sorted(spans):
         if end <= start:
             continue
+        if merged and start <= merged[-1][1]:
+            # Overlapping or touching spans are one match: closing reverse in
+            # between would drop the highlight from text still inside a span.
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    for start, end in merged:
         events.setdefault(start, []).append(REVERSE)
         events.setdefault(end, []).append(REVERSE_OFF)
     if not events:

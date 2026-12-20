@@ -18,12 +18,13 @@ def plain(text: str) -> str:
 @pytest.fixture
 def colour():
     """A colour-enabled terminal with the dark palette active."""
+    before = theme.current()
     with pytest.MonkeyPatch.context() as patch:
         patch.delenv("NO_COLOR", raising=False)
         patch.setenv("TERM", "xterm-256color")
         theme.apply_theme(theme.VX_DARK)
         yield
-    theme.apply_theme(theme.VX_DARK)
+    theme.apply_theme(before)
 
 
 class TestStripAndWidth:
@@ -265,6 +266,18 @@ class TestHighlightMatches:
     def test_two_spans(self):
         out = ansi.mark_matches("ab cd", [(0, 2), (3, 5)])
         assert out == "\x1b[7mab\x1b[27m \x1b[7mcd\x1b[27m"
+
+    def test_overlapping_spans_are_one_highlight(self):
+        out = ansi.mark_matches("abcde", [(0, 3), (2, 5)])
+        assert out == "\x1b[7mabcde\x1b[27m"
+
+    def test_adjacent_spans_are_one_highlight(self):
+        out = ansi.mark_matches("abc", [(0, 1), (1, 2)])
+        assert out == "\x1b[7mab\x1b[27mc"
+
+    def test_a_span_inside_another_is_absorbed(self):
+        out = ansi.mark_matches("abcdef", [(0, 6), (2, 3)])
+        assert out == "\x1b[7mabcdef\x1b[27m"
 
 
 class TestOsc8:
