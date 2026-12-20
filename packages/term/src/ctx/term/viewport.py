@@ -411,22 +411,28 @@ class Selection:
         if start_row > end_row:
             return ""
         pieces: list[str] = []
+        previous_plain = ""
         for doc in range(start_row, end_row + 1):
             line = ansi.strip_ansi(rows[doc])
+            line_width = ansi.width(line)
             low = start_col if doc == start_row else 0
-            high = end_col if doc == end_row else ansi.width(line) + 1
-            if low <= 0 and high > ansi.width(line):
+            high = end_col if doc == end_row else line_width + 1
+            if low <= 0 and high > line_width:
                 piece = line.rstrip()
             else:
                 piece = _cells_text(line, low, high).rstrip()
             if pieces:
-                join = _join_between(rows, blocks, doc - 1, doc, cols)
+                # The rows arrive styled and the join needs their plain text:
+                # pass the line this loop already stripped rather than letting
+                # the join strip both rows of every boundary a second time.
+                join = _join_between(previous_plain, line, blocks, doc - 1, doc, cols)
                 if join != "\n":
                     # A wrapped continuation keeps its own indent in front of
                     # the text; the join is the separator, so the indent goes.
                     piece = piece.lstrip()
                 pieces.append(join)
             pieces.append(piece)
+            previous_plain = line
         return "".join(pieces).rstrip()
 
     def highlight(self, rows: list[str]) -> list[str]:
@@ -501,9 +507,17 @@ def _soft_wrapped(previous: str, following: str, cols: int) -> bool:
 
 
 def _join_between(
-    rows: list[str], blocks: list[tuple[Block | None, int]], previous: int, current: int, cols: int
+    before_plain: str,
+    after_plain: str,
+    blocks: list[tuple[Block | None, int]],
+    previous: int,
+    current: int,
+    cols: int,
 ) -> str:
     """What belongs between two selected transcript rows: ``""``, ``" "`` or a newline.
+
+    ``before_plain`` and ``after_plain`` are those two rows with their styling
+    already stripped.
 
     A soft wrap gets no newline, so a copy reads as the paragraph it was. The
     renderer drops the space it broke at, so a break between two single-cell
@@ -516,8 +530,6 @@ def _join_between(
     before, after = blocks[previous], blocks[current]
     if before[0] is None or before[0] is not after[0] or after[1] != before[1] + 1:
         return "\n"
-    before_plain = ansi.strip_ansi(rows[previous])
-    after_plain = ansi.strip_ansi(rows[current])
     if _edge(before_plain, 1) or _edge(after_plain, 0):
         # A border drawn box to box is a frame, not a wrap: a code fence, a
         # card, a table. Gluing a line of text onto it copies the frame.

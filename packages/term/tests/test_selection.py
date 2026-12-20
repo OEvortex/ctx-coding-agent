@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import timeit
+
 from ctx.term import ansi
 from ctx.term.viewport import Viewport
 
@@ -185,6 +187,19 @@ class TestSelectedText:
         vp.selection.begin(0, 0)
         vp.selection.to(0, 5)
         assert vp.selection.selected_text() == "hello"
+
+    def test_a_long_selection_copies_cheaply(self):
+        """A copy strips each row once: 190 rows must not cost a second each."""
+        lines = [f"row {index}: " + "word " * 15 for index in range(190)]
+        vp = view(lines, width=100, height=190)
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(189, 100)
+        assert vp.selection.selected_text().count("\n") == 189
+
+        runs = 20
+        elapsed = timeit.timeit(vp.selection.selected_text, number=runs)
+        per_call_ms = elapsed / runs * 1000
+        assert per_call_ms < 5.0, f"copying 190 rows took {per_call_ms:.2f} ms"
 
     def test_viewport_clear_drops_the_selection(self):
         vp = view(["hello"])
