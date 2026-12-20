@@ -145,7 +145,7 @@ examples for every public symbol):
 
 - [API reference index](docs/api-reference.md) — every public symbol, exception, and environment variable in one index
 - [Terminal, keys & clipboard](docs/terminal.md), [painting](docs/painting.md), [text & layout](docs/text-and-layout.md), [widgets](docs/widgets.md)
-- [Markdown](docs/markdown.md), [HTML](docs/html.md), [LaTeX](docs/latex.md), [diffs](docs/diff.md), [generative UI](docs/genui.md), [graphics](docs/graphics.md)
+- [Markdown](docs/markdown.md), [HTML](docs/html.md), [LaTeX](docs/latex.md), [diffs](docs/diff.md), [tables](docs/table.md), [generative UI](docs/genui.md), [graphics](docs/graphics.md)
 
 ## Modules
 
@@ -162,10 +162,11 @@ examples for every public symbol):
 | [`viewport`](src/ctx/term/viewport.py) | Block row cache, scroll anchor, search, visible window |
 | [`chrome`](src/ctx/term/chrome.py) | Rules, status line, chips, centred pill, composer block, boot frame, titled boxes and cards, progress bar, spinner |
 | [`theme`](src/ctx/term/theme.py) | vx-dark / vx-light palettes and a host palette hook |
-| [`markdown`](src/ctx/term/markdown.py) | Headings, lists, fences, quotes, tables, inline styles |
+| [`markdown`](src/ctx/term/markdown/__init__.py) | Headings, lists, fences, quotes, tables, inline styles |
 | [`diff`](src/ctx/term/diff.py) | Unified, card and split rows for a file-to-file or patch diff |
+| [`table`](src/ctx/term/table.py) | Rows of cells that fit a pane: columns shrink in proportion, cells cut on a glyph boundary |
 | [`genui`](src/ctx/term/genui/__init__.py) | Generative UI: streaming parser/evaluator for model-composed programs (`Col`/`Slider`/`Chart`…), cell renderer, keyboard runtime, fenced-segment split, system prompts — a package, one module per stage ([docs](docs/genui.md#package-layout)) |
-| [`html`](src/ctx/term/html.py) | HTML + CSS subset — including flex/grid layout and pseudo-classes — rendered to rows |
+| [`html`](src/ctx/term/html/__init__.py) | HTML + CSS subset — including flex/grid layout and pseudo-classes — rendered to rows |
 | [`latex`](src/ctx/term/latex/__init__.py) | TeX math converted and laid out as a grid (matrices, cases, aligned, display radicals) |
 | [`graphics`](src/ctx/term/graphics/__init__.py) | Half-block, quadrant, braille, and pixel-protocol (sixel/kitty/iTerm2) image cells, GIFs (optional; requires the `graphics` extra) |
 | [`fuzzy`](src/ctx/term/fuzzy.py) | Subsequence matching for completions and pickers |

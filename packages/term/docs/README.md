@@ -24,6 +24,7 @@ and painting.
 - [widgets.md](widgets.md) — `Composer`, `Menu`, `Viewport`, `chrome`.
 - [markdown.md](markdown.md) — markdown renderer.
 - [diff.md](diff.md) — unified, card and split diff renderer.
+- [table.md](table.md) — rows of cells that fit the pane, with columns that shrink in proportion.
 - [genui.md](genui.md) — generative UI: model-streamed programs painted as rows, with a keyboard runtime.
 - [genui-prompt.md](genui-prompt.md) — the copy-paste genui system prompt for your own work.
 - [html.md](html.md) — HTML/CSS renderer and its builder.

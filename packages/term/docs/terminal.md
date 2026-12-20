@@ -12,7 +12,7 @@ from ctx.term import terminal, keys, clipboard
 |---|---|
 | `ctx.term.terminal` | `TerminalError`, `Terminal` |
 | `ctx.term.keys` | `KeyDecoder` |
-| `ctx.term.clipboard` | `copy_text`, `read_image` |
+| `ctx.term.clipboard` | `copy_text`, `read_text`, `read_image`, `capture_tool`, `paste_commands` |
 
 ## `terminal.Terminal`
 
@@ -327,6 +327,45 @@ failures swallowed. Returns `None` always; there's no success signal.
 | Termux | `termux-clipboard-set` |
 | Wayland | `wl-copy`, `xclip`, `xsel` |
 | X11 | `xclip`, `xsel` |
+
+### `read_text() -> str | None`
+
+The clipboard's text, or `None`. Tries the platform's paste tools in the
+order `paste_commands()` returns, and hands back the first text one of them
+produces. `None` — never an exception — when no tool is installed, a tool
+exits non-zero, or an `OSError` is raised; a host pasting into a composer
+wants silence, not a traceback. Bytes are decoded as UTF-8 with
+`errors="replace"`.
+
+The Linux paste tools end their output with a newline the clipboard does not
+hold, so **exactly one** trailing `\n` is dropped from whatever comes back.
+macOS's `pbpaste` is treated the same way, so the rule is one rule instead of
+two; the cost is that a clipboard genuinely ending in a blank line loses one
+of them. `wl-paste` is asked for `--no-newline`, which leaves nothing to drop.
+
+| Platform | `paste_commands()`, in order |
+|---|---|
+| macOS | `pbpaste` |
+| Windows | `powershell -NoProfile -Command "Get-Clipboard -Raw"` |
+| Termux | `termux-clipboard-get` (when `TERMUX_VERSION` is set) |
+| Wayland | `wl-paste --no-newline`, `xclip -selection clipboard -o`, `xsel --clipboard --output` |
+| X11 | `xclip -selection clipboard -o`, `xsel --clipboard --output` |
+
+### `paste_commands() -> tuple[list[str], ...]`
+
+The paste commands tried on this platform, in preference order, as argv
+lists. Public so a host that wants its own flavour (an image target, a
+selection rather than the clipboard) can reuse the same selection instead of
+hard-coding a second list that drifts. Termux comes first, then the Wayland
+pair, then X11.
+
+### `capture_tool(command: list[str]) -> bytes | None`
+
+Run one command and return its stdout bytes, or `None` when the binary is not
+on `PATH`, the call fails, or it times out (5 s). The building block behind
+`read_text()` and `read_image()`; the command is passed as an argv list and
+the payload never goes through a shell. `clipboard._capture_tool` is an alias
+of it, kept because `ctx.code.attachments` imports the old spelling.
 
 ### `read_image() -> tuple[bytes, str] | None`
 
