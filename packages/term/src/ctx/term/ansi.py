@@ -144,14 +144,29 @@ def sanitize_text(text: str) -> str:
     Text without a control character or ``ESC`` is returned unchanged.
     """
     if "\x1b" not in text:
-        # No escapes to weigh: strip every control in one pass.
-        return text.translate(_CONTROL_TABLE)
+        # No escapes to weigh: clean text is returned as it is, and a string
+        # with a control character is scrubbed by one table-driven pass.
+        return text if text.isprintable() else text.translate(_CONTROL_TABLE)
     out: list[str] = []
     i = 0
     n = len(text)
     while i < n:
-        ch = text[i]
-        if ch == "\x1b":
+        # Everything up to the next escape is copied at C speed: a styled row
+        # is mostly text between a handful of sequences, and walking it one
+        # character at a time was most of this function's cost.
+        end = text.find("\x1b", i)
+        if end < 0:
+            end = n
+        if end > i:
+            run = text[i:end]
+            out.append(run if run.isprintable() else run.translate(_CONTROL_TABLE))
+        i = end
+        if i >= n:
+            break
+        if text.startswith("\x1b]", i):
+            # Only ``ESC ]`` opens an OSC string; testing the second byte
+            # first keeps the common SGR row off the slower of the two
+            # regexes.
             m = _OSC_RE.match(text, i)
             if m:
                 seq = m.group(0)
@@ -160,6 +175,7 @@ def sanitize_text(text: str) -> str:
                     out.append(seq)
                 i = m.end()
                 continue
+        else:
             m = _ANSI_RE.match(text, i)
             if m:
                 seq = m.group(0)
@@ -167,10 +183,8 @@ def sanitize_text(text: str) -> str:
                     out.append(seq)
                 i = m.end()
                 continue
-            i += 1
-            continue
-        if ch in "\t\n" or unicodedata.category(ch) != "Cc":
-            out.append(ch)
+        # An escape this painter does not recognise: drop the byte and keep
+        # scanning from the character after it.
         i += 1
     return "".join(out)
 
@@ -182,16 +196,17 @@ def sanitize_line(text: str) -> str:
     last-resort guard a row painter can apply without first proving its
     input holds no line break.
     """
-    return sanitize_text(text).translate(_NEWLINE_TABLE)
+    if "\n" in text:
+        # ``str.replace`` on a clean row is a single scan; a table-driven
+        # ``translate`` allocates and costs a lookup per character.
+        return sanitize_text(text).replace("\n", "")
+    return sanitize_text(text)
 
 
 #: Every C0/C1 control character mapped to nothing, tab and newline excepted.
 _CONTROL_TABLE = str.maketrans(
     "", "", "".join(chr(c) for c in (*range(0x20), *range(0x7F, 0xA0)) if c not in (0x09, 0x0A))
 )
-
-#: What :func:`sanitize_line` removes on top of :func:`sanitize_text`.
-_NEWLINE_TABLE = str.maketrans("", "", "\n")
 
 
 #: Cells a tab advances to, the terminal's default tab stop.
@@ -741,7 +756,38 @@ def wrap(text: str, limit: int) -> list[str]:
     return rows
 
 
+def _wrap_plain_ascii(paragraph: str, limit: int) -> list[str]:
+    """One row per word boundary, for prose where one byte is one cell.
+
+    The general path walks the paragraph a character at a time to track
+    escapes, tabs and wide glyphs; a streamed prose paragraph has none of
+    them, and word lengths give the same answer without the walk.
+    """
+    rows: list[str] = []
+    cur = ""
+    cur_w = 0
+    for word in paragraph.split():
+        size = len(word)
+        if cur_w:
+            if cur_w + 1 + size <= limit:
+                cur = f"{cur} {word}"
+                cur_w += 1 + size
+                continue
+            rows.append(cur)
+            cur, cur_w = "", 0
+        if size > limit:
+            while size > limit:
+                rows.append(word[:limit])
+                word = word[limit:]
+                size -= limit
+        cur, cur_w = word, size
+    rows.append(cur)
+    return rows
+
+
 def _wrap_paragraph(paragraph: str, limit: int) -> list[str]:
+    if paragraph.isascii() and paragraph.isprintable() and "\t" not in paragraph:
+        return _wrap_plain_ascii(paragraph, limit)
     rows: list[str] = []
     cur: list[str] = []
     cur_w = 0
@@ -759,20 +805,22 @@ def _wrap_paragraph(paragraph: str, limit: int) -> list[str]:
             cur_w = 0
         if cur_w + word_w > limit:
             # A single unbreakable word wider than the row, whether or not
-            # the row already held something. The word may already hold
-            # escape sequences, which have no width and must not be
-            # measured as characters.
+            # the row already held something. The word may hold escape
+            # sequences, which have no width and must not be measured as
+            # characters, and runs of plain text, which are split back into
+            # cells here because this is where the row actually breaks.
             for piece in word:
                 if piece.startswith("\x1b"):
                     cur.append(piece)
                     continue
-                cw = char_width(piece)
-                if cw and cur_w + cw > limit:
-                    rows.append("".join(cur))
-                    cur = list(active)
-                    cur_w = 0
-                cur.append(piece)
-                cur_w += cw
+                for unit in piece:
+                    cw = char_width(unit)
+                    if cw and cur_w + cw > limit:
+                        rows.append("".join(cur))
+                        cur = list(active)
+                        cur_w = 0
+                    cur.append(unit)
+                    cur_w += cw
             word.clear()
             word_w = 0
             return
@@ -802,6 +850,22 @@ def _wrap_paragraph(paragraph: str, limit: int) -> list[str]:
         if ch == " ":
             flush()
             i += 1
+            continue
+        if " " < ch < "\x7f":
+            # A run of plain printable ASCII: every character is one cell and
+            # none of them is an escape, so the row only has to be checked
+            # once for room instead of once per character.
+            end = i + 1
+            while end < n:
+                following = paragraph[end]
+                if following <= " " or following >= "\x7f":
+                    break
+                end += 1
+            if word_w == 0 and cur_w and cur_w + 1 > limit:
+                flush()
+            word.append(paragraph[i:end])
+            word_w += end - i
+            i = end
             continue
         cw = TAB_CELLS - ((cur_w + word_w) % TAB_CELLS) if ch == "\t" else char_width(ch)
         if cw and cur_w + word_w + cw > limit and word_w == 0 and cur_w:
