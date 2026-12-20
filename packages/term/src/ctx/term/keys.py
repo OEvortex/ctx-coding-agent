@@ -20,6 +20,9 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
+from ctx.term import ansi
+from ctx.term import theme as _theme
+
 #: How long a lone ESC or a split UTF-8 prefix is held for the rest of its
 #: sequence before it is emitted on its own. Terminals deliver a sequence's
 #: bytes within a read or two, so 100 ms covers slow links without making the
@@ -457,3 +460,188 @@ def to_event(event: str) -> KeyEvent:
     if rest in _PLAIN_KEYS:
         return KeyEvent(rest, frozenset(mods), "key")
     return KeyEvent(event, frozenset(), "unknown")
+
+
+def _split_chord(text: str) -> tuple[frozenset[str], str]:
+    """``"Ctrl+Shift+Left"`` -> ``({"ctrl", "shift"}, "left")``."""
+    parts = text.split("+")
+    mods: set[str] = set()
+    while len(parts) > 1 and parts[0].strip().lower() in _MOD_ORDER:
+        mods.add(parts[0].strip().lower())
+        parts.pop(0)
+    base = "+".join(parts)
+    if not base:
+        raise ValueError(f"{text!r} names no key after its modifiers")
+    if len(base) > 1:
+        base = _ALIASES.get(base.strip().lower(), base.strip().lower())
+    return frozenset(mods), base
+
+
+def _encode_char(ch: str, mods: frozenset[str]) -> bytes | None:
+    """The bytes a terminal sends for a character chord, or None if it can't."""
+    if "shift" in mods:
+        if not ("a" <= ch.lower() <= "z"):
+            # Shift on a symbol needs a keyboard layout, not an escape sequence.
+            return None
+        ch = ch.upper()
+        mods = mods - {"shift"}
+    if "ctrl" in mods:
+        low = ch.lower()
+        if not ("a" <= low <= "z"):
+            return None
+        data = bytes([ord(low) - 0x60])
+        mods = mods - {"ctrl"}
+    else:
+        data = ch.encode()
+    if mods - {"alt"}:
+        return None
+    return (b"\x1b" if "alt" in mods else b"") + data
+
+
+def _encode_named(base: str, mods: frozenset[str]) -> bytes | None:
+    """The bytes for a named key, without any Alt prefix (the caller adds it)."""
+    if base == "enter":
+        return b"\r" if not mods else None
+    if base == "backspace":
+        return b"\x7f" if not mods else None
+    if base == "esc":
+        return b"\x1b" if not mods else None
+    if base == "tab":
+        if not mods:
+            return b"\t"
+        return b"\x1b[Z" if mods == {"shift"} else None
+    param = 1 + ("shift" in mods) + 4 * ("ctrl" in mods)
+    if base in _CURSOR_FINAL:
+        final = _CURSOR_FINAL[base]
+        seq = f"\x1b[{final}" if param == 1 else f"\x1b[1;{param}{final}"
+    elif base in _TILDE_CODE:
+        code = _TILDE_CODE[base]
+        seq = f"\x1b[{code}~" if param == 1 else f"\x1b[{code};{param}~"
+    elif base in _FUNC_SS3:
+        letter = _FUNC_SS3[base]
+        seq = f"\x1bO{letter}" if param == 1 else f"\x1b[1;{param}{letter}"
+    elif base in _FUNC_TILDE:
+        code = _FUNC_TILDE[base]
+        seq = f"\x1b[{code}~" if param == 1 else f"\x1b[{code};{param}~"
+    else:
+        return None
+    return seq.encode()
+
+
+def _encode(base: str, mods: frozenset[str]) -> bytes | None:
+    if len(base) == 1:
+        return _encode_char(base, mods)
+    if base not in _PLAIN_KEYS:
+        return None
+    alt = "alt" in mods
+    if alt and base == "esc":
+        # ESC ESC is one Escape after the grace window, not Alt+Escape.
+        return None
+    data = _encode_named(base, mods - {"alt"})
+    if data is None:
+        return None
+    return b"\x1b" + data if alt else data
+
+
+def _decode_one(data: bytes) -> KeyEvent | None:
+    decoder = KeyDecoder(structured=True)
+    events = decoder.feed(data)
+    if not events and decoder.pending == b"\x1b":
+        return KeyEvent("esc")
+    if len(events) != 1 or not isinstance(events[0], KeyEvent):
+        return None
+    return events[0]
+
+
+def parse_chord(text: str) -> KeyEvent:
+    """The event a terminal reports for a written chord, e.g. ``"ctrl+shift+a"``.
+
+    Normalisation is the decoder's own answer, so it cannot drift: ``shift+a``
+    is the character ``a``, ``ctrl+i`` is ``tab``, ``ctrl+m`` is ``enter``, and
+    ``ctrl+shift+a`` is ``ctrl+a`` — the last one because a legacy terminal
+    sends its ctrl byte and no more. Raises :class:`ValueError` for a chord no
+    legacy sequence can express (``shift+enter`` needs the kitty keyboard
+    protocol).
+    """
+    mods, base = _split_chord(text)
+    data = _encode(base, mods)
+    event = None if data is None else _decode_one(data)
+    if event is None:
+        raise ValueError(
+            f"{text!r} is not a chord the decoder can report; "
+            "a legacy terminal has no sequence for it"
+        )
+    return event
+
+
+def bytes_for_chord(text: str) -> bytes:
+    """The bytes a terminal sends for ``text``; the inverse of :func:`parse_chord`."""
+    event = parse_chord(text)
+    data = _encode(event.name, event.mods)
+    if data is None:  # pragma: no cover - parse_chord round-trips its own answer
+        raise ValueError(f"{text!r} is not a chord the decoder can report")
+    return data
+
+
+def canonical(text: str) -> str:
+    """``"Ctrl+Shift+Left"`` -> ``"ctrl+shift+left"``; raises for a dead chord."""
+    chord = parse_chord(text).chord
+    if chord is None:  # pragma: no cover - keyboard chords always have one
+        raise ValueError(f"{text!r} is not a chord")
+    return chord
+
+
+#: Cells between the key column and the description column of a help row.
+_HELP_GAP = 2
+
+
+class Bindings:
+    """A registry of ``chord -> description``, for dispatch and help rows.
+
+    ``b = Bindings().on("ctrl+r", "search history")``; the chord is normalised
+    through :func:`parse_chord` on the way in and looked up through
+    :meth:`KeyEvent.chord` on the way out, so the registry and the decoder
+    cannot drift apart. Re-registering a chord keeps its place in the list and
+    keeps its first description unless the new call passes one (last wins for
+    the description, first wins for the order).
+    """
+
+    def __init__(self) -> None:
+        self._rows: dict[str, str] = {}
+
+    def on(self, chord: str, description: str = "") -> Bindings:
+        key = canonical(chord)
+        if key not in self._rows or description:
+            self._rows[key] = description
+        return self
+
+    def lookup(self, event: KeyEvent | str) -> str | None:
+        if isinstance(event, str):
+            event = to_event(event)
+        chord = event.chord
+        return None if chord is None else self._rows.get(chord)
+
+    def chords(self) -> list[str]:
+        return list(self._rows)
+
+    def help_rows(self, cols: int) -> list[str]:
+        """A two-column cheat sheet, every row exactly ``cols`` cells wide.
+
+        Chords are clipped to the key column and descriptions to what is left
+        of the row; at a narrow ``cols`` the descriptions disappear rather than
+        the keys. Styled with the theme's tag slot when colour is on.
+        """
+        if cols <= 0 or not self._rows:
+            return []
+        keyw = min(max(ansi.width(chord) for chord in self._rows), max(1, cols // 2 - 1))
+        descw = cols - keyw - _HELP_GAP
+        paint = _theme.style("tag_style") if _theme.color_enabled() else ""
+        rows: list[str] = []
+        for chord, description in self._rows.items():
+            key = ansi.clip_ellipsis(chord, keyw)
+            cell = f"{paint}{key}{ansi.RESET}" if paint else key
+            row = cell + " " * (keyw - ansi.width(key) + _HELP_GAP)
+            if descw > 0:
+                row += ansi.clip_ellipsis(description, descw)
+            rows.append(ansi.pad(ansi.clip(row, cols), cols))
+        return rows
