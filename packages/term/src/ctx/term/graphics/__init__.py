@@ -142,6 +142,36 @@ def _parse(reply: bytes, caps: Caps) -> Caps:
     return caps
 
 
+def _send_probe(term) -> bool:
+    """Write the probe to the terminal's *output*; ``term._fd`` is its input.
+
+    Writing to ``_fd`` only worked when the tty happened to be open read-write;
+    on a read-only stdin the write raised and detection silently fell back to
+    environment guesses, so the probe goes where the screen is.
+    """
+    write = getattr(term, "write", None)
+    if callable(write):
+        try:
+            write(_PROBE.decode())
+        except Exception:  # noqa: BLE001
+            # A host-owned stream can refuse for any reason it likes; that is a
+            # terminal we cannot ask, not a crash in the caller.
+            return False
+        return True
+    out = getattr(term, "stdout", None)
+    try:
+        out_fd = out.fileno() if out is not None else None
+    except (AttributeError, OSError, ValueError):
+        out_fd = None
+    if out_fd is None:
+        return False
+    try:
+        os.write(out_fd, _PROBE)
+    except OSError:
+        return False
+    return True
+
+
 def detect(term=None, *, timeout: float = 0.3, env: dict[str, str] | None = None) -> Caps:
     """Capabilities for this session; probes the terminal when one is given."""
     environ = dict(os.environ if env is None else env)
@@ -155,11 +185,9 @@ def detect(term=None, *, timeout: float = 0.3, env: dict[str, str] | None = None
         caps.prefer = forced
         return caps
     fd = getattr(term, "_fd", None)
-    if fd is None:
+    if fd is None or fd < 0:
         return caps
-    try:
-        os.write(fd, _PROBE)
-    except OSError:
+    if not _send_probe(term):
         return caps
     deadline = time.monotonic() + timeout
     reply = b""

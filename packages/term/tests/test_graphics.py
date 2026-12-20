@@ -12,6 +12,7 @@ import os
 import pty
 import re
 import tty
+from typing import ClassVar
 
 import pytest
 from ctx.term import graphics
@@ -548,15 +549,35 @@ def test_detect_parses_a_probe_reply():
 
 
 def _pty_term(reply: bytes):
-    """A stand-in terminal backed by a pty that answers with ``reply``."""
+    """A stand-in terminal backed by a pty that answers with ``reply``.
+
+    ``_fd`` (stdin) is only ever read; the probe leaves through ``write``, so a
+    host whose stdin is not open for writing still gets probed.
+    """
     master, slave = pty.openpty()
     tty.setraw(slave)
     os.write(master, reply)
 
     class FakeTerm:
         _fd = slave
+        stdout = _FdStream(slave)
+        probes: ClassVar[list[str]] = []
+
+        def write(self, data: str) -> None:
+            self.probes.append(data)
+            os.write(slave, data.encode())
 
     return FakeTerm(), (master, slave)
+
+
+class _FdStream:
+    """The bit of ``sys.stdout`` the probe needs: a file descriptor."""
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+
+    def fileno(self) -> int:
+        return self._fd
 
 
 def test_detect_reads_a_live_reply():
@@ -586,6 +607,69 @@ def test_tmux_probe_does_not_invent_sixel():
         term, env={"TERM": "screen-256color", "TMUX": "x", "VTX_GFX": "sixel"}
     )
     assert forced.best() == "sixel"
+
+
+def test_probe_leaves_through_the_output_not_stdin():
+    term, fds = _pty_term(b"\x1b[6;18;9t\x1b[?62;4;1c")
+    try:
+        caps = graphics.detect(term, env={"TERM": "xterm-256color"})
+        # The probe is on the terminal's output side, where the screen is.
+        os.set_blocking(fds[0], False)
+        seen = os.read(fds[0], 4096)
+    finally:
+        for fd in fds:
+            os.close(fd)
+    assert term.probes and term.probes[0] == graphics._PROBE.decode()
+    assert b"\x1b[16t" in seen
+    assert caps.probed
+
+
+def test_probe_uses_the_stdout_fd_when_there_is_no_write():
+    term, fds = _pty_term(b"\x1b[6;20;10t\x1b[?62;4c")
+    try:
+        term.write = None
+        caps = graphics.detect(term, env={"TERM": "xterm-256color"})
+        os.set_blocking(fds[0], False)
+        seen = os.read(fds[0], 4096)
+    finally:
+        for fd in fds:
+            os.close(fd)
+    assert b"\x1b[16t" in seen
+    assert caps.sixel and caps.cell == (10, 20)
+
+
+def test_probe_falls_back_when_the_output_refuses():
+    term, fds = _pty_term(b"\x1b[6;18;9t\x1b[?62;4;1c")
+
+    def refuse(_data: str) -> None:
+        raise BrokenPipeError("stdout is gone")
+
+    term.write = refuse
+    try:
+        caps = graphics.detect(term, env={"TERM": "xterm-256color"})
+    finally:
+        for fd in fds:
+            os.close(fd)
+    assert not caps.probed and caps.source == "env"
+    assert caps.backends == ("blocks", "quadrants", "braille")
+
+
+def test_probe_needs_a_readable_input_and_an_output():
+    class Input:
+        _fd = 0
+
+    class Bare:
+        _fd = 0
+
+    for term in (Input(), Bare()):
+        caps = graphics.detect(term, env={"TERM": "xterm-256color"})
+        assert not caps.probed and caps.source == "env"
+
+    class NoTty:
+        _fd = -1
+
+    caps = graphics.detect(NoTty(), env={"TERM": "xterm-kitty"})
+    assert not caps.probed and caps.kitty  # env guess, no probe attempted
 
 
 def test_probe_without_a_terminal_falls_back_to_env():
