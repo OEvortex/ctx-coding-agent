@@ -448,6 +448,25 @@ class _TreeNode:
     children: list[int] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class TreeItem:
+    """One node read out of a :class:`Tree`.
+
+    ``index`` is the node's pre-order index -- the number a cursor holds --
+    and ``children`` are their indices, so a folded branch is still reachable
+    without opening it. A snapshot, so mutating the tree afterwards never
+    changes an answer a host is already holding.
+    """
+
+    index: int
+    label: str
+    depth: int
+    expanded: bool
+    is_last: bool
+    parent: int | None
+    children: tuple[int, ...]
+
+
 def _node_parts(node: object) -> tuple[str, list[object], bool]:
     """``(label, children, expanded)`` from a tuple or a label/children object."""
     if isinstance(node, (tuple, list)):
@@ -482,6 +501,11 @@ class Tree:
     closed, an ``int`` opens everything shallower than that depth), and
     ``guides`` picks ``unicode`` (default), ``ascii`` or ``none`` (plain
     indentation, no connector glyphs).
+
+    ``label``, ``is_expanded``, ``node``, ``children`` and ``has_children``
+    read one node by index without going through ``flatten``, which only lists
+    what is showing: a host drawing a preview of the selected node can see a
+    folded branch's children too.
     """
 
     def __init__(self, nodes: Sequence[object]) -> None:
@@ -511,6 +535,27 @@ class Tree:
 
     def is_expanded(self, index: int) -> bool:
         return self._nodes[index].expanded
+
+    def has_children(self, index: int) -> bool:
+        """Whether the node has children, whether or not they are showing."""
+        return bool(self._nodes[index].children)
+
+    def children(self, index: int) -> list[int]:
+        """The node's child indices, in order, folded or not."""
+        return list(self._nodes[index].children)
+
+    def node(self, index: int) -> TreeItem:
+        """A :class:`TreeItem` snapshot of one node -- label, depth and flags."""
+        node = self._nodes[index]
+        return TreeItem(
+            index=index,
+            label=node.label,
+            depth=node.depth,
+            expanded=node.expanded,
+            is_last=node.is_last,
+            parent=node.parent,
+            children=tuple(node.children),
+        )
 
     def toggle(self, index: int) -> bool:
         """Flip one node's fold state; a leaf keeps its state. Returns the state."""

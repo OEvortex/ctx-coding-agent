@@ -523,6 +523,51 @@ class TestTree:
         assert tree.index_at(2) == 2
         assert tree.index_at(3) is None or tree.label(tree.index_at(3)) != "chrome.py"
 
+    def test_children_answer_for_a_folded_node(self):
+        tree = chrome.Tree(TREE)
+        assert tree.has_children(1)
+        assert tree.children(1) == [2, 5]
+        tree.toggle(1)
+        assert "term" not in [label for label, _d, _l in tree.flatten()]
+        # Folded, so a preview cannot see the branch through flatten().
+        assert tree.children(1) == [2, 5]
+        assert tree.label(tree.children(1)[0]) == "term"
+
+    def test_a_leaf_has_no_children(self):
+        tree = chrome.Tree(TREE)
+        assert not tree.has_children(3)
+        assert tree.children(3) == []
+        assert tree.node(3).children == ()
+
+    def test_node_snapshots_the_label_depth_and_flags(self):
+        tree = chrome.Tree(TREE)
+        root = tree.node(0)
+        assert (root.index, root.label, root.depth) == (0, "src", 0)
+        assert (root.expanded, root.is_last, root.parent) == (True, False, None)
+        leaf = tree.node(4)
+        assert (leaf.label, leaf.depth, leaf.is_last, leaf.parent) == ("ansi.py", 3, True, 2)
+        tree.toggle(0)
+        assert tree.node(0).expanded is False
+        assert root.expanded is True  # the snapshot held still
+
+    def test_the_child_indices_are_pre_order(self):
+        tree = chrome.Tree(TREE)
+
+        def walk(index: int, depth: int) -> None:
+            item = tree.node(index)
+            assert item.depth == depth
+            for child in item.children:
+                assert child > index
+                walk(child, depth + 1)
+
+        for index in range(len(tree)):
+            if tree.node(index).parent is None:
+                walk(index, 0)
+        listed = sorted(child for node in range(len(tree)) for child in tree.children(node))
+        assert listed == [
+            index for index in range(len(tree)) if tree.node(index).parent is not None
+        ]
+
     def test_objects_with_label_and_children_are_accepted(self):
         class Node:
             def __init__(self, label, children=(), expanded=True):
