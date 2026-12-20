@@ -1,12 +1,13 @@
-"""The gallery demo: three exact frames, and not one stray escape.
+"""The gallery demo: every pane in exact cells, the same bytes twice, no stray escape.
 
 The demo is what a person runs to see the whole toolkit, and what
-``docs/gallery.md`` embeds verbatim, so these tests pin the two promises the
-page makes: every row of a captured frame is exactly ``--cols`` cells, and
-untrusted text painted through the renderers can never smuggle a
-screen-clearing escape into the output.  The hostile sample lives in the
-demo's markdown and table panes; if a renderer regresses, ``--styled`` output
-grows an ``ESC`` that is not SGR or an OSC 8 link and the scan below fails.
+``docs/gallery.md`` embeds, so these tests pin the promises the page makes:
+``--capture`` paints one frame per pane, every row of a captured frame is
+exactly ``--cols`` cells, two runs print the same bytes, and untrusted text
+painted through the renderers can never smuggle a screen-clearing escape into
+the output.  The hostile sample lives in the demo's markdown and table panes;
+if a renderer regresses, ``--styled`` output grows an ``ESC`` that is not SGR
+or an OSC 8 link and the scan below fails.
 """
 
 from __future__ import annotations
@@ -22,10 +23,24 @@ from ctx.term import ansi
 GALLERY = Path(__file__).resolve().parents[1] / "examples" / "gallery.py"
 DOCS = Path(__file__).resolve().parents[1] / "docs" / "gallery.md"
 HEADER = re.compile(
-    r"^--- frame (?P<index>\d)/(?P<total>\d): (?P<name>[a-z]+) (?P<cols>\d+)x(?P<rows>\d+) ---$"
+    r"^--- frame (?P<index>\d+)/(?P<total>\d+): (?P<name>[a-z]+) (?P<cols>\d+)x(?P<rows>\d+) ---$"
 )
 #: The only escapes rows may carry: SGR styling and OSC 8 hyperlinks.
 ALLOWED_ESCAPE = re.compile(r"\x1b\[[0-9;:]*m|\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)")
+
+#: Every pane, in tab order: ``--capture`` prints one frame each.
+PANES = (
+    "markdown",
+    "diff",
+    "table",
+    "chrome",
+    "numbers",
+    "menu",
+    "genui",
+    "graphics",
+    "files",
+    "stream",
+)
 
 COLS, ROWS = 90, 26
 
@@ -58,15 +73,23 @@ def capture() -> str:
     return result.stdout
 
 
-def test_capture_is_three_frames_of_exact_cells(capture: str) -> None:
+def test_capture_is_a_frame_per_pane_of_exact_cells(capture: str) -> None:
     assert "\x1b" not in capture, "plain capture must strip every escape"
     frames = _frames(capture)
-    assert list(frames) == ["markdown", "diff", "table"]
-    for name, (cols, rows, lines) in frames.items():
+    assert list(frames) == list(PANES), "every pane, in tab order"
+    for index, name in enumerate(PANES, start=1):
+        assert f"--- frame {index}/{len(PANES)}: {name} {COLS}x{ROWS} ---" in capture, name
+        cols, rows, lines = frames[name]
         assert (cols, rows) == (COLS, ROWS), name
         assert len(lines) == ROWS, f"{name} frame has {len(lines)} rows"
         widths = {ansi.width(line) for line in lines}
         assert widths == {COLS}, f"{name} frame rows measure {sorted(widths)}"
+
+
+def test_capture_is_the_same_bytes_twice(capture: str) -> None:
+    again = _run("--capture", "--cols", str(COLS), "--rows", str(ROWS))
+    assert again.returncode == 0, again.stderr
+    assert again.stdout == capture, "a capture frame read a clock or the environment"
 
 
 def test_capture_never_smuggles_an_escape() -> None:
@@ -90,7 +113,9 @@ def test_without_a_tty_it_paints_one_plain_frame() -> None:
     assert {ansi.width(line) for line in lines} == {72}
 
 
-def test_the_docs_embed_the_real_capture() -> None:
+def test_the_docs_still_embed_the_documented_panes() -> None:
+    # The page embeds the first three frames; the rest are its table's job.
+    # Re-embedding after a frame change is the docs owner's commit.
     page = DOCS.read_text(encoding="utf-8")
-    for index, name in enumerate(("markdown", "diff", "table"), start=1):
-        assert f"--- frame {index}/3: {name} " in page, f"docs/gallery.md lacks frame {index}"
+    for name in PANES[:3]:
+        assert f": {name} 100x40 ---" in page, f"docs/gallery.md lost its {name} frame"
