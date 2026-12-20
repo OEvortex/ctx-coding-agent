@@ -1,5 +1,6 @@
 """Canvas painter: absolute row writes and changed-row diffing."""
 
+import pytest
 from ctx.term.canvas import Painter
 
 
@@ -151,3 +152,118 @@ class TestGhostRows:
         out = p.paint([], 5)
         assert "\x1b[1;1H\x1b[K" in out and "\x1b[2;1H\x1b[K" in out
         assert p.paint([], 5) == ""
+
+
+# -- frozen output -----------------------------------------------------------
+#
+# Whole painter lifetimes, not single calls: a frame's bytes depend on the one
+# before it (quiet frames, the caret it left behind, rows the previous frame
+# owned), so a sequence is the only honest fixture. Recorded at 58afb25c; the
+# escapes are compared byte for byte, which is what a terminal sees.
+
+CANVAS_SCRIPTS = {
+    "first_frame": [(["alpha", "beta", "gamma"], 12, None)],
+    "quiet_frame": [(["alpha", "beta"], 10, None), (["alpha", "beta"], 10, None)],
+    "one_dirty_row": [
+        (["alpha", "beta", "gamma"], 10, None),
+        (["alpha", "BETA", "gamma"], 10, None),
+        (["alpha", "BETA", "gamma"], 10, None),
+        (["alpha", "BETA!", "gamma"], 10, None),
+    ],
+    "identical_fit": [(["alpha     ", "beta"], 10, None), (["alpha", "beta"], 10, None)],
+    "shorter_frame": [(["a", "b", "c", "d"], 8, None), (["a", "b"], 8, None)],
+    "longer_frame": [(["a", "b"], 8, None), (["a", "b", "c"], 8, None)],
+    "resize": [
+        (["abcdefghij", "klm"], 10, None),
+        (["abcdefghij", "klm"], 6, None),
+        (["abcdefghij", "klm"], 14, None),
+    ],
+    "caret": [
+        (["alpha", "beta"], 10, (0, 2)),
+        (["alpha", "beta"], 10, (0, 2)),
+        (["alpha", "beta"], 10, (1, 7)),
+        (["alpha", "beta"], 10, None),
+        (["alpha", "beta"], 10, (9, 99)),
+    ],
+    "wide_and_styled": [(["\x1b[1m世界\x1b[0m hello", "─│┼ · ×", "tab\there"], 14, (1, 3))],
+    "guarded_rows": [
+        (
+            [
+                "ok",
+                "bad\x07row",
+                "esc\x1b[2Jhere",
+                "link\x1b]8;;https://a.test\x1b\\x\x1b]8;;\x1b\\",
+            ],
+            30,
+            None,
+        )
+    ],
+    "empty_and_padding": [(["", "x", ""], 5, (2, 0))],
+}
+
+CANVAS_OUTPUTS = {
+    "first_frame": [
+        ("\x1b[?2026h\x1b[1;1Halpha       \x1b[2;1Hbeta        \x1b[3;1Hgamma       \x1b[?2026l")
+    ],
+    "quiet_frame": [("\x1b[?2026h\x1b[1;1Halpha     \x1b[2;1Hbeta      \x1b[?2026l"), ""],
+    "one_dirty_row": [
+        ("\x1b[?2026h\x1b[1;1Halpha     \x1b[2;1Hbeta      \x1b[3;1Hgamma     \x1b[?2026l"),
+        "\x1b[?2026h\x1b[2;1HBETA      \x1b[?2026l",
+        "",
+        "\x1b[?2026h\x1b[2;1HBETA!     \x1b[?2026l",
+    ],
+    "identical_fit": [("\x1b[?2026h\x1b[1;1Halpha     \x1b[2;1Hbeta      \x1b[?2026l"), ""],
+    "shorter_frame": [
+        (
+            "\x1b[?2026h\x1b[1;1Ha       \x1b[2;1Hb       \x1b[3;1Hc  "
+            "     \x1b[4;1Hd       \x1b[?2026l"
+        ),
+        ("\x1b[?2026h\x1b[1;1Ha       \x1b[2;1Hb       \x1b[3;1H\x1b[K\x1b[4;1H\x1b[K\x1b[?2026l"),
+    ],
+    "longer_frame": [
+        "\x1b[?2026h\x1b[1;1Ha       \x1b[2;1Hb       \x1b[?2026l",
+        ("\x1b[?2026h\x1b[1;1Ha       \x1b[2;1Hb       \x1b[3;1Hc       \x1b[?2026l"),
+    ],
+    "resize": [
+        "\x1b[?2026h\x1b[1;1Habcdefghij\x1b[2;1Hklm       \x1b[?2026l",
+        "\x1b[?2026h\x1b[1;1Habcdef\x1b[2;1Hklm   \x1b[?2026l",
+        ("\x1b[?2026h\x1b[1;1Habcdefghij    \x1b[2;1Hklm           \x1b[?2026l"),
+    ],
+    "caret": [
+        ("\x1b[?2026h\x1b[1;1Halpha     \x1b[2;1Hbeta      \x1b[?25h\x1b[1;3H\x1b[?2026l"),
+        "",
+        "\x1b[?2026h\x1b[2;8H\x1b[?2026l",
+        "\x1b[?2026h\x1b[?25l\x1b[?2026l",
+        "\x1b[?2026h\x1b[?25h\x1b[2;10H\x1b[?2026l",
+    ],
+    "wide_and_styled": [
+        (
+            "\x1b[?2026h\x1b[1;1H\x1b[1m世界\x1b[0m hello    \x1b[2;1H"
+            "─│┼ · ×       \x1b[3;1Htab\there  \x1b[?25h\x1b[2;4H"
+            "\x1b[?2026l"
+        )
+    ],
+    "guarded_rows": [
+        (
+            "\x1b[?2026h\x1b[1;1Hok                            \x1b[2;1"
+            "Hbadrow                        \x1b[3;1Heschere           "
+            "            \x1b[4;1Hlink\x1b]8;;https://a.test\x1b\\x\x1b"
+            "]8;;\x1b\\                         \x1b[?2026l"
+        )
+    ],
+    "empty_and_padding": [
+        ("\x1b[?2026h\x1b[1;1H     \x1b[2;1Hx    \x1b[3;1H     \x1b[?25h\x1b[3;1H\x1b[?2026l")
+    ],
+}
+
+
+class TestFrozenFrames:
+    """Every frame sequence produces exactly the bytes the baseline produced."""
+
+    @pytest.mark.parametrize("name", sorted(CANVAS_SCRIPTS))
+    def test_sequence_matches_baseline(self, name):
+        painter = Painter()
+        produced = [
+            painter.paint(rows, cols, cursor) for rows, cols, cursor in CANVAS_SCRIPTS[name]
+        ]
+        assert produced == CANVAS_OUTPUTS[name]
