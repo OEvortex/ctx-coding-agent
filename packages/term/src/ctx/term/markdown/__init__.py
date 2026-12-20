@@ -711,20 +711,33 @@ def _cell_markup(cell: str) -> str:
 def _render_table(
     rows: list[Sequence[str]], sep_line: str | None, cols: int, *, streaming: bool = False
 ) -> list[str]:
+    key = tuple(tuple(row) for row in rows)
+    return list(_render_table_cached(key, sep_line, cols, cache.generation(), _IMAGE_MODE.get()))
+
+
+@lru_cache(maxsize=2048)
+def _render_table_cached(
+    rows: tuple[tuple[str, ...], ...],
+    sep_line: str | None,
+    cols: int,
+    generation: int,
+    image_mode: str,
+) -> tuple[str, ...]:
     """Render a markdown table through :func:`ctx.term.table.render`.
 
     Cells are styled inline first, so code spans, bold and links survive,
     then measured and laid out by the table renderer: columns keep their
     natural width, and a table wider than the pane shrinks every column in
-    proportion to its width with a ``…`` cut on any cell that no longer
-    fits. Alignment comes from the delimiter row's colons.
+    proportion to its width, a shrunk cell wrapping its text over as many
+    rows as it needs. Alignment comes from the delimiter row's colons.
 
-    ``streaming`` is accepted for callers that re-render a half-arrived
-    reply. Widths still follow what has arrived -- the shrink keeps every
-    row inside ``cols`` at all times -- but nothing else changes.
+    Memoized on the styled cells, because a streaming reply re-renders
+    every finished table on every frame. ``streaming`` used to narrow the
+    widths by hand; it no longer needs to -- the shrink keeps every row
+    inside ``cols`` whatever has arrived -- and is accepted and ignored.
     """
     if not rows:
-        return []
+        return ()
     cols = max(1, cols)
     # The separator (or, failing that, the header row) fixes the column
     # count, as in GFM. A stray unescaped ``|`` inside a cell -- common in
@@ -739,7 +752,7 @@ def _render_table(
         normalized.append(list(r) + [""] * (columns - len(r)))
     aligns = _table_alignments(sep_line or "", columns)
     cells = [[_cell_markup(c) for c in r] for r in normalized]
-    return table.render(cells, cols, headers=True, align=aligns)
+    return tuple(table.render(cells, cols, headers=True, align=aligns))
 
 
 @lru_cache(maxsize=8192)

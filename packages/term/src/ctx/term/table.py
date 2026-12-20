@@ -110,7 +110,10 @@ def render(
 
 def _column_widths(grid: list[list[str]], index: int) -> list[int]:
     """The width of every line of every cell in one column, at least one cell."""
-    return [ansi.width(line) for row in grid for line in row[index].split("\n")] or [1]
+    cells = [row[index] for row in grid]
+    if not any("\n" in cell for cell in cells):
+        return [ansi.width(cell) for cell in cells]
+    return [ansi.width(line) for cell in cells for line in cell.split("\n")]
 
 
 def _cell_text(cell: object) -> str:
