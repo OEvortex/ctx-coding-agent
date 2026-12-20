@@ -503,6 +503,26 @@ d = Text(@FormatDate("2026-12-20", "date"))"""
         assert _parse_date("") is None
         assert _parse_date(None) is None
 
+    def test_add_days_keeps_the_clock(self):
+        assert self.call("AddDays", "2026-12-20T15:56", 1) == "2026-12-21T15:56:00"
+        assert self.call("AddDays", "2026-01-01T00:15", -1) == "2025-12-31T00:15:00"
+        assert self.call("AddDays", "2026-12-20", 1) == "2026-12-21"
+        assert self.call("AddDays", "2026-12-20", 0) == "2026-12-20"
+
+    def test_add_days_crosses_leap_days_and_month_ends(self):
+        assert self.call("AddDays", "2028-02-28T06:30", 1) == "2028-02-29T06:30:00"
+        assert self.call("AddDays", "2028-02-29T06:30", 1) == "2028-03-01T06:30:00"
+        assert self.call("AddDays", "2026-02-28T06:30", 1) == "2026-03-01T06:30:00"
+        assert self.call("AddDays", "2026-12-31T23:59", 1) == "2027-01-01T23:59:00"
+
+    def test_add_months_keeps_the_clock_and_clamps(self):
+        assert self.call("AddMonths", "2026-01-31T15:56", 1) == "2026-02-28T15:56:00"
+        assert self.call("AddMonths", "2028-01-31T15:56", 1) == "2028-02-29T15:56:00"
+        assert self.call("AddMonths", "2026-12-15T08:05", 1) == "2027-01-15T08:05:00"
+        assert self.call("AddMonths", "2028-02-29T10:00", 12) == "2029-02-28T10:00:00"
+        assert self.call("AddMonths", "2026-10-09", 2) == "2026-12-09"
+        assert self.call("AddMonths", "2026-03-31T09:00", -1) == "2026-02-28T09:00:00"
+
     def test_calendar_functions_read_the_date_half(self):
         # These answer about days and periods, so the clock plays no part.
         assert self.call("Weekday", "2026-12-20T23:59", "short") == "Sun"
@@ -512,6 +532,14 @@ d = Text(@FormatDate("2026-12-20", "date"))"""
         assert self.call("RelativeDate", "2026-12-21T15:56", "2026-12-20T08:00") == "tomorrow"
         assert self.call("StartOf", "2026-12-20T15:56", "month") == "2026-12-01"
         assert self.call("StartOf", "2026-12-20T15:56", "year") == "2026-01-01"
+
+    def test_a_datetime_built_by_arithmetic_formats_its_time(self):
+        # The composition the repro used: the clock has to survive the round trip.
+        src = """root = Col([a, b])
+a = Text(@FormatDate(@AddDays("2026-12-20T15:56", 1), "time"))
+b = Text(@FormatDate(@AddMonths("2026-12-20T15:56", 1), "datetime"))"""
+        rows = [row for row in plain(genui.render(src, 40)).splitlines() if row]
+        assert rows == ["3:56 PM", "Jan 20, 2027 3:56 PM"]
 
 
 class TestMouse:

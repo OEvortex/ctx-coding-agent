@@ -372,7 +372,7 @@ def _fn_payment(args: list) -> object:
 def _fn_add_days(args: list) -> object:
     if len(args) < 2:
         return None
-    day, amount = _as_date(args[0]), _num(args[1])
+    day, amount = _parse_date(args[0]), _num(args[1])
     if day is None or amount is None:
         return None
     return (day + timedelta(days=int(amount))).isoformat()
@@ -381,7 +381,7 @@ def _fn_add_days(args: list) -> object:
 def _fn_add_months(args: list) -> object:
     if len(args) < 2:
         return None
-    day, amount = _as_date(args[0]), _num(args[1])
+    day, amount = _parse_date(args[0]), _num(args[1])
     if day is None or amount is None:
         return None
     return _add_months(day, int(amount)).isoformat()

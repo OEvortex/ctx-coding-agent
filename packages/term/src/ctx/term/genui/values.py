@@ -172,9 +172,14 @@ def _as_date(value: object) -> date | None:
     return parsed
 
 
-def _add_months(day: date, months: int) -> date:
-    month = day.month - 1 + months
-    year, month = day.year + month // 12, month % 12 + 1
+def _add_months(day: date | datetime, months: int) -> date | datetime:
+    clock = day if isinstance(day, datetime) else None
+    base = clock.date() if clock is not None else day
+    month = base.month - 1 + months
+    year, month = base.year + month // 12, month % 12 + 1
     # The last day of the target month, so 31 Jan + 1 month is 28/29 Feb.
     last = calendar.monthrange(year, month)[1]
-    return date(year, month, min(day.day, last))
+    shifted = date(year, month, min(base.day, last))
+    if clock is None:
+        return shifted
+    return clock.replace(year=shifted.year, month=shifted.month, day=shifted.day)
