@@ -23,7 +23,10 @@ Keys: ``1``..``9`` and ``0`` for the tenth pane (or ``n``/``p``) switch panes,
 arrows and PgUp/PgDn scroll one; in *files* the arrows move the tree cursor and
 ``enter``/``space`` folds the node under it; in *stream* PgUp freezes the log
 and PgDn walks back onto its tail; letters filter the menu and ``space``
-toggles a row; ``tab`` focuses a genui widget; ``q``/``esc``/``ctrl+c`` quit.
+toggles a row; ``tab`` focuses a genui widget; in *markdown* ``v`` starts a text
+selection (``Viewport``/``Selection``), the arrows extend it, ``y`` copies it
+through ``clipboard`` and ``esc`` clears it before ``esc`` quits; ``q``,
+``esc`` and ``ctrl+c`` quit.
 
 **Screen mode.** The demo takes the alternate screen and leaves mouse reporting
 off. The frame is a fixed grid (``--cols``/``--rows`` or the terminal's own
@@ -46,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -56,6 +60,7 @@ from ctx.term import (
     ansi,
     canvas,
     chrome,
+    clipboard,
     diff,
     formatting,
     layout,
@@ -64,6 +69,7 @@ from ctx.term import (
     table,
     terminal,
     theme,
+    viewport,
 )
 from ctx.term import keys as keys_mod
 from ctx.term.genui import GenUI
@@ -357,7 +363,7 @@ note = Callout("info", "Try it", [
 
 #: The one hint line each pane puts in the footer.
 HINTS = {
-    "markdown": "untrusted output keeps its colour and loses every escape",
+    "markdown": "v selects · y copies · untrusted output keeps its colour",
     "diff": "card, split and unified from one module",
     "table": "columns shrink in proportion, cells wrap",
     "chrome": "the spinner advances by itself",
@@ -398,6 +404,27 @@ def _menu_items() -> menu.Menu:
     )
 
 
+class _Rows:
+    """Rows as a block: how the gallery hands a pane's paint to a ``Viewport``."""
+
+    kind = "gallery"
+
+    def __init__(self, rows: list[str]) -> None:
+        self._rows = list(rows)
+
+    def rows(self, width: int) -> list[str]:
+        return list(self._rows)
+
+    def parts(self) -> tuple:
+        return ()
+
+    def cacheable(self) -> bool:
+        return True
+
+    def signature(self) -> tuple:
+        return (len(self._rows), self._rows[0] if self._rows else "")
+
+
 @dataclass
 class Gallery:
     """One frame's worth of state: the pane, the scroll, the menu, the genui."""
@@ -422,6 +449,13 @@ class Gallery:
     tree_row: int = 8
     #: Lines of the simulated stream that have been appended so far.
     stream_pos: int = STREAM_SEED
+    #: The markdown pane as a viewport, so its own ``Selection`` does the copy.
+    reader: viewport.Viewport | None = field(default=None, repr=False)
+    _reader_cols: int = 0
+    #: The column the selection's arrow keys extend along.
+    select_col: int = 0
+    #: What the last selection key did, for the footer.
+    notice: str = ""
     _log: chrome.Log | None = field(default=None, repr=False)
     _log_height: int = 0
     _cache: dict[tuple[str, int, int, int], list[str]] = field(default_factory=dict, repr=False)
@@ -431,10 +465,10 @@ class Gallery:
     def content(self, name: str) -> list[str]:
         """A pane's rows, rebuilt only when its inputs changed."""
         stamp = self.tick if name == "chrome" else self.version
-        key = (name, self.cols, stamp, self.rows)
+        key = (name, self.width, stamp, self.height)
         cached = self._cache.get(key)
         if cached is None:
-            self._cache = {key: getattr(self, f"_pane_{name}")(self.cols)}
+            self._cache = {key: getattr(self, f"_pane_{name}")(self.width)}
             cached = self._cache[key]
         return cached
 
@@ -755,6 +789,8 @@ class Gallery:
 
     def body(self, cols: int, height: int) -> list[str]:
         """The pane's rows for the frame body: ``height`` rows of ``cols`` cells."""
+        if self.pane == "markdown":
+            return self._markdown_body(cols, height)
         content = self.content(self.pane)
         scroll = self.scroll.get(self.pane, 0)
         scroll = max(0, min(scroll, max(0, len(content) - height)))
@@ -762,6 +798,95 @@ class Gallery:
         self.hidden = len(content) - scroll - height
         visible = list(content[scroll : scroll + height])
         return visible + [""] * (height - len(visible))
+
+    def markdown_reader(self) -> viewport.Viewport:
+        """The markdown pane as a ``Viewport``, so its own ``Selection`` copies.
+
+        The viewport is handed a window as tall as its whole transcript, so the
+        point a selection is given is a transcript row outright and
+        ``Selection.highlight`` runs over the full rows; the frame slices the
+        window it shows out of that list, and every row is still ``cols`` cells.
+        """
+        cols = self.width
+        if self.reader is None or self._reader_cols != cols:
+            reader = viewport.Viewport()
+            reader.add(_Rows(self._pane_markdown(cols)))
+            rows = reader.lines(cols)
+            reader.visible(cols, len(rows) + 1)
+            self.reader, self._reader_cols = reader, cols
+        return self.reader
+
+    def _markdown_body(self, cols: int, height: int) -> list[str]:
+        reader = self.markdown_reader()
+        rows = reader.selection.highlight(reader.lines(cols))
+        scroll = self.scroll.get("markdown", 0)
+        scroll = max(0, min(scroll, max(0, len(rows) - height)))
+        self.scroll["markdown"] = scroll
+        self.hidden = len(rows) - scroll - height
+        window = rows[scroll : scroll + height]
+        return window + [""] * (height - len(window))
+
+    def _select_key(self, event: str) -> bool:
+        """``v`` starts a selection, the arrows drag its far corner, ``y`` copies."""
+        reader = self.markdown_reader()
+        selection = reader.selection
+        scroll = self.scroll.get("markdown", 0)
+        if event == "v":
+            selection.begin(scroll, 0)
+            self.select_col = 0
+            self.notice = ""
+            return True
+        if event == "y":
+            text = selection.selected_text()
+            self.notice = self._copy(text) if text else "nothing selected yet"
+            return True
+        if selection.anchor is None or event not in ("up", "down", "left", "right"):
+            return False
+        row = selection.cursor[0] if selection.cursor else scroll
+        self.select_col += {"left": -1, "right": 1}.get(event, 0)
+        self.select_col = max(0, self.select_col)
+        row += {"up": -1, "down": 1}.get(event, 0)
+        row = max(0, min(row, len(reader.lines(self.width)) - 1))
+        selection.extend_to(row, self.select_col)
+        self._reveal(row)
+        self.notice = ""
+        return True
+
+    def _copy(self, text: str) -> str:
+        """Copy through ``ctx.term.clipboard``: OSC 52 and a tool, then read it back."""
+        tool = next(
+            (command for command in clipboard.paste_commands() if shutil.which(command[0])), None
+        )
+        if tool is None:
+            return f"{len(text)} chars · no clipboard tool to copy with"
+        clipboard.copy_text(text)
+        if text[:24] in (clipboard.read_text() or ""):
+            return f"copied {len(text)} chars · read back from the clipboard"
+        return f"copied {len(text)} chars"
+
+    def _clear_selection(self) -> bool:
+        """``esc`` drops the selection; ``False`` lets it quit as it always did."""
+        if self.pane != "markdown":
+            return False
+        selection = self.markdown_reader().selection
+        if selection.anchor is None:
+            return False
+        selection.clear()
+        self.notice = "selection cleared"
+        self.dirty = True
+        return True
+
+    def _selection_status(self) -> str:
+        """The footer's note: how much is selected, or what the last key did."""
+        if self.pane != "markdown":
+            return ""
+        selection = self.markdown_reader().selection
+        if selection.active:
+            count = len(selection.selected_text())
+            return f"selection: {count} chars · y copies · esc clears"
+        if selection.anchor is not None:
+            return "selecting · arrows extend · esc clears"
+        return self.notice
 
     @property
     def width(self) -> int:
@@ -807,7 +932,7 @@ class Gallery:
         name = PANES[self.index()][0]
         left = f"{HINTS[name]} · 1-9 0 / n p panes · q quits"
         right = "all rows" if self.hidden <= 0 else f"↓ {self.hidden} more"
-        return chrome.status_line(cols=cols, left=left, right=right)
+        return chrome.status_line(cols=cols, left=left, right=self._selection_status() or right)
 
     # -- key handling ------------------------------------------------------
 
@@ -820,6 +945,7 @@ class Gallery:
     def select(self, name: str) -> None:
         if name != self.pane:
             self.pane = name
+            self.notice = ""
             self.version += 1
             self.dirty = True
 
@@ -828,6 +954,8 @@ class Gallery:
 
     def handle(self, event: str) -> bool:
         """One key event; ``False`` means quit."""
+        if event == "esc" and self._clear_selection():
+            return True
         if event in QUIT_KEYS:
             return False
         if len(event) == 1 and event.isdigit():
@@ -859,6 +987,8 @@ class Gallery:
             return self._files_key(event)
         if self.pane == "stream":
             return self._stream_key(event)
+        if self.pane == "markdown":
+            return self._select_key(event)
         if self.pane == "genui":
             try:
                 consumed = self.ui.handle_key(event)
