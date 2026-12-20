@@ -8,6 +8,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **More Responses request fields are wired through** — `GenerationConfig`
+  now carries `response_schema`, `prompt_cache_key`, `parallel_tool_calls` and
+  `service_tier`, and the Responses transport sends them as `text.format`
+  (native JSON-schema structured output), `prompt_cache_key`,
+  `parallel_tool_calls` and `service_tier`. A provider built from an
+  `Agent(output_type=...)` or a named agent's `output_type` forwards that
+  model's JSON schema, so the answer is constrained instead of only prompted.
+  The Chat Completions transport forwards the schema, the session id as cache
+  key, and `parallel_tool_calls: false` when `tools.parallel` is off.
+
+- **Encrypted reasoning survives the blocking Responses path** — the
+  non-streaming response loop kept only the summary text; it now keeps each
+  reasoning item verbatim (`GenerationResponse.reasoning_items`) so a
+  stateless `store:false` follow-up can replay its `encrypted_content`.
+
 - **Rejected optional params are remembered per endpoint** — a gateway that
   400s on `temperature`, `top_p` or an unflattened tool schema made every call
   re-probe it: one round trip per rejected field before a token was generated.
@@ -17,6 +32,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `reset_rejected_params()` forgets it (tests, or after an endpoint change).
 
 ### Changed
+- **The Responses transport sends the system prompt as `instructions`** — it
+  used to ride as a `{role: system}` item inside `input`, which is not what the
+  Responses API is for: the prompt was replayed as conversation history on
+  every turn. System messages are now joined into the top-level `instructions`
+  field. Gateways that reject it are not left without a prompt: the field is
+  demoted back into `input` as a leading system item on the retry (and the
+  learned demotion is replayed on later calls), so the fallback never silently
+  drops the prompt. The blocking path also honors learned rejections now, not
+  just the streaming one.
 
 - **DeepAI headers stop re-probing the machine on every request** — the OS
   machine id (PowerShell + registry on Windows, `ioreg` on macOS) is now
@@ -25,6 +49,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   due; the call proof runs inline since it is pure hashing.
 
 ### Removed
+
+- **`top_p`, `frequency_penalty` and `presence_penalty` are no longer sent by the Chat Completions transport** — gateways that reject them made every call pay a 400 round trip, and the defaults are what the models expect anyway. `GenerationConfig` still carries the fields for providers that do use them (Anthropic, Devin).
 
 - **The Junie (JetBrains) OAuth provider** — it never worked end to end, so
   `ctx.ai.oauth.junie`, its `ProviderInfo` entry (ingrazzio base URL,
