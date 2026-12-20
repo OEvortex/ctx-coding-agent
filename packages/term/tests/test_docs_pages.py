@@ -5,6 +5,7 @@ moved is a dead end. These checks read the files as text -- no build step, no
 network -- and name the page and the exact target that failed.
 """
 
+import itertools
 import re
 from pathlib import Path
 
@@ -107,3 +108,47 @@ def test_package_readme_lists_every_module():
     assert sorted(rows - exported) == [], (
         f"packages/term/README.md names non-modules: {sorted(rows - exported)}"
     )
+
+
+def test_genui_page_documents_every_function():
+    from ctx.term.genui import functions as genui_functions
+
+    page = (DOCS / "genui.md").read_text()
+    # A word boundary, so a row for @Sum does not vouch for a missing @SumBy.
+    undocumented = sorted(
+        name
+        for name in genui_functions._FUNCTIONS
+        if not re.search(rf"@{re.escape(name)}\b", page)
+    )
+    assert undocumented == [], f"docs/genui.md has no entry for: {undocumented}"
+
+
+_BLOCK = re.compile(r"^```[a-z]*\n(.*?)^```[ \t]*$", re.M | re.S)
+
+
+def _fenced(text: str):
+    """Every fenced block with its body and the offsets the fences occupy."""
+    return [(match.group(1), match.start(), match.end()) for match in _BLOCK.finditer(text)]
+
+
+def test_genui_page_examples_are_what_the_renderer_paints():
+    import ctx.term as term
+    from ctx.term import genui
+
+    page = (DOCS / "genui.md").read_text()
+    blocks = _fenced(page)
+    # A program block immediately followed by another fenced block has that
+    # block as its expected output; anything with prose in between is skipped.
+    examples = [
+        (program, output)
+        for (program, _, end), (output, start, _) in itertools.pairwise(blocks)
+        if program.startswith("root =") and not page[end:start].strip()
+    ]
+    assert len(examples) >= 6, "docs/genui.md lost its worked examples"
+    wrong = []
+    for program, expected in examples:
+        rows = genui.GenUI(program).render(80)
+        painted = term.ansi.strip_ansi("\n".join(rows)).rstrip("\n")
+        if painted != expected.rstrip("\n"):
+            wrong.append(program.splitlines()[0])
+    assert wrong == [], f"docs/genui.md examples drift from the renderer: {wrong}"
