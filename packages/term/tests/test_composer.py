@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ctx.term import ansi
 from ctx.term.composer import (
     Composer,
     caret_visual,
@@ -25,6 +26,36 @@ class TestWrapInput:
 
     def test_custom_indent_widens_the_usable_area(self):
         assert wrap_input("aaaabbbb", 10, indent=0) == [(0, 8)]
+
+    def test_zwj_family_stays_on_one_row(self):
+        family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+        assert ansi.width(family) == 2
+        # usable = 4: the cluster takes two cells, not five code points.
+        assert wrap_input(family, 6) == [(0, 5)]
+
+    def test_vs16_heart_is_two_cells(self):
+        assert wrap_input("\u2764\ufe0f", 6) == [(0, 2)]
+        assert wrap_input("abc\u2764\ufe0f", 6) == [(0, 3), (3, 5)]
+
+    def test_skin_tone_modifier_rides_the_base(self):
+        assert wrap_input("\U0001f44d\U0001f3fd", 6) == [(0, 2)]
+        assert wrap_input("ab\U0001f44d\U0001f3fdcd", 6) == [(0, 4), (4, 6)]
+
+    def test_flag_grapheme_is_one_cluster(self):
+        assert wrap_input("\U0001f1ef\U0001f1f5", 6) == [(0, 2)]
+
+    def test_caret_agrees_with_render_rows_for_graphemes(self):
+        for text, cols in (
+            ("\U0001f468\u200d\U0001f469\u200d\U0001f467", 6),
+            ("abc\u2764\ufe0f", 6),
+            ("ab\U0001f44d\U0001f3fdcd", 6),
+            ("\U0001f1ef\U0001f1f5x", 5),
+        ):
+            for cursor in range(len(text) + 1):
+                row, col = caret_visual(text, cursor, cols)
+                rows, caret_row, caret_col = render_rows(text, cursor, cols, 3)
+                assert (row, col) == (caret_row, caret_col)
+                assert ansi.width(ansi.strip_ansi(rows[row])) <= cols
 
 
 class TestCursorVisual:

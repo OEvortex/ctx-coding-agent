@@ -32,28 +32,68 @@ CONTINUATION = "  "
 INDENT = 2
 
 
+#: A newline's cell count in :func:`_clusters`; it breaks the row, not fills it.
+_NEWLINE = -1
+
+
+def _clusters(text: str) -> list[tuple[int, int, int]]:
+    """``(start, end, cells)`` per grapheme cluster, walked like :func:`ansi.width`.
+
+    A wrap has to fall between clusters: splitting ``👨‍👩‍👧`` or ``❤️`` across
+    two rows draws two broken glyphs, and counting every code point as a cell
+    wrapped a two-cell cluster one row early.
+    """
+    out: list[tuple[int, int, int]] = []
+    start = 0
+    cells = 0
+    previous = 1
+    joined = False
+    for index, ch in enumerate(text):
+        if ch == "\n":
+            if index > start:
+                out.append((start, index, cells))
+            out.append((index, index + 1, _NEWLINE))
+            start, cells, previous, joined = index + 1, 0, 1, False
+            continue
+        if ch == "\ufe0f":
+            # Emoji presentation: a one-cell glyph becomes two.
+            if previous == 1:
+                cells += 1
+            previous, joined = 2, False
+            continue
+        if ch == "\u200d":
+            # A joiner glues the next glyph onto this one: they share its cells.
+            previous, joined = 1, True
+            continue
+        cw = 0 if joined else ansi.char_width(ch)
+        if cw and index > start:
+            out.append((start, index, cells))
+            start, cells, previous = index, 0, 1
+        joined = False
+        cells += cw
+        if cw:
+            previous = cw
+    if len(text) > start:
+        out.append((start, len(text), cells))
+    return out
+
+
 def wrap_input(text: str, cols: int, *, indent: int = INDENT) -> list[tuple[int, int]]:
     """Split ``text`` into visual rows; each row is a ``(start, end)`` range."""
     usable = max(1, cols - indent)
     rows: list[tuple[int, int]] = []
     start = 0
     used = 0
-    i = 0
-    for ch in text:
-        if ch == "\n":
-            rows.append((start, i))
-            i += 1
-            start = i
-            used = 0
+    for cstart, cend, cells in _clusters(text):
+        if cells == _NEWLINE:
+            rows.append((start, cstart))
+            start, used = cend, 0
             continue
-        cw = ansi.char_width(ch)
-        if cw and used + cw > usable:
-            rows.append((start, i))
-            start = i
-            used = 0
-        used += cw
-        i += 1
-    rows.append((start, i))
+        if cells and used and used + cells > usable:
+            rows.append((start, cstart))
+            start, used = cstart, 0
+        used += cells
+    rows.append((start, len(text)))
     return rows
 
 
