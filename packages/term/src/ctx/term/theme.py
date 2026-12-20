@@ -7,8 +7,11 @@ one-to-one port of vx's look.
 
 from __future__ import annotations
 
+import contextlib
 import os
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, fields, replace
+from typing import Any
 
 from ctx.term import cache
 
@@ -226,11 +229,216 @@ VX_LIGHT = Theme(
 )
 
 
+def _fg(hex_color: str, *, bold: bool = False) -> str:
+    """A 24-bit foreground SGR sequence from ``#rrggbb``."""
+    value = (hex_color or "").lstrip("#")
+    if len(value) != 6:
+        return "\x1b[1m" if bold else ""
+    try:
+        r, g, b = (int(value[i : i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        return "\x1b[1m" if bold else ""
+    prefix = "\x1b[1;38;2" if bold else "\x1b[38;2"
+    return f"{prefix};{r};{g};{b}m"
+
+
+def _bg(hex_color: str) -> str:
+    value = (hex_color or "").lstrip("#")
+    if len(value) != 6:
+        return ""
+    try:
+        r, g, b = (int(value[i : i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        return ""
+    return f"\x1b[48;2;{r};{g};{b}m"
+
+
+def _luminance(hex_color: str) -> float:
+    value = (hex_color or "").lstrip("#")
+    if len(value) != 6:
+        return 0.0
+    try:
+        r, g, b = (int(value[i : i + 2], 16) / 255 for i in (0, 2, 4))
+    except ValueError:
+        return 0.0
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _filled(color: str) -> str:
+    """A background fill with readable text, on either side of the brightness line."""
+    background = _bg(color)
+    if not background:
+        return ""
+    return background + (_fg("#101010") if _luminance(color) > 0.5 else _fg("#ffffff"))
+
+
+#: Optional host hooks that supply extra named palettes. The toolkit ships vx's
+#: two built-ins; an application can register its own theme registry so folio
+#: themes appear in ``/themes`` without this module importing that application.
+_theme_source: Callable[[str], dict[str, Any] | None] | None = None
+_theme_listing: Callable[[], Iterable[tuple[str, str]]] | None = None
+
+
+def set_theme_source(
+    lookup: Callable[[str], dict[str, Any] | None] | None,
+    listing: Callable[[], Iterable[tuple[str, str]]] | None = None,
+) -> None:
+    """Teach the theme layer where named palettes live.
+
+    ``lookup`` maps a theme id to a ``colors`` mapping (the same slots vx uses);
+    ``listing`` returns ``(id, label)`` pairs for a picker. Both are optional so
+    the toolkit keeps working with only its built-ins.
+    """
+    global _theme_source, _theme_listing
+    _theme_source = lookup
+    _theme_listing = listing
+
+
+def make_theme(theme_id: str, colors: dict[str, Any]) -> Theme | None:
+    """Build a vx theme from a host palette, or ``None`` when it names nothing.
+
+    vx keeps its slot names (divider, dim, selected completion...), so a host
+    theme's colors map onto them by role. The result keeps vx's layout and swaps
+    the palette, which is what ``/themes`` switches.
+    """
+    if not colors:
+        return None
+
+    def role(name: str, fallback: str) -> str:
+        value = colors.get(name)
+        return value if isinstance(value, str) and value else fallback
+
+    fg = role("fg", "#e5e7eb")
+    dim = role("dim", "#6b7280")
+    muted = role("muted", dim)
+    accent = role("accent", fg)
+    title = role("title", accent)
+    error = role("error", fg)
+    success = role("success", role("diff_added", fg))
+    notice = role("notice", muted)
+    border = role("border", dim)
+    syntax = colors.get("syntax") or {}
+    light = _luminance(role("bg", "#000000")) > 0.5
+
+    return Theme(
+        name=theme_id,
+        light=light,
+        divider_style=_fg(border),
+        hint_style=_fg(fg),
+        statusline_style=_fg(muted),
+        tag_style=_fg(fg, bold=True),
+        subtitle_style=_fg(fg, bold=True),
+        system_notice_label_style=_fg(title, bold=True),
+        system_notice_text_style=_fg(muted),
+        dim_style=_fg(muted),
+        warning_style=_fg(notice),
+        green_style=_fg(success),
+        red_style=_fg(error),
+        diff_added_style=_fg(role("diff_added", "#00c853")),
+        diff_removed_style=_fg(role("diff_removed", "#ff1744")),
+        diff_ctx_style=_fg(muted),
+        diff_added_marker_style=_fg(role("diff_added", "#00c853")),
+        diff_removed_marker_style=_fg(role("diff_removed", "#ff1744")),
+        approval_button_active_style=_bg(fg) + _fg(role("bg", "#000000")) + "\x1b[1m",
+        approval_button_inactive_style=_bg(border) + _fg(fg),
+        tooltip_style=_filled(accent),
+        selected_completion_style=_fg(role("selected", accent), bold=True),
+        permission_auto_style=_fg(success),
+        user_card_marker_style=_fg(accent),
+        user_card_accent_style=_fg(title),
+        inline_code_open=_fg(role("markdown_code", accent)),
+        inline_code_close="\x1b[39m",
+        task_completed_open=_fg(success),
+        tool_stdout_style=_fg(muted),
+        tool_stderr_style=_fg(error),
+        link_style=_fg(role("info", accent)),
+        syntax=SyntaxPalette(
+            keyword_style=_fg(syntax.get("keyword") or accent, bold=True),
+            string_style=_fg(syntax.get("string") or success),
+            number_style=_fg(syntax.get("number") or notice),
+            comment_style=_fg(syntax.get("comment") or muted),
+            function_style=_fg(syntax.get("function") or title),
+            variable_style=_fg(syntax.get("variable") or fg),
+            operator_style=_fg(syntax.get("operator") or muted),
+        ),
+        # The board needs more than one accent at a time; a ctx theme names its
+        # roles, not its tool families, so the families borrow the roles most
+        # like them and the people borrow the accents.
+        swarm=SwarmPalette(
+            accent=_fg(accent),
+            working=_fg(success),
+            blocked=_fg(notice),
+            waiting=_fg(muted),
+            killed=_fg(error),
+            ok=_fg(success),
+            fail=_fg(error),
+            clock=_fg(muted),
+            bash=_fg(role("warning", notice)),
+            read=_fg(role("info", accent)),
+            edit=_fg(role("diff_added", success)),
+            search=_fg(role("markdown_code", accent)),
+            web=_fg(role("info", accent)),
+            task=_fg(title),
+            board=_fg(role("notice", muted)),
+            tool=_fg(muted),
+            people=(_fg(accent), _fg(title), _fg(success), _fg(role("info", accent))),
+        ),
+    )
+
+
+def list_themes() -> list[tuple[str, str]]:
+    """vx's two palettes plus every host theme ``/themes`` can switch to."""
+    options: list[tuple[str, str]] = [(VX_DARK.name, "vx dark"), (VX_LIGHT.name, "vx light")]
+    if _theme_listing is not None:
+        with contextlib.suppress(Exception):
+            options.extend(_theme_listing())
+    return options
+
+
+def apply_named(name: str) -> Theme:
+    """Switch to ``vx-dark``, ``vx-light`` or a host-registered theme id."""
+    lowered = (name or "").strip().lower()
+    if lowered in ("dark", "vx-dark", "default", ""):
+        return apply_theme(VX_DARK)
+    if lowered in ("light", "vx-light"):
+        return apply_theme(VX_LIGHT)
+    built: Theme | None = None
+    if _theme_source is not None:
+        with contextlib.suppress(Exception):
+            colors = _theme_source(lowered)
+            if colors:
+                built = make_theme(lowered, colors)
+    if built is None:
+        raise ValueError(f"Unknown theme: {name}")
+    return apply_theme(built)
+
+
 _active: Theme = VX_DARK
 
 
 def current() -> Theme:
     return _active
+
+
+def style(role: str, *, bold: bool = False) -> str:
+    """The SGR for ``role``, optionally bold: ``theme.style("dim_style", bold=True)``.
+
+    Consumers used to prefix ``\x1b[1m`` to a slot by hand, which then showed
+    up as bold text on a no-colour terminal. An emptied slot stays empty here,
+    and a slot that already carries bold is not bolded twice.
+    """
+    value = getattr(current(), role, "")
+    if bold and value and not _carries_bold(value):
+        return "\x1b[1m" + value
+    return value
+
+
+def _carries_bold(value: str) -> bool:
+    """Whether any SGR sequence in ``value`` already turns bold on."""
+    for seq in value.split("\x1b[")[1:]:
+        if seq.endswith("m") and "1" in seq[:-1].split(";"):
+            return True
+    return False
 
 
 def color_enabled() -> bool:

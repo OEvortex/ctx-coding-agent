@@ -15,6 +15,14 @@ def _dark_again():
 
 
 @pytest.fixture
+def colour(monkeypatch):
+    """A terminal that takes colour, whatever the ambient environment says."""
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+
+@pytest.fixture
 def no_pin(monkeypatch):
     """No theme pin and no background hint in the environment."""
     monkeypatch.delenv("VX_THEME", raising=False)
@@ -107,12 +115,12 @@ class TestResolveTheme:
 
 
 class TestApplyTheme:
-    def test_no_argument_resolves_again(self, no_pin, monkeypatch):
+    def test_no_argument_resolves_again(self, no_pin, colour, monkeypatch):
         monkeypatch.setenv("VX_THEME", "light")
         assert theme.apply_theme() is theme.VX_LIGHT
         assert theme.current() is theme.VX_LIGHT
 
-    def test_an_explicit_theme_wins_over_the_environment(self, no_pin, monkeypatch):
+    def test_an_explicit_theme_wins_over_the_environment(self, no_pin, colour, monkeypatch):
         monkeypatch.setenv("VX_THEME", "light")
         assert theme.apply_theme(theme.VX_DARK) is theme.VX_DARK
         assert theme.current() is theme.VX_DARK
@@ -129,6 +137,68 @@ class TestApplyTheme:
         before = cache.generation()
         theme.apply_theme(theme.VX_LIGHT)
         assert cache.generation() > before
+
+
+class TestRegistry:
+    def test_apply_named_switches_the_built_ins(self, colour):
+        assert theme.apply_named("light") is theme.VX_LIGHT
+        assert theme.apply_named("vx-dark") is theme.VX_DARK
+        assert theme.apply_named("") is theme.VX_DARK
+        assert theme.current() is theme.VX_DARK
+
+    def test_apply_named_rejects_an_unknown_theme(self):
+        with pytest.raises(ValueError, match="Unknown theme: nope"):
+            theme.apply_named("nope")
+
+    def test_list_themes_lists_the_built_ins_first(self):
+        listed = theme.list_themes()
+        assert listed[:2] == [("vx-dark", "vx dark"), ("vx-light", "vx light")]
+
+    def test_make_theme_builds_truecolor_slots(self):
+        built = theme.make_theme("folio", {"fg": "#102030", "bg": "#ffffff", "accent": "#ff0000"})
+        assert built is not None
+        assert built.name == "folio" and built.light is True
+        assert built.hint_style == "\x1b[38;2;16;32;48m"
+        assert built.user_card_marker_style == "\x1b[38;2;255;0;0m"
+
+    def test_make_theme_needs_colours(self):
+        assert theme.make_theme("empty", {}) is None
+
+    def test_a_host_source_feeds_apply_named_and_theme_list(self, colour):
+        def lookup(name):
+            return {"fg": "#ffffff", "accent": "#00ff00"} if name == "folio" else None
+
+        theme.set_theme_source(lookup, lambda: [("folio", "Folio")])
+        try:
+            assert theme.apply_named("folio").name == "folio"
+            assert ("folio", "Folio") in theme.list_themes()
+            with pytest.raises(ValueError):
+                theme.apply_named("unregistered")
+        finally:
+            theme.set_theme_source(None)
+        assert theme.list_themes() == [("vx-dark", "vx dark"), ("vx-light", "vx light")]
+
+
+class TestStyle:
+    def test_a_role_is_returned_as_is(self, colour):
+        theme.apply_theme(theme.VX_DARK)
+        assert theme.style("dim_style") == theme.VX_DARK.dim_style
+
+    def test_bold_prefixes_the_slot(self, colour):
+        theme.apply_theme(theme.VX_DARK)
+        assert theme.style("dim_style", bold=True) == "\x1b[1m" + theme.VX_DARK.dim_style
+
+    def test_an_already_bold_slot_is_not_bolded_again(self, colour):
+        theme.apply_theme(theme.VX_DARK)
+        assert theme.style("tag_style", bold=True) == theme.VX_DARK.tag_style
+
+    def test_no_colours_means_no_style(self, monkeypatch):
+        monkeypatch.setenv("NO_COLOR", "1")
+        theme.apply_theme(theme.VX_DARK)
+        assert theme.style("dim_style", bold=True) == ""
+
+    def test_an_unknown_role_is_empty(self, colour):
+        assert theme.style("no_such_slot") == ""
 
 
 class TestSwarmPalette:
