@@ -251,7 +251,7 @@ def render(text: str, cols: int | None = None, *, unicode: bool | None = None) -
     """
     from ctx.term import ansi
 
-    out = preprocess_latex(text, unicode=unicode)
+    out = preprocess_latex(ansi.sanitize_text(text), unicode=unicode)
     rows: list[str] = []
     for line in out.split("\n"):
         if DISPLAY_BREAK in line:

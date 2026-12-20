@@ -205,3 +205,36 @@ class TestMarkdownIntegration:
         # Windows path or similar must not be eaten.
         rows = plain_rows(r"path C:\Users\\me", 80)
         assert any("C:" in r for r in rows)
+
+
+_ODD = ("\x1b[2J", "\x1b]0;pwn\x07", "\x1b]0;pwn\x1b\\", "\x07", "\x00", "\r")
+
+
+class TestEscapeSafety:
+    """Math input is untrusted too: no escape may reach the terminal."""
+
+    def test_plain_text_cannot_inject_control(self):
+        from ctx.term import latex
+
+        for seq in _ODD:
+            rows = latex.render(f"a{seq}b", 40)
+            text = "".join(rows)
+            assert "\x1b" not in text, seq
+            assert "\x07" not in text and "\x00" not in text and "\r" not in text
+            assert "ab" in text
+
+    def test_math_and_display_cannot_inject_control(self):
+        from ctx.term import latex
+
+        for seq in _ODD:
+            rows = latex.render(r"$\frac{1}{2}$ " + f"a{seq}b", 40)
+            assert "\x1b" not in "".join(rows), seq
+            rows = latex.render(f"$$\\begin{{pmatrix}}a{seq}b \\\\ c & d\\end{{pmatrix}}$$", 40)
+            text = "".join(rows)
+            assert "\x1b" not in text and "\x07" not in text and "\r" not in text, seq
+
+    def test_a_legitimate_tab_survives(self):
+        from ctx.term import latex
+
+        rows = latex.render("a\tb", 40)
+        assert rows == ["a\tb"]

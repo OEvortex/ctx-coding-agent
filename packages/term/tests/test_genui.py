@@ -892,3 +892,57 @@ class TestRenderDiagnostics:
         ui = genui.GenUI('root = Text("hi")')
         assert ui.render(40) == ["hi"]
         assert ui.last_errors == []
+
+
+_ODD = ("\x1b[2J", "\x1b]0;pwn\x07", "\x1b]0;pwn\x1b\\", "\x07", "\x00", "\r")
+_RENDERER_ESC = __import__("re").compile(r"\x1b\[[0-9;:]*m|\x1b\]8;;[^\x1b\x07]*(?:\x07|\x1b\\)")
+
+
+def foreign_escapes(rows):
+    """Every escape the renderer would not emit, plus stray control chars."""
+    text = "".join(rows)
+    bad = []
+    index = text.find("\x1b")
+    while index != -1:
+        match = _RENDERER_ESC.match(text, index)
+        if match is None:
+            bad.append(text[index : index + 24].encode("unicode_escape").decode())
+            index = text.find("\x1b", index + 1)
+            continue
+        index = text.find("\x1b", match.end())
+    for ch in ("\x07", "\x00", "\r"):
+        if ch in text:
+            bad.append(ch.encode("unicode_escape").decode())
+    return bad
+
+
+class TestEscapeSafety:
+    """Widget text is model output: it must not carry terminal control."""
+
+    def test_text_widgets_cannot_inject_control(self):
+        programs = (
+            'root = Text("{seq}")',
+            'root = Title("{seq}")',
+            'root = Caption("{seq}")',
+            'root = Label("{seq}")',
+            'root = Quote("{seq}")',
+            'root = List(["{seq}"])',
+            'root = Markdown("a{seq}b")',
+        )
+        for seq in _ODD:
+            for template in programs:
+                rows = genui.render(template.format(seq=seq), 40)
+                assert foreign_escapes(rows) == [], (seq, template)
+
+    def test_link_text_and_target_cannot_inject_control(self):
+        for seq in _ODD:
+            rows = genui.render(f'root = Link("t", "https://x/ {seq}")', 40)
+            assert foreign_escapes(rows) == [], seq
+
+    def test_a_legitimate_tab_survives(self):
+        rows = genui.render('root = Text("a\tb")', 40)
+        assert rows == ["a\tb"]
+
+    def test_styling_survives_sanitizing(self):
+        rows = genui.render('root = Text("hi", "lg", "info")', 40)
+        assert "\x1b[" in "".join(rows)

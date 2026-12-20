@@ -24,6 +24,7 @@ pending-wrap state.
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 
 from ctx.term import ansi
@@ -36,6 +37,15 @@ _SYNC_OFF = "\x1b[?2026l"
 _HIDE_CURSOR = "\x1b[?25l"
 _SHOW_CURSOR = "\x1b[?25h"
 
+#: Control characters a painted row may not carry: a newline would scroll the
+#: frame, ``\r`` would move the caret. Tab is legal (it only advances), and
+#: ``ESC`` is left to the escape test below.
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0a-\x1a\x1c-\x1f\x7f-\x9f]")
+
+#: An escape that is neither SGR styling nor an OSC 8 link, so the only kinds
+#: of sequence the row painter hands through are the harmless ones.
+_FOREIGN_ESCAPE_RE = re.compile(r"\x1b(?!\[[0-9;:]*m)(?!\]8;;)(?!\\)")
+
 
 @lru_cache(maxsize=16384)
 def _fit(row: str, cols: int) -> str:
@@ -47,7 +57,17 @@ def _fit(row: str, cols: int) -> str:
     frame. The cache is keyed on the row itself, so a theme change (which
     rewrites the escapes inside the row) misses rather than serving stale
     styling.
+
+    Every row is also the last-resort guard against escape injection: a text
+    renderer that forgot to sanitize its own input still cannot clear the
+    screen or retitle the terminal. Deliberate SGR/OSC-8 styling survives. The
+    guard costs nothing on a quiet frame -- it sits behind the row cache, so a
+    row is checked once -- and the two regexes below answer "already clean"
+    for nearly every row a renderer produces, before ``sanitize_line`` has to
+    walk the string.
     """
+    if _CONTROL_RE.search(row) or _FOREIGN_ESCAPE_RE.search(row):
+        row = ansi.sanitize_line(row)
     if not row:
         return " " * cols
     return ansi.pad(ansi.clip(row, cols), cols)

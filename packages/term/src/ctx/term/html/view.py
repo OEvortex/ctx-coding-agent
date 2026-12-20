@@ -58,7 +58,10 @@ class HTMLView:
             merged = css_normal.merge(inline_normal).merge(css_urgent).merge(inline_urgent)
             self._computed[id(node)] = merged
             pseudo = self._sheet.pseudo_for(node)
-            self._pseudo[id(node)] = (pseudo.before or "", pseudo.after or "")
+            self._pseudo[id(node)] = (
+                ansi.sanitize_text(pseudo.before or ""),
+                ansi.sanitize_text(pseudo.after or ""),
+            )
             style = _apply(self._base(), merged)
             if style.hidden:
                 continue  # display:none / visibility:hidden prune the subtree
@@ -124,7 +127,7 @@ class HTMLView:
         if child.pl or child.pr:
             body = child.wrap(" " * child.pl) + body + child.wrap(" " * child.pr)
         if t == "a" and node.attrs.get("href"):
-            return ansi.osc8(node.attrs["href"], body)
+            return ansi.osc8(ansi.sanitize_line(node.attrs["href"]), body)
         return body
 
     def _inline_children(self, node: _Node, style: _Style) -> str:

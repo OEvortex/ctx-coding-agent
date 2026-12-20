@@ -1,7 +1,34 @@
 """HTML rendering: tag tree, inline styling and width-aware blocks."""
 
+import re
+
 from ctx.term import ansi
 from ctx.term.html import CSS, HTML, b, link, mark, raw, render
+
+#: The only escapes the renderer itself has any business emitting: SGR styling
+#: and OSC 8 links.
+_RENDERER_ESC = re.compile(r"\x1b\[[0-9;:]*m|\x1b\]8;;[^\x1b\x07]*(?:\x07|\x1b\\)")
+
+#: Escapes and control characters an untrusted payload can carry.
+_ODD = ("\x1b[2J", "\x1b]0;pwn\x07", "\x1b]0;pwn\x1b\\", "\x07", "\x00", "\r")
+
+
+def foreign_escapes(rows: list[str]) -> list[str]:
+    """Every escape the renderer would not emit, plus stray control chars."""
+    text = "".join(rows)
+    bad: list[str] = []
+    index = text.find("\x1b")
+    while index != -1:
+        match = _RENDERER_ESC.match(text, index)
+        if match is None:
+            bad.append(text[index : index + 24].encode("unicode_escape").decode())
+            index = text.find("\x1b", index + 1)
+            continue
+        index = text.find("\x1b", match.end())
+    for ch in ("\x07", "\x00", "\r"):
+        if ch in text:
+            bad.append(ch.encode("unicode_escape").decode())
+    return bad
 
 
 def plain_rows(html: str, cols: int = 80, css: str = "") -> list[str]:
@@ -544,3 +571,50 @@ class TestPseudoElements:
     def test_content_on_plain_element_is_ignored(self):
         rows = plain_rows("<p style=\"content:'nope'\">hi</p>", 40)
         assert rows == ["hi"]
+
+
+class TestEscapeSafety:
+    """Untrusted text must not hand the terminal a live escape."""
+
+    def test_text_nodes_cannot_inject_control(self):
+        for seq in _ODD:
+            rows = render(f"<p>a{seq}b</p>", 40)
+            assert foreign_escapes(rows) == [], seq
+            assert plain_rows(f"<p>a{seq}b</p>", 40) == plain_rows("<p>ab</p>", 40)
+
+    def test_attribute_text_cannot_inject_control(self):
+        fragments = (
+            '<img alt="a{seq}b">',
+            '<p title="a{seq}b">t</p>',
+            '<a href="https://x/ a{seq}b">t</a>',
+            '<input placeholder="a{seq}b">',
+        )
+        for seq in _ODD:
+            for fragment in fragments:
+                rows = render(fragment.format(seq=seq), 40)
+                assert foreign_escapes(rows) == [], (seq, fragment)
+
+    def test_pseudo_content_cannot_inject_control(self):
+        for seq in _ODD:
+            css = ".x::before{content:'a" + seq + "b'}"
+            rows = render('<p class="x">t</p>', 40, css=css)
+            assert foreign_escapes(rows) == [], seq
+
+    def test_table_and_block_text_cannot_inject_control(self):
+        for seq in _ODD:
+            rows = render(f"<table><tr><td>a{seq}b</td></tr></table>", 40)
+            assert foreign_escapes(rows) == [], seq
+            rows = render(f"<ul><li>a{seq}b</li></ul>", 40)
+            assert foreign_escapes(rows) == [], seq
+
+    def test_a_legitimate_tab_survives(self):
+        rows = render("<pre>a\tb</pre>", 40)
+        assert foreign_escapes(rows) == []
+        assert any("a   b" in ansi.strip_ansi(row) for row in rows)
+
+    def test_styling_survives_sanitizing(self):
+        rows = render("<p><b>bold</b></p>", 40)
+        assert "\x1b[1m" in "".join(rows)
+        rows = render('<a href="https://x.com">t</a>', 40)
+        assert "\x1b]8;;https://x.com" in "".join(rows)
+

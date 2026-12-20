@@ -203,7 +203,7 @@ class _Renderer(_Widgets):
             return [ansi.clip(f"{style}[{prefix}{_plain(_arg(args, 0))}]{ansi.RESET}", width)]
         if name == "Link":
             text = _plain(_arg(args, 0))
-            url = _str(_arg(args, 1))
+            url = ansi.sanitize_line(_str(_arg(args, 1)))
             body = f"{theme.link_style}{text}{ansi.RESET}"
             return [
                 ansi.clip(
@@ -254,7 +254,7 @@ class _Renderer(_Widgets):
             rows.extend(self.render(_arg(args, 3), width))
             return rows
         if name == "Markdown":
-            return markdown.render(_str(_arg(args, 0)), width)
+            return markdown.render(ansi.sanitize_text(_str(_arg(args, 0))), width)
         if name == "Quote":
             rows = [
                 f"{theme.dim_style}│{ansi.RESET} {row}" if row else row

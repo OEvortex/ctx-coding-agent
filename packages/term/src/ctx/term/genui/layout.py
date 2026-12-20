@@ -34,16 +34,20 @@ def _hold_small(value: object) -> bool:
 
 
 def _plain(value: object) -> str:
-    """One-line plain text for measuring and inline slots."""
+    """One-line plain text for measuring and inline slots.
+
+    Model output is untrusted, so every text projection is sanitized here (and
+    in :func:`_wrap_styled`) before the renderer wraps it in its own styling.
+    """
     if value is None:
         return ""
     if isinstance(value, (str, int, float, bool)):
-        return _str(value)
+        return ansi.sanitize_text(_str(value))
     key = id(value)
     hit = _PLAIN_CACHE.get(key)
     if hit is not None and hit[0] is value:
         return hit[1]
-    text = _plain_uncached(value)
+    text = ansi.sanitize_text(_plain_uncached(value))
     if _hold_small(value):
         if len(_PLAIN_CACHE) >= _PROJ_CACHE_MAX:
             _PLAIN_CACHE.clear()
@@ -108,6 +112,7 @@ def _wrap_styled(
     text: str, cols: int, style: str = "", *, max_lines: int | None = None
 ) -> list[str]:
     cols = max(1, cols)
+    text = ansi.sanitize_text(text)
     if not text:
         return []
     key = (text, cols, style, max_lines)

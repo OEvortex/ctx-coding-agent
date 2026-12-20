@@ -489,7 +489,9 @@ def _op_limits_box(name: str, sub: str | None, sup: str | None) -> Box:
 
 def render_display(tex: str) -> list[str] | None:
     """Lay out one display-math body as grid lines, or ``None`` to render inline."""
-    tex = tex.strip()
+    from ctx.term import ansi
+
+    tex = ansi.sanitize_text(tex).strip()
     lines = _env_block(tex)
     if lines is not None:
         return _style_lines(lines)

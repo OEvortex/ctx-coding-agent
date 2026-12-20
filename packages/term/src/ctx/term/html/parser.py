@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from html.parser import HTMLParser
 
+from ctx.term import ansi
+
 from .model import _SKIP_TAGS, _VOID_TAGS, _Node
 
 
@@ -24,7 +26,7 @@ class _Tree(HTMLParser):
         if self._skip or tag in _SKIP_TAGS:
             self._skip += int(tag in _SKIP_TAGS)
             return
-        attrs_dict = {k: v or "" for k, v in attrs}
+        attrs_dict = {k: ansi.sanitize_text(v or "") for k, v in attrs}
         if "hidden" in attrs_dict:
             prior = attrs_dict.get("style", "")
             attrs_dict["style"] = f"{prior};display:none" if prior else "display:none"
@@ -35,7 +37,7 @@ class _Tree(HTMLParser):
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if not self._skip:
-            attrs_dict = {k: v or "" for k, v in attrs}
+            attrs_dict = {k: ansi.sanitize_text(v or "") for k, v in attrs}
             if "hidden" in attrs_dict:
                 prior = attrs_dict.get("style", "")
                 attrs_dict["style"] = f"{prior};display:none" if prior else "display:none"
@@ -60,4 +62,6 @@ class _Tree(HTMLParser):
             self._style_parts.append(data)
             return
         if not self._skip:
-            self._stack[-1].children.append(_Node(text=data, parent=self._stack[-1]))
+            self._stack[-1].children.append(
+                _Node(text=ansi.sanitize_text(data), parent=self._stack[-1])
+            )

@@ -88,3 +88,34 @@ class TestPainter:
         assert "\x1b[?25h" not in p.paint(["b"], 10, cursor=(0, 1))
         assert "\x1b[?25l" in p.paint(["b"], 10)
         assert "\x1b[?25l" not in p.paint(["c"], 10)
+
+
+class TestRowGuard:
+    """The last-resort guard: a row can never carry a live terminal command."""
+
+    def test_control_characters_never_reach_the_frame(self):
+        p = Painter()
+        out = p.paint(["a\x1b[2Jb\x07c\x00d\re\x1b]0;pwn\x07"], 40)
+        assert "\x1b[2J" not in out
+        assert "\x07" not in out and "\x00" not in out and "\r" not in out
+        assert "abcde" in out
+
+    def test_a_row_cannot_smuggle_a_newline(self):
+        # One row paint is one row: an embedded line break would scroll the
+        # frame out from under the composer.
+        p = Painter()
+        out = p.paint(["one\ntwo"], 10)
+        assert "\n" not in out
+        assert out.count(";1H") == 1
+        assert "onetwo" in out
+
+    def test_deliberate_styling_survives(self):
+        p = Painter()
+        out = p.paint(["\x1b[31mred\x1b[0m"], 20)
+        assert "\x1b[31mred\x1b[0m" in out
+
+    def test_deliberate_link_survives(self):
+        p = Painter()
+        row = "\x1b]8;;https://x.com\x1b\\link\x1b]8;;\x1b\\"
+        assert "\x1b]8;;https://x.com\x1b\\link\x1b]8;;\x1b\\" in p.paint([row], 20)
+
