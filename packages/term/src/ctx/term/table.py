@@ -184,26 +184,9 @@ def _join(
     return joiner.join(parts)
 
 
-def _cut(text: str, width: int) -> str:
-    """``text`` cut to ``width`` cells, a cut marked with a trailing ``…``.
-
-    :func:`ctx.term.ansi.clip_ellipsis` budgets the ellipsis as one cell, which
-    it is in most terminals -- but it is an East-Asian-Ambiguous glyph, so in a
-    terminal that draws those wide it costs two and the cut row overflows by
-    one cell per truncated column. Measure the mark here instead.
-    """
-    if ansi.width(text) <= width:
-        return text
-    mark = "…"
-    mark_width = ansi.width(mark)
-    if mark_width >= width:
-        return ansi.clip(mark, width)
-    return ansi.clip(text, width - mark_width) + mark
-
-
 def _padded(text: str, width: int, align: str, color: str) -> str:
     """``text`` cut or padded to exactly ``width`` cells, aligned and styled."""
-    body = _cut(text, width)
+    body = ansi.clip_ellipsis(text, width)
     gap = width - ansi.width(body)
     if gap > 0:
         left = 0 if align == "l" else gap if align == "r" else gap // 2

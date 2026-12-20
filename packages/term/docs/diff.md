@@ -12,7 +12,8 @@ from ctx.term import diff
 |---|---|
 | `render(old, new, cols, *, path=None, style="unified", context=3, emphasis=False, styles=None)` | Rows for the change from `old` to `new`. `[]` when nothing changed. |
 | `render_patch(patch, cols, *, style="unified", context=3, emphasis=False, styles=None)` | Rows for a unified diff, exactly what `git diff` emits. Handles several files, renames, binary stubs. |
-| `STYLES` | `("unified", "card", "split")`. |
+| `render_rows(rows, cols, *, path=None, style="unified", styles=None, emphasis=False)` | Rows for a diff a host already holds line by line, as `(op, number, text)` triples. |
+| `STYLES` | `("unified", "card", "split", "soft", "bar")`. |
 | `DEFAULT_CONTEXT` | `3`. |
 | `ADDED_TINT`, `REMOVED_TINT` | The two `soft`/`card` background tints used when the active theme leaves `diff_added_bg_style`/`diff_removed_bg_style` empty. |
 
@@ -20,7 +21,11 @@ from ctx.term import diff
 unchanged rows show either side of a change; the rest fold into a
 `··· N unchanged lines` row above, between and below the hunks.
 
-## The three styles
+## The styles
+
+`unified`, `card` and `split` paint the text through `difflib`; `soft` and
+`bar` are two variants of `unified` that also mark each changed row, for a host
+whose `/diff` command offers more than one look.
 
 ### `unified` — one column
 
@@ -89,6 +94,80 @@ Changed rows carry the soft tint behind their text.
 removals with additions row by row, and a side with nothing to show is blank
 padding. Long lines wrap inside their column.
 
+### `soft` — a tint behind each changed row
+
+```
+  ── ± src/viewport.py ─────────────────────────────────────────
+   4 │       def rebuild(self, width):
+   5 │ -         self._rows = rows
+   5 │ +         if self.scroll > 0:
+   6 │ +             self.scroll = max(0, self.scroll +
+     │ ↪             len(rows) - len(self._rows))
+  ·· │ 12 lines unchanged
+  19 │ +         self.scroll = 0
+```
+
+`style="soft"`. A changed row's whole column is painted with its added or
+removed tint out to the row's width, so a short line still reads as a block;
+an unchanged row keeps the plain column. The marking cell before the sign is
+always spent, so context and changed rows line up.
+
+### `bar` — a one-cell accent
+
+```
+  ── ± src/viewport.py ─────────────────────────────────────────
+   4 │       def rebuild(self, width):
+   5 │▎-         self._rows = rows
+   5 │▎+         if self.scroll > 0:
+   6 │▎+             self.scroll = max(0, self.scroll +
+     │▎↪             len(rows) - len(self._rows))
+  ·· │ 12 lines unchanged
+  19 │▎+         self.scroll = 0
+```
+
+`style="bar"`. A `▎` accent in the row's colour spends one cell before the
+sign on a changed row and a blank on an unchanged one, so the text column is
+one cell narrower than `unified` -- never wider than `cols`. Both marking
+styles also rule the header (`── ± path ──…`) instead of the bare `± path`
+label, because a row painted edge to edge wants the rule.
+
+## A diff the host already holds
+
+```python
+diff.render_rows(
+    [(" ", 7, "context"), ("~", 42, ""), ("-", 50, "gone"), ("+", 50, "here")],
+    48,
+    path="src/x.py",
+)
+```
+
+```
+  ± src/x.py
+   7 │  context
+       ··· 42 lines unchanged
+  50 │- gone
+  50 │+ here
+```
+
+`render_rows` is for a caller that never had old and new text to compare -- a
+tool result that arrives as parsed rows, or a patch still being written. Each
+row is an `(op, number, text)` triple: `op` is `" "`, `"+"` or `"-"` for a
+content row, or `"~"` for a run of unchanged rows the host has already folded,
+whose `number` is then the count of hidden lines. A content row's `number` is
+its line in the old file for a removal and in the new one otherwise; a **blank
+number paints a blank gutter**, which is how a streaming preview draws a row
+before its line number is known:
+
+```
+  ± draft.py
+    │- old line without a number
+    │+ new line without a number
+```
+
+The rows are a window, not a patch: no `@@ -a,b +c,d @@` labels are painted,
+because the host's slice is not the file's hunk. Every style works on it;
+`soft` and `bar` take the same `rows` and mark them like any other diff.
+
 ## A patch instead of two texts
 
 ```python
@@ -139,6 +218,7 @@ The defaults come from the active theme: `diff_added_style`,
 `diff_removed_style`, `diff_added_marker_style`, `diff_removed_marker_style`,
 `diff_ctx_style`, `dim_style` (`muted`) and `divider_style` (`border`). The
 `soft`/`card` tints come from `diff_added_bg_style`/`diff_removed_bg_style`,
+the `bar` accent from `diff_added_marker_style`/`diff_removed_marker_style`,
 and the number column from `diff_gutter_style`.
 
 ## Parity with `ctx.code.tui.blocks.diff`
