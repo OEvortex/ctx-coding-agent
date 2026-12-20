@@ -2,19 +2,59 @@
 
 Emits strings: printable chars, "enter", "esc", "backspace", "delete",
 "up", "down", "left", "right", "pageup", "pagedown", "home", "end",
-"ctrl+<char>", "alt+<char>", and "paste:<text>" for bracketed paste.
+"f1".."f12", "ctrl+<char>", "alt+<char>", "focus:in"/"focus:out" for focus
+reports, and "paste:<text>" for bracketed paste.
+
+``KeyDecoder(structured=True)`` reports the same stream as :class:`KeyEvent`
+objects instead, so a host can match on a key's name and modifiers without
+splitting strings. :class:`Bindings` is a chord registry on top of that, and
+:func:`parse_chord` / :func:`bytes_for_chord` are its link back to the
+decoder: a written chord is accepted only if feeding the bytes a terminal
+sends for it really reports that chord back.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from time import monotonic
+from typing import Any
 
 #: How long a lone ESC or a split UTF-8 prefix is held for the rest of its
 #: sequence before it is emitted on its own. Terminals deliver a sequence's
 #: bytes within a read or two, so 100 ms covers slow links without making the
 #: Escape key feel laggy.
 _GRACE = 0.1
+
+#: Cursor-block keys: the final byte of ``CSI <param> <final>``.
+_CURSOR_FINAL = {"up": "A", "down": "B", "right": "C", "left": "D", "home": "H", "end": "F"}
+
+#: Editing keys spelled with a numeric code: ``CSI <code> ; <mod> ~``.
+_TILDE_CODE = {"insert": "2", "delete": "3", "pageup": "5", "pagedown": "6"}
+
+#: F1-F4 arrive as ``SS3 <letter>``, or ``CSI 1 ; <mod> <letter>`` with modifiers.
+_FUNC_SS3 = {"f1": "P", "f2": "Q", "f3": "R", "f4": "S"}
+
+#: F5-F12 arrive as ``CSI <code> ~``, or ``CSI <code> ; <mod> ~``.
+_FUNC_TILDE = {
+    "f5": "15",
+    "f6": "17",
+    "f7": "18",
+    "f8": "19",
+    "f9": "20",
+    "f10": "21",
+    "f11": "23",
+    "f12": "24",
+}
+
+#: Keys with a name rather than a character.
+_PLAIN_KEYS = (
+    frozenset({"enter", "tab", "backspace", "esc"})
+    | frozenset(_CURSOR_FINAL)
+    | frozenset(_TILDE_CODE)
+    | frozenset(_FUNC_SS3)
+    | frozenset(_FUNC_TILDE)
+)
 
 # CSI final bytes for special keys we care about.
 _CSI_KEYS = {
@@ -27,11 +67,14 @@ _CSI_KEYS = {
     "Z": "shift+tab",
     "1~": "home",
     "4~": "end",
-    "2~": "insert",
-    "3~": "delete",
-    "5~": "pageup",
-    "6~": "pagedown",
+    **{f"{code}~": name for name, code in _TILDE_CODE.items()},
+    **{letter: name for name, letter in _FUNC_SS3.items()},
+    **{f"{code}~": name for name, code in _FUNC_TILDE.items()},
 }
+
+#: Focus reports: ``CSI I`` when the terminal gains focus, ``CSI O`` when it
+#: loses it. Only sent when the host asked for them (``Terminal(focus_events)``).
+_FOCUS = {"I": "focus:in", "O": "focus:out"}
 
 _PASTE_START = b"\x1b[200~"
 _PASTE_END = b"\x1b[201~"
@@ -123,25 +166,40 @@ class KeyDecoder:
     incomplete UTF-8 character — is held for ``_GRACE`` seconds. ``feed``
     resolves it as soon as the rest arrives; ``flush`` (call it on a timer)
     emits it on its own if nothing follows.
+
+    With ``structured=True`` the same events come out as :class:`KeyEvent`
+    objects; nothing else about the decoding changes, so a host can switch one
+    call site at a time.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, structured: bool = False) -> None:
         self._buf = b""
         self._in_paste = False
         self._wait_since: float | None = None
+        self._structured = structured
 
-    def feed(self, data: bytes) -> list[str]:
+    @property
+    def pending(self) -> bytes:
+        """Bytes still held back: a lone ESC, a split character, a partial CSI."""
+        return self._buf
+
+    def feed(self, data: bytes) -> list[Any]:
         events = self._expire()
         if data:
             self._buf += data
         events.extend(self._drain())
-        return events
+        return self._out(events)
 
-    def flush(self) -> list[str]:
+    def flush(self) -> list[Any]:
         """Emit anything still waiting on the grace period, then parse on."""
         events = self._expire()
         events.extend(self._drain())
-        return events
+        return self._out(events)
+
+    def _out(self, events: list[str]) -> list[Any]:
+        if not self._structured:
+            return events
+        return [to_event(event) for event in events]
 
     def _expire(self) -> list[str]:
         if self._in_paste or self._wait_since is None:
@@ -218,6 +276,9 @@ class KeyDecoder:
                     return None, False  # incomplete; wait for more bytes
                 seq, length = m
                 self._buf = buf[length:]
+                focus = _FOCUS.get(seq)
+                if focus is not None:
+                    return focus, True
                 modified = _modified_key(seq)
                 if modified is not None:
                     return modified, True
@@ -325,3 +386,74 @@ def _match_csi(buf: bytes) -> tuple[str, int] | None:
         # Modifier/other byte — bail.
         return "", i + 1
     return None
+
+
+# -- structured events -------------------------------------------------------
+
+#: Canonical modifier order in a chord: ``ctrl+alt+shift+<key>``.
+_MOD_ORDER = ("ctrl", "alt", "shift")
+
+#: Spellings a chord may be written with, and the key name each means.
+_ALIASES = {
+    "return": "enter",
+    "escape": "esc",
+    "pgup": "pageup",
+    "pgdn": "pagedown",
+    "del": "delete",
+    "ins": "insert",
+    "space": " ",
+}
+
+
+@dataclass(frozen=True)
+class KeyEvent:
+    """One decoded event: a key press, a paste chunk, focus, or the mouse.
+
+    ``kind`` says which: ``"key"`` for a named key (``enter``, ``up``, ``f5``),
+    ``"text"`` for something the host would insert (``a``, ``é``, ``alt+k``),
+    ``"paste"`` for a bracketed-paste payload, ``"focus"`` for ``in``/``out``,
+    ``"mouse"`` for a report, and ``"unknown"`` for a sequence the decoder does
+    not recognise — whose ``name`` is the legacy string it would have emitted
+    (``csi:1;2Z``), so nothing is lost by going structured.
+
+    ``chord`` is the canonical spelling a :class:`Bindings` registry keys on,
+    and is ``None`` for the kinds a keyboard chord cannot name.
+    """
+
+    name: str
+    mods: frozenset[str] = frozenset()
+    kind: str = "key"
+    text: str | None = None
+
+    @property
+    def chord(self) -> str | None:
+        if self.kind not in ("key", "text"):
+            return None
+        name = "space" if self.kind == "text" and self.name == " " else self.name
+        mods = [mod for mod in _MOD_ORDER if mod in self.mods]
+        return "+".join([*mods, name])
+
+
+def to_event(event: str) -> KeyEvent:
+    """The structured form of the string :meth:`KeyDecoder.feed` reports."""
+    if event.startswith("paste:"):
+        return KeyEvent("paste", frozenset(), "paste", event[len("paste:") :])
+    if event.startswith("focus:"):
+        return KeyEvent(event[len("focus:") :], frozenset(), "focus")
+    if event.startswith("mouse:"):
+        return KeyEvent(event, frozenset(), "mouse")
+    mods: set[str] = set()
+    rest = event
+    while True:
+        head, sep, tail = rest.partition("+")
+        if not sep or head not in _MOD_ORDER or not tail:
+            break
+        mods.add(head)
+        rest = tail
+    if len(rest) == 1:
+        if "ctrl" in mods:
+            return KeyEvent(rest, frozenset(mods), "key")
+        return KeyEvent(rest, frozenset(mods), "text", rest)
+    if rest in _PLAIN_KEYS:
+        return KeyEvent(rest, frozenset(mods), "key")
+    return KeyEvent(event, frozenset(), "unknown")
