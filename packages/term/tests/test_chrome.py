@@ -521,7 +521,8 @@ class TestTree:
         assert tree.index_at(-1) is None
         tree.toggle(2)
         assert tree.index_at(2) == 2
-        assert tree.index_at(3) is None or tree.label(tree.index_at(3)) != "chrome.py"
+        below = tree.index_at(3)
+        assert below is None or tree.label(below) != "chrome.py"
 
     def test_children_answer_for_a_folded_node(self):
         tree = chrome.Tree(TREE)

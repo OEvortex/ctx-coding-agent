@@ -10,6 +10,13 @@ def plain(text: str) -> str:
     return ansi.strip_ansi(text)
 
 
+def current(menu: Menu) -> MenuItem:
+    """The item under the cursor, for the menus here that are never empty."""
+    item = menu.current()
+    assert item is not None
+    return item
+
+
 def _items(count: int = 3) -> list[MenuItem]:
     return [MenuItem(f"item-{i}", f"detail {i}", f"meta-{i}", f"v{i}") for i in range(count)]
 
@@ -141,17 +148,17 @@ class TestGroups:
         seen = []
         for _ in range(3):
             m.down()
-            seen.append(m.current().label)
+            seen.append(current(m).label)
         assert seen == ["opus", "python-tests", "docs"]
 
     def test_down_past_a_header_and_back_up(self):
         m = Menu(groups=_groups()[0])
         m.selected = 1  # last item of the first group
         assert m.down() is True
-        assert m.current().label == "python-tests"
+        assert current(m).label == "python-tests"
         assert m.selected == 2
         assert m.up() is True
-        assert m.current().label == "opus"
+        assert current(m).label == "opus"
 
     def test_header_is_pulled_in_with_its_first_item(self):
         last = MenuItem("last")
@@ -237,8 +244,8 @@ class TestRefresh:
         m = Menu(groups=_groups()[0])
         m.selected = 2
         assert m.update("py", "pytest", detail="run the suite") is True
-        assert m.current().label == "pytest"
-        assert m.current().detail == "run the suite"
+        assert current(m).label == "pytest"
+        assert current(m).detail == "run the suite"
 
     def test_update_unknown_key(self):
         assert Menu(items=_items(2)).update("nope", "x") is False
@@ -252,15 +259,17 @@ class TestRefresh:
             MenuItem("python-tests", "run pytest", "local", "py"),
         ]
         m.set_items(models + skills, groups=[("Models", models), ("Skills", skills)])
-        assert m.current().value == "py"
+        assert current(m).value == "py"
         assert m.selected == 2
 
     def test_set_items_without_groups_keeps_sections(self):
         m = Menu(groups=_groups()[0])
         first, second = _groups()[1], _groups()[2]
         m.set_items([*first, *second, MenuItem("extra", "", "", "extra")])
-        assert [name for name, members in m.groups if members] == ["Models", "Skills"]
-        assert m.groups[-1][1][-1].value == "extra"
+        groups = m.groups
+        assert groups is not None
+        assert [name for name, members in groups if members] == ["Models", "Skills"]
+        assert groups[-1][1][-1].value == "extra"
 
 
 class TestFiltering:
@@ -269,9 +278,9 @@ class TestFiltering:
         m.selected = 7
         m.set_query("item-7")
         assert [item.value for item in m.filtered()] == ["v7"]
-        assert m.current().value == "v7"
+        assert current(m).value == "v7"
         m.set_query("")
-        assert m.current().value == "v7"
+        assert current(m).value == "v7"
         assert m.selected == 7
 
     def test_filtering_inside_groups_keeps_group_order(self):

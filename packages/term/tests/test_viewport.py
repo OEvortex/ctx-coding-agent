@@ -6,7 +6,21 @@ from dataclasses import dataclass, field
 
 import pytest
 from ctx.term import ansi, cache
-from ctx.term.viewport import Viewport
+from ctx.term.viewport import Block, Viewport
+
+
+def _hit(v: Viewport, row: int) -> Block:
+    """The block under visible ``row`` at column 0, for the text-only fixtures."""
+    hit = v.hit_test(row, 0)
+    assert hit is not None
+    return hit[0]
+
+
+def _painted_row(v: Viewport, row: int) -> int:
+    """The transcript row behind visible ``row``, which these paints fill."""
+    doc = v.doc_row(row)
+    assert doc is not None
+    return doc
 
 
 @dataclass
@@ -463,16 +477,16 @@ class TestScrollHelpers:
         v = transcript()
         v.page_up(40, 10)
         v.visible(40, 10)
-        assert v.hit_test(0, 0)[0] is v.blocks[v.window[0]]
+        assert _hit(v, 0) is v.blocks[_painted_row(v, 0)]
         v.to_top(40, 10)
         v.visible(40, 10)
-        assert v.hit_test(0, 0)[0] is v.blocks[v.window[0]]
+        assert _hit(v, 0) is v.blocks[_painted_row(v, 0)]
         v.scroll_to_block(20, "top", 40, 10)
-        assert v.hit_test(v._pinned_rows, 0)[0] is v.blocks[20]
+        assert _hit(v, v._pinned_rows) is v.blocks[20]
         v.to_bottom(40, 10)
         v.visible(40, 10)
         painted = [row for row in v.window if row is not None]
-        assert v.hit_test(len(v.window) - 2, 0)[0] is v.blocks[painted[-1]]
+        assert _hit(v, len(v.window) - 2) is v.blocks[painted[-1]]
 
     def test_selected_text_is_unchanged_by_a_scroll(self):
         v = transcript()
