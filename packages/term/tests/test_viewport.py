@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import pytest
 from ctx.term import ansi, cache
 from ctx.term.viewport import Viewport
 
@@ -388,3 +389,129 @@ class TestWindow:
         v.add(StubBlock(lines=["a"]))
         v.visible(20, 4)
         assert isinstance(v.window, tuple)
+
+
+def transcript(count: int = 60, *, width: int = 40, height: int = 10) -> Viewport:
+    v = Viewport()
+    for i in range(count):
+        v.add(StubBlock(lines=[f"row{i}"]))
+    v.visible(width, height)
+    return v
+
+
+class TestScrollHelpers:
+    def test_page_up_and_down(self):
+        v = transcript()
+        v.page_up(40, 10)
+        assert v.scroll == 8
+        v.page_down(40, 10)
+        assert v.scroll == 0
+
+    def test_to_top_and_to_bottom(self):
+        v = transcript()
+        v.to_top(40, 10)
+        assert v.scroll == v._max_scroll(40, 10)
+        assert v.at_bottom is False
+        v.to_bottom(40, 10)
+        assert v.scroll == 0
+        assert v.at_bottom is True and v.follow is True
+
+    def test_scroll_to_block_top(self):
+        v = transcript()
+        assert v.scroll_to_block(30, "top", 40, 10) is True
+        # The pinned head is frame: the block lands at the top of the part
+        # that scrolls, directly under it.
+        assert v.visible(40, 10)[v._pinned_rows].strip() == "row30"
+
+    def test_scroll_to_block_center(self):
+        v = transcript()
+        v.scroll_to_block(30, "center", 40, 10)
+        shown = [row.strip() for row in v.visible(40, 10)]
+        tail = 9 - v._pinned_rows
+        assert shown.index("row30") == v._pinned_rows + (tail - 1) // 2
+
+    def test_scroll_to_block_bottom(self):
+        v = transcript()
+        v.scroll_to_block(30, "bottom", 40, 10)
+        assert [row for row in v.visible(40, 10) if row][-1].strip() == "row30"
+
+    def test_scroll_to_block_takes_the_block_and_negative_indexes(self):
+        v = transcript()
+        assert v.scroll_to_block(v.blocks[40], "top", 40, 10) is True
+        assert v.visible(40, 10)[v._pinned_rows].strip() == "row40"
+        assert v.scroll_to_block(-1, "bottom", 40, 10) is True
+        assert v.scroll == 0
+
+    def test_a_block_with_no_rows_cannot_be_scrolled_to(self):
+        v = transcript()
+        empty = StubBlock(lines=[])
+        v.add(empty)
+        v.visible(40, 10)
+        assert v.scroll_to_block(empty, "top", 40, 10) is False
+
+    def test_an_unknown_alignment_is_rejected(self):
+        v = transcript()
+        with pytest.raises(ValueError):
+            v.scroll_to_block(10, "middle", 40, 10)
+
+    def test_helpers_respect_the_size_remembered_from_visible(self):
+        v = transcript()
+        v.page_up()
+        assert v.scroll == 8
+
+    def test_hit_test_stays_correct_after_each_helper(self):
+        v = transcript()
+        v.page_up(40, 10)
+        v.visible(40, 10)
+        assert v.hit_test(0, 0)[0] is v.blocks[v.window[0]]
+        v.to_top(40, 10)
+        v.visible(40, 10)
+        assert v.hit_test(0, 0)[0] is v.blocks[v.window[0]]
+        v.scroll_to_block(20, "top", 40, 10)
+        assert v.hit_test(v._pinned_rows, 0)[0] is v.blocks[20]
+        v.to_bottom(40, 10)
+        v.visible(40, 10)
+        painted = [row for row in v.window if row is not None]
+        assert v.hit_test(len(v.window) - 2, 0)[0] is v.blocks[painted[-1]]
+
+    def test_selected_text_is_unchanged_by_a_scroll(self):
+        v = transcript()
+        v.selection.begin(0, 0)
+        v.selection.extend_to(2, 2)
+        picked = v.selection.selected_text()
+        v.scroll_to_block(30, "top", 40, 10)
+        v.page_up(40, 10)
+        v.to_top(40, 10)
+        assert v.selection.selected_text() == picked
+
+
+class TestFollowFlag:
+    def test_scrolling_up_turns_follow_off_and_returning_turns_it_on(self):
+        v = transcript()
+        assert v.at_bottom and v.follow
+        v.page_up(40, 10)
+        assert v.follow is False and v.at_bottom is False
+        v.to_bottom(40, 10)
+        assert v.follow is True and v.at_bottom is True
+
+    def test_a_streaming_host_can_rely_on_follow(self):
+        v = transcript()
+        v.unfollow()
+        assert v.follow is False
+        v.add(StubBlock(lines=["streamed"]))
+        assert "streamed" not in [row.strip() for row in v.visible(40, 10)]
+        v.refollow()
+        assert v.follow is True and "streamed" in [row.strip() for row in v.visible(40, 10)]
+
+    def test_scrolling_back_to_the_tail_by_hand_restores_follow(self):
+        v = transcript()
+        v.scroll.up(3, 40, 10)
+        assert v.follow is False
+        v.scroll.down(3, 40, 10)
+        assert v.follow is True
+
+    def test_at_bottom_is_true_for_a_short_transcript(self):
+        v = Viewport()
+        v.add(StubBlock(lines=["only"]))
+        v.visible(40, 10)
+        assert v.at_bottom is True and v.follow is True

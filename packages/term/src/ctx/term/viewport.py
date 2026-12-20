@@ -586,8 +586,9 @@ class Viewport:
         self.search_index = 0
         #: Full-transcript row behind each visible row, for highlighting.
         self._window: list[int | None] = []
-        #: The (width, height) the window was mapped at.
+        #: The (width, height) and scroll offset the window was mapped at.
         self._window_size: tuple[int, int] | None = None
+        self._window_scroll = 0
         #: The text selection, in transcript coordinates.
         self.selection = Selection(self)
         #: ``(on, off)`` SGR pairs for search hits; ``None`` uses the defaults
@@ -645,6 +646,7 @@ class Viewport:
         self.search_index = 0
         self._window = []
         self._window_size = None
+        self._window_scroll = 0
         self._row_blocks = []
         self.selection.clear()
 
@@ -920,6 +922,7 @@ class Viewport:
             where += [None] * (body - len(window))
         self._window = [*where, None]
         self._window_size = (width, height)
+        self._window_scroll = int(self.scroll)
         return window, where
 
     def visible(self, width: int, height: int) -> list[str]:
@@ -953,7 +956,8 @@ class Viewport:
         """Make ``_window`` match what a paint at this size would show."""
         stale = self._dirty
         self.lines(width)
-        if stale or self._window_size != (width, height):
+        moved = self._window_scroll != int(self.scroll)
+        if stale or moved or self._window_size != (width, height):
             self._paint(width, height)
 
     def doc_point(self, row: int, col: int) -> tuple[int, int] | None:
@@ -1070,3 +1074,84 @@ class Viewport:
     def _page(self, direction: int, width: int | None = None, height: int | None = None) -> None:
         width, height = self._resolve_size(width, height)
         self._scroll_by(direction * max(1, height - 2), width, height)
+
+    # -- scrolling helpers -------------------------------------------------
+
+    @property
+    def at_bottom(self) -> bool:
+        """Whether the tail is on screen, which is also what ``follow`` means."""
+        return int(self.scroll) <= 0
+
+    def page_up(self, width: int | None = None, height: int | None = None) -> None:
+        """Scroll back one screenful (``height - 2`` rows)."""
+        self._page(1, width, height)
+
+    def page_down(self, width: int | None = None, height: int | None = None) -> None:
+        """Scroll toward the tail one screenful."""
+        self._page(-1, width, height)
+
+    def to_top(self, width: int | None = None, height: int | None = None) -> None:
+        """Scroll to the first transcript row."""
+        width, height = self._resolve_size(width, height)
+        self.scroll = Scroll(self, self._max_scroll(width, height))
+        self._set_follow()
+
+    def to_bottom(self, width: int | None = None, height: int | None = None) -> None:
+        """Return to the tail and start following it again."""
+        self._resolve_size(width, height)
+        self._bottom()
+
+    def refollow(self) -> None:
+        """Jump to the tail and stick to it again (``follow`` back on)."""
+        self._bottom()
+
+    def unfollow(self) -> None:
+        """Stop sticking to the tail.
+
+        New rows below then hold the view where it is (the ``_rebuild`` anchor
+        moves by the growth) instead of yanking it down, which is what a chat
+        host wants the moment the reader scrolls up.
+        """
+        self.follow = False
+
+    def scroll_to_block(
+        self,
+        index: int | Block,
+        align: str = "top",
+        width: int | None = None,
+        height: int | None = None,
+    ) -> bool:
+        """Scroll so a block's first row sits at ``align`` in the tail area.
+
+        ``index`` is a block position (negative counts from the end) or the
+        block itself; ``align`` is ``"top"``, ``"center"`` or ``"bottom"``.
+        Pinned rows are frame, not scroll: ``"top"`` puts the block directly
+        under them. Returns ``False`` when the block has no rows to scroll to
+        (it was pruned or renders empty).
+        """
+        if align not in ("top", "center", "bottom"):
+            raise ValueError(f"align must be top, center or bottom, not {align!r}")
+        width, height = self._resolve_size(width, height)
+        block = self.blocks[index] if isinstance(index, int) else index
+        rows = self.lines(width)
+        row = next(
+            (
+                position
+                for position, (owner, _local) in enumerate(self._row_blocks)
+                if owner is block
+            ),
+            None,
+        )
+        if row is None:
+            return False
+        body = max(1, height - 1)
+        tail_space = max(1, body - self._pinned_rows)
+        if align == "top":
+            end = row + tail_space
+        elif align == "center":
+            end = row + tail_space - (tail_space - 1) // 2
+        else:
+            end = row + 1
+        self.scroll = Scroll(self, max(0, min(self._max_scroll(width, height), len(rows) - end)))
+        self._set_follow()
+        return True
