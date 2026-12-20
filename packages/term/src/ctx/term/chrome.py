@@ -18,6 +18,15 @@ from ctx.term import ansi
 from ctx.term import theme as _theme
 from ctx.term.composer import prompt_row, render_rows
 
+#: Corner set per ``style=``: top-left, top-right, bottom-left, bottom-right,
+#: horizontal, vertical.
+_BORDERS: dict[str, tuple[str, str, str, str, str, str]] = {
+    "round": ("╭", "╮", "╰", "╯", "─", "│"),
+    "heavy": ("┏", "┓", "┗", "┛", "━", "┃"),
+    "ascii": ("+", "+", "+", "+", "-", "|"),
+    "none": ("", "", "", "", "", ""),
+}
+
 
 def rule(cols: int) -> str:
     """A full-width divider in the theme's divider slot."""
@@ -116,3 +125,113 @@ def frame(head: Sequence[str], foot: Sequence[str], *, rows: int) -> list[str]:
     if len(out) > rows:
         return out[:rows]
     return [*out, *([""] * (rows - len(out)))]
+
+
+def box(
+    body: Sequence[str],
+    cols: int,
+    *,
+    title: str | None = None,
+    right: str | None = None,
+    style: str = "round",
+    theme: _theme.Theme | None = None,
+) -> list[str]:
+    """``body`` inside a frame ``cols`` cells wide, with a titled top rule.
+
+    ``title`` and ``right`` share the top rule, the title first and the note
+    pinned to the right end (``╭─ Plan ────── 2/3 ─╮``); either may be
+    omitted. Both are clipped with :func:`ctx.term.ansi.clip_ellipsis`, so a
+    long name costs its own text and never pushes a corner off the row. Body
+    rows are clipped and padded to the inner width, so every returned row is
+    exactly ``cols`` cells -- including on a CJK title and at widths too
+    narrow to hold a frame (below three columns the box degrades to a rule,
+    clipped rows and a rule).
+
+    ``style`` chooses the corners: ``round`` (default), ``heavy``, ``ascii``
+    or ``none``. ``none`` drops the frame entirely and returns the body rows
+    on their own. Borders paint in the theme's divider slot, the title bold,
+    the note dim.
+    """
+    if style not in _BORDERS:
+        raise ValueError(f"Unknown box style {style!r}. Choose from: {', '.join(_BORDERS)}")
+    t = theme or _theme.current()
+    width = max(1, int(cols))
+    rows = list(body)
+    top_left, top_right, bottom_left, bottom_right, across, down = _BORDERS[style]
+    if style == "none":
+        return [ansi.pad(ansi.clip(row, width), width) for row in rows]
+    if width < 3:
+        # No room for a wall and a body cell between two corners.
+        return [
+            f"{t.divider_style}{ansi.repeat(across, width)}{ansi.RESET}",
+            *(ansi.pad(ansi.clip(row, width), width) for row in rows),
+            f"{t.divider_style}{ansi.repeat(across, width)}{ansi.RESET}",
+        ]
+    inner = width - 2
+    rule = _top_rule(inner, title, right, across, t)
+    out = [f"{t.divider_style}{top_left}{rule}{top_right}{ansi.RESET}"]
+    for row in rows:
+        out.append(
+            f"{t.divider_style}{down}{ansi.RESET}"
+            f"{ansi.pad(ansi.clip(row, inner), inner)}"
+            f"{t.divider_style}{down}{ansi.RESET}"
+        )
+    out.append(
+        f"{t.divider_style}{bottom_left}{ansi.repeat(across, inner)}{bottom_right}{ansi.RESET}"
+    )
+    return out
+
+
+def card(
+    body: Sequence[str],
+    cols: int,
+    *,
+    title: str | None = None,
+    right: str | None = None,
+    style: str = "round",
+    theme: _theme.Theme | None = None,
+) -> list[str]:
+    """A :func:`box` with breathing room: one blank row inside each edge and a
+    one-cell inset for the body, the shape a summary panel wants.
+
+    Extra rows cost height, never width: the result is still exactly ``cols``
+    wide and every body row is clipped at the inset.
+    """
+    inset = [text if not text else f" {text}" for text in body]
+    return box(["", *inset, ""], cols, title=title, right=right, style=style, theme=theme)
+
+
+def _top_rule(
+    inner: int, title: str | None, right: str | None, across: str, t: _theme.Theme
+) -> str:
+    """The inner cells of the top rule: ``─ title ───── right ─``.
+
+    One horizontal cell sits at each end, so the corners read as continuation.
+    The note is clipped to half the room before the title spends what is left,
+    which keeps the name recognisable in a narrow box.
+    """
+    label = f" {title} " if title else ""
+    note = f" {right} " if right else ""
+    room = inner - 2
+    if room <= 0 or not (label or note):
+        return ansi.repeat(across, max(0, inner))
+    if label and note:
+        if ansi.width(label) + ansi.width(note) > room:
+            # Two cells of note read as a bare ellipsis; the title is worth
+            # more than that, so a share under three cells drops it.
+            share = room // 3
+            note = "" if share < 3 else ansi.clip_ellipsis(note, share)
+            label = ansi.clip_ellipsis(label, max(0, room - ansi.width(note)))
+    elif label:
+        label = ansi.clip_ellipsis(label, room)
+    else:
+        note = ansi.clip_ellipsis(note, room)
+    fill = max(0, room - ansi.width(label) - ansi.width(note))
+    # ``tag_style`` is the bold foreground both built-ins and host palettes
+    # already carry, so a passed-in theme styles its own title.
+    title_style = t.tag_style
+    return (
+        f"{across}{title_style}{label}{ansi.RESET}{t.divider_style}"
+        f"{ansi.repeat(across, fill)}{ansi.RESET}{t.dim_style}{note}{ansi.RESET}"
+        f"{t.divider_style}{across}"
+    )

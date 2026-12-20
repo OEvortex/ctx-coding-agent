@@ -160,7 +160,7 @@ examples for every public symbol):
 | [`composer`](src/ctx/term/composer.py) | Text wrapping, caret placement, built-in scrolling, editable `Composer` |
 | [`menu`](src/ctx/term/menu.py) | Picker item/window/rows, fuzzy-filterable `Menu` |
 | [`viewport`](src/ctx/term/viewport.py) | Block row cache, scroll anchor, search, visible window |
-| [`chrome`](src/ctx/term/chrome.py) | Rules, status line, chips, centred pill, composer block, boot frame |
+| [`chrome`](src/ctx/term/chrome.py) | Rules, status line, chips, centred pill, composer block, boot frame, titled boxes and cards |
 | [`theme`](src/ctx/term/theme.py) | vx-dark / vx-light palettes and a host palette hook |
 | [`markdown`](src/ctx/term/markdown.py) | Headings, lists, fences, quotes, tables, inline styles |
 | [`diff`](src/ctx/term/diff.py) | Unified, card and split rows for a file-to-file or patch diff |

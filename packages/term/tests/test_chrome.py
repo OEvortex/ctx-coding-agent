@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
-from ctx.term import ansi, chrome
+import pytest
+from ctx.term import ansi, chrome, theme
 
 
 def plain(text: str) -> str:
     return ansi.strip_ansi(text)
+
+
+def plain_rows(rows: list[str]) -> list[str]:
+    return [ansi.strip_ansi(row) for row in rows]
 
 
 class TestRule:
@@ -133,3 +138,88 @@ class TestFrame:
         out = chrome.frame(["top"], ["foot"], rows=4)
         assert out[0] == "top"
         assert out[-1] == "foot"
+
+
+class TestBox:
+    @pytest.mark.parametrize("cols", [1, 2, 8, 12, 40])
+    def test_every_row_is_exactly_cols_cells(self, cols):
+        rows = chrome.box(["hello world this is long", "b"], cols, title="Plan", right="2/3")
+        assert {ansi.width(row) for row in rows} == {cols}
+
+    @pytest.mark.parametrize("cols", [1, 2, 8, 12, 40])
+    def test_cjk_titles_stay_cell_exact(self, cols):
+        rows = chrome.box(["x"], cols, title="中文标题很长", right="ok")
+        assert all(ansi.width(row) == cols for row in rows)
+
+    def test_a_title_and_a_note_share_the_top_rule(self):
+        rows = plain_rows(chrome.box(["x"], 40, title="Plan", right="2/3"))
+        assert rows[0] == "╭─ Plan ───────────────────────── 2/3 ─╮"
+
+    def test_a_long_title_is_clipped_not_overflowed(self):
+        rows = chrome.box(["x"], 12, title="a very long title indeed")
+        assert ansi.width(rows[0]) == 12
+        assert "…" in plain(rows[0])
+
+    def test_a_title_too_long_for_any_box_still_fits(self):
+        rows = plain_rows(chrome.box(["x"], 4, title="really long"))
+        assert ansi.width(rows[0]) == 4
+
+    def test_a_note_only_rule_pins_the_note_right(self):
+        rows = plain_rows(chrome.box(["x"], 20, right="R"))
+        assert rows[0] == "╭────────────── R ─╮"
+
+    def test_body_rows_are_clipped_and_padded(self):
+        rows = plain_rows(chrome.box(["short", "x" * 60], 16))
+        assert rows[1] == "│short         │"
+        assert rows[2] == "│" + "x" * 14 + "│"
+        assert len(rows[1]) == 16
+
+    def test_an_empty_body_is_just_the_frame(self):
+        assert plain_rows(chrome.box([], 10)) == ["╭────────╮", "╰────────╯"]
+
+    def test_the_three_styles(self):
+        assert plain_rows(chrome.box(["a"], 8))[0].startswith("╭")
+        assert plain_rows(chrome.box(["a"], 8, style="heavy"))[0] == "┏━━━━━━┓"
+        assert plain_rows(chrome.box(["a"], 8, style="ascii")) == [
+            "+------+",
+            "|a     |",
+            "+------+",
+        ]
+
+    def test_none_drops_the_frame(self):
+        assert plain_rows(chrome.box(["abcdef"], 4, style="none")) == ["abcd"]
+
+    def test_an_unknown_style_is_refused(self):
+        with pytest.raises(ValueError, match="Unknown box style"):
+            chrome.box(["a"], 10, style="fancy")
+
+    def test_borders_use_the_divider_slot_and_the_title_is_bold(self):
+        row = chrome.box(["a"], 20, title="T")[0]
+        assert row.startswith("\x1b[38;5;240m╭")
+        assert "\x1b[1;38;5;255m T " in row
+
+    def test_a_passed_theme_styles_the_frame(self):
+        from dataclasses import replace
+
+        custom = replace(theme.VX_DARK, divider_style="\x1b[38;5;99m", tag_style="\x1b[38;5;98m")
+        row = chrome.box(["a"], 20, title="T", theme=custom)[0]
+        assert "\x1b[38;5;99m╭" in row
+        assert "\x1b[38;5;98m T " in row
+
+
+class TestCard:
+    def test_it_insets_the_body_and_adds_air(self):
+        rows = plain_rows(chrome.card(["one", "two"], 20, title="Card"))
+        assert rows == [
+            "╭─ Card ───────────╮",
+            "│                  │",
+            "│ one              │",
+            "│ two              │",
+            "│                  │",
+            "╰──────────────────╯",
+        ]
+
+    def test_it_stays_cell_exact(self):
+        for cols in (1, 2, 8, 12, 40):
+            rows = chrome.card(["a long body row that keeps going"], cols, title="中" * 6)
+            assert all(ansi.width(row) == cols for row in rows)
