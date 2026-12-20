@@ -600,27 +600,69 @@ def _wrap_paragraph(paragraph: str, limit: int) -> list[str]:
 
 
 def hard_wrap(text: str, limit: int) -> list[str]:
-    """Character-wise wrap for literal text (code, paths)."""
+    """Character-wise wrap for literal or styled text (code, paths).
+
+    Escapes are copied without taking a cell and are never split across a row
+    boundary; every row after the first re-opens the SGR sequences still in
+    effect at that point, so each row means the same style on its own.
+    """
     if limit <= 0:
         return [text]
     rows: list[str] = []
     cur: list[str] = []
     cur_w = 0
-    for ch in text:
+    active: list[str] = []
+    previous = 1
+    joined = False
+
+    def flush() -> None:
+        nonlocal cur, cur_w
+        rows.append("".join(cur))
+        cur = list(active)
+        cur_w = 0
+
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\x1b":
+            m = _ANSI_RE.match(text, i) or _OSC_RE.match(text, i)
+            if m:
+                seq = m.group(0)
+                cur.append(seq)
+                if seq == RESET:
+                    active.clear()
+                elif seq.endswith("m"):
+                    active.append(seq)
+                i = m.end()
+                continue
         if ch == "\n":
-            rows.append("".join(cur))
-            cur = []
-            cur_w = 0
+            flush()
+            previous, joined = 1, False
+            i += 1
             continue
-        cw = TAB_CELLS - (cur_w % TAB_CELLS) if ch == "\t" else char_width(ch)
+        if ch == "\t":
+            cw = TAB_CELLS - (cur_w % TAB_CELLS)
+            next_previous, next_joined = 1, False
+        elif ch == "\ufe0f":
+            cw = 1 if previous == 1 else 0
+            next_previous, next_joined = 2, False
+        elif ch == "\u200d":
+            cw = 0
+            next_previous, next_joined = 1, True
+        else:
+            cw = 0 if joined else char_width(ch)
+            next_previous = cw if cw else previous
+            next_joined = False
         if cw and cur_w + cw > limit:
-            rows.append("".join(cur))
-            cur = []
-            cur_w = 0
+            flush()
+            previous, joined = 1, False
             if ch == "\t":
                 cw = TAB_CELLS
         cur.append(ch)
         cur_w += cw
+        previous, joined = next_previous, next_joined
+        i += 1
     rows.append("".join(cur))
     return rows
 

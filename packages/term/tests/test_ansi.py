@@ -179,6 +179,29 @@ class TestWrap:
         rows = ansi.hard_wrap("ab\ncd", 10)
         assert [plain(r) for r in rows] == ["ab", "cd"]
 
+    def test_hard_wrap_keeps_styles_intact(self):
+        rows = ansi.hard_wrap("\x1b[31mabcdef\x1b[0m", 3)
+        assert [plain(r) for r in rows] == ["abc", "def"]
+        assert all(ansi.width(r) == 3 for r in rows)
+        # No sequence is cut in half, and every row re-opens the style itself.
+        assert all(r.count("\x1b") == r.count("\x1b[") for r in rows)
+        assert all(r.startswith("\x1b[31m") for r in rows)
+        assert rows[-1].endswith("\x1b[0m")
+
+    def test_hard_wrap_reopens_a_style_across_a_newline(self):
+        rows = ansi.hard_wrap("\x1b[31ma\nb\x1b[0m", 10)
+        assert rows == ["\x1b[31ma", "\x1b[31mb\x1b[0m"]
+
+    def test_hard_wrap_does_not_split_a_hyperlink(self):
+        link = ansi.osc8("https://example.com", "abcdef")
+        rows = ansi.hard_wrap(link, 3)
+        assert [plain(r) for r in rows] == ["abc", "def"]
+        assert rows[0].startswith("\x1b]8;;https://example.com\x1b\\")
+
+    def test_hard_wrap_counts_a_tab_from_a_zero_column(self):
+        assert [plain(r) for r in ansi.hard_wrap("a\tb", 9)] == ["a\tb"]
+        assert [plain(r) for r in ansi.hard_wrap("a\tb", 8)] == ["a\t", "b"]
+
 
 class TestMarkupToAnsi:
     def test_plain_passthrough(self):
