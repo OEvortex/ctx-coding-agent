@@ -47,30 +47,56 @@ Fixtures (`packages/term/benchmarks/corpus.py`) are generated from fixed seeds:
 
 ## Baseline and current (v1.4.0)
 
-Two runs of `uv run python packages/term/benchmarks/bench.py --budget 0.5
---repeat 5`, Linux x86_64, CPython 3.13.14, 8 CPUs. µs per call, lower is
-better. "Before" is the harness's first measurement at `34ec5015`, before any
-optimisation; "after" is `f5f6cd7d`.
+`uv run python packages/term/benchmarks/bench.py --repeat 5` (median of five
+whole-suite medians), Linux x86_64, CPython 3.13.14, 8 CPUs. µs per call,
+lower is better. "Before" is the harness's first measurement at `34ec5015`,
+before any optimisation; "now" is `8d806d0f` plus the uncommitted work of the
+threads running in the same checkout, which is why the diff row below is not a
+number you can plan against yet.
 
-| case | before | after | |
+| case | before | now | |
 | --- | ---: | ---: | --- |
-| markdown.cold | 63641.6 | 58162.9 | 9% faster |
-| markdown.warm | 26779.0 | 26522.9 | unchanged |
+| markdown.cold | 63641.6 | 23046.2 | 2.8x faster |
+| markdown.warm | 26779.0 | 9828.1 | 2.7x faster |
 | canvas.quiet | 10.7 | 3.1 | 3.5x faster |
 | canvas.one_dirty_row | 11.7 | 4.1 | 2.9x faster |
 | canvas.all_new_rows | 31.5 | 30.7 | unchanged (nothing to reuse) |
-| table.200x8@100 | 5222.7 | 3927.5 | 25% faster |
-| diff.400_lines | 64930.3 | 61114.2 | 6% faster |
-| latex.mixed | 377.9 | 389.2 | unchanged (not this package's code) |
-| genui.parse+render | 3203.5 | 3262.4 | unchanged (not this package's code) |
-| viewport.selected_text | 60.1 | 49.9 | 17% faster |
+| table.200x8@100 | 5222.7 | 4153.2 | 20% faster |
+| diff.400_lines | 64930.3 | 6611.5 | **pending**: measured against a moving file (see below) |
+| latex.mixed | 377.9 | 3.2 | 650x faster, a memo hit (the first call is ~650 µs) |
+| genui.parse+render | 3203.5 | 3470.7 | unchanged (noise, and not this package's code) |
+| viewport.selected_text | 60.1 | 45.7 | 24% faster |
 | viewport.hit_test | 1.3 | 1.3 | unchanged |
 
-Three of those rows move without the optimisations touching them:
-`markdown/`, `latex/`, `genui/`, `diff/` and `viewport/` belong to other
-owners and were being edited in the same checkout. `table.200x8` is a mix (the
-renderer was rewritten while the caches underneath it were measured). The
-numbers that isolate this work are below.
+Two caveats on that table. The checkout was shared while it was measured —
+two sibling threads were running their own suites on the same 8 cores, load
+average ≈ 4.5 — so the p95 column ran 1.1–1.4x the median even though the
+five medians agreed to within ~4%. And `markdown/`, `latex/`, `genui/`,
+`diff/` and `viewport/` belong to other owners who were editing the same
+tree; only `canvas`, `table` and the `ansi` layer under both are attributable
+to the v1.4.0 optimisation pass.
+
+The diff row is the one to re-measure before quoting: a large improvement was
+sitting uncommitted in `diff.py` when this page was written, so 6611.5 µs is
+what that file did at that moment, not what the renderer on the branch costs.
+The 61114.2 µs this page carried before predates that work; both numbers are
+real, neither is final.
+
+### The `TERM=dumb` path
+
+`bench.py` pins `TERM=xterm-256color` on purpose, so the dumb-terminal path
+has no case there. These two rows come from the same `run_case` and `corpus`
+functions with `TERM=dumb` set before `ctx.term` is imported, median of five
+runs:
+
+| case | before | now |
+| --- | ---: | ---: |
+| markdown.cold, `TERM=dumb` | 76718.6 | 22165.7 |
+| markdown.warm, `TERM=dumb` | 55806.4 | 9356.1 |
+
+Dumb cold is within 4% of the colour terminal's cold render: the ASCII
+fallback visits only the runs of non-ASCII text in a part, so a reply with a
+handful of box-drawing characters costs the same as one without.
 
 ### Attributable to the ansi and canvas layers
 
@@ -116,15 +142,22 @@ width=100, force_terminal=True, color_system="truecolor")`, and `textual`
 through a real `App.run_test()` at 100x50, timing one full compositor repaint
 plus the bytes it serialises to.
 
-Measured with rich 15.0.0 and textual 8.2.8:
+Measured with rich 15.0.0 and textual 8.2.8, median of three whole runs of the
+same script:
 
 | path | ctx.term | rich / textual | ratio |
 | --- | ---: | ---: | ---: |
-| markdown reply, 50 KB @ 100 cols | 27304.0 µs | 153120.7 µs (rich) | 5.6x faster |
-| table, 200x8 @ 100 cols | 4305.7 µs | 162979.0 µs (rich) | 37.9x faster |
-| python code block highlight | 849.5 µs | 53971.7 µs (`rich.Syntax`) | 63.5x faster |
-| full 50x100 frame | 19.8 µs (full + quiet) | 68486.8 µs (textual) | ~3500x faster |
-| 5 frames, one row changed each | 35.5 µs | 218653.7 µs (textual) | ~6000x faster |
+| markdown reply, 50 KB @ 100 cols | 9860.1 µs | 171065.9 µs (rich) | 17.3x faster |
+| table, 200x8 @ 100 cols | 4579.6 µs | 180554.9 µs (rich) | 39.4x faster |
+| python code block highlight | 952.2 µs | 55395.4 µs (`rich.Syntax`) | 58.2x faster |
+| full 50x100 frame | 19.8 µs (full + quiet) | 83993.6 µs (textual) | ~4200x faster |
+| 5 frames, one row changed each | 35.7 µs | 245483.8 µs (textual) | ~6900x faster |
+
+The markdown row moved the most since the previous measurement (5.6x → 17.3x)
+because `ctx.term`'s side got 2.8x faster while rich's did not get faster;
+the textual rows moved the other way, by 12–23%, on a machine that was busier
+for this run than for the last one. Treat a ratio as an order of
+magnitude, not a decimal.
 
 Read those ratios with three caveats:
 
