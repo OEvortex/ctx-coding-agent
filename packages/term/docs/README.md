@@ -22,7 +22,8 @@ and painting.
 - [keys.md](keys.md) — key events, chords and the kitty keyboard protocol.
 - [painting.md](painting.md) — `Painter`, cache, theme.
 - [text-and-layout.md](text-and-layout.md) — `ansi`, `layout`, `fuzzy`, `formatting`.
-- [widgets.md](widgets.md) — `Composer`, `Viewport`, `chrome`, and the picker helpers `Menu` is built from.
+- [widgets.md](widgets.md) — `Composer`, `Viewport`, and the picker helpers `Menu` is built from.
+- [chrome.md](chrome.md) — frame furniture: `box`, `card`, `tabs`, `Tree`, `Log`, `sparkline`, `digits`.
 - [menu.md](menu.md) — the picker: groups, multi-select, badges and refresh.
 - [markdown.md](markdown.md) — markdown renderer.
 - [diff.md](diff.md) — unified, card and split diff renderer.
