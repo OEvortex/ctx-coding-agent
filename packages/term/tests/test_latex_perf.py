@@ -36,16 +36,25 @@ $\lim_{n \to \infty} (1 + \tfrac{1}{n})^n = e$.
 """
 
 
+PERF_CALLS = 200
+#: Per-call budget for one corpus preprocess. The current linear scan runs
+#: ~1 ms/call, so this is a ~20x margin that still leaves a loaded CI box room,
+#: while the old quadratic form's ~68 ms/call blows straight through it.
+PER_CALL_BUDGET_MS = 20.0
+
+
 def test_preprocess_latex_performance() -> None:
-    """Corpus of ~450 chars should preprocess quickly; threshold is loose."""
-    elapsed = timeit.timeit(lambda: preprocess_latex(CORPUS), number=200)
-    per_call_ms = elapsed / 200 * 1000
+    """A realistic corpus should preprocess well under the per-call budget."""
+    elapsed = timeit.timeit(lambda: preprocess_latex(CORPUS), number=PERF_CALLS)
+    per_call_ms = elapsed / PERF_CALLS * 1000
     print(
-        f"\npreprocess_latex corpus: {elapsed:.3f}s for 200 calls "
+        f"\npreprocess_latex corpus: {elapsed:.3f}s for {PERF_CALLS} calls "
         f"({per_call_ms:.2f} ms/call, {len(CORPUS)} chars)"
     )
-    # Baseline pre-optimization: ~68 ms/call (13.6s/200 calls). Loose bound.
-    assert elapsed < 20.0, f"200 calls took {elapsed:.2f}s"
+    assert per_call_ms < PER_CALL_BUDGET_MS, (
+        f"preprocess_latex took {per_call_ms:.2f} ms/call over {PERF_CALLS} calls "
+        f"({elapsed:.2f}s total, {len(CORPUS)} chars); budget {PER_CALL_BUDGET_MS} ms/call"
+    )
 
 
 def test_preprocess_latex_pathological() -> None:

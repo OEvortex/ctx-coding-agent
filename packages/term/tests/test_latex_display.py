@@ -35,9 +35,10 @@ class TestMatrixGrid:
         assert grid(r"\begin{vmatrix} a & b \\ c & d \end{vmatrix}") == ["│a  b│", "│c  d│"]
 
     def test_columns_are_padded_to_a_shared_width(self):
-        lines = render_display(r"\begin{matrix} x & 100 \\ longcell & y \end{matrix}")
-        assert lines is not None
-        # The second column starts at the same offset on both rows.
+        lines = grid(r"\begin{matrix} x & 100 \\ longcell & y \end{matrix}")
+        # The first column is as wide as its longest cell ("longcell"), so the
+        # second column starts at the same offset on both rows.
+        assert lines == ["x         100", "longcell  y"]
         assert lines[0].index("100") == lines[1].index("y")
 
     def test_array_drops_column_spec(self):
@@ -52,9 +53,9 @@ class TestCasesGrid:
         assert "x ≥ 0" in lines[0] and "otherwise" in lines[1]
 
     def test_conditions_align(self):
-        lines = render_display(r"\begin{cases} 1 & a \\ long & b \end{cases}")
-        assert lines is not None
-        # ``a`` and ``b`` sit in the same column.
+        lines = grid(r"\begin{cases} 1 & a \\ long & b \end{cases}")
+        # Each condition starts one gap after the widest left column.
+        assert lines == ["⎧ 1     a", "⎩ long  b"]
         assert lines[0].index("a") == lines[1].index("b")
 
 
@@ -64,8 +65,9 @@ class TestAlignedGrid:
         assert lines == ["x = a + b", "y = c"]
 
     def test_equalities_line_up(self):
-        lines = render_display(r"\begin{align} a &= 1 \\ longer &= 2 \end{align}")
-        assert lines is not None
+        lines = grid(r"\begin{align} a &= 1 \\ longer &= 2 \end{align}")
+        # "=" is the alignment column; the left side is padded to its widest.
+        assert lines == ["a      = 1", "longer = 2"]
         assert lines[0].index("=") == lines[1].index("=")
 
     def test_gather_lists_rows(self):
