@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
+from functools import lru_cache
 
 from .symbols import (
     _ASCII_REPL,
@@ -165,6 +166,75 @@ def _script_ascii(run: str, base: dict, mark: str) -> str:
     return mark + s if len(s) == 1 else f"{mark}({s})"
 
 
+#: Combining marks NFKD leaves behind, deleted in C rather than by a per-word
+#: Python loop over four ranges.
+_COMBINING_DELETE = {
+    cp: None
+    for lo, hi in ((0x0300, 0x036F), (0x20D0, 0x20FF), (0xFE20, 0xFE2F), (0x1AB0, 0x1AFF))
+    for cp in range(lo, hi + 1)
+}
+
+#: Runs of non-ASCII text. Everything between two runs is ASCII and is copied
+#: through untouched, so a mostly-ASCII part pays only for its few symbols --
+#: a 50 KB reply holds a few dozen, and looking at each of its characters was
+#: most of a cold render's cost on a dumb terminal.
+_NON_ASCII_RUN_RE = re.compile(r"[^\x00-\x7f]+")
+
+_MATHEMATICAL_DIGITS = {
+    "ZERO": "0",
+    "ONE": "1",
+    "TWO": "2",
+    "THREE": "3",
+    "FOUR": "4",
+    "FIVE": "5",
+    "SIX": "6",
+    "SEVEN": "7",
+    "EIGHT": "8",
+    "NINE": "9",
+}
+
+
+@lru_cache(maxsize=4096)
+def _map_char(ch: str) -> str:
+    """One non-ASCII character's ASCII stand-in, as the per-part walk decided it."""
+    mapped = _ASCII.get(ch)
+    if mapped is not None:
+        return mapped
+    name = unicodedata.name(ch, "")
+    if "MATHEMATICAL" in name:
+        tail = name.split()[-1]
+        if len(tail) == 1 and tail.isalnum():
+            return tail
+        if tail in _MATHEMATICAL_DIGITS:
+            return _MATHEMATICAL_DIGITS[tail]
+    decomp = unicodedata.normalize("NFKD", ch)
+    decomp = "".join(c for c in decomp if not 0x0300 <= ord(c) <= 0x036F)
+    if decomp and decomp.isascii():
+        return decomp
+    if unicodedata.category(ch).startswith("L"):
+        # Prose, not maths: keep the letter, do not shred the sentence.
+        return ch
+    return "?"
+
+
+@lru_cache(maxsize=4096)
+def _ascii_run(run: str) -> str:
+    """Downgrade one run of non-ASCII text; the same symbols recur everywhere."""
+    # Group script runs so x^{n+1} -> x^(n+1), not x^n^+^1. A script run cannot
+    # straddle an ASCII character, so a run boundary never splits one.
+    if _SUPER_RUN_RE.search(run):
+        run = _SUPER_RUN_RE.sub(lambda m: _script_ascii(m.group(0), _SUPER_BASE, "^"), run)
+    if _SUB_RUN_RE.search(run):
+        run = _SUB_RUN_RE.sub(lambda m: _script_ascii(m.group(0), _SUB_BASE, "_"), run)
+    # Map known symbols before NFKD so decomposable negations (∉, ≮, ...) survive.
+    run = unicodedata.normalize("NFKD", run.translate(_ASCII_TABLE))
+    run = run.translate(_COMBINING_DELETE)
+    if run.isascii():
+        return run
+    return "".join(ch if ord(ch) < 128 else _map_char(ch) for ch in run)
+
+
+@lru_cache(maxsize=256)
 def _ascii_fallback(text: str) -> str:
     """Downgrade Unicode *math* output to ASCII for limited terminals.
 
@@ -173,57 +243,23 @@ def _ascii_fallback(text: str) -> str:
     dumb terminal ("Café, 日本語" became "Cafe, ???"); letters that have no
     ASCII form are now left as they are, and the fast path returns an ASCII
     part untouched instead of running three passes over it.
+
+    Parts repeat -- a resize repaints the same transcript, streaming re-renders
+    each paragraph as it settles -- so a part and each of its non-ASCII runs are
+    memoised on their text, which is all the result depends on.
     """
     if text.isascii():
         return text
     # Strip ANSI styling injected by other renderers; fallback must be plain.
     if "\x1b" in text:
         text = _ANSI_RE.sub("", text)
-    # Group script runs so x^{n+1} -> x^(n+1), not x^n^+^1.
-    text = _SUPER_RUN_RE.sub(lambda m: _script_ascii(m.group(0), _SUPER_BASE, "^"), text)
-    text = _SUB_RUN_RE.sub(lambda m: _script_ascii(m.group(0), _SUB_BASE, "_"), text)
-    # Map known symbols before NFKD so decomposable negations (∉, ≮, ...) survive.
-    text = text.translate(_ASCII_TABLE)
-    text = unicodedata.normalize("NFKD", text)
-    combining = ((0x0300, 0x036F), (0x20D0, 0x20FF), (0xFE20, 0xFE2F), (0x1AB0, 0x1AFF))
-    text = "".join(c for c in text if not any(lo <= ord(c) <= hi for lo, hi in combining))
-    out = []
-    for ch in text:
-        if ord(ch) < 128:
-            out.append(ch)
-        elif ch in _ASCII:
-            out.append(_ASCII[ch])
-        else:
-            name = unicodedata.name(ch, "")
-            if "MATHEMATICAL" in name:
-                tail = name.split()[-1]
-                if len(tail) == 1 and tail.isalnum():
-                    out.append(tail)
-                    continue
-                digits = {
-                    "ZERO": "0",
-                    "ONE": "1",
-                    "TWO": "2",
-                    "THREE": "3",
-                    "FOUR": "4",
-                    "FIVE": "5",
-                    "SIX": "6",
-                    "SEVEN": "7",
-                    "EIGHT": "8",
-                    "NINE": "9",
-                }
-                if tail in digits:
-                    out.append(digits[tail])
-                    continue
-            decomp = unicodedata.normalize("NFKD", ch)
-            decomp = "".join(c for c in decomp if not 0x0300 <= ord(c) <= 0x036F)
-            if decomp and all(ord(c) < 128 for c in decomp):
-                out.append(decomp)
-            elif unicodedata.category(ch).startswith("L"):
-                # Prose, not maths: keep the letter, do not shred the sentence.
-                out.append(ch)
-            else:
-                out.append("?")
+    out: list[str] = []
+    pos = 0
+    for match in _NON_ASCII_RUN_RE.finditer(text):
+        out.append(text[pos : match.start()])
+        out.append(_ascii_run(match.group(0)))
+        pos = match.end()
+    out.append(text[pos:])
     return "".join(out)
 
 
