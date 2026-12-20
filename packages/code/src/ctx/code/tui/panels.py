@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ctx.code.tui.ext import seam
-from ctx.term import ansi, theme
+from ctx.term import ansi, chrome, theme
 
 #: Small enough for a 24-row window, tall enough for a boot log.
 MIN_HEIGHT = 5
@@ -23,27 +23,6 @@ WANTED_BODY = 10
 
 def _strip(text: str) -> str:
     return ansi.strip_ansi(text)
-
-
-@seam("panels.rule")
-def _ruled(corner: str, left: str, right: str, width: int) -> str:
-    """``╭─ title ───── state ─╮``: the rule takes whatever the ends leave.
-
-    The two ends are clipped rather than allowed to push the corner off the
-    row, so a long command or a long key list costs its own text, never the box.
-    """
-    t = theme.current()
-    # ╭─ + left + ─ + right + ─╮ costs eight cells of chrome, then the rule.
-    room = max(0, width - 8)
-    right = ansi.clip_ellipsis(right, max(0, room // 2))
-    left = ansi.clip_ellipsis(left, max(0, room - ansi.width(right)))
-    rule = ansi.repeat("─", max(0, room - ansi.width(left) - ansi.width(right)))
-    end = "─╮" if corner.startswith("╭") else "─╯"
-    return (
-        f"{t.dim_style}{corner}{ansi.RESET}{t.hint_style}{left}{ansi.RESET}"
-        f"{t.dim_style} {rule} {ansi.RESET}{t.dim_style}{right} {ansi.RESET}"
-        f"{t.dim_style}{end}{ansi.RESET}"
-    )
 
 
 @dataclass
@@ -108,7 +87,6 @@ class TerminalPanel:
 
     @seam("panels.rows")
     def rows(self, width: int, height: int) -> list[str]:
-        t = theme.current()
         body_h = max(1, height - 2)
         lines = self.body()
         total = len(lines)
@@ -119,7 +97,6 @@ class TerminalPanel:
 
         title = f"{self.job.id} · {self.job.command}"
         state = self.state_text()
-        head = _ruled("╭─ ", title, state, width)
         counter = f"{first + 1}-{min(first + body_h, total)}/{total}" if total else "0 lines"
         scrolling = "↑↓ scroll"
         keys = (
@@ -127,13 +104,7 @@ class TerminalPanel:
             if self.job.status == "running"
             else f"{scrolling} · esc close"
         )
-        foot = _ruled("╰─ ", keys, counter, width)
-
-        out = [head]
-        for line in shown:
-            text = ansi.clip_ellipsis(f" {line}", width - 2)
-            out.append(
-                f"{t.dim_style}│{ansi.RESET}{ansi.pad(text, width - 2)}{t.dim_style}│{ansi.RESET}"
-            )
-        out.append(foot)
-        return [ansi.clip(row, width) for row in out]
+        body = [ansi.pad(ansi.clip_ellipsis(f" {line}", width - 2), width - 2) for line in shown]
+        return chrome.box(
+            body, width, title=title, right=state, foot=keys, foot_right=counter, note_share=2
+        )

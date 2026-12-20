@@ -15,9 +15,8 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from ctx.code.tui import panels as _panels
 from ctx.code.tui.blocks.base import Block
-from ctx.term import ansi, markdown, theme
+from ctx.term import ansi, chrome, markdown, theme
 
 #: The box is this much narrower than the transcript it sits in.
 SLACK = 2
@@ -75,34 +74,26 @@ class RecapCard(Block):
         return out
 
     @staticmethod
-    def _foot(facts: str, width: int) -> str:
-        """``╰─ facts ──────╯``: the totals ride in the rule, not a body row."""
-        t = theme.current()
-        left = f"─ {facts} " if facts else "─"
-        fill = ansi.repeat("─", max(0, width - 2 - ansi.width(left)))
-        return f"{t.dim_style}╰{ansi.RESET}{left}{t.dim_style}{fill}╯{ansi.RESET}"
-
-    @staticmethod
-    def _cell(text: str, width: int) -> str:
-        """``│ … │``: one body row, padded or clipped to the frame."""
-        t = theme.current()
-        body = ansi.clip(text, max(1, width - 4))
-        pad = " " * max(0, width - 4 - ansi.width(body))
-        return f"{t.dim_style}│{ansi.RESET} {body}{pad} {t.dim_style}│{ansi.RESET}"
+    def _inner(text: str, width: int) -> str:
+        """The cells between the walls: one-space inset, clipped and padded."""
+        budget = max(1, width - 4)
+        return f" {ansi.pad(ansi.clip(text, budget), budget)} "
 
     def rows(self, width: int) -> list[str]:
         box = max(MIN_WIDTH, width - SLACK)
         if self.drafting:
             note = self.note or "drafting"
-            return [
-                _panels._ruled("╭─ ", self._title(), note, box),
-                self._cell(f"{theme.current().dim_style}reading the session…{ansi.RESET}", box),
-                self._foot("", box),
+            body = [
+                self._inner(f"{theme.current().dim_style}reading the session…{ansi.RESET}", box)
             ]
+            return chrome.box(body, box, title=self._title(), right=note, note_share=2)
         inner = max(1, box - 4)
         body = markdown.render(self.text, inner) or [""]
-        return [
-            _panels._ruled("╭─ ", self._title(), self.note, box),
-            *(self._cell(row, box) for row in body),
-            self._foot(self._facts(), box),
-        ]
+        return chrome.box(
+            [self._inner(row, box) for row in body],
+            box,
+            title=self._title(),
+            right=self.note,
+            foot=self._facts() or None,
+            note_share=2,
+        )

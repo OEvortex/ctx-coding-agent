@@ -15,9 +15,8 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
-from ctx.code.tui import panels as _panels
 from ctx.code.tui.blocks.recap import FRAMES, MIN_WIDTH, SLACK, RecapCard
-from ctx.term import ansi, markdown, theme
+from ctx.term import ansi, chrome, markdown, theme
 from ctx.term.formatting import format_tokens
 
 #: Cells in the usage bar: enough to read as a bar, short enough to leave
@@ -180,18 +179,15 @@ class CompactionCard(RecapCard):
             body = markdown.render(self.text, inner) or [
                 f"{t.dim_style}no summary text{ansi.RESET}"
             ]
-        out = [
-            _panels._ruled("╭─ ", self._title(), self._right(), box),
-            *(self._cell(row, box) for row in body),
-        ]
+        lines = [self._inner(row, box) for row in body]
         # Metrics/usage ride under the body, as in the demo card: a blank
         # separator row, then the figures. An aborted compaction has no
         # figures worth showing, and a replayed card has no counts at all.
         if not self.aborted and (self.compacting or self.before):
-            out.append(self._cell("", box))
-            out.append(self._cell(self._metrics(), box))
+            lines.append(self._inner("", box))
+            lines.append(self._inner(self._metrics(), box))
             if self.window and self._used_now():
-                out.append(self._cell(self._usage(), box))
+                lines.append(self._inner(self._usage(), box))
         if self.compacting:
             foot = ""
             if self.started:
@@ -202,5 +198,6 @@ class CompactionCard(RecapCard):
             foot = f"compacted in {self.elapsed:.1f}s"
         else:
             foot = ""
-        out.append(self._foot(foot, box))
-        return out
+        return chrome.box(
+            lines, box, title=self._title(), right=self._right(), foot=foot or None, note_share=2
+        )

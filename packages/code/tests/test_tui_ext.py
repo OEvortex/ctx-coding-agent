@@ -32,7 +32,7 @@ class TestSeams:
             "footer.hint_row",
             "footer.context_meter",
             "sidebar.rows",
-            "panels.rule",
+            "panels.rows",
             "blocks.tool_row",
             "splash.paint",
             "styles.sheet",
