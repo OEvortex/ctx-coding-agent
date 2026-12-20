@@ -87,3 +87,12 @@ class TestClipboard:
     def test_clipboard_text_no_tools(self, monkeypatch):
         monkeypatch.setitem(sys.modules, "ctx.term.clipboard", None)
         assert attachments.clipboard_text() == ""
+
+    def test_clipboard_text_reads_through_the_library(self, monkeypatch):
+        # The paste-tool ladder lives in ctx.term.clipboard.read_text now, so
+        # this side must not fork a second list of commands.
+        import types
+
+        stub = types.SimpleNamespace(read_text=lambda: "pasted")
+        monkeypatch.setitem(sys.modules, "ctx.term.clipboard", stub)
+        assert attachments.clipboard_text() == "pasted"

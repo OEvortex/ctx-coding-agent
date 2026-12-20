@@ -100,18 +100,11 @@ def from_clipboard() -> Attachment | None:
 def clipboard_text() -> str:
     """The clipboard's text, for a ctrl+v that holds no image."""
     try:
-        from ctx.term.clipboard import _capture_tool
+        from ctx.term.clipboard import read_text
     except Exception:  # noqa: BLE001
         return ""
-    for command in (
-        ["wl-paste", "--no-newline"],
-        ["xclip", "-selection", "clipboard", "-o"],
-        ["xsel", "--clipboard", "--output"],
-    ):
-        with suppress(Exception):
-            raw = _capture_tool(command)
-            if raw:
-                return raw.decode("utf-8", errors="replace")
+    with suppress(Exception):
+        return read_text() or ""
     return ""
 
 
