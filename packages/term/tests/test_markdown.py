@@ -47,6 +47,34 @@ class TestLists:
         text = "\n".join(ansi.strip_ansi(r) for r in rows)
         assert "☑" in text and "☐" in text
 
+    def test_three_deep_two_space_bullets_nest(self):
+        rows = plain_rows("- a\n  - b\n    - c", 40)
+        assert rows == ["• a", "  • b", "    • c"]
+
+    def test_three_deep_four_space_bullets_nest(self):
+        rows = plain_rows("- a\n    - b\n        - c", 50)
+        assert rows == ["• a", "    • b", "        • c"]
+
+    def test_mixed_ordered_and_unordered_nest(self):
+        rows = plain_rows("- a\n  1. b\n    - c", 40)
+        assert rows[0] == "• a"
+        assert rows[1].strip() == "1) b"
+        assert rows[2] == "    • c"
+
+    def test_nested_task_list_still_nests(self):
+        rows = plain_rows("- a\n  - [x] b\n    - [ ] c", 40)
+        assert [r.strip() for r in rows] == ["• a", "☑ b", "☐ c"]
+
+    def test_indented_code_block_survives_after_list(self):
+        rows = plain_rows("- a\n  - b\n\n    code here", 40)
+        assert "• a" in rows[0] and "• b" in rows[1]
+        assert "code here" in rows
+
+    def test_indented_code_block_before_list_still_code(self):
+        rows = plain_rows("    code here\n\n- a\n  - b", 40)
+        assert "code here" in rows
+        assert "• a" in rows and "  • b" in rows
+
 
 class TestFences:
     def test_code_fence_renders_panel(self):

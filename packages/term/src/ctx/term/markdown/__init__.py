@@ -851,9 +851,15 @@ def render(text: str, cols: int, *, streaming: bool = False) -> list[str]:
             prefix = " " * indent
             rows.extend(prefix + r if r else r for r in rendered)
 
+    #: A bullet deeper than three spaces nests while a list is still open, but
+    #: is an indented code block once the list has ended.
+    in_list = False
+
     while i < n:
         line = lines[i]
         i += 1
+        list_open = in_list
+        in_list = False
 
         if fence_marker is not None:
             m = _FENCE_RE.match(line)
@@ -990,10 +996,12 @@ def render(text: str, cols: int, *, streaming: bool = False) -> list[str]:
 
         bm = _BULLET_RE.match(line)
 
-        # Indented four or more, a bullet is code: the `or True` that used to sit
-        # here threw the guard away and reformatted indented code as a list.
-        if bm and len(bm.group(1)) < 4:
+        # Indented four or more, a bullet is code unless it continues a list
+        # that is already open -- nested items are indented more than three
+        # spaces, and a list deeper than two levels must still nest.
+        if bm and (len(bm.group(1)) < 4 or list_open):
             flush_paragraph()
+            in_list = True
             indent = min(len(bm.group(1)), 8)
             task = _TASK_RE.match(bm.group(3))
             if task:
@@ -1009,6 +1017,7 @@ def render(text: str, cols: int, *, streaming: bool = False) -> list[str]:
         om = _ORDERED_RE.match(line)
         if om:
             flush_paragraph()
+            in_list = True
             indent = min(len(om.group(1)), 8)
             rows.extend(_ordered(indent, om.group(2), _inline(om.group(3)), cols))
             continue
