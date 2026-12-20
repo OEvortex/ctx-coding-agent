@@ -160,6 +160,166 @@ def _reset(out):
     out.truncate()
 
 
+def _window_text(monkeypatch, action, env=None):
+    """Bytes ``action(term)`` writes on a capable tty under ``env``."""
+    for name, value in (env or {}).items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    with _fake_tty() as (term, out):
+        term.enter()
+        _reset(out)
+        action(term)
+        text = out.getvalue()
+        term.exit()  # leave nothing in _ACTIVE_TERMINALS for the atexit hook
+        return text
+
+
+class TestWindowState:
+    """Title/notify/progress/bell: exact bytes when supported, silence otherwise."""
+
+    def test_title_is_osc_0(self, monkeypatch):
+        text = _window_text(monkeypatch, lambda t: t.set_title("ctx — running bash"))
+        assert text == "\x1b]0;ctx — running bash\x07"
+
+    def test_title_cannot_smuggle_a_second_escape(self, monkeypatch):
+        text = _window_text(monkeypatch, lambda t: t.set_title("a\x07b\x1b]0;evil\nc"))
+        assert text == "\x1b]0;ab]0;evilc\x07"
+        assert text.count("\x07") == 1
+
+    def test_title_is_cleared_on_exit_so_the_tab_does_not_keep_ctx(self, monkeypatch):
+        with _fake_tty() as (term, out):
+            term.enter()
+            term.set_title("ctx")
+            _reset(out)
+            term.exit()
+            assert out.getvalue().startswith("\x1b]0;\x07")
+
+    def test_untitled_exit_writes_no_clear(self, monkeypatch):
+        with _fake_tty() as (term, out):
+            term.enter()
+            _reset(out)
+            term.exit()
+            assert out.getvalue() == terminal._ALTERNATE_SCREEN_OFF
+
+    def test_empty_title_is_a_no_op(self, monkeypatch):
+        assert _window_text(monkeypatch, lambda t: t.set_title("")) == ""
+        assert _window_text(monkeypatch, lambda t: t.set_title("\x00\x1b")) == ""
+
+    def test_legacy_terminal_gets_no_title(self, monkeypatch):
+        assert _window_text(monkeypatch, lambda t: t.set_title("ctx"), {"TERM": "linux"}) == ""
+
+    def test_notify_uses_osc_9_where_it_is_understood(self, monkeypatch):
+        for env in (
+            {"TERM": "xterm-kitty"},
+            {"TERM": "xterm-256color", "TERM_PROGRAM": "iTerm.app"},
+            {"TERM": "xterm-256color", "WT_SESSION": "1"},
+            {"TERM": "xterm-256color", "KITTY_WINDOW_ID": "3"},
+        ):
+            text = _window_text(monkeypatch, lambda t: t.notify("turn finished"), env)
+            assert text == "\x1b]9;turn finished\x07", env
+
+    def test_notify_uses_osc_777_where_that_is_the_protocol(self, monkeypatch):
+        for env in ({"TERM": "rxvt-unicode-256color"}, {"TERM": "foot-extra"}):
+            text = _window_text(monkeypatch, lambda t: t.notify("done", title="ctx"), env)
+            assert text == "\x1b]777;notify;ctx;done\x07", env
+
+    def test_notify_is_silent_on_an_unknown_terminal(self, monkeypatch):
+        assert (
+            _window_text(monkeypatch, lambda t: t.notify("done"), {"TERM": "xterm-256color"}) == ""
+        )
+
+    def test_notify_body_is_sanitised(self, monkeypatch):
+        text = _window_text(monkeypatch, lambda t: t.notify("a\x07b\nc"), {"WT_SESSION": "1"})
+        assert text == "\x1b]9;abc\x07"
+
+    def test_progress_only_where_the_terminal_advertises_it(self, monkeypatch):
+        expected = "\x1b]9;4;1;42\x07"
+        for env in (
+            {"TERM": "xterm-kitty"},
+            {"TERM": "xterm-256color", "WT_SESSION": "1"},
+            {"TERM": "xterm-256color", "TERM_PROGRAM": "WezTerm"},
+            {"TERM": "xterm-256color", "VTE_VERSION": "7000"},
+            {"TERM": "xterm-256color", "ConEmuANSI": "ON"},
+        ):
+            text = _window_text(monkeypatch, lambda t: t.set_progress(0.42), env)
+            assert text == expected, env
+
+    def test_progress_degrades_to_nothing(self, monkeypatch):
+        for env in (
+            {"TERM": "xterm-256color"},
+            {"TERM": "xterm-256color", "VTE_VERSION": "5000"},
+            {"TERM": "linux"},
+        ):
+            assert _window_text(monkeypatch, lambda t: t.set_progress(0.42), env) == "", env
+
+    def test_progress_clamps_and_clears(self, monkeypatch):
+        env = {"TERM": "xterm-256color", "WT_SESSION": "1"}
+        assert (
+            _window_text(monkeypatch, lambda t: t.set_progress(1.5), env) == "\x1b]9;4;1;100\x07"
+        )
+        assert _window_text(monkeypatch, lambda t: t.set_progress(-2), env) == "\x1b]9;4;1;0\x07"
+        assert _window_text(monkeypatch, lambda t: t.set_progress(None), env) == "\x1b]9;4;0\x07"
+
+    def test_progress_is_cleared_on_exit(self, monkeypatch):
+        monkeypatch.setenv("WT_SESSION", "1")
+        with _fake_tty() as (term, out):
+            term.enter()
+            term.set_progress(0.5)
+            _reset(out)
+            term.exit()
+            assert out.getvalue().startswith("\x1b]9;4;0\x07")
+
+    def test_bell_is_one_bel(self, monkeypatch):
+        assert _window_text(monkeypatch, lambda t: t.bell()) == "\x07"
+
+    def test_everything_is_silent_on_a_dumb_terminal(self, monkeypatch):
+        env = {"TERM": "dumb"}
+        for action in (
+            lambda t: t.set_title("x"),
+            lambda t: t.notify("x"),
+            lambda t: t.set_progress(0.5),
+            lambda t: t.bell(),
+        ):
+            assert _window_text(monkeypatch, action, env) == ""
+
+    def test_no_color_silences_notifications(self, monkeypatch):
+        assert (
+            _window_text(
+                monkeypatch, lambda t: t.notify("x"), {"WT_SESSION": "1", "NO_COLOR": "1"}
+            )
+            == ""
+        )
+
+    def test_non_tty_stdout_is_a_no_op_and_never_raises(self):
+        read_fd, write_fd = os.pipe()
+        written = []
+
+        class Stdout:
+            def fileno(self):
+                return write_fd
+
+            def write(self, data):
+                written.append(data)
+                return len(data)
+
+            def flush(self):
+                pass
+
+        try:
+            term = Terminal(stdin=None, stdout=Stdout())
+            term.set_title("x")
+            term.notify("x")
+            term.set_progress(0.5)
+            term.bell()
+            term.exit()
+            assert written == []
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
+
+
 def test_enter_keeps_the_tty_blocking():
     """stdin and stdout share one fd; O_NONBLOCK would drop whole frames."""
     master, slave = pty.openpty()

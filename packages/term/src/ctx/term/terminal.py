@@ -22,6 +22,7 @@ import shutil
 import signal
 import sys
 import time
+import unicodedata
 from typing import Any, Protocol
 
 try:
@@ -60,6 +61,38 @@ _FOCUS_OFF = "\x1b[?1004l"
 #: The default (full-screen, mouse-reporting) lifecycle, byte for byte.
 _ALTERNATE_SCREEN_ON = _SCREEN_ON + _CURSOR_HIDE + _PASTE_ON + _MOUSE_ON + _NO_WRAP_OFF
 _ALTERNATE_SCREEN_OFF = _MOUSE_OFF + _PASTE_OFF + _CURSOR_SHOW + _NO_WRAP_ON + _SCREEN_OFF
+
+#: Window/tab title (OSC 0). An empty title is the documented "back to the
+#: default", which is what exit writes.
+_TITLE_SET = "\x1b]0;{}\x07"
+_TITLE_CLEAR = "\x1b]0;\x07"
+#: Taskbar/tab progress (OSC 9;4, the ConEmu extension Windows Terminal, VTE,
+#: kitty and WezTerm adopted). State 1 is a normal determinate bar, state 0
+#: hides it again.
+_OSC_PROGRESS_SET = "\x1b]9;4;1;{}\x07"
+_OSC_PROGRESS_CLEAR = "\x1b]9;4;0\x07"
+#: Desktop notification: OSC 9 takes one line (iTerm2, kitty, WezTerm,
+#: Windows Terminal, ConEmu); OSC 777 takes ``notify;<title>;<body>``
+#: (rxvt-unicode, foot).
+_NOTIFY_OSC9 = "\x1b]9;{}\x07"
+_NOTIFY_OSC777 = "\x1b]777;notify;{};{}\x07"
+
+#: Terminals that do not interpret OSC 0 as a window title: they would print
+#: or ignore the bytes, so :meth:`Terminal.set_title` stays silent there.
+_NO_TITLE_TERMS = frozenset(
+    {"dumb", "unknown", "linux", "cons25", "ansi", "vt100", "vt220", "vt52"}
+)
+#: ``TERM_PROGRAM`` values known to raise an OSC 9 notification.
+_NOTIFY_OSC9_PROGRAMS = frozenset({"iterm.app", "wezterm", "ghostty"})
+#: ``TERM`` substrings that raise OSC 9 / OSC 777 respectively.
+_NOTIFY_OSC9_TERMS = ("kitty", "wezterm", "ghostty")
+_NOTIFY_OSC777_TERMS = ("rxvt", "foot")
+#: ``VTE_VERSION`` is ``major*1000 + minor*10 + patch`` (0.68.0 = 6800):
+#: VTE gained OSC 9;4 progress in 0.68.
+_VTE_PROGRESS_VERSION = 6800
+#: Unicode categories dropped from a label before it goes into an escape:
+#: controls (a BEL would end the OSC early), surrogates, line/paragraph breaks.
+_CONTROL_CATEGORIES = frozenset({"Cc", "Cs", "Zl", "Zp"})
 
 #: Device Status Report: the terminal answers with its cursor position.
 _CPR_QUERY = "\x1b[6n"
@@ -315,6 +348,55 @@ def _stdout_is_tty(out: Any) -> bool:
         return True  # unknown stream (a buffer in tests): let the timeout decide
 
 
+# -- advertised capabilities ------------------------------------------------
+
+
+def _term_name() -> str:
+    return os.environ.get("TERM", "").strip().lower()
+
+
+def _term_program() -> str:
+    return os.environ.get("TERM_PROGRAM", "").strip().lower()
+
+
+def _single_line(text: str, limit: int = 200) -> str:
+    """One line of printable text: no controls (no OSC terminator can hide)."""
+    flat = "".join(ch for ch in str(text) if unicodedata.category(ch) not in _CONTROL_CATEGORIES)
+    return flat[:limit]
+
+
+def _notify_sequence(text: str, title: str) -> str | None:
+    """The notification escape this terminal understands, or ``None``."""
+    term = _term_name()
+    program = _term_program()
+    if any(part in term for part in _NOTIFY_OSC777_TERMS):
+        return _NOTIFY_OSC777.format(title, text)
+    if (
+        any(part in term for part in _NOTIFY_OSC9_TERMS)
+        or program in _NOTIFY_OSC9_PROGRAMS
+        or os.environ.get("KITTY_WINDOW_ID")
+        or os.environ.get("WT_SESSION")
+        or os.environ.get("ConEmuANSI") == "ON"  # noqa: SIM112 - the variable is spelled this way
+    ):
+        return _NOTIFY_OSC9.format(text)
+    return None
+
+
+def _progress_supported() -> bool:
+    """Whether this terminal draws OSC 9;4 progress."""
+    if any(
+        part in _term_name() for part in ("kitty", "wezterm", "ghostty")
+    ) or _term_program() in ("wezterm", "ghostty"):
+        return True
+    if os.environ.get("KITTY_WINDOW_ID") or os.environ.get("WT_SESSION"):
+        return True
+    # ConEmu spells this variable with lower-case letters in the middle.
+    if os.environ.get("ConEmuANSI") == "ON":  # noqa: SIM112
+        return True
+    vte = os.environ.get("VTE_VERSION", "").strip()
+    return vte.isdigit() and int(vte) >= _VTE_PROGRESS_VERSION
+
+
 def _hook_signals() -> None:
     global _SIGNALS_HOOKED
     if _SIGNALS_HOOKED:
@@ -498,6 +580,7 @@ class Terminal:
             return
         self._running = False
         _ACTIVE_TERMINALS.discard(self)
+        self.write(self._reset_sequences())
         self.write(self._exit_sequences())
         if self._is_windows():
             if self._win_saved is not None:
@@ -515,6 +598,83 @@ class Terminal:
 
     def __exit__(self, *exc: Any) -> None:
         self.exit()
+
+    # -- title, notifications, progress, bell ------------------------------
+
+    def _escapes_ok(self) -> bool:
+        """Whether escape output can reach a terminal that interprets it.
+
+        False for a non-tty stdout, ``TERM=dumb``/``NO_COLOR`` (through the
+        theme's existing colour gate), and if that gate is unavailable.
+        """
+        if not _stdout_is_tty(self.stdout):
+            return False
+        try:
+            from ctx.term import theme
+        except ImportError:  # pragma: no cover - the package is one unit
+            return False
+        try:
+            return bool(theme.color_enabled())
+        except AttributeError:  # pragma: no cover - gate removed upstream
+            return False
+
+    def set_title(self, text: str) -> None:
+        """Set the window/tab title (OSC 0); :meth:`exit` clears it again.
+
+        No-op on an unsupported terminal, an empty title, or when the title was
+        cleaned down to nothing.
+        """
+        title = _single_line(text)
+        if not title or _term_name() in _NO_TITLE_TERMS or not self._escapes_ok():
+            return
+        self._title_set = True
+        self.write(_TITLE_SET.format(title))
+
+    def notify(self, text: str, *, title: str = "ctx") -> None:
+        """Raise a desktop notification, if this terminal supports one.
+
+        OSC 9 (iTerm2, kitty, WezTerm, Windows Terminal, ConEmu) or OSC 777
+        (rxvt-unicode, foot); silent everywhere else, including a non-tty,
+        ``TERM=dumb`` and ``NO_COLOR``. Never raises.
+        """
+        body = _single_line(text)
+        if not body or not self._escapes_ok():
+            return
+        sequence = _notify_sequence(body, _single_line(title, limit=64))
+        if sequence is not None:
+            self.write(sequence)
+
+    def set_progress(self, fraction: float | None) -> None:
+        """Report a 0..1 task progress (OSC 9;4); ``None`` clears the bar.
+
+        Silent where progress is not advertised (see the capability notes in
+        ``docs/terminal.md``); the value is clamped, so ``1.5`` is 100%.
+        """
+        if not self._escapes_ok() or not _progress_supported():
+            return
+        if fraction is None:
+            self._progress_set = False
+            self.write(_OSC_PROGRESS_CLEAR)
+            return
+        percent = round(max(0.0, min(1.0, float(fraction))) * 100)
+        self._progress_set = True
+        self.write(_OSC_PROGRESS_SET.format(percent))
+
+    def bell(self) -> None:
+        """Ring the terminal bell once (``BEL``); no-op on a dumb/non-tty."""
+        if self._escapes_ok():
+            self.write("\x07")
+
+    def _reset_sequences(self) -> str:
+        """Clear the window-level state this run set, so exit leaves no trace."""
+        parts: list[str] = []
+        if self._title_set:
+            parts.append(_TITLE_CLEAR)
+            self._title_set = False
+        if self._progress_set:
+            parts.append(_OSC_PROGRESS_CLEAR)
+            self._progress_set = False
+        return "".join(parts)
 
     # -- io ----------------------------------------------------------------
 
