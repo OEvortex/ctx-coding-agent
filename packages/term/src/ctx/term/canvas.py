@@ -46,6 +46,18 @@ _CONTROL_RE = re.compile(r"[\x00-\x08\x0a-\x1a\x1c-\x1f\x7f-\x9f]")
 #: of sequence the row painter hands through are the harmless ones.
 _FOREIGN_ESCAPE_RE = re.compile(r"\x1b(?!\[[0-9;:]*m)(?!\]8;;)(?!\\)")
 
+#: ``ESC [ row ; 1 H`` for each row a full repaint can reach, built once: a
+#: frame writes one per row, and formatting a hundred of them per frame is
+#: a measurable share of the frame.
+_MOVES = tuple(f"\x1b[{row};1H" for row in range(1, 1025))
+
+
+def _move(index: int) -> str:
+    """The absolute write that positions the caret at the start of ``index``."""
+    if index < len(_MOVES):
+        return _MOVES[index]
+    return f"\x1b[{index + 1};1H"
+
 
 @lru_cache(maxsize=16384)
 def _fit(row: str, cols: int) -> str:
@@ -116,7 +128,7 @@ class Painter:
                 # Always emit exactly one full-width row. A separate 2K first
                 # would briefly blank the line, and a screenshot (or a busy
                 # terminal) catches that gap as a solid bar through the picture.
-                body.append(f"\x1b[{index + 1};1H")
+                body.append(_move(index))
                 body.append(clipped)
         else:
             padded = list(self._last)
@@ -131,7 +143,7 @@ class Painter:
                 clipped = _fit(row, cols)
                 padded[index] = clipped
                 if clipped != self._last[index]:
-                    body.append(f"\x1b[{index + 1};1H")
+                    body.append(_move(index))
                     body.append(clipped)
 
         if height < self._rows and cols == self._cols:
@@ -141,7 +153,7 @@ class Painter:
             # resize (cols changed) reflows the screen, so nothing is inferred
             # there.
             for index in range(height, self._rows):
-                body.append(f"\x1b[{index + 1};1H\x1b[K")
+                body.append(_move(index) + "\x1b[K")
 
         if cursor is not None:
             # A row is written padded to the full width, so every row write
