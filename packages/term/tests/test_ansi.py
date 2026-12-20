@@ -2,13 +2,28 @@
 
 import re
 
-from ctx.term import ansi
+import pytest
+from ctx.term import ansi, theme
 
 _STRIP = re.compile(r"\x1b\[[0-9;]*m")
+
+#: What the vx-dark palette gives ``[red]``: its named colours are monochrome.
+ANSI_RED = theme.VX_DARK.dim_style
 
 
 def plain(text: str) -> str:
     return _STRIP.sub("", ansi.strip_ansi(text))
+
+
+@pytest.fixture
+def colour():
+    """A colour-enabled terminal with the dark palette active."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("NO_COLOR", raising=False)
+        patch.setenv("TERM", "xterm-256color")
+        theme.apply_theme(theme.VX_DARK)
+        yield
+    theme.apply_theme(theme.VX_DARK)
 
 
 class TestStripAndWidth:
@@ -214,6 +229,20 @@ class TestMarkupToAnsi:
     def test_unmatched_close_is_literal(self):
         out = ansi.markup_to_ansi("a[/nope]b")
         assert "[/nope]" in out
+
+    def test_closing_an_outer_tag_drops_its_style(self, colour):
+        out = ansi.markup_to_ansi("[red]a[bold]b[/red]c[/bold]")
+        assert plain(out) == "abc"
+        # ``c`` must be bold only: the code emitted before it resets, then
+        # re-applies bold. A bare ``\x1b[1m`` would leave red switched on.
+        tail = out[out.index("b") + 1 :]
+        assert tail.startswith(ansi.RESET + ansi.BOLD)
+
+    def test_sibling_close_keeps_the_style_that_is_still_open(self, colour):
+        out = ansi.markup_to_ansi("[red]a[bold]b[/bold]c[/red]")
+        assert plain(out) == "abc"
+        # Bold has to be turned off somehow, so red is reset and re-applied.
+        assert out[out.index("b") + 1 :].startswith(ansi.RESET + ANSI_RED)
 
     def test_hex_color_tag_is_literal(self):
         # _TAG_RE requires names to start with a letter, so [#rrggbb] never

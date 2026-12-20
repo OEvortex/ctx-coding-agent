@@ -749,13 +749,13 @@ def markup_to_ansi(text: str) -> str:
     current = ""
     pos = 0
 
-    def combined() -> str:
+    def combined() -> list[str]:
         codes: list[str] = []
         for _, sgr in active:
             for code in sgr.split(";"):
                 if code and code not in codes:
                     codes.append(code)
-        return ";".join(codes)
+        return codes
 
     for m in _TAG_RE.finditer(text):
         if m.start() > pos:
@@ -779,9 +779,18 @@ def markup_to_ansi(text: str) -> str:
         if literal:
             out.append(m.group(0))
         new = combined()
-        if new != current:
-            out.append(RESET if not new else f"\x1b[{new}m")
-            current = new
+        old = current.split(";") if current else []
+        if new != old:
+            if not new:
+                out.append(RESET)
+            elif set(old) <= set(new):
+                out.append(f"\x1b[{';'.join(new)}m")
+            else:
+                # A tag closed while inner ones stayed open. The remaining
+                # codes cannot turn the dropped attribute off -- ``1m`` does
+                # not stop ``31m`` -- so reset first, then reapply them.
+                out.append(RESET + f"\x1b[{';'.join(new)}m")
+            current = ";".join(new)
         pos = m.end()
     if pos < len(text):
         out.append(text[pos:])
