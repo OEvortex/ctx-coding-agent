@@ -12,7 +12,7 @@ from ctx.term import table
 
 | Symbol | What it is |
 |---|---|
-| `render(rows, cols, *, headers=False, align="l", style="light", theme=None)` | Rows for the table, at most `cols` cells wide. `[]` for no rows. |
+| `render(rows, cols, *, headers=False, align="l", style="light", theme=None, wrap=True)` | Rows for the table, at most `cols` cells wide. `[]` for no rows. |
 | `STYLES` | `("light", "heavy", "ascii", "none")`. |
 
 ## A table at its natural width
@@ -46,6 +46,44 @@ table.render(rows, 34, headers=True, align="lllr")
 ```
 
 ```
+CONTA│IMAGE       │STATUS│   PORTS
+INER │            │      │        
+─────┼────────────┼──────┼────────
+vtx-w│ghcr.io/vort│Up 3  │127.0.0.
+eb   │ex/web:1.4  │hours │  1:8000
+vtx-d│postgres:16 │Up 3  │    5432
+b    │            │hours │        
+vtx-c│redis:7     │Exited│       -
+ache │            │(0)   │        
+```
+
+Columns give up cells in proportion to their natural width, so the wide image
+column keeps more cells than the narrow status one. A shrunk cell **wraps**
+its text at word boundaries over as many lines as it needs, a word wider than
+its column is hard-split between glyphs (as prose is), and the cells beside a
+taller one are padded at the top, so the row grows taller instead of losing
+text. The header rule still sits directly under the header row, and a shrunk
+table is exactly `cols` cells wide on every row.
+
+A two-cell glyph cannot fit a one-cell column, so that is the one place
+wrapping cannot help: the cell is cut with a trailing `…` on a glyph boundary
+(`ansi.clip`), never left half-painted.
+
+A newline inside a cell is a hard line break:
+
+```python
+table.render([["first\nsecond", "42"]], 30)
+# 'first │42'
+# 'second│  '
+```
+
+### Turn wrapping off
+
+```python
+table.render(rows, 34, headers=True, align="lllr", wrap=False)
+```
+
+```
 CONT…│IMAGE       │STATUS│   PORTS
 ─────┼────────────┼──────┼────────
 vtx-…│ghcr.io/vor…│Up 3 …│127.0.0…
@@ -53,16 +91,13 @@ vtx-…│postgres:16 │Up 3 …│    5432
 vtx-…│redis:7     │Exite…│       -
 ```
 
-Columns give up cells in proportion to their natural width, so the wide image
-column keeps more cells than the narrow status one. Every column keeps at
-least one cell plus one separator; a cell that no longer fits is cut and ends
-in `…`. The cut is made with `ansi.clip`, on a glyph boundary: a two-cell
-glyph is never left half-painted, and a cut row measures what it claims.
+`wrap=False` keeps one line per cell and cuts anything that no longer fits
+with `…`: right for dense numeric listings and machine output, where a taller
+row costs more than the tail of a cell.
 
 When even one cell per column plus its separator does not fit in `cols`, the
 trailing columns are dropped rather than the row overflowing. `cols=1` paints
-the first column at one cell (a one-cell column of an over-long cell is just
-`…`) and does not raise.
+the first column at one cell, one wrapped line per row, and does not raise.
 
 ## Alignment
 

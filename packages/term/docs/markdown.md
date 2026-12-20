@@ -60,12 +60,12 @@ survive) and laid out by [`ctx.term.table`](table.md):
   `─┼─` rule.
 - Columns keep their natural width, so a narrow table stays narrow. A
   table wider than the pane shrinks every column in proportion to its
-  width, and a cell that no longer fits is cut with a trailing `…` on a
-  glyph boundary — every row stays inside `cols`, never overflowing or
-  spilling onto a continuation row. Below one cell per column the
-  trailing columns are dropped.
-- `<br>` in a cell reads as a space (a cell is one row); tabs expand
-  in-cell.
+  width and a shrunk cell **wraps** its text over as many rows as it needs,
+  its neighbours padded at the top: no content is lost and every row stays
+  inside `cols`. Only a glyph that cannot fit a one-cell column falls back
+  to a `…` cut. Below one cell per column the trailing columns are
+  dropped.
+- `<br>` in a cell is a hard line break; tabs expand in-cell.
 - `streaming=True` is accepted for callers re-rendering a half-arrived
   reply; widths follow what has arrived, and every row still fits.
 - Indented tables keep their indent (max 3). Back-to-back tables split at
