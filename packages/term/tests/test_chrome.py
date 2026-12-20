@@ -11,7 +11,7 @@ def plain(text: str) -> str:
 
 
 def plain_rows(rows: list[str]) -> list[str]:
-    return [ansi.strip_ansi(row) for row in rows]
+    return [ansi.strip_ansi(row).rstrip() for row in rows]
 
 
 class TestRule:
@@ -315,3 +315,96 @@ class TestSpinner:
         assert chrome.spinner(7) == chrome.SPINNER[0]
         monkeypatch.delenv("VX_REDUCED_MOTION")
         assert chrome.spinner(7) == chrome.SPINNER[7]
+
+
+TABS = ["one", "two", "three", "four", "five", "six", "seven", "eight"]
+
+
+class TestTabs:
+    @pytest.mark.parametrize("cols", [100, 40, 20])
+    def test_every_row_is_exactly_cols(self, cols):
+        for style in ("plain", "line", "box"):
+            rows = chrome.tabs(TABS, 3, cols, style=style)
+            assert all(ansi.width(row) == cols for row in rows), style
+
+    def test_all_eight_fit_at_100(self):
+        row = plain(chrome.tabs(TABS, 0, 100)[0])
+        assert all(label in row for label in TABS)
+        assert not row.rstrip().endswith(("+1", "+2"))
+
+    def test_the_overflow_note_counts_the_hidden_tabs(self):
+        row = plain(chrome.tabs(TABS, 0, 40)[0])
+        assert "one" in row and "+4" in row  # four of eight tabs are hidden
+        assert "eight" not in row
+
+    def test_the_active_tab_scrolls_into_view(self):
+        row = plain(chrome.tabs(TABS, 6, 40)[0])
+        assert "seven" in row
+        assert row.lstrip().startswith("+4")  # four tabs before it are hidden
+
+    def test_the_last_tab_is_reachable(self):
+        row = plain(chrome.tabs(TABS, 7, 30)[0])
+        assert "eight" in row
+        assert row.lstrip().startswith("+5")
+
+    def test_the_active_tab_is_never_hidden(self):
+        for active in range(len(TABS)):
+            for cols in (12, 20, 40, 60):
+                row = plain(chrome.tabs(TABS, active, cols)[0])
+                assert TABS[active][: max(1, cols // 2)] in row, (active, cols)
+
+    def test_a_label_wider_than_the_strip_is_clipped(self):
+        rows = chrome.tabs(["a label much wider than the strip"], 0, 20)
+        assert all(ansi.width(row) == 20 for row in rows)
+        assert "…" in plain(rows[0])
+
+    def test_a_narrow_strip_drops_the_notes_before_the_active_label(self):
+        row = plain(chrome.tabs(["abcdefghij", "second"], 0, 8)[0])
+        assert "abc" in row and "+1" not in row
+
+    def test_cjk_labels_stay_cell_exact(self):
+        for cols in (20, 30, 40):
+            rows = chrome.tabs(["参数", "gamma", "délta", "中文标题"], 1, cols)
+            assert all(ansi.width(row) == cols for row in rows), cols
+        assert "参数" in plain(chrome.tabs(["参数", "gamma"], 0, 40)[0])
+
+    def test_the_line_style_underlines_the_active_tab(self):
+        label_row, rule_row = (plain(row) for row in chrome.tabs(TABS, 0, 100))
+        start = label_row.index("one") - 1  # the active tab's leading pad cell
+        assert rule_row.count("━") == 5
+        assert rule_row.index("━") == start
+
+    def test_the_plain_style_is_one_row(self):
+        assert len(chrome.tabs(TABS, 0, 40, style="plain")) == 1
+
+    def test_the_box_style_frames_three_rows(self):
+        rows = plain_rows(chrome.tabs(["a", "b"], 0, 12, style="box"))
+        assert len(rows) == 3
+        assert rows[0].startswith("╭") and rows[0].endswith("╮")
+        assert rows[1].startswith("│") and rows[1].endswith("│")
+        assert rows[2].startswith("╰") and rows[2].endswith("╯")
+
+    def test_the_box_style_degrades_below_three_columns(self):
+        for cols in (0, 1, 2):
+            rows = chrome.tabs(["a", "b"], 0, cols, style="box")
+            assert len(rows) == 1
+            assert ansi.width(rows[0]) == cols
+
+    def test_the_active_tab_uses_the_selected_style(self):
+        row = chrome.tabs(["a", "b"], 1, 20)[0]
+        assert f"{theme.current().selected_completion_style} b " in row
+        assert f"{theme.current().dim_style} a " in row
+
+    def test_an_empty_strip_is_one_blank_row(self):
+        assert chrome.tabs([], 0, 10) == [""]
+
+    def test_a_zero_width_strip_is_blank(self):
+        assert chrome.tabs(["a"], 5, 0) == [""]
+
+    def test_the_active_index_clamps(self):
+        row = plain(chrome.tabs(["a", "b"], 99, 20)[0])
+        assert row.startswith(" a ") and theme.current().selected_completion_style
+
+    def test_an_unknown_style_is_refused(self):
+        with pytest.raises(ValueError, match="Unknown tab style"):
+            chrome.tabs(["a"], 0, 10, style="fancy")

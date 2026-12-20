@@ -8,6 +8,11 @@ from :mod:`ctx.term.theme`.
 
 The layout is cell-accurate: widths are measured with :mod:`ctx.term.ansi`, so a
 row clipped here never wraps a lone wide glyph onto the next line.
+
+The second half is a small widget set for an agent's own panes: a tab strip
+(:func:`tabs`), a foldable tree (:class:`Tree`), a rolling scrollback pane for
+streamed tool output (:class:`Log`), and two number displays
+(:func:`sparkline`, :func:`digits`).
 """
 
 from __future__ import annotations
@@ -293,3 +298,131 @@ def spinner(frame: int, *, reduced: bool | None = None) -> str:
     if still:
         return SPINNER[0]
     return SPINNER[int(frame) % len(SPINNER)]
+
+
+#: Tab strip styles: ``plain`` is the labels alone, ``line`` adds an underline
+#: under the active tab, ``box`` frames the whole strip.
+_TAB_STYLES: tuple[str, ...] = ("line", "box", "plain")
+
+
+def tabs(
+    labels: Sequence[str],
+    active: int,
+    cols: int,
+    *,
+    style: str = "line",
+    theme: _theme.Theme | None = None,
+) -> list[str]:
+    """A tab strip exactly ``cols`` cells wide with the active tab marked.
+
+    Labels are rendered as ``" label "`` and joined by two spaces. The active
+    tab paints in ``selected_completion_style``, the others dim, and the
+    ``+N`` overflow notes in ``statusline_style``.
+
+    When the labels do not fit, the strip is a window centred on the active
+    tab: tabs after it are added first (a tab bar follows the selection), then
+    tabs before it, until the row is full. Hidden tabs are counted by a ``+N``
+    note on the side they were dropped from, so ``+3  b  c  d  e  +2`` says
+    three tabs before ``b`` and two after ``e``. The active tab is never
+    scrolled out of view; a label longer than the strip is clipped with
+    :func:`ctx.term.ansi.clip_ellipsis`, and the overflow notes are dropped
+    before the active label loses cells.
+
+    ``style`` is ``line`` (default: the label row plus a divider with a heavy
+    bar under the active tab), ``plain`` (the label row alone) or ``box`` (the
+    strip inside a rounded frame, three rows). ``box`` below three columns and
+    an empty ``labels`` both fall back to the plain row, which is always a
+    single row.
+    """
+    if style not in _TAB_STYLES:
+        raise ValueError(f"Unknown tab style {style!r}. Choose from: {', '.join(_TAB_STYLES)}")
+    t = theme or _theme.current()
+    width = max(0, int(cols))
+    names = [str(label) for label in labels]
+    if not names or width <= 0:
+        return [""]
+    index = max(0, min(int(active), len(names) - 1))
+    if style == "box":
+        if width < 3:
+            return [_tab_row(names, index, width, t)[0]]
+        inner = width - 2
+        row, _start, _span = _tab_row(names, index, inner, t)
+        return [
+            f"{t.divider_style}╭{ansi.repeat('─', inner)}╮{ansi.RESET}",
+            f"{t.divider_style}│{ansi.RESET}{row}{t.divider_style}│{ansi.RESET}",
+            f"{t.divider_style}╰{ansi.repeat('─', inner)}╯{ansi.RESET}",
+        ]
+    row, start, span = _tab_row(names, index, width, t)
+    if style == "line":
+        return [row, _tab_underline(start, span, width, t)]
+    return [row]
+
+
+def _tab_row(
+    names: Sequence[str], index: int, width: int, t: _theme.Theme
+) -> tuple[str, int, int]:
+    """The label row, plus the active tab's start cell and visible width."""
+    gap = 2
+    n = len(names)
+    segw = [ansi.width(f" {name} ") for name in names]
+
+    def items(lo: int, hi: int) -> list[tuple[int | None, str]]:
+        out: list[tuple[int | None, str]] = []
+        if lo > 0:
+            out.append((None, f"+{lo}"))
+        out.extend((i, f" {names[i]} ") for i in range(lo, hi + 1))
+        if hi < n - 1:
+            out.append((None, f"+{n - 1 - hi}"))
+        return out
+
+    def spanned(parts: Sequence[tuple[int | None, str]]) -> int:
+        return sum(segw[i] if i is not None else ansi.width(text) for i, text in parts) + gap * (
+            len(parts) - 1
+        )
+
+    lo = hi = index
+    while hi + 1 < n and spanned(items(lo, hi + 1)) <= width:
+        hi += 1
+    while lo - 1 >= 0 and spanned(items(lo - 1, hi)) <= width:
+        lo -= 1
+
+    parts = items(lo, hi)
+    while spanned(parts) > width:
+        # Only the overflow notes can give way before the active label does.
+        note = next((k for k in range(len(parts) - 1, -1, -1) if parts[k][0] is None), None)
+        if note is None:
+            break
+        parts.pop(note)
+
+    chunks: list[str] = []
+    used = 0
+    start = span = 0
+    for position, (i, text) in enumerate(parts):
+        if position:
+            chunks.append(" " * gap)
+            used += gap
+        shown = ansi.width(text)
+        if used + shown > width:
+            text = ansi.clip_ellipsis(text, max(0, width - used))
+            shown = ansi.width(text)
+        if i is None:
+            chunks.append(f"{t.statusline_style}{text}{ansi.RESET}")
+        elif i == index:
+            start, span = used, shown
+            chunks.append(f"{t.selected_completion_style}{text}{ansi.RESET}")
+        else:
+            chunks.append(f"{t.dim_style}{text}{ansi.RESET}")
+        used += shown
+    return ansi.pad("".join(chunks), width), start, span
+
+
+def _tab_underline(start: int, span: int, width: int, t: _theme.Theme) -> str:
+    """The ``line`` style's divider with a heavy bar under the active tab."""
+    lead = max(0, min(start, width))
+    mid = max(0, min(span, width - lead))
+    tail = max(0, width - lead - mid)
+    return (
+        f"{t.divider_style}{ansi.repeat('─', lead)}{ansi.RESET}"
+        f"{t.tag_style}{ansi.repeat('━', mid)}{ansi.RESET}"
+        f"{t.divider_style}{ansi.repeat('─', tail)}{ansi.RESET}"
+    )
