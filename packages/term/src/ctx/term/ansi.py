@@ -429,6 +429,128 @@ def clip_ellipsis(text: str, limit: int) -> str:
     return clip(text, limit - mark_cells) + mark
 
 
+def truncate_start(text: str, limit: int) -> str:
+    """The last ``limit`` cells of styled text, a leading ``…`` when it was cut.
+
+    The mirror of :func:`clip_ellipsis`: it keeps the *tail* so a file name or
+    a command's end stays visible instead of the path's root. The mark is
+    measured, not assumed, and the cut lands on a glyph boundary -- a wide
+    glyph is whole or absent, never halved. Styling (and a hyperlink) still
+    open where the tail begins is re-opened on it and closed at its end, so the
+    result cannot leak a style into whatever follows. Text that already fits is
+    returned unchanged; ``limit`` too narrow for the mark yields ``""``.
+    """
+    if limit <= 0:
+        return ""
+    if width(text) <= limit:
+        return text
+    mark = "…"
+    mark_cells = width(mark)
+    if limit < mark_cells:
+        return ""
+    return mark + _suffix_cells(text, limit - mark_cells)
+
+
+def center(text: str, width: int) -> str:
+    """``text`` with leading spaces so it sits in the middle of ``width`` cells.
+
+    Trailing cells are left for the caller's row filler, as the sidebar
+    dashboard expects: an odd remainder leans left. Text wider than ``width``
+    is trimmed at ``width`` rather than overflowing, and a wide glyph is never
+    cut in half.
+    """
+    if width <= 0:
+        return ""
+    lead = max(0, (width - _width_cached(text)) // 2)
+    return clip(" " * lead + text, width)
+
+
+def _suffix_cells(text: str, cells: int) -> str:
+    """The last ``cells`` cells of styled ``text``, on a glyph boundary.
+
+    Mirrors :func:`clip`'s accounting (tabs, ZWJ sequences, VS16), scanning
+    forward once so the SGR state at the cut can be replayed onto the tail and
+    any still open at the end is closed.
+    """
+    if cells <= 0:
+        return ""
+    tokens: list[tuple[str, int]] = []
+    total = 0
+    previous = 1
+    joined = False
+    active: list[str] = []
+    link_open = ""
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\x1b":
+            m = _OSC_RE.match(text, i)
+            if m:
+                seq = m.group(0)
+                tokens.append((seq, 0))
+                body = seq[2:-1] if seq.endswith("\x07") else seq[2:-2]
+                if body.startswith("8;;"):
+                    link_open = seq if body[3:] else ""
+                i = m.end()
+                continue
+            m = _ANSI_RE.match(text, i)
+            if m:
+                seq = m.group(0)
+                tokens.append((seq, 0))
+                if seq == RESET:
+                    active.clear()
+                elif seq.endswith("m"):
+                    active.append(seq)
+                i = m.end()
+                continue
+            i += 1
+            continue
+        if ch == "\t":
+            cw = TAB_CELLS - (total % TAB_CELLS)
+            next_previous, next_joined = 1, False
+        elif ch == "\ufe0f":
+            cw = 1 if previous == 1 else 0
+            next_previous, next_joined = 2, False
+        elif ch == "\u200d":
+            cw = 0
+            next_previous, next_joined = 1, True
+        else:
+            cw = 0 if joined else char_width(ch)
+            next_previous = cw if cw else previous
+            next_joined = False
+        tokens.append((ch, cw))
+        total += cw
+        previous, joined = next_previous, next_joined
+        i += 1
+    target = total - cells
+    drop = 0
+    cut = len(tokens)
+    for index, (_piece, cw) in enumerate(tokens):
+        if drop >= target:
+            cut = index
+            break
+        drop += cw
+    # Replay the style and hyperlink still open where the tail starts.
+    replay: list[str] = []
+    link_at_cut = ""
+    for piece, _cw in tokens[:cut]:
+        if piece == RESET:
+            replay.clear()
+        elif piece.startswith("\x1b]8;;"):
+            body = piece[2:-1] if piece.endswith("\x07") else piece[2:-2]
+            link_at_cut = piece if body[3:] else ""
+        elif piece.startswith("\x1b") and piece.endswith("m"):
+            replay.append(piece)
+    head = (link_at_cut if link_at_cut else "") + "".join(replay)
+    body = head + "".join(piece for piece, _cw in tokens[cut:])
+    if link_open:
+        body += "\x1b]8;;\x1b\\"
+    if active:
+        body += RESET
+    return body
+
+
 REVERSE = "\x1b[7m"
 REVERSE_OFF = "\x1b[27m"
 

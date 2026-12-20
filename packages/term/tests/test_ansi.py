@@ -164,6 +164,94 @@ class TestClip:
         assert out.count("👨") == 1
 
 
+class TestTruncateStart:
+    def test_keeps_the_tail_with_a_leading_mark(self):
+        assert ansi.truncate_start("abcdef", 4) == "…def"
+
+    def test_a_string_that_fits_is_unchanged(self):
+        assert ansi.truncate_start("abc", 3) == "abc"
+        assert ansi.truncate_start("hi", 10) == "hi"
+
+    def test_limit_zero_is_empty(self):
+        assert ansi.truncate_start("hello", 0) == ""
+        assert ansi.truncate_start("hello", -3) == ""
+
+    def test_one_cell_holds_only_the_mark(self):
+        assert ansi.truncate_start("hello", 1) == "…"
+
+    def test_cjk_never_splits_a_glyph(self):
+        out = ansi.truncate_start("世界abc", 4)
+        assert ansi.width(out) <= 4
+        assert plain(out).endswith("abc")
+
+    def test_a_wide_glyph_straddling_the_cut_is_dropped_whole(self):
+        out = ansi.truncate_start("abc世界", 4)
+        assert ansi.width(out) <= 4
+        assert plain(out) == "…界"
+
+    def test_a_zwj_sequence_stays_one_glyph(self):
+        family = "👨‍👩‍👧‍👦"
+        out = ansi.truncate_start(family * 3, 3)
+        assert ansi.width(out) <= 3
+        assert out.count("👨") == 1
+
+    def test_styling_that_spans_the_cut_is_reopened(self):
+        out = ansi.truncate_start("\x1b[31mhello\x1b[0m", 4)
+        assert "\x1b[31m" in out
+        assert plain(out) == "…llo"
+        assert out.endswith(ansi.RESET)
+
+    def test_a_hyperlink_open_at_the_cut_is_reopened(self):
+        out = ansi.truncate_start(ansi.osc8("https://x.test", "longlink"), 5)
+        assert "\x1b]8;;https://x.test\x1b\\" in out
+        assert "\x1b]8;;\x1b\\" in out
+        assert plain(out) == "…link"
+
+    def test_never_exceeds_the_limit_in_ambiguous_wide_mode(self):
+        ansi.set_ambiguous(True)
+        try:
+            for text in ("hello", "日本語のテキスト", "héllo wörld", "👍🏽 emoji"):
+                for limit in range(0, 14):
+                    out = ansi.truncate_start(text, limit)
+                    assert ansi.width(out) <= limit, (text, limit, out)
+            assert ansi.width(ansi.truncate_start("hello", 1)) == 0
+        finally:
+            ansi.set_ambiguous(None)
+
+
+class TestCenter:
+    def test_leading_spaces_centre_the_line(self):
+        assert ansi.center("abc", 10) == "   abc"
+
+    def test_a_line_at_the_width_is_unchanged(self):
+        assert ansi.center("abcde", 5) == "abcde"
+        assert ansi.center("abc", 2) == "ab"
+
+    def test_wider_text_is_trimmed_not_overflowed(self):
+        out = ansi.center("abcdef", 3)
+        assert out == "abc"
+        assert ansi.width(out) <= 3
+
+    def test_width_zero_is_empty(self):
+        assert ansi.center("abc", 0) == ""
+
+    def test_cjk_is_measured_in_cells(self):
+        out = ansi.center("世界", 10)
+        assert out.startswith("   ")
+        assert ansi.width(out) <= 10
+
+    def test_a_wide_glyph_is_never_halved_by_the_trim(self):
+        out = ansi.center("世界", 3)
+        assert ansi.width(out) <= 3
+        assert out == "世"
+
+    def test_styled_text_keeps_its_escape(self):
+        out = ansi.center("\x1b[31mx\x1b[0m", 5)
+        assert out.startswith("  ")
+        assert "\x1b[31m" in out
+        assert plain(out) == "  x"
+
+
 class TestColours:
     def test_truecolor_needs_a_promise(self, monkeypatch):
         monkeypatch.delenv("COLORTERM", raising=False)
