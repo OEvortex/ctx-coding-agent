@@ -1,5 +1,7 @@
 """Key decoding: the sequences a terminal sends for the keys vx binds."""
 
+from typing import ClassVar
+
 import ctx.term.keys as keys
 import pytest
 from ctx.term.keys import KeyDecoder
@@ -332,3 +334,199 @@ class TestChordEncoding:
     def test_a_chord_needs_a_key_after_its_modifiers(self):
         with pytest.raises(ValueError):
             keys.parse_chord("ctrl+")
+
+
+def kitty(*seqs: bytes) -> list[keys.KeyEvent]:
+    decoder = KeyDecoder(structured=True, kitty=True)
+    out: list[keys.KeyEvent] = []
+    for seq in seqs:
+        out.extend(decoder.feed(seq))
+    return out
+
+
+def kitty_strings(*seqs: bytes) -> list[str]:
+    decoder = KeyDecoder(kitty=True)
+    out: list[str] = []
+    for seq in seqs:
+        out.extend(decoder.feed(seq))
+    return out
+
+
+class TestKittyProtocol:
+    """The protocol's ``CSI key[:shifted];mods[:event];text u`` form."""
+
+    def test_shift_enter(self):
+        assert kitty(b"\x1b[13;2u") == [keys.KeyEvent("enter", frozenset({"shift"}))]
+
+    def test_ctrl_enter(self):
+        assert kitty(b"\x1b[13;5u") == [keys.KeyEvent("enter", frozenset({"ctrl"}))]
+
+    def test_shifted_letter_keeps_its_modifier_and_carries_the_text(self):
+        (event,) = kitty(b"\x1b[97:65;2;65u")
+        assert event == keys.KeyEvent("a", frozenset({"shift"}), "text", "A")
+        assert event.chord == "shift+a"
+
+    def test_plain_letter_with_text(self):
+        (event,) = kitty(b"\x1b[97;1;97u")
+        assert event == keys.KeyEvent("a", frozenset(), "text", "a")
+
+    def test_shifted_digit_reports_the_symbol_it_types(self):
+        (event,) = kitty(b"\x1b[49:33;2;33u")
+        assert (event.name, event.mods, event.text) == ("1", frozenset({"shift"}), "!")
+        assert event.chord == "shift+1"
+
+    def test_control_chord_inserts_nothing(self):
+        (event,) = kitty(b"\x1b[105;5u")
+        assert event == keys.KeyEvent("i", frozenset({"ctrl"}))
+        assert event.text is None
+
+    def test_ctrl_bracket_is_its_own_key_now(self):
+        # ``ESC [`` is a CSI opener in a legacy stream; the protocol names it.
+        (event,) = kitty(b"\x1b[91;5u")
+        assert event == keys.KeyEvent("[", frozenset({"ctrl"}))
+
+    def test_shift_letter_survives_a_split_read(self):
+        assert kitty(b"\x1b[97:65;2", b";65u") == [
+            keys.KeyEvent("a", frozenset({"shift"}), "text", "A")
+        ]
+
+    def test_release_and_repeat_event_types(self):
+        assert kitty(b"\x1b[97;1:3u")[0].event == "release"
+        assert kitty(b"\x1b[97;1:2u")[0].event == "repeat"
+        assert kitty(b"\x1b[97;1:1u")[0].event == "press"
+        assert kitty(b"\x1b[97;1u")[0].event == "press"
+
+    def test_release_names_the_same_chord_as_its_press(self):
+        press, release = kitty(b"\x1b[13;5u", b"\x1b[13;5:3u")
+        assert press.chord == release.chord == "ctrl+enter"
+
+    def test_f13_is_a_named_key(self):
+        assert kitty(b"\x1b[57376u") == [keys.KeyEvent("f13")]
+        assert kitty(b"\x1b[57376;2u") == [keys.KeyEvent("f13", frozenset({"shift"}))]
+
+    def test_functional_key_with_an_event_type(self):
+        # kitty keeps the legacy shape for functional keys, with the event
+        # type as a sub-field of the modifier.
+        (event,) = kitty(b"\x1b[1;5:3A")
+        assert event == keys.KeyEvent("up", frozenset({"ctrl"}), "key", None, "release")
+
+    def test_kitty_tilde_codes_the_legacy_tables_do_not_have(self):
+        assert kitty(b"\x1b[13;2:1~") == [keys.KeyEvent("f3", frozenset({"shift"}))]
+        assert kitty(b"\x1b[7;1:1~") == [keys.KeyEvent("home")]
+
+    def test_shift_tab_in_either_spelling(self):
+        assert kitty(b"\x1b[9;2u") == [keys.KeyEvent("tab", frozenset({"shift"}))]
+        assert kitty(b"\x1b[1;2:1Z") == [keys.KeyEvent("tab", frozenset({"shift"}))]
+
+    def test_a_text_input_event_names_the_text(self):
+        # No key: the OS gave the terminal text (an IME), so text is the event.
+        assert kitty(b"\x1b[0;;229u") == [keys.KeyEvent("\u00e5", frozenset(), "text", "\u00e5")]
+
+    def test_alt_wrapped_kitty_event(self):
+        (event,) = kitty(b"\x1b\x1b[97;5u")
+        assert event == keys.KeyEvent("a", frozenset({"ctrl", "alt"}))
+
+    def test_a_serial_field_degrades_to_unknown(self):
+        # Serials are only sent when requested; a field we do not know must not
+        # be guessed at.
+        assert kitty(b"\x1b[97;1;97;4714u") == [
+            keys.KeyEvent("csi:97;1;97;4714u", frozenset(), "unknown")
+        ]
+
+    def test_unmapped_private_use_key_degrades(self):
+        # LEFT_SHIFT and friends are reported once events are on; the toolkit
+        # has no name for them.
+        assert kitty(b"\x1b[57441u") == [keys.KeyEvent("csi:57441u", frozenset(), "unknown")]
+
+    def test_malformed_sequences_recover(self):
+        assert kitty(b"\x1b[u")[0].kind == "unknown"
+        events = kitty(b"\x1b[9999999999u", b"a")  # no such code point
+        assert [e.kind for e in events] == ["unknown", "text"]
+        assert events[1].text == "a"
+
+    def test_protocol_off_leaves_the_sequence_unknown(self):
+        assert decode(b"\x1b[13;2u") == ["csi:13;2u"]
+        assert structured(b"\x1b[13;2u") == [keys.KeyEvent("csi:13;2u", frozenset(), "unknown")]
+
+    def test_unstructured_strings(self):
+        # Legacy hosts keep working: presses look like legacy spellings and a
+        # release is marked so a host can still debounce.
+        assert kitty_strings(b"\x1b[13;2u", b"\x1b[97:65;2;65u", b"\x1b[97;1:3u") == [
+            "shift+enter",
+            "shift+a",
+            "release:a",
+        ]
+
+    def test_repeat_reads_as_a_press_for_string_hosts(self):
+        assert kitty_strings(b"\x1b[97;1:2u") == ["a"]
+
+
+class TestKittyModeFromTheProcessFlag:
+    """``set_keyboard_protocol`` is the switch the Terminal maintains."""
+
+    @pytest.fixture(autouse=True)
+    def protocol(self):
+        keys.set_keyboard_protocol(False)
+        yield
+        keys.set_keyboard_protocol(False)
+
+    def test_decoder_follows_the_module_flag(self):
+        assert keys.keyboard_protocol() is False
+        assert structured(b"\x1b[13;2u")[0].kind == "unknown"
+        keys.set_keyboard_protocol(True)
+        assert keys.keyboard_protocol() is True
+        assert structured(b"\x1b[13;2u") == [keys.KeyEvent("enter", frozenset({"shift"}))]
+
+    def test_an_explicit_argument_beats_the_flag(self):
+        keys.set_keyboard_protocol(True)
+        decoder = KeyDecoder(structured=True, kitty=False)
+        assert decoder.feed(b"\x1b[13;2u")[0].kind == "unknown"
+
+
+class TestLegacyCorpus:
+    """A capture of the legacy decoder, so a regression is a red test.
+
+    Every sequence here is what the pre-protocol decoder reported; the protocol
+    work must not move a single one of them.
+    """
+
+    CAPTURE: ClassVar[list[tuple[bytes, list[str]]]] = [
+        (b"a", ["a"]),
+        (b"A", ["A"]),
+        ("é".encode(), ["é"]),
+        (b"\r\n", ["enter", "enter"]),
+        (b"\t", ["tab"]),
+        (b"\x7f\x08", ["backspace", "backspace"]),
+        (b"\x03\x04\x1a\x01", ["ctrl+c", "ctrl+d", "ctrl+z", "ctrl+a"]),
+        (b"\x1b[A\x1b[B\x1b[C\x1b[D", ["up", "down", "right", "left"]),
+        (b"\x1bOA\x1b[H\x1b[F", ["up", "home", "end"]),
+        (b"\x1b[2~\x1b[3~\x1b[5~\x1b[6~", ["insert", "delete", "pageup", "pagedown"]),
+        (b"\x1b[Z", ["shift+tab"]),
+        (b"\x1b[1;5D\x1b[1;2C", ["ctrl+left", "shift+right"]),
+        (b"\x1b[5;5~\x1b[6;2~", ["ctrl+pageup", "shift+pagedown"]),
+        (b"\x1bOP\x1bOQ\x1bOR\x1bOS", ["f1", "f2", "f3", "f4"]),
+        (
+            b"\x1b[15~\x1b[17~\x1b[18~\x1b[19~\x1b[20~\x1b[21~\x1b[23~\x1b[24~",
+            ["f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"],
+        ),
+        (b"\x1b[15;2~\x1b[15;5~", ["shift+f5", "ctrl+f5"]),
+        (b"\x1bI", ["alt+I"]),
+        (b"\x1b\x1b[5~", ["alt+pageup"]),
+        (b"\x1b[I", ["focus:in"]),
+        (b"\x1b[O", ["focus:out"]),
+        (b"\x1b[1;2Z", ["csi:1;2Z"]),
+        (b"\x1b[<64;10;5M", ["mouse:wheelup:10:5"]),
+        (b"\x1b[<0;3;4M\x1b[<0;3;4m", ["mouse:left:3:4", "mouse:release:3:4"]),
+        (b"\x1b[200~a\x1b[Zb\x1b[201~", ["paste:a\x1b[Zb"]),
+        (b"\x1b[13;2u", ["csi:13;2u"]),
+        (b"\x1b[97;5u", ["csi:97;5u"]),
+        # Without the protocol, kitty's event sub-field is not a parameter:
+        # the CSI stops at the colon and the rest is typed text.
+        (b"\x1b[1;5:3A", ["csi:", "3", "A"]),
+        (b"\x1b[<0;3;4;7M", ["csi:<0;3;4;7M"]),
+        (b"\x1b[5\x07a", ["csi:", "a"]),
+    ]
+
+    def test_legacy_events_are_unchanged(self):
+        for data, expected in self.CAPTURE:
+            assert decode(data) == expected, data

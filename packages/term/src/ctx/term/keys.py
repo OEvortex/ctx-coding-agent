@@ -11,11 +11,18 @@ splitting strings. :class:`Bindings` is a chord registry on top of that, and
 :func:`parse_chord` / :func:`bytes_for_chord` are its link back to the
 decoder: a written chord is accepted only if feeding the bytes a terminal
 sends for it really reports that chord back.
+
+With the kitty keyboard protocol enabled (:func:`set_keyboard_protocol`, which
+:meth:`ctx.term.terminal.Terminal.enter` turns on when it pushed the flags) the
+decoder also reads kitty's ``CSI key ; mods ; text u`` form: ``shift+enter``,
+``ctrl+enter``, ``shift+<letter>``, ``f13``..``f35`` and key release/repeat
+events become real. Legacy decoding is untouched when the protocol is off.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any
@@ -98,6 +105,61 @@ _MODIFIERS = {
 _MODIFIED_CSI = re.compile(r"^(?P<code>\d*)(?:;(?P<mod>\d+))?(?P<final>[A-Za-z~])$")
 
 
+# -- kitty keyboard protocol -------------------------------------------------
+#
+# ``CSI key[:shifted[:base]] ; mods[:event] ; text u``, plus the legacy-shaped
+# forms for functional keys (``CSI 1;5:3A``). Enabled by the terminal pushing
+# the enhancement flags (``CSI > 31 u``); see ``docs/keys.md``.
+
+#: Whether the protocol is in effect for this process. The terminal flips it
+#: around its lifetime; a host that owns the tty itself can set it by hand.
+_KEYBOARD_PROTOCOL = False
+
+
+def set_keyboard_protocol(enabled: bool) -> None:
+    """Turn kitty-protocol decoding on or off process-wide.
+
+    :meth:`ctx.term.terminal.Terminal.enter` turns it on when it pushed the
+    enhancement flags and off again on exit. Call it yourself only when you
+    manage the tty without :class:`~ctx.term.terminal.Terminal`.
+    """
+    global _KEYBOARD_PROTOCOL
+    _KEYBOARD_PROTOCOL = bool(enabled)
+
+
+def keyboard_protocol() -> bool:
+    """Whether the decoder and the chord helpers are in kitty mode."""
+    return _KEYBOARD_PROTOCOL
+
+
+#: Functional keys as the protocol numbers them: C0 codes for the keys that
+#: keep a legacy byte, the private-use range for everything else. F1..F35 are
+#: one contiguous run, which is what makes ``f13`` addressable at all.
+_KITTY_NAMES = {
+    13: "enter",
+    9: "tab",
+    27: "esc",
+    127: "backspace",
+    57348: "insert",
+    57349: "delete",
+    57350: "left",
+    57351: "right",
+    57352: "up",
+    57353: "down",
+    57354: "pageup",
+    57355: "pagedown",
+    57356: "home",
+    57357: "end",
+    **{57364 + n: f"f{n + 1}" for n in range(35)},
+}
+#: Event-type sub-field values; press is the default when it is absent.
+_KITTY_EVENT = {1: "press", 2: "repeat", 3: "release"}
+
+#: Tilde codes the protocol allows for F1-F4 and 7/8 for Home/End, which the
+#: legacy tables do not carry (a legacy terminal sends SS3 for those).
+_KITTY_TILDE = {"11": "f1", "12": "f2", "13": "f3", "14": "f4", "7": "home", "8": "end"}
+
+
 def _modified_key(seq: str) -> str | None:
     """``1;5D`` -> ``ctrl+left``: a cursor key pressed with modifiers.
 
@@ -173,13 +235,22 @@ class KeyDecoder:
     With ``structured=True`` the same events come out as :class:`KeyEvent`
     objects; nothing else about the decoding changes, so a host can switch one
     call site at a time.
+
+    ``kitty=True`` (or leaving it unset and calling
+    :func:`set_keyboard_protocol`) reads the kitty keyboard protocol's ``CSI u``
+    form alongside the legacy one, so ``shift+enter`` and friends arrive as
+    events instead of ``"csi:..."``.
     """
 
-    def __init__(self, *, structured: bool = False) -> None:
+    def __init__(self, *, structured: bool = False, kitty: bool | None = None) -> None:
         self._buf = b""
         self._in_paste = False
         self._wait_since: float | None = None
         self._structured = structured
+        self._kitty = kitty
+
+    def _kitty_on(self) -> bool:
+        return _KEYBOARD_PROTOCOL if self._kitty is None else self._kitty
 
     @property
     def pending(self) -> bytes:
@@ -199,12 +270,12 @@ class KeyDecoder:
         events.extend(self._drain())
         return self._out(events)
 
-    def _out(self, events: list[str]) -> list[Any]:
-        if not self._structured:
-            return events
-        return [to_event(event) for event in events]
+    def _out(self, events: list[str | KeyEvent]) -> list[Any]:
+        if self._structured:
+            return [e if isinstance(e, KeyEvent) else to_event(e) for e in events]
+        return [e if isinstance(e, str) else _legacy_string(e) for e in events]
 
-    def _expire(self) -> list[str]:
+    def _expire(self) -> list[str | KeyEvent]:
         if self._in_paste or self._wait_since is None:
             return []
         buf = self._buf
@@ -224,8 +295,8 @@ class KeyDecoder:
         self._buf = buf[utf8_len:]
         return ["\ufffd"]
 
-    def _drain(self) -> list[str]:
-        events: list[str] = []
+    def _drain(self) -> list[str | KeyEvent]:
+        events: list[str | KeyEvent] = []
         while True:
             ev, consumed = self._parse_one()
             if ev is None:
@@ -238,7 +309,7 @@ class KeyDecoder:
                     events.append(ev)
         return events
 
-    def _parse_one(self) -> tuple[str | None, bool]:
+    def _parse_one(self) -> tuple[str | KeyEvent | None, bool]:
         buf = self._buf
         if not buf:
             return None, False
@@ -273,8 +344,9 @@ class KeyDecoder:
                     self._wait_since = monotonic()
                 return None, False
             nxt = buf[1]
+            kitty = self._kitty_on()
             if nxt == 0x5B:  # '[' -> CSI
-                m = _match_csi(buf)
+                m = _match_csi(buf, allow_colon=kitty)
                 if m is None:
                     return None, False  # incomplete; wait for more bytes
                 seq, length = m
@@ -282,6 +354,10 @@ class KeyDecoder:
                 focus = _FOCUS.get(seq)
                 if focus is not None:
                     return focus, True
+                if kitty:
+                    special = _kitty_sequence(seq)
+                    if special is not None:
+                        return special, True
                 modified = _modified_key(seq)
                 if modified is not None:
                     return modified, True
@@ -294,11 +370,15 @@ class KeyDecoder:
                 if 0x30 <= buf[2] <= 0x39:
                     # Parameterised SS3 (``ESC O 1 ; 5 D``): same parameter
                     # shape as CSI, so the matcher works from index 2 as-is.
-                    m = _match_csi(buf)
+                    m = _match_csi(buf, allow_colon=kitty)
                     if m is None:
                         return None, False
                     seq, length = m
                     self._buf = buf[length:]
+                    if kitty:
+                        special = _kitty_sequence(seq)
+                        if special is not None:
+                            return special, True
                     modified = _modified_key(seq)
                     if modified is not None:
                         return modified, True
@@ -312,6 +392,8 @@ class KeyDecoder:
             sub, _ = self._parse_one()
             if sub is None:
                 return None, False
+            if isinstance(sub, KeyEvent):
+                return _with_alt(sub), True
             if not sub:
                 return "", True  # paste marker: consumed, nothing to emit
             return f"alt+{sub}", True
@@ -373,7 +455,7 @@ def _mouse_event(seq: str) -> str:
     return f"mouse:{action}:{x}:{y}"
 
 
-def _match_csi(buf: bytes) -> tuple[str, int] | None:
+def _match_csi(buf: bytes, *, allow_colon: bool = False) -> tuple[str, int] | None:
     """Match ``ESC [ params final`` and return (param-string, total length)."""
     i = 2
     params = bytearray()
@@ -386,9 +468,150 @@ def _match_csi(buf: bytes) -> tuple[str, int] | None:
             params.append(c)
             i += 1
             continue
+        if allow_colon and c == 0x3A:  # ':' separates kitty's sub-fields
+            params.append(c)
+            i += 1
+            continue
         # Modifier/other byte — bail.
         return "", i + 1
     return None
+
+
+# -- kitty protocol parsing --------------------------------------------------
+
+
+def _kitty_mods(field: str) -> tuple[frozenset[str], str] | None:
+    """``"5:3"`` -> (``{"ctrl"}``, ``"release"``). None when unparseable.
+
+    The modifier value is ``1 + bits`` (shift 1, alt 2, ctrl 4, then super,
+    hyper, meta, the locks); the event type is ``1`` press, ``2`` repeat, ``3``
+    release and defaults to press when absent.
+    """
+    bits, _, kind = field.partition(":")
+    try:
+        mask = int(bits or "1") - 1
+        event = _KITTY_EVENT.get(int(kind or "1"))
+    except ValueError:
+        return None
+    if mask < 0 or event is None:
+        return None
+    mods = frozenset(name for bit, name in ((1, "shift"), (2, "alt"), (4, "ctrl")) if mask & bit)
+    return mods, event
+
+
+def _kitty_text(field: str) -> str | None:
+    """``"65"`` -> ``"A"``: the text field, as code points. None when bad."""
+    if not field:
+        return None
+    try:
+        return "".join(chr(int(part)) for part in field.split(":") if part)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _kitty_key(seq: str) -> KeyEvent | None:
+    """``"97:65;2;65u"`` -> shift+a carrying the text ``A``.
+
+    The form is ``CSI key[:shifted[:base]] ; mods[:event] ; text u``; only the
+    key field is mandatory. Returns None for anything malformed so the caller
+    degrades to the usual ``"csi:..."`` event.
+    """
+    fields = seq[:-1].split(";")
+    if len(fields) > 3:
+        return None  # a serial or a field this decoder does not know: unknown
+    parts = fields[0].split(":")
+    if len(parts) > 3:
+        return None
+    try:
+        code = int(parts[0]) if parts[0] else 0
+        shifted = int(parts[1]) if len(parts) > 1 and parts[1] else None
+        if len(parts) > 2 and parts[2]:
+            int(parts[2])  # base layout key: parsed, not used to name the key
+    except ValueError:
+        return None
+    parsed = _kitty_mods(fields[1] if len(fields) > 1 else "")
+    if parsed is None:
+        return None
+    mods, event = parsed
+    text_field = fields[2] if len(fields) > 2 else ""
+    text = _kitty_text(text_field)
+    if text is None and text_field:
+        return None
+
+    if code == 0:
+        # The terminal saw the OS deliver text (an IME, or alt consumed by the
+        # compositor) and reports no key: the text is the whole event.
+        if not text:
+            return None
+        return KeyEvent(text, mods, "text", text, event)
+
+    name = _KITTY_NAMES.get(code)
+    if name is not None:
+        return KeyEvent(name, mods, "key", None, event)
+
+    if 0x20 <= code < 0x110000 and not unicodedata.category(chr(code)).startswith("C"):
+        ch = chr(code)
+        if "ctrl" in mods:
+            # A ctrl chord inserts nothing, exactly as its legacy byte does.
+            return KeyEvent(ch, mods, "key", None, event)
+        if text is None:
+            text = chr(shifted) if shifted is not None and "shift" in mods else ch
+        return KeyEvent(ch, mods, "text", text, event)
+    return None
+
+
+def _kitty_functional(seq: str) -> KeyEvent | None:
+    """``"1;5:3A"`` -> ctrl+left released: a functional key with an event type."""
+    body, final = seq[:-1], seq[-1]
+    if final == "u" or ":" not in body:
+        return None
+    code, _, rest = body.partition(";")
+    parsed = _kitty_mods(rest)
+    if parsed is None:
+        return None
+    mods, event = parsed
+    if final == "Z":
+        # The legacy spelling of shift+tab, which the protocol keeps.
+        return KeyEvent("tab", mods | {"shift"}, "key", None, event)
+    if final == "~":
+        name = _CSI_KEYS.get(f"{code}~") or _KITTY_TILDE.get(code)
+    else:
+        name = _CSI_KEYS.get(f"{code}{final}") or _CSI_KEYS.get(final)
+    if name is None or "+" in name:
+        return None
+    return KeyEvent(name, mods, "key", None, event)
+
+
+def _kitty_sequence(seq: str) -> KeyEvent | None:
+    """A ``CSI`` parameter string in either kitty form, or None to fall back."""
+    if seq.endswith("u"):
+        return _kitty_key(seq)
+    return _kitty_functional(seq)
+
+
+def _with_alt(event: KeyEvent) -> KeyEvent:
+    """``ESC`` wrapping an already-decoded kitty event means Alt was held."""
+    if event.kind not in ("key", "text"):
+        return event
+    return KeyEvent(event.name, event.mods | {"alt"}, event.kind, event.text, event.event)
+
+
+def _legacy_string(event: KeyEvent) -> str:
+    """The string form of a kitty event, for hosts that still read strings.
+
+    A press reports the same spelling a legacy terminal would (``"A"``,
+    ``"ctrl+left"``); a repeat reports its press spelling; a release is
+    prefixed ``"release:"`` so a string-only host can still debounce.
+    """
+    if event.kind == "text" and not event.mods and event.text:
+        out = event.text
+    elif event.kind in ("key", "text"):
+        name = "space" if event.name == " " else event.name
+        mods = [mod for mod in ("shift", "alt", "ctrl") if mod in event.mods]
+        out = "+".join([*mods, name])
+    else:
+        out = event.name
+    return f"release:{out}" if event.event == "release" else out
 
 
 # -- structured events -------------------------------------------------------
@@ -421,12 +644,17 @@ class KeyEvent:
 
     ``chord`` is the canonical spelling a :class:`Bindings` registry keys on,
     and is ``None`` for the kinds a keyboard chord cannot name.
+
+    ``event`` is the key event type — ``"press"`` (the only one a legacy
+    terminal reports), ``"repeat"``, or ``"release"`` — and is only ever
+    anything but a press when the kitty keyboard protocol is on.
     """
 
     name: str
     mods: frozenset[str] = frozenset()
     kind: str = "key"
     text: str | None = None
+    event: str = "press"
 
     @property
     def chord(self) -> str | None:
@@ -543,10 +771,10 @@ def _encode(base: str, mods: frozenset[str]) -> bytes | None:
     return b"\x1b" + data if alt else data
 
 
-def _decode_one(data: bytes) -> KeyEvent | None:
-    decoder = KeyDecoder(structured=True)
+def _decode_one(data: bytes, *, kitty: bool = False) -> KeyEvent | None:
+    decoder = KeyDecoder(structured=True, kitty=kitty)
     events = decoder.feed(data)
-    if not events and decoder.pending == b"\x1b":
+    if not events and decoder.pending == b"\x1b" and not kitty:
         return KeyEvent("esc")
     if len(events) != 1 or not isinstance(events[0], KeyEvent):
         return None
@@ -604,6 +832,7 @@ class Bindings:
     cannot drift apart. Re-registering a chord keeps its place in the list and
     keeps its first description unless the new call passes one (last wins for
     the description, first wins for the order).
+
     """
 
     def __init__(self) -> None:
