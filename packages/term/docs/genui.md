@@ -9,6 +9,13 @@ for what the page cannot compute itself.
 Pure stdlib, no terminal required to render: `render(source, cols)` is a
 function of text and width, like `markdown.render`.
 
+Widget text is untrusted — a `Text`/`Title`/`Caption`/`Label`/`Quote`/
+`List`/`Badge`/`Link`/`Markdown` value can come straight from a model — so
+every text projection is run through `ansi.sanitize_text` before the
+renderer adds its own styling, and a `Link` target through
+`ansi.sanitize_line`. A payload escape is dropped; the widget's own SGR and
+OSC 8 are not.
+
 ## The language (OpenUI Lang 1.0 subset)
 
 One assignment per line; `root` is the entry point and should be written

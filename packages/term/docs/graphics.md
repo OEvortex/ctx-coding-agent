@@ -50,16 +50,22 @@ Env hints: `TERM` containing `xterm-kitty`/`xterm-ghostty`/`ghostty` or
 Under `TMUX`, kitty/iterm get cleared (tmux eats those payloads without
 `allow-passthrough`).
 
-Probe (needs `term._fd`): writes `CSI 16 t` + DA1 + `CSI ? u`, reads
-replies for up to `timeout`. DA1 attribute `4` → sixel, kitty flags bit
-1 → kitty, `CSI 16 t` → cell pixels. Under tmux the probed sixel flag is
-thrown away unless the env already vouched for it — tmux 3.4 answers `4`
-for every client and you'd splatter a DCS into the buffer. VS Code only
-advertises sixel with `terminal.integrated.enableImages` on;
+Probe (needs `term` and its `term._fd`, the tty's *input* descriptor):
+writes `CSI 16 t` + DA1 + `CSI ? u` to the terminal's **output** — through
+`term.write` when the host provides one, else `os.write` on
+`term.stdout.fileno()` — and reads the reply from `term._fd` for up to
+`timeout`. Writing used to go to `_fd` itself, which only worked when the
+tty happened to be open read-write; on a read-only stdin the write raised
+and detection silently fell back to the environment hints. A host whose
+output refuses the write gets no probe. DA1 attribute `4` → sixel, kitty
+flags bit 1 → kitty, `CSI 16 t` → cell pixels. Under tmux the probed sixel
+flag is thrown away unless the env already vouched for it — tmux 3.4
+answers `4` for every client and you'd splatter a DCS into the buffer. VS
+Code only advertises sixel with `terminal.integrated.enableImages` on;
 `TERM=xterm-sixel` is the manual hint.
 
-Careful: the probe reads the fd directly. Bytes arriving during it are
-eaten, not handed back (unlike `Terminal.probe_ambiguous`, which
+Careful: the probe reads the input fd directly. Bytes arriving during it
+are eaten, not handed back (unlike `Terminal.probe_ambiguous`, which
 returns leftovers).
 
 ```python

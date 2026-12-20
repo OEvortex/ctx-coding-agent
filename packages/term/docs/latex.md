@@ -31,6 +31,11 @@ in, rows out.
 Blank rows framing a display block are trimmed, like `markdown.render`.
 For string-in/string-out, use `preprocess_latex` below.
 
+Input is untrusted: `render` and `render_display` run the text through
+`ansi.sanitize_text` before any math is converted, so a raw `ESC` (or any
+other control character but tab) in a formula — or in the prose around it —
+never reaches the terminal.
+
 ## `preprocess_latex(text, unicode=None) -> str` (`latex/__init__.py:156`)
 
 | Parameter | Default | Description |
