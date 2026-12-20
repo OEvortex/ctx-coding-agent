@@ -241,6 +241,7 @@ def set_ambiguous(wide: bool | None) -> None:
     # Every layer that measured a whole string caches its answer: leaving one
     # warm reported the old measurement for every row already drawn once.
     _width_cached.cache_clear()
+    _width_row_cached.cache_clear()
     _clip_cached.cache_clear()
     _clip_ellipsis_cached.cache_clear()
     _pad_cached.cache_clear()
@@ -307,6 +308,11 @@ def char_width(ch: str) -> int:
 
 def width(text: str) -> int:
     """Visible cells of ``text`` ignoring SGR/OSC sequences."""
+    return _width_row_cached(text)
+
+
+@lru_cache(maxsize=4096)
+def _width_row_cached(text: str) -> int:
     if text.isascii() and text.isprintable() and "\t" not in text and "\x1b" not in text:
         # The overwhelmingly common row: no escapes, one cell per character.
         return len(text)
