@@ -71,6 +71,13 @@ _BARE_URLS = ("http://", "https://", "www.")
 #: stays honest; ``_inline_impl`` paints it dim.
 _FOOT_MARK = "\x00fn:"
 
+#: Characters ``_inline_impl`` has to look at one by one: every inline marker,
+#: plus the first letters of the bare URL schemes and the sentinels (NUL, ESC).
+#: A run of anything else is copied out in one step -- most of prose is such a
+#: run, and testing each of its characters against a dozen prefixes was most of
+#: a markdown render's cost.
+_INLINE_PLAIN_RUN_RE = re.compile(r"[^\\`!\[&<*_~hw\x00\x1b]+")
+
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _BOLD_RE = re.compile(r"\*\*(?!\s)(.+?)(?<!\s)\*\*")
 _UNDER_BOLD_RE = re.compile(r"(?<![\w_])__(?!\s)(.+?)(?<!\s)__(?![\w_])")
@@ -232,6 +239,11 @@ def _inline_impl(text: str) -> str:
     #: was quadratic on star-heavy text.
     dead_emphasis: set[str] = set()
     while i < n:
+        plain = _INLINE_PLAIN_RUN_RE.match(text, i)
+        if plain is not None:
+            out.append(plain.group(0))
+            i = plain.end()
+            continue
         ch = text[i]
         if ch == "\x1b":
             # Source text never carries escapes of its own; drop any it
