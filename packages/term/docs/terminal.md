@@ -11,7 +11,7 @@ from ctx.term import terminal, keys, clipboard
 | Module | Symbols |
 |---|---|
 | `ctx.term.terminal` | `TerminalError`, `Terminal` |
-| `ctx.term.keys` | `KeyDecoder` |
+| `ctx.term.keys` | `KeyDecoder`, `KeyEvent`, `Bindings`, `parse_chord` |
 | `ctx.term.clipboard` | `copy_text`, `read_text`, `read_image`, `capture_tool`, `paste_commands` |
 
 ## `terminal.Terminal`
@@ -24,7 +24,7 @@ with term:
     term.write(frame_string)
 ```
 
-### `class Terminal(stdin=None, stdout=None, *, alternate_screen=True, mouse=True, focus_events=False)`
+### `class Terminal(stdin=None, stdout=None, *, alternate_screen=True, mouse=True, focus_events=False, keyboard_protocol=False)`
 
 Context manager: `__enter__` calls `enter()`, `__exit__` calls `exit()`.
 
@@ -34,7 +34,8 @@ Context manager: `__enter__` calls `enter()`, `__exit__` calls `exit()`.
 | `stdout` | `None` → `sys.stdout` | |
 | `alternate_screen` | `True` | `True` owns the whole screen (1049). `False` paints **inline**: no screen switch, the cursor is never hidden, autowrap stays on, so rows land in the terminal's own scrollback and survive exit. |
 | `mouse` | `True` | `enter()` turns on button/drag/wheel reporting (1000/1002/1006) and `exit()` restores it. `False` leaves the terminal's native drag-select alone and emits no mouse sequence at all. |
-| `focus_events` | `False` | `enter()` asks for focus in/out reports (1004). The toolkit does not decode them; the host reads `ESC [ I` / `ESC [ O` (see [follow-ups](#follow-ups)). |
+| `focus_events` | `False` | `enter()` asks for focus in/out reports (1004); `KeyDecoder` reports them as `focus:in` / `focus:out`. |
+| `keyboard_protocol` | `False` | `enter()` pushes the kitty keyboard protocol's enhancement flags (`CSI > 31 u`) and `exit()` pops them (`CSI < u`), so `shift+enter`, `ctrl+enter`, `shift+<letter>`, `f13` and key release events decode. Silent on a terminal that does not advertise the protocol, on `TERM=dumb` and on a non-tty. See [keys.md](keys.md). |
 
 The options are read by `enter()`/`exit()`; set them before `enter()`.
 
@@ -43,12 +44,19 @@ The options are read by `enter()`/`exit()`; set them before `enter()`.
 `enter()` writes only the rows marked "yes", in this order (bracketed paste
 is input handling, not painting, so it is on in every combination):
 
-| `alternate_screen` | `mouse` | `focus_events` | enter writes | exit writes |
-|---|---|---|---|---|
-| on | on | off | `1049h 25l` `2004h` `1000h 1002h 1006h` `7l`, then `2J H` | `1006l 1002l 1000l` `2004l` `25h` `7h` `1049l` |
-| on | off | on | `1049h 25l` `2004h` `1004h` `7l`, then `2J H` | `1004l` `2004l` `25h` `7h` `1049l` |
-| off | on | off | `2004h` `1000h 1002h 1006h` | `1006l 1002l 1000l` `2004l` |
-| off | off | off | `2004h` | `2004l` |
+| `alternate_screen` | `mouse` | `focus_events` | `keyboard_protocol` | enter writes | exit writes |
+|---|---|---|---|---|---|
+| on | on | off | off | `1049h 25l` `2004h` `1000h 1002h 1006h` `7l`, then `2J H` | `1006l 1002l 1000l` `2004l` `25h` `7h` `1049l` |
+| on | off | on | off | `1049h 25l` `2004h` `1004h` `7l`, then `2J H` | `1004l` `2004l` `25h` `7h` `1049l` |
+| off | on | off | off | `2004h` `1000h 1002h 1006h` | `1006l 1002l 1000l` `2004l` |
+| off | off | off | off | `2004h` | `2004l` |
+| on | on | off | on (supported) | `1049h 25l` `2004h` `1000h 1002h 1006h` `>31u` `7l`, then `2J H` | `<u` `1006l 1002l 1000l` `2004l` `25h` `7h` `1049l` |
+
+The `keyboard_protocol` column only adds its pair where the terminal
+advertises support (`>31u` after the screen is up, `<u` before it is left —
+the flags stack per screen); everywhere else the row is identical to the
+`off` rows, so an unsupported terminal sees exactly the bytes it always
+did.
 
 Notes that follow from the table: inline mode never emits `1049`, `25l` or
 `7l`, so the cursor stays visible and ordinary line wrapping keeps working;
@@ -78,6 +86,7 @@ nothing here raises, it just goes quiet:
 | `notify(text, title=…)` | OSC 777 for `TERM` containing `rxvt`/`foot`; OSC 9 for `TERM` containing `kitty`/`wezterm`/`ghostty`, `TERM_PROGRAM` = iTerm.app/WezTerm/ghostty, `KITTY_WINDOW_ID`, `WT_SESSION`, `ConEmuANSI=ON` | every other terminal (xterm, VS Code, tmux-only hosts), non-tty, `NO_COLOR`, `TERM=dumb` |
 | `set_progress(fraction)` | `TERM` kitty/wezterm/ghostty, `TERM_PROGRAM` WezTerm/ghostty, `KITTY_WINDOW_ID`, `WT_SESSION`, `ConEmuANSI=ON`, `VTE_VERSION ≥ 6800` | everywhere else — OSC 9;4 has no fallback |
 | `bell()` | tty + colour | non-tty, `NO_COLOR`, `TERM=dumb` |
+| `keyboard_protocol=True` | tty, `TERM` kitty/wezterm/foot/ghostty/alacritty/contour/rio, `TERM_PROGRAM` kitty/wezterm/ghostty/iTerm.app/rio/warp, `KITTY_WINDOW_ID`, or `VX_KEYBOARD_PROTOCOL=1` | every other terminal, non-tty, `TERM=dumb`, `VX_KEYBOARD_PROTOCOL=0` |
 | `write_scrollback(rows)` | any stdout; SGR is kept only when the escape gate is on, otherwise rows are written as plain text | never silent unless every row is blank |
 
 `exit()` clears the title (OSC 0 with an empty title) and the progress bar
@@ -257,9 +266,6 @@ finally:
 
 ### Follow-ups
 
-- **Focus reports are stored, not decoded.** `focus_events=True` asks the
-  terminal to send `ESC [ I` / `ESC [ O`; `keys.py` does not turn those into
-  events yet, so a host that needs them must scan the raw bytes itself.
 - **Scrollback rows are clipped, not reflowed.** `write_scrollback` cuts each
   row at the current width; a frame painted at a wider size is truncated
   rather than re-rendered. Replaying through the renderer at the new width is
@@ -288,6 +294,12 @@ d.flush()                            # ['esc'] once 100 ms passes
 What gets held: a lone `ESC` and an incomplete UTF-8 character, for up to
 100 ms. An incomplete CSI/SS3 sequence is different — it waits for its
 final byte and `flush()` won't expire it.
+
+`KeyDecoder(kitty=True)` — or the process flag `keys.set_keyboard_protocol`,
+which `Terminal(keyboard_protocol=True)` maintains — adds the kitty keyboard
+protocol's `CSI u` form on top of everything below; see [keys.md](keys.md) for
+its sequences, its release/repeat event type, and the chords it makes
+bindable. Legacy decoding is untouched while it is off.
 
 ### Events
 
