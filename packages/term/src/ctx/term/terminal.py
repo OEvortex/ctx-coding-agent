@@ -59,6 +59,17 @@ _PASTE_OFF = "\x1b[?2004l"
 _FOCUS_ON = "\x1b[?1004h"
 _FOCUS_OFF = "\x1b[?1004l"
 
+#: Kitty keyboard protocol: push the enhancement flags on enter, pop them on
+#: exit. The flags are disambiguate (1), report event types (2), report
+#: alternate keys (4), report all keys (8), report associated text (16); a
+#: terminal ignores bits it does not implement.
+_KEYBOARD_FLAGS = 1 | 2 | 4 | 8 | 16
+_KEYBOARD_PUSH = "\x1b[>{}u"
+_KEYBOARD_POP = "\x1b[<u"
+#: ``TERM`` substrings and ``TERM_PROGRAM`` values that implement the protocol.
+_KEYBOARD_TERMS = ("kitty", "wezterm", "foot", "ghostty", "alacritty", "contour", "rio")
+_KEYBOARD_PROGRAMS = frozenset({"kitty", "wezterm", "ghostty", "iterm.app", "rio", "warp"})
+
 #: The default (full-screen, mouse-reporting) lifecycle, byte for byte.
 _ALTERNATE_SCREEN_ON = _SCREEN_ON + _CURSOR_HIDE + _PASTE_ON + _MOUSE_ON + _NO_WRAP_OFF
 _ALTERNATE_SCREEN_OFF = _MOUSE_OFF + _PASTE_OFF + _CURSOR_SHOW + _NO_WRAP_ON + _SCREEN_OFF
@@ -403,6 +414,31 @@ def _progress_supported() -> bool:
     return vte.isdigit() and int(vte) >= _VTE_PROGRESS_VERSION
 
 
+def keyboard_protocol_supported() -> bool:
+    """Whether this terminal implements the kitty keyboard protocol.
+
+    Detection is the environment's own advertisement — ``TERM``,
+    ``TERM_PROGRAM``, ``KITTY_WINDOW_ID`` — the same way ``set_progress`` and
+    ``notify`` find out what the terminal understands, because querying it
+    means reading the reply out of the key stream at startup.
+    ``VX_KEYBOARD_PROTOCOL=1``/``0`` overrides the guess either way, for a
+    terminal whose name does not advertise it (or one that lies).
+
+    A push the terminal does not understand is a no-op there — it ignores the
+    sequence — so a wrong guess costs nothing but the flags never take effect.
+    """
+    override = os.environ.get("VX_KEYBOARD_PROTOCOL", "").strip().lower()
+    if override in ("1", "true", "on", "yes"):
+        return True
+    if override in ("0", "false", "off", "no"):
+        return False
+    if _term_is_dumb():
+        return False
+    if any(part in _term_name() for part in _KEYBOARD_TERMS):
+        return True
+    return _term_program() in _KEYBOARD_PROGRAMS or bool(os.environ.get("KITTY_WINDOW_ID"))
+
+
 def _hook_signals() -> None:
     global _SIGNALS_HOOKED
     if _SIGNALS_HOOKED:
@@ -438,6 +474,12 @@ class Terminal:
       drag-select; reports are then neither requested nor expected.
     * ``focus_events`` (default ``False``) asks the terminal for focus in/out
       reports. Decoding them is the host's job (``ESC [ I`` / ``ESC [ O``).
+    * ``keyboard_protocol`` (default ``False``) turns on the kitty keyboard
+      protocol: ``enter`` pushes the enhancement flags (``CSI > 31 u``) and
+      ``exit`` pops them (``CSI < u``), and :mod:`ctx.term.keys` is switched
+      into protocol mode for the same span, so ``shift+enter`` and key release
+      events decode. Silent on a terminal that does not advertise the
+      protocol, on ``TERM=dumb`` and on a non-tty.
 
     The options are read by :meth:`enter` and :meth:`exit`; set them before
     :meth:`enter`.
@@ -451,6 +493,7 @@ class Terminal:
         alternate_screen: bool = True,
         mouse: bool = True,
         focus_events: bool = False,
+        keyboard_protocol: bool = False,
     ) -> None:
         self.stdin = stdin or sys.stdin
         self.stdout = stdout or sys.stdout
@@ -461,6 +504,10 @@ class Terminal:
         self.alternate_screen = alternate_screen
         self.mouse = mouse
         self.focus_events = focus_events
+        self.keyboard_protocol = keyboard_protocol
+        #: Whether the flags are pushed right now (the protocol was requested
+        #: and this terminal advertised it).
+        self.keyboard_protocol_active = False
         self._saved_attrs: Any = None
         self._win_saved: tuple[Any, ...] | None = None
         #: The Windows console backend; lazily the real one, injectable in tests.
@@ -520,6 +567,7 @@ class Terminal:
         # apply to stdout. A full output buffer then makes flush() raise and
         # the whole frame is silently dropped, leaving torn, half-painted
         # screens. select() below already guarantees a read cannot block.
+        self._activate_keyboard_protocol()
         self.write(self._enter_sequences())
 
     def _enter_windows(self) -> None:
@@ -543,6 +591,7 @@ class Terminal:
         self._set_utf8(self.stdout)
         self._running = True
         _ACTIVE_TERMINALS.add(self)
+        self._activate_keyboard_protocol()
         self.write(self._enter_sequences())
 
     def _enter_sequences(self) -> str:
@@ -568,16 +617,45 @@ class Terminal:
             parts.append(_MOUSE_ON)
         if self.focus_events:
             parts.append(_FOCUS_ON)
+        parts.append(self._keyboard_push())
         if self.alternate_screen:
             parts.append(_NO_WRAP_OFF)
             parts.append("\x1b[2J\x1b[H")
         return "".join(parts)
+
+    def _keyboard_push(self) -> str:
+        """The flag-push sequence, or ``""`` when it would be a no-op."""
+        if not self.keyboard_protocol or _term_is_dumb() or not _stdout_is_tty(self.stdout):
+            return ""
+        if not keyboard_protocol_supported():
+            return ""
+        return _KEYBOARD_PUSH.format(_KEYBOARD_FLAGS)
+
+    def _activate_keyboard_protocol(self) -> None:
+        """Switch the decoder into protocol mode when the flags went out."""
+        self.keyboard_protocol_active = bool(self._keyboard_push())
+        if self.keyboard_protocol_active:
+            from ctx.term import keys
+
+            keys.set_keyboard_protocol(True)
+
+    def _deactivate_keyboard_protocol(self) -> None:
+        if not self.keyboard_protocol_active:
+            return
+        self.keyboard_protocol_active = False
+        from ctx.term import keys
+
+        keys.set_keyboard_protocol(False)
 
     def _exit_sequences(self) -> str:
         """The exact teardown counterpart of :meth:`_enter_sequences`."""
         if _term_is_dumb():
             return ""
         parts: list[str] = []
+        if self.keyboard_protocol_active:
+            # Pop before leaving the alternate screen: the protocol keeps a
+            # separate flag stack per screen.
+            parts.append(_KEYBOARD_POP)
         if self.mouse:
             parts.append(_MOUSE_OFF)
         if self.focus_events:
@@ -602,6 +680,7 @@ class Terminal:
         _ACTIVE_TERMINALS.discard(self)
         self.write(self._reset_sequences())
         self.write(self._exit_sequences())
+        self._deactivate_keyboard_protocol()
         if replay is not None and not self.alternate_screen and self.write_scrollback(replay):
             self.write(_CURSOR_SHOW)
         if self._is_windows():

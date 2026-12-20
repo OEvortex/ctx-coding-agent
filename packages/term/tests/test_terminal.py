@@ -9,7 +9,7 @@ import struct
 import termios
 
 import pytest
-from ctx.term import terminal
+from ctx.term import keys, terminal
 from ctx.term.terminal import Terminal, TerminalError
 
 
@@ -621,3 +621,144 @@ def test_eof_on_pty_hangup_via_eio():
         assert term.eof is True
     finally:
         os.close(slave)
+
+
+class TestKeyboardProtocol:
+    """The kitty keyboard protocol: opt-in, detected, pushed and popped."""
+
+    PUSH = terminal._KEYBOARD_PUSH.format(terminal._KEYBOARD_FLAGS)
+
+    @pytest.fixture(autouse=True)
+    def clean_state(self, monkeypatch):
+        monkeypatch.delenv("VX_KEYBOARD_PROTOCOL", raising=False)
+        monkeypatch.delenv("KITTY_WINDOW_ID", raising=False)
+        monkeypatch.delenv("TERM_PROGRAM", raising=False)
+        keys.set_keyboard_protocol(False)
+        yield
+        keys.set_keyboard_protocol(False)
+
+    def test_off_by_default_so_nothing_moves_for_existing_hosts(self, monkeypatch):
+        monkeypatch.setenv("TERM", "xterm-kitty")
+        term = Terminal()
+        assert term.keyboard_protocol is False
+        assert term.keyboard_protocol_active is False
+        assert self.PUSH not in term._enter_sequences()
+        assert terminal._KEYBOARD_POP not in term._exit_sequences()
+
+    def test_push_on_enter_and_pop_on_exit(self, monkeypatch):
+        monkeypatch.setenv("TERM", "xterm-kitty")
+        with _fake_tty(keyboard_protocol=True) as (term, out):
+            term.enter()
+            written = out.getvalue()
+            assert self.PUSH in written
+            # After the alternate screen is current: the stack is per screen.
+            assert written.index(self.PUSH) > written.index("?1049h")
+            assert term.keyboard_protocol_active is True
+            assert keys.keyboard_protocol() is True
+            _reset(out)
+            term.exit()
+            teardown = out.getvalue()
+            assert teardown.startswith(terminal._KEYBOARD_POP)
+            assert teardown.index(terminal._KEYBOARD_POP) < teardown.index("?1049l")
+            assert term.keyboard_protocol_active is False
+            assert keys.keyboard_protocol() is False
+
+    def test_enter_writes_the_exact_sequence(self, monkeypatch):
+        monkeypatch.setenv("TERM", "xterm-kitty")
+        with _fake_tty(keyboard_protocol=True) as (term, out):
+            term.enter()
+            assert out.getvalue() == (
+                terminal._SCREEN_ON
+                + terminal._CURSOR_HIDE
+                + terminal._PASTE_ON
+                + terminal._MOUSE_ON
+                + self.PUSH
+                + terminal._NO_WRAP_OFF
+                + "\x1b[2J\x1b[H"
+            )
+            term.exit()
+
+    def test_inline_mode_pushes_too_it_is_input_not_painting(self, monkeypatch):
+        monkeypatch.setenv("TERM", "xterm-kitty")
+        with _fake_tty(alternate_screen=False, mouse=False, keyboard_protocol=True) as (term, out):
+            term.enter()
+            assert out.getvalue() == terminal._PASTE_ON + self.PUSH
+            _reset(out)
+            term.exit()
+            assert out.getvalue() == terminal._KEYBOARD_POP + terminal._PASTE_OFF
+
+    def test_a_terminal_that_does_not_advertise_it_gets_nothing(self, monkeypatch):
+        monkeypatch.setenv("TERM", "xterm-256color")
+        with _fake_tty(keyboard_protocol=True) as (term, out):
+            term.enter()
+            assert self.PUSH not in out.getvalue()
+            assert term.keyboard_protocol_active is False
+            assert keys.keyboard_protocol() is False
+            _reset(out)
+            term.exit()
+            assert terminal._KEYBOARD_POP not in out.getvalue()
+
+    def test_a_dumb_terminal_gets_nothing_even_when_forced(self, monkeypatch):
+        monkeypatch.setenv("TERM", "dumb")
+        monkeypatch.setenv("VX_KEYBOARD_PROTOCOL", "1")
+        with _fake_tty(keyboard_protocol=True) as (term, out):
+            term.enter()
+            assert out.getvalue() == ""
+            assert term.keyboard_protocol_active is False
+            term.exit()
+            assert out.getvalue() == ""
+
+    def test_non_tty_stdout_is_a_silent_no_op(self, monkeypatch):
+        monkeypatch.setenv("TERM", "xterm-kitty")
+        out = os.fdopen(os.pipe()[1], "w")
+        try:
+            term = Terminal(stdin=object(), stdout=out, keyboard_protocol=True)
+            assert term._keyboard_push() == ""
+        finally:
+            out.close()
+
+    def test_env_forces_it_on_where_detection_misses(self, monkeypatch):
+        monkeypatch.setenv("TERM", "xterm-256color")
+        monkeypatch.setenv("VX_KEYBOARD_PROTOCOL", "1")
+        with _fake_tty(keyboard_protocol=True) as (term, out):
+            term.enter()
+            assert self.PUSH in out.getvalue()
+            term.exit()
+
+    def test_env_forces_it_off(self, monkeypatch):
+        monkeypatch.setenv("TERM", "xterm-kitty")
+        monkeypatch.setenv("VX_KEYBOARD_PROTOCOL", "0")
+        with _fake_tty(keyboard_protocol=True) as (term, out):
+            term.enter()
+            assert self.PUSH not in out.getvalue()
+            term.exit()
+
+    def test_detection_recognises_the_terminals_that_ship_it(self, monkeypatch):
+        for term in ("xterm-kitty", "wezterm", "foot", "xterm-ghostty", "alacritty"):
+            monkeypatch.setenv("TERM", term)
+            assert terminal.keyboard_protocol_supported(), term
+        monkeypatch.setenv("TERM", "screen-256color")
+        assert not terminal.keyboard_protocol_supported()
+        monkeypatch.setenv("TERM_PROGRAM", "WezTerm")
+        assert terminal.keyboard_protocol_supported()
+        monkeypatch.delenv("TERM_PROGRAM")
+        monkeypatch.setenv("KITTY_WINDOW_ID", "1")
+        assert terminal.keyboard_protocol_supported()
+
+    def test_teardown_on_an_exception_pops_and_clears_the_flag(self, monkeypatch):
+        monkeypatch.setenv("TERM", "xterm-kitty")
+        with _fake_tty(keyboard_protocol=True) as (term, out):
+            with pytest.raises(RuntimeError, match="boom"), term:
+                _reset(out)
+                raise RuntimeError("boom")
+            assert out.getvalue().startswith(terminal._KEYBOARD_POP)
+            assert keys.keyboard_protocol() is False
+
+    def test_signal_cleanup_pops_the_flags(self, monkeypatch):
+        monkeypatch.setenv("TERM", "xterm-kitty")
+        with _fake_tty(keyboard_protocol=True) as (term, out):
+            term.enter()
+            _reset(out)
+            terminal._close_terminals()
+            assert out.getvalue().startswith(terminal._KEYBOARD_POP)
+            assert keys.keyboard_protocol() is False
