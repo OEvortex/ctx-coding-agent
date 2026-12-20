@@ -146,6 +146,9 @@ class ProviderConfig:
     # When present, the OpenAI-compat SDK sends reasoning_effort for any
     # provider whose catalog verifies support — not just hardcoded slugs.
     thinking_level_map: dict[str, str | None] | None = None
+    # JSON schema the final answer must match, when the caller asks for one.
+    # Transports that support native structured output send it as such.
+    response_schema: dict[str, Any] | None = None
 
 
 class LLMStream(AsyncIterator["StreamPart"]):

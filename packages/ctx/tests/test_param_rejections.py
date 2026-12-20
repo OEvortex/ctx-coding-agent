@@ -13,6 +13,17 @@ def _clean_cache():
     oai.reset_rejected_params()
 
 
+def test_sampling_knobs_are_not_sent_on_chat_completions():
+    from ctx.ai.sdk.base import GenerationConfig, Message
+
+    sdk = oai.OpenAISDK(api_key="k", base_url="https://example.test/v1", provider_slug="strict")
+    cfg = GenerationConfig(model="m", top_p=0.9, frequency_penalty=0.5, presence_penalty=0.3)
+    body = sdk._build_kwargs([Message(role="user", content="hi")], cfg)
+    assert "top_p" not in body
+    assert "frequency_penalty" not in body
+    assert "presence_penalty" not in body
+
+
 def test_a_rejected_rename_is_preapplied():
     out = oai._apply_rejected_params(
         {"max_completion_tokens": 5}, {"max_completion_tokens"}, oai._PARAM_FALLBACKS

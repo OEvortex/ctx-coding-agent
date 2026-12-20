@@ -54,6 +54,40 @@ class LoadedAgent:
     error: str | None = None
 
     @property
+    def output_schema(self) -> dict[str, Any] | None:
+        """JSON schema of the structured final answer, when the agent declares one.
+
+        The definition's ``output_type`` names a Pydantic model (typically a
+        class exported by the agent file); its schema is what a transport with
+        native structured output needs. A plain string that is not importable
+        is ignored rather than guessed at.
+        """
+        name = self.definition.output_type
+        if not name or not isinstance(name, str):
+            return None
+        from pydantic import BaseModel
+
+        target: Any = sys.modules.get(__name__)
+        for part in name.split("."):
+            target = getattr(target, part, None)
+            if target is None:
+                break
+        if not (isinstance(target, type) and issubclass(target, BaseModel)):
+            # Not defined in this module: resolve as a dotted import path.
+            import importlib
+
+            module_name, _, attr = name.rpartition(".")
+            if not module_name:
+                return None
+            try:
+                target = getattr(importlib.import_module(module_name), attr)
+            except Exception:  # noqa: BLE001
+                return None
+        if isinstance(target, type) and issubclass(target, BaseModel):
+            return target.model_json_schema()
+        return None
+
+    @property
     def name(self) -> str:
         return self.definition.name
 

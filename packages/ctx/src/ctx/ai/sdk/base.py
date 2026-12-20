@@ -32,6 +32,16 @@ class GenerationConfig:
     # When set, it authorizes and translates reasoning_effort on any
     # OpenAI-compatible provider; mapped-to-None levels are omitted.
     thinking_level_map: dict[str, str | None] | None = None
+    # JSON schema for structured output. Transports that can express it send
+    # it natively (Responses ``text.format``); others fall back to prompting.
+    response_schema: dict[str, Any] | None = None
+    # Stable key for provider-side prompt caching, so repeated requests with
+    # the same prefix hit the cache.
+    prompt_cache_key: str | None = None
+    # None leaves the provider default; False serializes tool calls.
+    parallel_tool_calls: bool | None = None
+    # Processing tier ("auto" | "default" | "flex" | "priority" | ...).
+    service_tier: str | None = None
 
 
 @dataclass
@@ -49,6 +59,9 @@ class GenerationResponse:
     tool_calls: list[ToolCall] | None = None
     usage: dict[str, int] | None = None
     reasoning_content: str = ""
+    # Opaque reasoning items (e.g. Responses encrypted_content) to replay on
+    # the next request instead of losing them between turns.
+    reasoning_items: list[str] | None = None
 
 
 #: Metadata keys that are legal on the Chat Completions wire, per role.

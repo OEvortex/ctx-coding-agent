@@ -623,12 +623,6 @@ class OpenAISDK(BaseLLMSDK):
             kwargs["temperature"] = config.temperature
         if config.max_tokens is not None:
             kwargs["max_completion_tokens"] = config.max_tokens
-        if config.top_p is not None:
-            kwargs["top_p"] = config.top_p
-        if config.frequency_penalty is not None and config.frequency_penalty != 0.0:
-            kwargs["frequency_penalty"] = config.frequency_penalty
-        if config.presence_penalty is not None and config.presence_penalty != 0.0:
-            kwargs["presence_penalty"] = config.presence_penalty
         if config.stop_sequences:
             kwargs["stop"] = config.stop_sequences
         if tools:

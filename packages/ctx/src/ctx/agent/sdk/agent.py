@@ -42,6 +42,17 @@ logger = logging.getLogger(__name__)
 TContext = TypeVar("TContext")
 
 
+def _output_schema(output_type: Any) -> dict[str, Any] | None:
+    """JSON schema for a Pydantic ``output_type``, or ``None`` when it has none."""
+    if output_type is None or not hasattr(output_type, "model_json_schema"):
+        return None
+    try:
+        return output_type.model_json_schema()
+    except Exception:  # noqa: BLE001
+        logger.debug("output_type schema generation failed", exc_info=True)
+        return None
+
+
 @dataclass
 class AgentOutputSchema:
     """Wraps a Pydantic model so the runner can validate the model's final output."""
@@ -440,6 +451,7 @@ class Agent[TContext]:
                 provider=provider_slug,
                 default_headers=default_headers or {},
                 thinking_level_map=getattr(info, "thinking_level_map", None) if info else None,
+                response_schema=_output_schema(self.output_type),
             )
             return get_provider_class(api_type, provider_slug)(config)
 
@@ -476,6 +488,7 @@ class Agent[TContext]:
                 thinking_level=thinking_level,
                 provider=name or sdk,
                 default_headers=default_headers or {},
+                response_schema=_output_schema(self.output_type),
                 thinking_level_map=None,
             )
             return get_provider_class(api_type, name or sdk)(config)
@@ -510,6 +523,7 @@ class Agent[TContext]:
             provider=provider_slug,
             default_headers=default_headers or {},
             thinking_level_map=getattr(info, "thinking_level_map", None) if info else None,
+            response_schema=_output_schema(self.output_type),
         )
         return get_provider_class(api_type, provider_slug)(config)
 

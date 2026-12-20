@@ -3,10 +3,13 @@
 Transported through **raw aiohttp** against ``POST {base_url}/responses``,
 adapted to ctx's chunk vocabulary:
 
-- conversation history lowers to ``input`` items: ``{role: system}``,
-  user/assistant ``message`` items, ``function_call`` items for assistant
-  tool calls, and ``function_call_output`` items keyed by ``call_id``
-- system prompts ride as input items (the schema keeps them inline)
+- conversation history lowers to ``input`` items: user/assistant ``message``
+  items, ``function_call`` items for assistant tool calls, and
+  ``function_call_output`` items keyed by ``call_id``
+- system prompts ride the top-level ``instructions`` field, which is what the
+  Responses API is designed for (it is not part of the replayed ``input``
+  history). Gateways that reject ``instructions`` get the prompt demoted back
+  into ``input`` as a ``{role: system}`` item on the retry.
 - tools are flattened ``{"type": "function", name, description,
   parameters}``
 - reasoning effort resolves through the shared per-model map:
@@ -61,6 +64,9 @@ _PARAM_FALLBACKS: tuple[tuple[str, str | None], ...] = (
     ("reasoning", None),
     ("parallel_tool_calls", None),
     ("prompt_cache_key", None),
+    # Not dropped: demoted into ``input`` as a system item (see
+    # ``_demote_instructions``), so the prompt is never lost.
+    ("instructions", None),
 )
 
 
@@ -146,6 +152,44 @@ class OpenAIResponsesSDK(BaseLLMSDK):
                     headers[str(key)] = str(value)
         return body, headers or None
 
+    @staticmethod
+    def _demote_instructions(body: dict[str, Any]) -> dict[str, Any]:
+        """Move ``instructions`` back into ``input`` as a leading system item.
+
+        Some gateways in front of ``/responses`` reject the top-level
+        ``instructions`` field. Dropping it would silently lose the whole
+        system prompt, so the retry carries it as a ``{role: system}`` input
+        item instead — the pre-``instructions`` shape every Responses-compatible
+        endpoint accepts.
+        """
+        text = body.get("instructions")
+        if not text:
+            return body
+        demoted = dict(body)
+        demoted.pop("instructions", None)
+        items = list(demoted.get("input") or [])
+        items.insert(0, {"role": "system", "content": text})
+        demoted["input"] = items
+        return demoted
+
+    def _apply_known_rejections(self, body: dict[str, Any], tried: set[str]) -> dict[str, Any]:
+        """Pre-apply learned rejections, keeping the system prompt either way."""
+        current = _apply_rejected_params(body, tried, _PARAM_FALLBACKS)
+        if "instructions" in tried:
+            current = self._demote_instructions(current)
+        return current
+
+    def _downgrade(
+        self, body: dict[str, Any], error_text: str, tried: set[str]
+    ) -> dict[str, Any] | None:
+        """``_downgrade_body`` plus the instructions demotion."""
+        downgraded = _downgrade_body(body, error_text, tried, _PARAM_FALLBACKS)
+        if downgraded is None:
+            return None
+        if "instructions" in body and "instructions" not in downgraded:
+            downgraded = self._demote_instructions(downgraded)
+        return downgraded
+
     async def aclose(self) -> None:
         if self._client is not None:
             await self._client.close()
@@ -191,9 +235,17 @@ class OpenAIResponsesSDK(BaseLLMSDK):
         self, messages: list[Message], config: GenerationConfig, tools: list[dict] | None = None
     ) -> dict[str, Any]:
         input_items: list[dict[str, Any]] = []
+        # System prompts belong in the top-level ``instructions`` field, not in
+        # the replayed ``input`` history. Several system messages (base prompt
+        # plus agent/profile extras) are joined in order.
+        instructions: list[str] = []
         for msg in messages:
             metadata = msg.metadata or {}
             role = msg.role
+            if role == "system":
+                if msg.content:
+                    instructions.append(msg.content)
+                continue
             # Replay encrypted reasoning items first (stateless store:false).
             # They arrive as serialized JSON in metadata["reasoning_items"] (see
             # _stream_step / provider ThinkPart round-trip).
@@ -237,9 +289,6 @@ class OpenAIResponsesSDK(BaseLLMSDK):
                     }
                 )
                 continue
-            if role == "system":
-                input_items.append({"role": "system", "content": msg.content})
-                continue
             # For plain assistant messages that already replayed reasoning_items,
             # avoid double-adding empty content when the turn was reasoning-only.
             if role == "assistant" and metadata.get("reasoning_items") and not msg.content:
@@ -268,6 +317,8 @@ class OpenAIResponsesSDK(BaseLLMSDK):
             "stream": True,
             "store": False,
         }
+        if instructions:
+            payload["instructions"] = "\n\n".join(instructions)
 
         effort = self._resolve_effort(config)
         if effort is not None:
@@ -291,6 +342,22 @@ class OpenAIResponsesSDK(BaseLLMSDK):
         # reasoning models reject it otherwise.
         if config.temperature is not None and config.temperature != 0.7:
             payload["temperature"] = config.temperature
+        if config.response_schema:
+            # Native structured output: the model is constrained to the schema
+            # instead of being asked to match it in the prompt.
+            payload["text"] = {
+                "format": {
+                    "type": "json_schema",
+                    "name": config.response_schema.get("title") or "response",
+                    "schema": config.response_schema,
+                }
+            }
+        if config.prompt_cache_key:
+            payload["prompt_cache_key"] = config.prompt_cache_key
+        if config.parallel_tool_calls is not None:
+            payload["parallel_tool_calls"] = config.parallel_tool_calls
+        if config.service_tier:
+            payload["service_tier"] = config.service_tier
         if tools:
             payload["tools"] = [
                 {
@@ -399,6 +466,30 @@ class OpenAIResponsesSDK(BaseLLMSDK):
                 _call, open_chunks = self._open_tool_call(state, item_id, item)
                 state["calls"].setdefault(f"idx-{event.get('output_index', 0)}", _call)
                 chunks.extend(open_chunks)
+
+        elif etype == "response.output_text.annotation.added":
+            # Citation/annotation attached to already-streamed text. It is not a
+            # text delta, so it is surfaced separately rather than appended.
+            annotation = event.get("annotation") or {}
+            if annotation:
+                chunks.append({"type": "annotation", "annotation": annotation})
+
+        elif etype in (
+            "response.output_text.done",
+            "response.refusal.done",
+            "response.reasoning_text.done",
+            "response.reasoning_summary_text.done",
+            "response.reasoning_summary_part.added",
+            "response.content_part.added",
+            "response.content_part.done",
+            "response.created",
+            "response.in_progress",
+            "response.queued",
+        ):
+            # Lifecycle/terminal-text events carry no incremental content: the
+            # deltas already delivered every token. Ignored deliberately, so the
+            # stream is not treated as unhandled.
+            pass
 
         elif etype == "response.function_call_arguments.delta":
             item_id = event.get("item_id") or f"idx-{event.get('output_index', 0)}"
@@ -565,13 +656,14 @@ class OpenAIResponsesSDK(BaseLLMSDK):
             provider=self._provider_slug or "openai", payload=payload, drop=dropped
         )
         body, sdk_headers = self._http_request_args(payload, extra_headers)
-        request_kwargs: dict[str, Any] = {
-            "json": body,
-            "headers": self._request_headers(sdk_headers, dropped),
-        }
+        request_headers = self._request_headers(sdk_headers, dropped)
+        tried = _rejected_params(self, str(body.get("model") or ""), "responses")
 
         async def _post() -> dict[str, Any]:
-            async with self.client.post(self._endpoint("responses"), **request_kwargs) as resp:
+            current = self._apply_known_rejections(body, tried)
+            async with self.client.post(
+                self._endpoint("responses"), json=current, headers=request_headers
+            ) as resp:
                 if resp.status >= 400:
                     error_body = await resp.text()
                     delay = await before_provider_retry(
@@ -593,6 +685,7 @@ class OpenAIResponsesSDK(BaseLLMSDK):
 
         content = ""
         reasoning = ""
+        reasoning_items: list[str] = []
         tool_calls: list[ToolCall] = []
         for item in data.get("output", []):
             item_type = item.get("type")
@@ -604,6 +697,9 @@ class OpenAIResponsesSDK(BaseLLMSDK):
                 for part in item.get("summary", []):
                     if part.get("type") == "summary_text":
                         reasoning += part.get("text", "")
+                # Keep the full item so a stateless (store:false) follow-up can
+                # replay its encrypted_content, same as the streaming path.
+                reasoning_items.append(json.dumps(item))
             elif item_type == "function_call":
                 tool_calls.append(
                     ToolCall(
@@ -626,6 +722,7 @@ class OpenAIResponsesSDK(BaseLLMSDK):
                 ),
             },
             reasoning_content=reasoning,
+            reasoning_items=reasoning_items or None,
             tool_calls=tool_calls or None,
         )
 
@@ -705,7 +802,7 @@ class OpenAIResponsesSDK(BaseLLMSDK):
         """Open the streaming response, shedding optional params the gateway rejects."""
         tried = _rejected_params(self, str(body.get("model") or ""), "responses")
         for attempt in range(_MAX_PARAM_FALLBACKS + 1):
-            current = _apply_rejected_params(body, tried, _PARAM_FALLBACKS)
+            current = self._apply_known_rejections(body, tried)
 
             async def _open(current: dict[str, Any] = current) -> aiohttp.ClientResponse:
                 response = await self.client.post(
@@ -733,7 +830,7 @@ class OpenAIResponsesSDK(BaseLLMSDK):
             try:
                 return await _retry_on_transient(_open)
             except RuntimeError as exc:
-                downgraded = _downgrade_body(current, str(exc), tried, _PARAM_FALLBACKS)
+                downgraded = self._downgrade(current, str(exc), tried)
                 if downgraded is None or attempt == _MAX_PARAM_FALLBACKS:
                     raise
                 body = downgraded

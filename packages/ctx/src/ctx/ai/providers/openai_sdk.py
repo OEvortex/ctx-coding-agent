@@ -15,6 +15,7 @@ from ctx.ai.sdk.base import GenerationConfig
 from ctx.ai.sdk.base import Message as SDKMessage
 from ctx.ai.sdk.openai import OpenAISDK, StreamTruncatedError
 from ctx.ai.thinking import OPENAI_COMPLETIONS
+from ctx.core.config import config
 from ctx.protocol.errors import format_error
 from ctx.protocol.types import (
     AssistantMessage,
@@ -208,22 +209,24 @@ class OpenAISDKProvider(BaseProvider):
         temp = temperature if temperature is not None else self.config.temperature
         max_tok = max_tokens if max_tokens is not None else self.config.max_tokens
 
-        config = GenerationConfig(
+        parallel_tool_calls = config.tools.parallel
+        generation_config = GenerationConfig(
             model=self.config.model,
-            # ``temp or 0.7`` silently turned an explicit 0.0 (the deterministic
-            # setting) back into 0.7.
             temperature=temp if temp is not None else 0.7,
             max_tokens=max_tok,
             thinking_level=thinking_level or self.config.thinking_level,
             thinking_level_map=self.config.thinking_level_map,
+            response_schema=self.config.response_schema,
+            prompt_cache_key=self.config.session_id,
+            parallel_tool_calls=None if parallel_tool_calls else False,
         )
 
         if sdk_tools:
             raw_stream = await self._sdk.generate_with_tools(
-                sdk_messages, sdk_tools, config, stream=True
+                sdk_messages, sdk_tools, generation_config, stream=True
             )
         else:
-            raw_stream = await self._sdk.generate(sdk_messages, config, stream=True)
+            raw_stream = await self._sdk.generate(sdk_messages, generation_config, stream=True)
 
         llm_stream = LLMStream()
         llm_stream.set_iterator(self._process_stream(raw_stream, llm_stream))
@@ -261,6 +264,10 @@ class OpenAISDKProvider(BaseProvider):
                     item = chunk.get("item", "")
                     if item:
                         yield ThinkPart(think="", signature=item)
+                elif chunk_type == "annotation":
+                    # Citations/annotations attach to text already streamed; they
+                    # are not tokens, so they never become a TextPart.
+                    continue
                 elif chunk_type == "text" or chunk_type == "content":
                     yield TextPart(text=chunk.get("content", ""))
                 elif chunk_type == "tool_calls":

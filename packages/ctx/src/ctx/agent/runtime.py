@@ -110,6 +110,7 @@ def create_provider(api_type: ApiType, config: ProviderConfig) -> BaseProvider:
             anthropic_compat_auth_mode=config.anthropic_compat_auth_mode,
             default_headers=merged_headers,
             thinking_level_map=config.thinking_level_map,
+            response_schema=config.response_schema,
         )
     )
     return get_provider_class(api_type)(final_config)
@@ -228,6 +229,10 @@ class ConversationRuntime(_ModelSelection):
         self.openai_compat_auth_mode: AuthMode = openai_compat_auth_mode
         self.anthropic_compat_auth_mode: AuthMode = anthropic_compat_auth_mode
         self.extensions = extensions
+        #: JSON schema the active agent's output must match, if it declares an
+        #: ``output_type``. Set when an agent is activated; rides to the provider
+        #: so transports with native structured output can constrain the reply.
+        self._output_schema: dict[str, Any] | None = None
         #: Whether this runtime currently owns the `codemode` singleton's wiring.
         self._codemode_wired = False
 
@@ -428,6 +433,7 @@ class ConversationRuntime(_ModelSelection):
                 self.model_provider = d.provider
             if d.thinking_level is not None:
                 self.thinking_level = d.thinking_level
+        self._output_schema = active.output_schema if active is not None else None
 
         # Keep the delegate_subagent tool's parent context in sync with the active
         # tool/agent/model state so sub-agents dispatched via ``Task``
@@ -876,6 +882,7 @@ class ConversationRuntime(_ModelSelection):
             thinking_level_map=getattr(info, "thinking_level_map", None)
             if info is not None
             else None,
+            response_schema=self._output_schema,
         )
 
     def _model_api_and_base_url(

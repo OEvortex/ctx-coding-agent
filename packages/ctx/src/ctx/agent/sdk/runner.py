@@ -652,7 +652,7 @@ class Runner:
         stop_reason: StopReason = StopReason.STOP
         usage: Usage | None = None
 
-        from ctx.core import ThinkingDeltaEvent
+        from ctx.core import ThinkingDeltaEvent, ThinkingEndEvent
 
         async for event in run_single_turn(
             provider=provider,
@@ -668,6 +668,11 @@ class Runner:
                     streamed_events.append(_TextDelta(delta=event.delta))
             elif isinstance(event, ThinkingDeltaEvent):
                 thinking_chunks.append(event.delta)
+            elif isinstance(event, ThinkingEndEvent):
+                # Signature-only reasoning (Responses encrypted_content) carries
+                # no visible text but must survive for stateless replay.
+                if event.signature and not signature:
+                    signature = event.signature
             elif isinstance(event, ToolStartEvent):
                 tool_call_count += 1
                 if yield_events:
@@ -707,7 +712,7 @@ class Runner:
 
         # Build the AssistantMessage from accumulated parts.
         content_parts: list[Any] = []
-        if thinking_chunks:
+        if thinking_chunks or signature:
             content_parts.append(
                 ThinkingContent(thinking="".join(thinking_chunks), signature=signature)
             )
