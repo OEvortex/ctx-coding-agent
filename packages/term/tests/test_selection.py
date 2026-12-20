@@ -1,0 +1,276 @@
+"""Viewport selection: the drag corners, the copied text, and the overlay."""
+
+from __future__ import annotations
+
+from ctx.term import ansi
+from ctx.term.viewport import Viewport
+
+
+class RowBlock:
+    kind = "row"
+
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = list(lines)
+
+    def rows(self, width: int) -> list[str]:
+        return list(self.lines)
+
+    def parts(self) -> tuple:
+        return ()
+
+    def cacheable(self) -> bool:
+        return True
+
+    def signature(self) -> tuple:
+        return (tuple(self.lines),)
+
+
+def view(lines: list[str], *, width: int = 40, height: int = 20) -> Viewport:
+    vp = Viewport()
+    vp.add(RowBlock(lines))
+    vp.visible(width, height)
+    return vp
+
+
+class TestSelectedText:
+    def test_single_row(self):
+        vp = view(["Hello world"])
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(0, 5)
+        assert vp.selection.selected_text() == "Hello"
+
+    def test_single_row_from_the_middle(self):
+        vp = view(["Hello world"])
+        vp.selection.begin(0, 6)
+        vp.selection.extend_to(0, 11)
+        assert vp.selection.selected_text() == "world"
+
+    def test_multi_row(self):
+        vp = view(["one", "two", "three"])
+        vp.selection.begin(0, 1)
+        vp.selection.extend_to(1, 2)
+        assert vp.selection.selected_text() == "ne\ntw"
+
+    def test_multi_row_through_the_end(self):
+        vp = view(["one", "two"])
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(1, 3)
+        assert vp.selection.selected_text() == "one\ntwo"
+
+    def test_backwards_drag(self):
+        vp = view(["abc", "defgh"])
+        vp.selection.begin(1, 3)
+        vp.selection.extend_to(0, 2)
+        assert vp.selection.anchor == (1, 3)
+        assert vp.selection.cursor == (0, 2)
+        assert vp.selection.span == ((0, 2), (1, 3))
+        assert vp.selection.selected_text() == "c\ndef"
+
+    def test_across_blocks(self):
+        vp = Viewport()
+        vp.add(RowBlock(["alpha"]))
+        vp.add(RowBlock(["beta"]))
+        vp.visible(40, 10)
+        vp.selection.begin(0, 2)
+        vp.selection.extend_to(1, 2)
+        assert vp.selection.selected_text() == "pha\nbe"
+
+    def test_wrapped_line_joins_without_a_newline(self):
+        prose = "The quick brown fox jumps over the lazy dog"
+        vp = view(ansi.wrap(prose, 10), width=10)
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(3, 9)
+        assert vp.selection.selected_text() == "The quick brown fox jumps over the lazy"
+
+    def test_wrapped_url_copies_flush(self):
+        url = "https://example.com/a/very/long/path/that/keeps/going?with=query"
+        rows = ansi.hard_wrap(url, 20)
+        vp = view(rows, width=20)
+        last = rows[-1]
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(len(rows) - 1, ansi.width(last))
+        assert vp.selection.selected_text() == url
+
+    def test_a_short_row_keeps_its_newline(self):
+        vp = view(["short", "next line"], width=40)
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(1, 9)
+        assert vp.selection.selected_text() == "short\nnext line"
+
+    def test_cjk_across_a_wrap(self):
+        text = "你好世界，这是一个测试。"
+        vp = view(ansi.wrap(text, 12), width=12)
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(len(vp.lines(12)) - 1, 11)
+        assert vp.selection.selected_text() == text
+
+    def test_wide_glyph_on_an_edge_comes_whole(self):
+        vp = view(["你好世界"])
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(0, 4)
+        assert vp.selection.selected_text() == "你好"
+
+    def test_wide_glyph_straddling_the_left_edge_is_outside(self):
+        vp = view(["你好世界"])
+        vp.selection.begin(0, 1)
+        vp.selection.extend_to(0, 3)
+        assert vp.selection.selected_text() == "好"
+
+    def test_emoji_with_its_variation_selector(self):
+        vp = view(["a❤️b"])
+        vp.selection.begin(0, 1)
+        vp.selection.extend_to(0, 2)
+        assert vp.selection.selected_text() == "❤️"
+
+    def test_zwj_emoji_is_never_split(self):
+        family = "👨\u200d👩\u200d👧"
+        vp = view([f"a{family}b"])
+        vp.selection.begin(0, 1)
+        vp.selection.extend_to(0, 2)
+        assert vp.selection.selected_text() == family
+
+    def test_styling_is_stripped(self):
+        vp = view(["\x1b[31mred\x1b[0m and \x1b[1mbold\x1b[0m"])
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(0, 12)
+        assert vp.selection.selected_text() == "red and bold"
+
+    def test_trailing_blanks_are_trimmed(self):
+        vp = view(["text    "])
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(0, 10)
+        assert vp.selection.selected_text() == "text"
+
+    def test_click_without_a_drag_selects_nothing(self):
+        vp = view(["hello"])
+        assert vp.selection.begin(0, 2) is True
+        assert vp.selection.active is False
+        assert vp.selection.selected_text() == ""
+
+    def test_clearing(self):
+        vp = view(["hello"])
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(0, 3)
+        assert vp.selection.active is True
+        vp.selection.clear()
+        assert vp.selection.active is False
+        assert vp.selection.anchor is None and vp.selection.cursor is None
+        assert vp.selection.selected_text() == ""
+
+    def test_to_is_extend_to(self):
+        vp = view(["hello"])
+        vp.selection.begin(0, 0)
+        vp.selection.to(0, 5)
+        assert vp.selection.selected_text() == "hello"
+
+    def test_viewport_clear_drops_the_selection(self):
+        vp = view(["hello"])
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(0, 5)
+        vp.clear()
+        assert vp.selection.active is False
+
+
+class TestCoordinates:
+    def test_begin_on_blank_padding_fails(self):
+        vp = view(["only"])
+        assert vp.selection.begin(5, 0) is False
+        assert vp.selection.active is False
+
+    def test_extend_before_begin_fails(self):
+        vp = view(["only"])
+        assert vp.selection.extend_to(0, 1) is False
+
+    def test_drag_past_the_last_row_clamps(self):
+        vp = view(["one", "two"])
+        vp.selection.begin(0, 0)
+        assert vp.selection.extend_to(19, 0) is True
+        assert vp.selection.selected_text() == "one\ntwo"
+
+    def test_selection_holds_its_text_across_a_scroll(self):
+        vp = Viewport()
+        for i in range(40):
+            vp.add(RowBlock([f"row{i}"]))
+        vp.visible(20, 10)
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(3, 4)
+        picked = vp.selection.selected_text()
+        vp.scroll.by(9, 20, 10)
+        assert vp.selection.selected_text() == picked
+
+    def test_click_lands_on_the_block_under_it(self):
+        vp = Viewport()
+        first, second = RowBlock(["a", "b"]), RowBlock(["c"])
+        vp.add(first)
+        vp.add(second)
+        vp.visible(20, 6)
+        found = vp.hit_test(2, 0)
+        assert found is not None
+        block, local_row, local_col = found
+        assert block is second and local_row == 0 and local_col == 0
+
+
+class TestHighlight:
+    def test_only_selected_rows_are_reversed(self):
+        vp = view(["first", "second", "third"])
+        vp.selection.begin(1, 0)
+        vp.selection.extend_to(1, 6)
+        out = vp.selection.highlight(vp.visible(40, 10))
+        assert ansi.REVERSE not in out[0]
+        assert ansi.REVERSE in out[1]
+        assert ansi.REVERSE not in out[2]
+
+    def test_row_widths_are_preserved(self):
+        rows = ["\x1b[32mgreen 宽字\x1b[0m a long row here", "plain 你好世界 row"]
+        vp = view(rows)
+        vp.selection.begin(0, 3)
+        vp.selection.extend_to(1, 9)
+        shown = vp.visible(40, 10)
+        out = vp.selection.highlight(shown)
+        assert [ansi.width(row) for row in out] == [ansi.width(row) for row in shown]
+        assert all(ansi.width(row) <= 40 for row in out)
+
+    def test_wide_glyph_is_not_split(self):
+        vp = view(["你好世界"])
+        vp.selection.begin(0, 1)
+        vp.selection.extend_to(0, 3)
+        out = vp.selection.highlight(vp.visible(40, 10))
+        marked = ansi.strip_ansi(out[0])
+        assert out[0] == f"你{ansi.REVERSE}好{ansi.REVERSE_OFF}世界"
+        assert ansi.width(marked) == ansi.width("你好世界")
+
+    def test_existing_colour_survives(self):
+        vp = view(["\x1b[31mred and more\x1b[0m"])
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(0, 3)
+        out = vp.selection.highlight(vp.visible(40, 10))
+        assert out[0].startswith("\x1b[31m")
+        assert "\x1b[31m" in out[0] and out[0].endswith("\x1b[0m")
+        assert ansi.strip_ansi(out[0]) == "red and more"
+
+    def test_highlight_follows_the_window_after_scrolling(self):
+        vp = Viewport()
+        for i in range(40):
+            vp.add(RowBlock([f"row{i}"]))
+        vp.visible(20, 10)
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(1, 4)
+        picked = vp.selection.span
+        assert picked is not None
+        vp.scroll.by(20, 20, 10)
+        shown = vp.visible(20, 10)
+        out = vp.selection.highlight(shown)
+        reversed_rows = [row for row in out if ansi.REVERSE in row]
+        assert len(reversed_rows) == (picked[1][0] - picked[0][0] + 1)
+
+    def test_highlight_accepts_the_whole_transcript(self):
+        vp = view(["aaa", "bbb", "ccc"])
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(2, 3)
+        out = vp.selection.highlight(vp.lines(40))
+        assert all(ansi.REVERSE in row for row in out)
+
+    def test_inactive_selection_leaves_rows_alone(self):
+        vp = view(["aaa"])
+        rows = vp.visible(40, 6)
+        assert vp.selection.highlight(rows) == rows

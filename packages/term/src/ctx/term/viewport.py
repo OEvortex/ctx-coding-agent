@@ -14,11 +14,15 @@ here imports the agent, the CLI, or an application's config.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from ctx.term import ansi, cache
+
+#: An SGR/CSI sequence or an OSC string, for walking a row by cells.
+_ESCAPE_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
 class Block(Protocol):
@@ -114,6 +118,297 @@ class Scroll(int):
         self._owner._bottom()
 
 
+def _glyph_spans(plain: str) -> list[tuple[int, int, int, int]]:
+    """Each drawn glyph as ``(start, end, cell, cells)`` in plain text.
+
+    A glyph is what a terminal moves the cursor for: a wide character, a base
+    plus its combining marks, an emoji with its variation selector and ZWJ
+    joiners. Cell columns follow :func:`ctx.term.ansi.width` exactly, so a
+    slice by cells and a highlight by cells agree.
+    """
+    spans: list[tuple[int, int, int, int]] = []
+    cell = 0
+    glyph_cells = 0
+    start = 0
+    joined = False
+    i = 0
+    n = len(plain)
+    while i < n:
+        ch = plain[i]
+        if ch == "\ufe0f":
+            # Emoji presentation widens the glyph before it.
+            if glyph_cells == 1:
+                glyph_cells = 2
+            joined = False
+            i += 1
+            continue
+        if ch == "\u200d":
+            # A joiner glues the next glyph onto this one: it shares its cells.
+            joined = True
+            i += 1
+            continue
+        if ch == "\t":
+            cells = ansi.TAB_CELLS - ((cell + glyph_cells) % ansi.TAB_CELLS)
+            joined = False
+        else:
+            cells = 0 if joined else ansi.char_width(ch)
+            joined = False
+        if not cells:
+            i += 1
+            continue
+        if glyph_cells:
+            spans.append((start, i, cell, glyph_cells))
+            cell += glyph_cells
+        start, glyph_cells = i, cells
+        i += 1
+    if glyph_cells:
+        spans.append((start, n, cell, glyph_cells))
+    return spans
+
+
+def _cells_text(plain: str, low: int, high: int) -> str:
+    """The text of ``plain`` whose glyphs start in cells ``[low, high)``.
+
+    A glyph is taken whole, so a wide character on an edge is either inside
+    the slice or outside it, never cut down the middle.
+    """
+    if high <= low:
+        return ""
+    parts = [
+        plain[start:end] for start, end, cell, _cells in _glyph_spans(plain) if low <= cell < high
+    ]
+    return "".join(parts)
+
+
+def _reverse_cells(text: str, low: int, high: int) -> str:
+    """Reverse-video the glyphs of a styled row whose start cell is in range.
+
+    ``7``/``27`` toggle only reverse video, so the row keeps its own colours
+    on both sides, and escapes are copied through untouched -- the row still
+    measures exactly what it did before.
+    """
+    plain = ansi.strip_ansi(text)
+    if high <= low or not plain:
+        return text
+    selected = bytearray(len(plain))
+    touched = False
+    for start, end, cell, _cells in _glyph_spans(plain):
+        if low <= cell < high:
+            selected[start:end] = b"\x01" * (end - start)
+            touched = True
+    if not touched:
+        return text
+    out: list[str] = []
+    index = plain_index = 0
+    on = False
+    while index < len(text):
+        if text[index] == "\x1b":
+            match = _ESCAPE_RE.match(text, index)
+            if match:
+                out.append(match.group(0))
+                index = match.end()
+                continue
+        want = bool(selected[plain_index]) if plain_index < len(selected) else False
+        if want != on:
+            out.append(ansi.REVERSE if want else ansi.REVERSE_OFF)
+            on = want
+        out.append(text[index])
+        index += 1
+        plain_index += 1
+    if on:
+        out.append(ansi.REVERSE_OFF)
+    return "".join(out)
+
+
+class Selection:
+    """A text selection over a viewport's transcript.
+
+    ``begin`` and ``extend_to`` take the coordinates a mouse event carries --
+    a row and column in the visible transcript -- and settle them into
+    transcript coordinates at once, so scrolling afterwards moves the window
+    under the selection instead of dragging the selection off its text. A
+    click with no drag is not a selection: ``active`` is false and
+    ``selected_text()`` is empty until the corner is dragged away.
+    """
+
+    def __init__(self, owner: Viewport) -> None:
+        self._owner = owner
+        self._anchor: tuple[int, int] | None = None
+        self._cursor: tuple[int, int] | None = None
+
+    def __repr__(self) -> str:
+        return f"Selection(anchor={self._anchor!r}, cursor={self._cursor!r})"
+
+    @property
+    def active(self) -> bool:
+        """Whether a selection covers any text."""
+        return (
+            self._anchor is not None and self._cursor is not None and self._anchor != self._cursor
+        )
+
+    @property
+    def anchor(self) -> tuple[int, int] | None:
+        """The ``(doc_row, cell)`` the drag started at."""
+        return self._anchor
+
+    @property
+    def cursor(self) -> tuple[int, int] | None:
+        """The ``(doc_row, cell)`` the drag has reached."""
+        return self._cursor
+
+    @property
+    def span(self) -> tuple[tuple[int, int], tuple[int, int]] | None:
+        """``(start, end)`` in transcript order, whichever way the drag went."""
+        if self._anchor is None or self._cursor is None:
+            return None
+        return (
+            (self._anchor, self._cursor)
+            if self._anchor <= self._cursor
+            else (self._cursor, self._anchor)
+        )
+
+    def begin(self, row: int, col: int) -> bool:
+        """Start a selection at a visible cell; False when nothing is there."""
+        if self._owner._view_size is None:
+            raise ValueError("pass width/height or call visible() first")
+        point = self._owner.doc_point(row, col)
+        if point is None:
+            return False
+        self._anchor = self._cursor = point
+        return True
+
+    def extend_to(self, row: int, col: int) -> bool:
+        """Drag the far corner to a visible cell; False before a ``begin``."""
+        if self._anchor is None:
+            return False
+        if self._owner._view_size is None:
+            raise ValueError("pass width/height or call visible() first")
+        point = self._owner.doc_point(row, col) or self._owner._nearest_point(row, col)
+        if point is None:
+            return False
+        self._cursor = point
+        return True
+
+    def to(self, row: int, col: int) -> bool:
+        """``extend_to`` under the name a drag handler likes."""
+        return self.extend_to(row, col)
+
+    def clear(self) -> None:
+        """Drop the selection."""
+        self._anchor = self._cursor = None
+
+    def selected_text(self) -> str:
+        """The selected text, plain and ready for the clipboard.
+
+        Styling is stripped, a wide glyph on an edge comes whole, trailing
+        blanks are trimmed, and a row that soft-wrapped into the next is
+        joined without a newline so a copy reads as the paragraph it was.
+        """
+        span = self.span
+        if span is None or not self.active:
+            return ""
+        (start_row, start_col), (end_row, end_col) = span
+        rows = self._owner._rows
+        blocks = self._owner._row_blocks
+        cols = self._owner._width
+        start_row = max(0, start_row)
+        end_row = min(len(rows) - 1, end_row)
+        if start_row > end_row:
+            return ""
+        pieces: list[str] = []
+        for doc in range(start_row, end_row + 1):
+            line = ansi.strip_ansi(rows[doc])
+            low = start_col if doc == start_row else 0
+            high = end_col if doc == end_row else ansi.width(line) + 1
+            piece = _cells_text(line, low, high).rstrip()
+            if pieces:
+                pieces.append(_join_between(rows, blocks, doc - 1, doc, cols))
+            pieces.append(piece)
+        return "".join(pieces).rstrip()
+
+    def highlight(self, rows: list[str]) -> list[str]:
+        """Overlay the selection in reverse video on rows about to be painted.
+
+        Accepts the visible rows from :meth:`Viewport.visible` or the whole
+        transcript from :meth:`Viewport.lines`; the selection is mapped in
+        transcript coordinates either way, so a window that scrolled since
+        the drag still highlights the text that was selected.
+        """
+        span = self.span
+        if span is None or not self.active:
+            return rows
+        owner = self._owner
+        if len(rows) == len(owner._rows):
+            where: list[int | None] = list(range(len(rows)))
+        elif len(rows) == len(owner._window):
+            where = owner._window
+        else:
+            return rows
+        (start_row, start_col), (end_row, end_col) = span
+        out = list(rows)
+        for screen, doc in enumerate(where):
+            if doc is None or doc < start_row or doc > end_row:
+                continue
+            low = start_col if doc == start_row else 0
+            high = end_col if doc == end_row else ansi.width(rows[screen]) + 1
+            out[screen] = _reverse_cells(rows[screen], low, high)
+        return out
+
+
+def _soft_wrapped(previous: str, following: str, cols: int) -> bool:
+    """Whether ``following`` is where a wrapped row of ``previous`` continues.
+
+    Rows carry no wrap flag, so geometry has to say it: a row that filled the
+    width was cut at the edge, and a shorter one was cut only if the first
+    word of the next row would not have fitted beside it. A row that ended
+    with room to spare held a line of its own, which is a newline.
+    """
+    if cols <= 0 or not following.strip():
+        return False
+    used = ansi.width(previous)
+    if used >= cols:
+        return True
+    head = following.split(" ", 1)[0]
+    return used + 1 + ansi.width(head) > cols
+
+
+def _join_between(
+    rows: list[str], blocks: list[tuple[Block | None, int]], previous: int, current: int, cols: int
+) -> str:
+    """What belongs between two selected transcript rows: ``""``, ``" "`` or a newline.
+
+    A soft wrap gets no newline, so a copy reads as the paragraph it was. The
+    renderer drops the space it broke at, so a break between two single-cell
+    glyphs gets that space back; a wide glyph on either edge is a break with
+    no space to keep (CJK prose carries none), which also keeps an emoji or a
+    hard-split token from being torn apart by an invented one.
+    """
+    if previous < 0 or current >= len(blocks) or cols <= 0:
+        return "\n"
+    before, after = blocks[previous], blocks[current]
+    if before[0] is None or before[0] is not after[0] or after[1] != before[1] + 1:
+        return "\n"
+    before_plain = ansi.strip_ansi(rows[previous])
+    after_plain = ansi.strip_ansi(rows[current])
+    if not _soft_wrapped(before_plain, after_plain, cols):
+        return "\n"
+    if not any(ch.isspace() for ch in before_plain):
+        # A row with no gap in it was cut inside one token -- how a long URL,
+        # path or hash wraps. A space there would make the copy unusable.
+        return ""
+    tail = _glyph_spans(before_plain)
+    head = _glyph_spans(after_plain)
+    if not tail or not head:
+        return ""
+    if tail[-1][3] != 1 or head[0][3] != 1:
+        return ""
+    if before_plain[tail[-1][0] : tail[-1][1]].isspace():
+        return ""
+    if after_plain[head[0][0] : head[0][1]].isspace():
+        return ""
+    return " "
+
+
 class Viewport:
     """Blocks, their rows, and the window the terminal shows.
 
@@ -161,6 +456,8 @@ class Viewport:
         self._window: list[int | None] = []
         #: The (width, height) the window was mapped at.
         self._window_size: tuple[int, int] | None = None
+        #: The text selection, in transcript coordinates.
+        self.selection = Selection(self)
         #: Which block and local row each full-transcript row belongs to.
         self._row_blocks: list[tuple[Block | None, int]] = []
 
@@ -213,6 +510,7 @@ class Viewport:
         self._window = []
         self._window_size = None
         self._row_blocks = []
+        self.selection.clear()
 
     def limit_history(self, rows: int) -> None:
         """Bound the transcript to ``rows`` of scrollback; 0 keeps everything."""
