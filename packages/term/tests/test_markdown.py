@@ -1,11 +1,14 @@
 """Markdown rendering: structure detection and inline styling."""
 
+import importlib.util
 import re
+import subprocess
+import sys
 import time
 
 import pytest
-
 from ctx.term import ansi, markdown
+from ctx.term import theme as _theme
 
 _STRIP = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -594,6 +597,137 @@ class TestTable:
         rows = [ansi.strip_ansi(r) for r in markdown.render(md, 80, streaming=True)]
         assert "A very long header" in rows[0]
         assert all(len(r) <= 80 for r in rows)
+
+
+class TestHighlighting:
+    @pytest.fixture(autouse=True)
+    def _restore_registry(self):
+        before = set(markdown.languages())
+        yield
+        markdown.set_highlighter(None)
+        for name in set(markdown.languages()) - before:
+            markdown.unregister_language(name)
+
+    def _keyword(self) -> str:
+        return _theme.current().syntax.keyword_style
+
+    def test_a_registered_language_highlights_its_keywords(self):
+        markdown.register_language("ziggy", keywords={"fn", "const"}, line_comments=("//",))
+        rows = markdown.code_panel(["fn main() void", "const x = 1"], "ziggy", 40)
+        assert f"{self._keyword()}fn\x1b[0m" in rows[1]
+        assert f"{self._keyword()}const\x1b[0m" in rows[2]
+
+    def test_built_in_languages_are_registered(self):
+        for name in ("python", "zig", "rust", "sql", "go", "bash"):
+            assert name in markdown.languages()
+        rows = markdown.code_panel(["return 1"], "python", 40)
+        assert f"{self._keyword()}return\x1b[0m" in rows[1]
+
+    def test_language_names_are_case_insensitive(self):
+        rows = markdown.code_panel(["fn main() {}"], "Rust", 40)
+        assert f"{self._keyword()}fn\x1b[0m" in rows[1]
+
+    def test_sql_keywords_match_any_case(self):
+        rows = markdown.code_panel(["select a from t"], "sql", 40)
+        assert rows[1].count(self._keyword()) == 2
+
+    def test_a_language_s_own_comments_and_strings(self):
+        rows = markdown.code_panel(["-- pick one", "x = 'v'"], "sql", 40)
+        assert _theme.current().syntax.comment_style + "-- pick one" in rows[1]
+        assert _theme.current().syntax.string_style + "'v'" in rows[2]
+
+    def test_unknown_language_falls_back_to_the_default_highlight(self):
+        lines = ["def f():", '    s = "x"', "    return 42", "# note"]
+        assert (
+            markdown.code_panel(lines, "klingon", 40)[1:] == markdown.code_panel(lines, "", 40)[1:]
+        )
+
+    def test_highlighter_hook_is_offered_every_line_first(self):
+        seen = []
+        markdown.set_highlighter(
+            lambda line, language: seen.append((line, language)) or f"<{line}>"
+        )
+        rows = markdown.code_panel(["x = 1", "fn f()"], "zig", 30)
+        assert seen == [("x = 1", "zig"), ("fn f()", "zig")]
+        assert rows[1] == "<x = 1>"
+        assert rows[2] == "<fn f()>"
+
+    def test_highlighter_hook_can_decline_a_line(self):
+        before = markdown.code_panel(["fn f() {}"], "zig", 30)
+        markdown.set_highlighter(lambda line, language: None)
+        assert markdown.code_panel(["fn f() {}"], "zig", 30) == before
+
+    def test_clearing_the_hook_restores_the_built_in(self):
+        before = markdown.code_panel(["fn f() {}"], "zig", 30)
+        markdown.set_highlighter(lambda line, language: "<hooked>")
+        assert markdown.code_panel(["fn f() {}"], "zig", 30)[1] == "<hooked>"
+        markdown.set_highlighter(None)
+        assert markdown.code_panel(["fn f() {}"], "zig", 30) == before
+
+    def test_a_non_callable_highlighter_is_refused(self):
+        with pytest.raises(TypeError):
+            markdown.set_highlighter("pygments")  # ty: ignore[invalid-argument-type]
+
+    def test_unregistering_a_language_restores_the_default(self):
+        markdown.register_language("ziggy", keywords={"fn"})
+        assert f"{self._keyword()}fn" in markdown.code_panel(["fn a()"], "ziggy", 30)[1]
+        markdown.unregister_language("ziggy")
+        assert (
+            markdown.code_panel(["fn a()"], "ziggy", 30)[1]
+            == markdown.code_panel(["fn a()"], "", 30)[1]
+        )
+
+    def test_registering_a_name_replaces_its_grammar(self):
+        markdown.register_language("ziggy", keywords={"alpha"})
+        markdown.register_language("ziggy", keywords={"beta"})
+        rows = markdown.code_panel(["alpha beta"], "ziggy", 30)
+        assert rows[1] == "alpha " + f"{self._keyword()}beta\x1b[0m"
+
+    def test_pygments_is_not_imported_when_unused(self):
+        code = (
+            "import sys, ctx.term.markdown as m;"
+            "m.render('```zig\\nfn f() void\\n```', 40);"
+            "print('pygments' in sys.modules)"
+        )
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        assert out.stdout.strip() == "False", out.stderr
+
+    def test_the_pygments_adapter_degrades_without_pygments(self, monkeypatch):
+        import builtins
+
+        real_import = builtins.__import__
+
+        def blocked(name, *args, **kwargs):
+            if name == "pygments" or name.startswith("pygments."):
+                raise ImportError("no pygments here")
+            return real_import(name, *args, **kwargs)
+
+        markdown.set_highlighter(markdown.pygments_highlighter())
+        monkeypatch.setattr(builtins, "__import__", blocked)
+        rows = markdown.code_panel(["fn f() void"], "zig", 40)
+        assert f"{self._keyword()}fn\x1b[0m" in rows[1]
+
+    def test_the_pygments_adapter_paints_when_available(self):
+        if importlib.util.find_spec("pygments") is None:
+            pytest.skip("pygments is not installed")
+        markdown.set_highlighter(markdown.pygments_highlighter())
+        rows = markdown.code_panel(["fn main() {}"], "rust", 40)
+        assert "\x1b[" in rows[1]
+        assert "fn" in ansi.strip_ansi(rows[1])
+
+    def test_a_four_backtick_fence_holds_a_three_backtick_line(self):
+        md = "````markdown\n```python\nprint(1)\n```\n````\nafter"
+        rows = plain_rows(md)
+        text = "\n".join(rows)
+        assert "```python" in text
+        assert "print(1)" in text
+        assert rows[-1] == "after"
+
+    def test_a_fence_with_a_longer_marker_is_not_closed_by_a_shorter_one(self):
+        md = "````\n```\ncode\n```\n````\nprose"
+        rows = plain_rows(md)
+        assert rows[-1] == "prose"
+        assert "code" in "\n".join(rows)
 
 
 class TestPathologicalShapes:

@@ -1240,9 +1240,29 @@ def _render(
 
 
 from .code import (  # noqa: E402  (render uses _render_code)
+    Grammar,
+    Highlighter,
     _render_code,
     code_panel,
     highlight_line,
+    languages,
+    pygments_highlighter,
+    register_language,
+    set_highlighter,
+    unregister_language,
 )
 
-__all__ = ["_render_code", "code_panel", "highlight_line", "render"]
+__all__ = [
+    "Grammar",
+    "Highlighter",
+    "ImageRenderer",
+    "_render_code",
+    "code_panel",
+    "highlight_line",
+    "languages",
+    "pygments_highlighter",
+    "register_language",
+    "render",
+    "set_highlighter",
+    "unregister_language",
+]
