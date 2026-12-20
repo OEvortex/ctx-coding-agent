@@ -7,6 +7,11 @@ untrusted tool output), a ``ctx.term.diff`` card and split of a real patch, a
 ``formatting`` humaniser sampler, a grouped multi-select ``menu``, a ``genui``
 page, and the logo through ``graphics`` when Pillow is installed.
 
+The frame itself is built from the library it shows: the tab strip is
+``chrome.tabs``, a pane with columns is laid out by ``layout.split``, and the
+chrome pane floats a card over a body with ``layout.overlay`` and
+``canvas.compose`` rather than splicing rows.
+
     uv run python packages/term/examples/gallery.py
     uv run python packages/term/examples/gallery.py --cols 100 --rows 30
     uv run python packages/term/examples/gallery.py --capture            # 3 plain frames
@@ -38,10 +43,23 @@ import argparse
 import os
 import sys
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ctx.term import ansi, chrome, diff, formatting, markdown, menu, table, terminal, theme
+from ctx.term import (
+    ansi,
+    canvas,
+    chrome,
+    diff,
+    formatting,
+    layout,
+    markdown,
+    menu,
+    table,
+    terminal,
+    theme,
+)
 from ctx.term import keys as keys_mod
 from ctx.term.genui import GenUI
 
@@ -56,6 +74,9 @@ PANES: tuple[tuple[str, str, str], ...] = (
     ("genui", "genui", "ctx.term.genui"),
     ("graphics", "graphics", "ctx.term.graphics"),
 )
+
+#: The key that jumps to each pane, in tab order.
+_KEY_ORDER = "12345678"
 
 #: The three panes ``--capture`` prints, in order.
 CAPTURE_PANES: tuple[str, ...] = ("markdown", "diff", "table")
@@ -269,17 +290,19 @@ class Gallery:
     dirty: bool = True
     #: ``--cols``/``--rows`` were given: never track the terminal's size.
     fixed: bool = False
+    #: Rows the footer says the pane's window is hiding below it.
+    hidden: int = 0
     scroll: dict[str, int] = field(default_factory=dict)
     picker: menu.Menu = field(default_factory=_menu_items)
     ui: GenUI = field(default_factory=lambda: GenUI(GENUI_PROGRAM))
-    _cache: dict[tuple[str, int, int], list[str]] = field(default_factory=dict, repr=False)
+    _cache: dict[tuple[str, int, int, int], list[str]] = field(default_factory=dict, repr=False)
 
     # -- panes -------------------------------------------------------------
 
     def content(self, name: str) -> list[str]:
         """A pane's rows, rebuilt only when its inputs changed."""
         stamp = self.tick if name == "chrome" else self.version
-        key = (name, self.cols, stamp)
+        key = (name, self.cols, stamp, self.rows)
         cached = self._cache.get(key)
         if cached is None:
             self._cache = {key: getattr(self, f"_pane_{name}")(self.cols)}
@@ -320,56 +343,75 @@ class Gallery:
 
     def _pane_chrome(self, cols: int) -> list[str]:
         t = theme.current()
-        rows = [
-            self._caption("ctx.term.chrome · the frame every terminal UI repeats"),
-            *chrome.box(
-                [
-                    "title and right note share the top rule,",
-                    "foot and foot_right the bottom one,",
-                    "and every row is exactly cols cells.",
-                ],
-                cols,
-                title="chrome.box",
-                right="2/3",
-                foot="three body rows",
-                foot_right="round",
-            ),
-            "",
-            *chrome.card(
-                [
-                    f"{t.tag_style}1,565 tests green{ansi.RESET} in packages/term",
-                    f"{t.dim_style}card() adds the breathing room box() leaves out{ansi.RESET}",
-                ],
-                cols,
-                title="chrome.card",
-                right="inset",
-                foot="one blank row each edge",
-            ),
-            "",
-        ]
-        for label, fraction in (("build", 0.72), ("tests", 0.98), ("docs", 0.31)):
-            meter = chrome.progress(fraction, max(8, min(28, cols - 30)))
-            rows.append(
-                f"{t.dim_style}{label:<8}{ansi.RESET}{meter} {formatting.percent(fraction):>4}"
+
+        def panels(width: int) -> list[str]:
+            rows = [
+                self._caption("ctx.term.chrome · box / card / progress"),
+                *chrome.box(
+                    [
+                        "title and right note share the top rule,",
+                        "foot and foot_right the bottom one,",
+                        "and every row is exactly cols cells.",
+                    ],
+                    width,
+                    title="chrome.box",
+                    right="2/3",
+                    foot="three body rows",
+                    foot_right="round",
+                ),
+                "",
+                *chrome.card(
+                    [
+                        f"{t.tag_style}1,565 tests green{ansi.RESET} in packages/term",
+                        f"{t.dim_style}card() adds room box() leaves out{ansi.RESET}",
+                    ],
+                    width,
+                    title="chrome.card",
+                    right="inset",
+                    foot="one blank row each edge",
+                ),
+                "",
+            ]
+            for label, fraction in (("build", 0.72), ("tests", 0.98), ("docs", 0.31)):
+                meter = chrome.progress(fraction, max(8, min(20, width - 24)))
+                rows.append(
+                    f"{t.dim_style}{label:<7}{ansi.RESET}{meter} {formatting.percent(fraction):>4}"
+                )
+            wheel = " ".join(chrome.spinner(index, reduced=False) for index in range(10))
+            rows.append(f"{t.dim_style}{'spinner':<8}{ansi.RESET}{wheel}")
+            return rows
+
+        def strip(width: int) -> list[str]:
+            rows = [
+                self._caption("chrome.tabs · style='line'"),
+                *chrome.tabs(["1 markdown", "2 diff", "3 table"], 1, width),
+                "",
+                self._caption("style='box' adds a frame"),
+                *chrome.tabs(["outline", "card", "split"], 0, width, style="box"),
+                "",
+                self._caption("layout.overlay → canvas.compose"),
+            ]
+            base = [f"{t.dim_style}{'·' * max(1, width)}{ansi.RESET}" for _ in range(5)]
+            modal = chrome.card(
+                [f"{t.tag_style}a card on top{ansi.RESET}", "placed at x=2, y=1"],
+                max(12, min(width - 6, 34)),
+                title="canvas.compose",
             )
-        wheel = " ".join(chrome.spinner(index, reduced=False) for index in range(10))
-        rows.append(f"{t.dim_style}{'spinner':<8}{ansi.RESET}{wheel}  chrome.spinner(frame)")
-        rows += [
-            "",
-            chrome.status_line(
-                cols=cols, left="chrome.status_line", right="left text, right note"
-            ),
-            chrome.chip_row(
-                ["markdown", "diff", "table", "menu"], cols=cols, hint="chrome.chip_row"
-            ),
-            chrome.centered_pill(
-                "chrome.centered_pill — a clickable OSC 8 pill",
-                cols=cols,
-                uri="https://github.com/Oevortex/ctx-coding-agent",
-            ),
-            chrome.rule(cols),
-        ]
-        return rows
+            layers = layout.overlay(base, modal, x=2, y=1)
+            rows += canvas.compose(layers, width, len(base))
+            rows += [
+                "",
+                chrome.status_line(cols=width, left="chrome.status_line", right="right note"),
+                chrome.chip_row(["tree", "log", "tabs"], cols=width, hint="chrome.chip_row"),
+                chrome.centered_pill(
+                    "chrome.centered_pill — clickable",
+                    cols=width,
+                    uri="https://github.com/Oevortex/ctx-coding-agent",
+                ),
+            ]
+            return rows
+
+        return self._columns(cols, [("panels", "56%", panels), ("strip", None, strip)])
 
     def _pane_numbers(self, cols: int) -> list[str]:
         rows = [self._caption("ctx.term.formatting · one home for the humanisers")]
@@ -446,43 +488,80 @@ class Gallery:
 
     def frame(self) -> list[str]:
         """Exactly ``rows`` rows of exactly ``cols`` cells: the whole screen."""
-        cols, rows = max(24, self.cols), max(10, self.rows)
-        body_height = max(1, rows - 4)
-        content = self.content(self.pane)
-        scroll = self.scroll.get(self.pane, 0)
-        scroll = max(0, min(scroll, max(0, len(content) - body_height)))
-        self.scroll[self.pane] = scroll
-        hidden = len(content) - scroll - body_height
-        visible = list(content[scroll : scroll + body_height])
+        cols, rows = self.width, self.height
+        body_height = self.body_rows
+        self.hidden = 0
+        visible = self.body(cols, body_height)
         out = [
             chrome.status_line(
                 cols=cols,
                 left="ctx.term gallery",
                 right=f"{cols}x{rows} · alternate screen · mouse off",
             ),
-            self._tab_strip(cols),
-            chrome.rule(cols),
+            *chrome.tabs(
+                [f"{_KEY_ORDER[index]} {label}" for index, (_n, label, _m) in enumerate(PANES)],
+                self.index(),
+                cols,
+            ),
             *visible,
-            *([""] * (body_height - len(visible))),
-            self._footer(cols, hidden),
+            self._footer(cols),
         ]
         return [ansi.pad(ansi.clip(row, cols), cols) for row in out[:rows]]
 
-    def _tab_strip(self, cols: int) -> str:
-        t = theme.current()
-        chips = []
-        for index, (name, label, _module) in enumerate(PANES):
-            chip = f" {index + 1} {label} "
-            style = t.selected_completion_style if name == self.pane else t.dim_style
-            chips.append(f"{style}{chip}{ansi.RESET}")
-        return chrome.status_line(
-            cols=cols, left="".join(chips), right=f"{self.index() + 1}/{len(PANES)}"
-        )
+    def body(self, cols: int, height: int) -> list[str]:
+        """The pane's rows for the frame body: ``height`` rows of ``cols`` cells."""
+        content = self.content(self.pane)
+        scroll = self.scroll.get(self.pane, 0)
+        scroll = max(0, min(scroll, max(0, len(content) - height)))
+        self.scroll[self.pane] = scroll
+        self.hidden = len(content) - scroll - height
+        visible = list(content[scroll : scroll + height])
+        return visible + [""] * (height - len(visible))
 
-    def _footer(self, cols: int, hidden: int) -> str:
+    @property
+    def width(self) -> int:
+        return max(24, self.cols)
+
+    @property
+    def height(self) -> int:
+        return max(10, self.rows)
+
+    @property
+    def body_rows(self) -> int:
+        """Rows between the tab strip and the footer: status, tabs, footer take four."""
+        return max(1, self.height - 4)
+
+    def _columns(
+        self,
+        cols: int,
+        parts: Sequence[tuple[str, layout.Track, Callable[[int], list[str]]]],
+        *,
+        gap: int = 2,
+    ) -> list[str]:
+        """Lay named columns of rows side by side inside one ``layout.split``.
+
+        Each column is drawn at the width ``layout.split`` gave it, clipped and
+        padded back to that width, so a pane with columns still spends exactly
+        ``cols`` cells per row.
+        """
+        rects = dict(layout.split(cols, [(name, track) for name, track, _draw in parts], gap=gap))
+        drawn = [(rects[name], draw(rects[name].width)) for name, _track, draw in parts]
+        height = max((len(rows) for _rect, rows in drawn), default=0)
+        out: list[str] = []
+        for index in range(height):
+            cells = [
+                ansi.pad(
+                    ansi.clip(rows[index] if index < len(rows) else "", rect.width), rect.width
+                )
+                for rect, rows in drawn
+            ]
+            out.append(ansi.pad((" " * gap).join(cells), cols))
+        return out
+
+    def _footer(self, cols: int) -> str:
         name = PANES[self.index()][0]
         left = f"{HINTS[name]} · 1-8 / n p panes · q quits"
-        right = "all rows" if hidden <= 0 else f"↓ {hidden} more"
+        right = "all rows" if self.hidden <= 0 else f"↓ {self.hidden} more"
         return chrome.status_line(cols=cols, left=left, right=right)
 
     # -- key handling ------------------------------------------------------
@@ -561,7 +640,7 @@ class Gallery:
     def _scroll(self, delta: int) -> None:
         name = self.pane
         content = len(self.content(name))
-        height = max(1, self.rows - 4)
+        height = self.body_rows
         limit = max(0, content - height)
         self.scroll[name] = max(0, min(self.scroll.get(name, 0) + delta, limit))
         self.dirty = True
