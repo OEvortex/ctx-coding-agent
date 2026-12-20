@@ -27,7 +27,7 @@ it. Conventions used on those pages:
 | `ctx.term.ansi` | [text-and-layout.md](text-and-layout.md) | `RESET`…`TAB_CELLS`, `style`, `dim`, `tag`, `strip_ansi`, `sanitize_text`, `sanitize_line`, `char_width`, `width`, `set_ambiguous`, `ambiguous`, `ambiguous_pinned`, `clip`, `clip_ellipsis`, `pad`, `repeat`, `fit_widths`, `wrap`, `hard_wrap`, `wrap_cached`, `hard_wrap_cached`, `mark_matches`, `osc8`, `link_at`, `markup_to_ansi`, `fg`, `bg`, `truecolor` |
 | `ctx.term.layout` | [text-and-layout.md](text-and-layout.md#ctxtermlayout) | `Rect`, `Item`, `flex_row`, `flex_column`, `flex`, `grid`, `grid_tracks` |
 | `ctx.term.fuzzy` | [text-and-layout.md](text-and-layout.md#ctxtermfuzzy) | `fuzzy_match`, `fuzzy_filter`, `NO_MATCH` |
-| `ctx.term.formatting` | [text-and-layout.md](text-and-layout.md#ctxtermformatting) | `format_tokens`, `plain_line` |
+| `ctx.term.formatting` | [text-and-layout.md](text-and-layout.md#ctxtermformatting) | `format_tokens`, `plain_line`, `duration`, `bytes`, `percent`, `relative_time`, `ordinal`, `plural`, `count`, `shorten_path`, `truncate_words` |
 | `ctx.term.composer` | [widgets.md](widgets.md) | `PROMPT`, `CONTINUATION`, `INDENT`, `wrap_input`, `caret_visual`, `caret_window`, `clamp_scroll`, `render_rows`, `prompt_row`, `Composer`, `Scroll` |
 | `ctx.term.menu` | [widgets.md](widgets.md#ctxtermmenu) | `MENU_MAX_ROWS`, `MENU_LABEL_GAP`, `MENU_MIN_DESCRIPTION`, `MIN_LABEL`, `MenuItem`, `window`, `header`, `column_widths`, `rows`, `hint`, `Menu` |
 | `ctx.term.viewport` | [widgets.md](widgets.md#ctxtermviewport) | `Block`, `Fold`, `Spacing`, `Pinned`, `MakeFold`, `Viewport`, `Scroll` |

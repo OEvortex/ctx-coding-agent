@@ -170,7 +170,7 @@ examples for every public symbol):
 | [`graphics`](src/ctx/term/graphics/__init__.py) | Half-block, quadrant, braille, and pixel-protocol (sixel/kitty/iTerm2) image cells, GIFs (optional; requires the `graphics` extra) |
 | [`fuzzy`](src/ctx/term/fuzzy.py) | Subsequence matching for completions and pickers |
 | [`clipboard`](src/ctx/term/clipboard.py) | OSC 52 and platform-native copy |
-| [`formatting`](src/ctx/term/formatting.py) | Token and text formatting helpers |
+| [`formatting`](src/ctx/term/formatting.py) | Token/size counts, durations, percentages, relative times, ordinals, plurals, path shortening, word truncation |
 
 ## Design principles
 
