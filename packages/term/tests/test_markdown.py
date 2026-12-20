@@ -3,6 +3,8 @@
 import re
 import time
 
+import pytest
+
 from ctx.term import ansi, markdown
 
 _STRIP = re.compile(r"\x1b\[[0-9;]*m")
@@ -145,6 +147,82 @@ class TestInline:
         rows = markdown.render("a\x1b[31mb", 80)
         assert "[31m" not in "\n".join(rows)
         assert any("ab" in ansi.strip_ansi(r) for r in rows)
+
+
+class TestImages:
+    def test_callable_draws_a_standalone_image_at_the_full_width(self):
+        calls = []
+
+        def hook(src, alt, width):
+            calls.append((src, alt, width))
+            return [f"<<{alt} {width}>>", "row two"]
+
+        rows = markdown.render("![chart](https://x/i.png)", 40, images=hook)
+        assert calls == [("https://x/i.png", "chart", 40)]
+        assert [ansi.strip_ansi(r) for r in rows] == ["<<chart 40>>", "row two"]
+
+    def test_rows_from_the_hook_are_kept_whole(self):
+        # The host knows what its protocol needs: an image row arrives at
+        # the width it was asked for and is not re-wrapped or clipped.
+        rows = markdown.render("![a](b.png)", 40, images=lambda src, alt, width: ["x" * width])
+        assert rows == ["x" * 40]
+
+    def test_default_placeholder(self):
+        rows = markdown.render("![chart](https://x/i.png)", 40)
+        assert [ansi.strip_ansi(r) for r in rows] == ["[image: chart]"]
+
+    def test_placeholder_is_dim(self):
+        rows = markdown.render("![chart](https://x/i.png)", 40)
+        assert rows[0].startswith(markdown._theme.current().dim_style)
+
+    def test_placeholder_fits_the_width(self):
+        long_alt = "a" * 80
+        rows = markdown.render(f"![{long_alt}](https://x/i.png)", 20)
+        assert len(rows) == 1
+        assert ansi.width(rows[0]) <= 20
+        assert ansi.strip_ansi(rows[0]).endswith("…")
+
+    def test_missing_src_falls_back_to_the_alt(self):
+        for md in ("![alt]()", "![alt]( )"):
+            rows = markdown.render(md, 40)
+            assert [ansi.strip_ansi(r) for r in rows] == ["[image: alt]"], md
+
+    def test_empty_alt_shows_the_source(self):
+        rows = markdown.render("![](https://x/i.png)", 40)
+        assert [ansi.strip_ansi(r) for r in rows] == ["[image: https://x/i.png]"]
+
+    def test_hide_drops_the_image(self):
+        assert markdown.render("![a](b.png)", 40, images="hide") == []
+        rows = markdown.render("before ![a](b.png) after", 40, images="hide")
+        assert [ansi.strip_ansi(r) for r in rows] == ["before after"]
+
+    def test_image_inside_a_list_item_reads_as_text(self):
+        calls = []
+        rows = markdown.render(
+            "- item ![a](b.png) tail", 40, images=lambda *args: calls.append(args) or ["pic"]
+        )
+        assert calls == []
+        assert [ansi.strip_ansi(r) for r in rows] == ["• item [image: a] tail"]
+
+    def test_image_inside_a_table_cell_reads_as_text(self):
+        rows = plain_rows("| A | B |\n|---|---|\n| ![a](b.png) | 2 |")
+        assert rows[-1] == "[image: a]│2"
+
+    def test_inline_image_keeps_surrounding_text(self):
+        rows = plain_rows("see ![a](b.png) above")
+        assert rows == ["see [image: a] above"]
+
+    def test_a_bad_images_argument_is_refused(self):
+        with pytest.raises(TypeError):
+            markdown.render("![a](b.png)", 40, images="placeholder")
+
+    def test_image_row_with_no_line_of_its_own_is_not_drawn(self):
+        calls = []
+        rows = markdown.render(
+            "one\n![a](b.png)", 40, images=lambda *args: calls.append(args) or ["pic"]
+        )
+        assert calls == []
+        assert any("[image: a]" in ansi.strip_ansi(r) for r in rows)
 
 
 class TestTable:

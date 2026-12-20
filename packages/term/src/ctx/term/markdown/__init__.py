@@ -6,10 +6,12 @@ two-column gutter and the ``│ `` command rail.
 
 from __future__ import annotations
 
+import contextvars
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import lru_cache
 from html import unescape as _unescape
+from typing import cast
 
 from ctx.term import ansi, cache, table
 from ctx.term import theme as _theme
@@ -32,6 +34,21 @@ _TASK_RE = re.compile(r"^\[(?P<mark>[ xX])\][ \t]+(?P<body>.*)$")
 _BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _HR_HTML_RE = re.compile(r"^<hr\s*/?>$", re.IGNORECASE)
 _BR_LINE = "\x00br\x00"
+
+#: How an inline image reads on the render in progress: a dim
+#: ``[image: alt]`` placeholder (``"text"``) or nothing at all (``"hide"``).
+#: A context variable keeps one render's choice out of another's, and the
+#: inline cache keys on it because it changes the output.
+_IMAGE_MODE: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "markdown_image_mode", default="text"
+)
+
+#: What an image with no alt text and no source is called.
+_IMAGE_LABEL = "image"
+
+#: How a host draws an image: ``(src, alt, width) -> rows``, normally by
+#: calling :mod:`ctx.term.graphics` and painting the result.
+ImageRenderer = Callable[[str, str, int], Sequence[str]]
 
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _BOLD_RE = re.compile(r"\*\*(?!\s)(.+?)(?<!\s)\*\*")
@@ -68,6 +85,17 @@ def _link_destination(text: str, start: int) -> tuple[str, int] | None:
     if j == start:
         return None
     return text[start:j], j
+
+
+def _image_destination(text: str, start: int) -> tuple[str, int] | None:
+    """An image destination, which -- unlike a link's -- may be empty."""
+    j = start
+    n = len(text)
+    while j < n and text[j] in " \t":
+        j += 1
+    if j < n and text[j] == ")":
+        return "", j
+    return _link_destination(text, start)
 
 
 _BRACKET_RE = re.compile(r"[\[\]\\]")
@@ -162,11 +190,11 @@ def _inline(text: str) -> str:
     turns those repeats into dict lookups. The generation is part of the key
     because the output embeds the active theme's escapes.
     """
-    return _inline_cached(text, cache.generation())
+    return _inline_cached(text, cache.generation(), _IMAGE_MODE.get())
 
 
 @lru_cache(maxsize=16384)
-def _inline_cached(text: str, generation: int) -> str:
+def _inline_cached(text: str, generation: int, image_mode: str) -> str:
     return _inline_impl(text)
 
 
@@ -215,15 +243,13 @@ def _inline_impl(text: str) -> str:
         if ch == "!" and i + 1 < n and text[i + 1] == "[":
             close = brackets.get(i + 1)
             if close is not None and close + 1 < n and text[close + 1] == "(":
-                dest = _link_destination(text, close + 2)
+                dest = _image_destination(text, close + 2)
                 if dest is not None:
                     url, after = dest
                     if after < n and text[after] == ")":
-                        alt = (
-                            ansi.strip_ansi(text[i + 2 : close]).replace("\x1b", "").strip()
-                            or "image"
-                        )
-                        out.append(f"{t.dim_style}image: {alt}{ansi.RESET}")
+                        if _IMAGE_MODE.get() != "hide":
+                            alt = ansi.strip_ansi(text[i + 2 : close]).replace("\x1b", "")
+                            out.append(_image_placeholder(alt, url))
                         i = after + 1
                         continue
         if ch == "[":
@@ -318,6 +344,47 @@ def _inline_impl(text: str) -> str:
         out.append(ch)
         i += 1
     return "".join(out)
+
+
+def _image_label(alt: str, src: str) -> str:
+    """What an image is called when it has to read as text."""
+    return " ".join(alt.split()) or src.strip() or _IMAGE_LABEL
+
+
+def _image_placeholder(alt: str, src: str) -> str:
+    """The dim ``[image: alt]`` an image shows when no hook draws it."""
+    label = _image_label(alt, src)
+    return f"{_theme.current().dim_style}[image: {label}]{ansi.RESET}"
+
+
+def _standalone_image(line: str) -> tuple[str, str] | None:
+    """``(src, alt)`` when *line* is nothing but one image, else ``None``."""
+    text = line.strip()
+    if not text.startswith("!["):
+        return None
+    close = _bracket_matches(text).get(1)
+    if close is None or close + 1 >= len(text) or text[close + 1] != "(":
+        return None
+    dest = _image_destination(text, close + 2)
+    if dest is None or dest[1] >= len(text) or text[dest[1]] != ")":
+        return None
+    if text[dest[1] + 1 :].strip():
+        return None
+    return dest[0], text[2:close]
+
+
+def _image_rows(src: str, alt: str, width: int, images: object) -> list[str]:
+    """The rows an image occupies on its own line of a paragraph.
+
+    *images* is the render's hook: a callable ``(src, alt, width) -> rows``
+    that draws it (``ctx.term.graphics`` is the host's tool), ``"hide"`` for
+    nothing at all, or ``None`` for the built-in dim placeholder.
+    """
+    if images is None:
+        return [ansi.clip_ellipsis(_image_placeholder(alt, src), max(1, width))]
+    if isinstance(images, str):
+        return []
+    return list(cast(ImageRenderer, images)(src, alt, width))
 
 
 def _task_prefix(body: str) -> tuple[str | None, str]:
@@ -668,8 +735,31 @@ def _table_indent(segment: list[str], cols: int) -> int:
     return min(max(0, indent), 3, max(0, cols - 1))
 
 
-def render(text: str, cols: int, *, streaming: bool = False) -> list[str]:
-    """Render markdown to styled rows (no gutter, no trailing blanks)."""
+def render(
+    text: str, cols: int, *, streaming: bool = False, images: ImageRenderer | str | None = None
+) -> list[str]:
+    """Render markdown to styled rows (no gutter, no trailing blanks).
+
+    *images* decides what ``![alt](src)`` becomes. ``None`` draws a dim
+    ``[image: alt]`` placeholder that is clipped to the width; ``"hide"``
+    drops it; a callable ``(src, alt, width) -> rows`` draws it, and is
+    asked only when the image stands alone in its paragraph, where it has
+    a width of its own. Anywhere inline -- inside a list item, a table
+    cell, a sentence -- an image reads as the placeholder text, since the
+    columns around it are not known until the row is wrapped.
+    """
+    if images is not None and images != "hide" and not callable(images):
+        raise TypeError("images must be None, 'hide', or a callable(src, alt, width)")
+    token = _IMAGE_MODE.set("hide" if isinstance(images, str) else "text")
+    try:
+        return _render(text, cols, streaming=streaming, images=images)
+    finally:
+        _IMAGE_MODE.reset(token)
+
+
+def _render(
+    text: str, cols: int, *, streaming: bool, images: ImageRenderer | str | None
+) -> list[str]:
     # LaTeX math becomes Unicode before line splitting so multi-line
     # ``$$...$$`` blocks convert too; the helper leaves fenced code alone.
     # Math pipes are protected first: conversion strips the delimiters
@@ -711,6 +801,10 @@ def render(text: str, cols: int, *, streaming: bool = False) -> list[str]:
     def flush_paragraph() -> None:
         nonlocal paragraph
         if not paragraph:
+            return
+        if len(paragraph) == 1 and (image := _standalone_image(paragraph[0])) is not None:
+            paragraph = []
+            rows.extend(_image_rows(image[0], image[1], cols, images))
             return
         if any(DISPLAY_BREAK in item for item in paragraph):
             # A display grid is emitted verbatim: its rows carry NBSP padding
