@@ -120,28 +120,41 @@ Header with count and range, then label / description / metadata rows,
 metadata pinned right. Constants: `MENU_MAX_ROWS = 6`, `MENU_LABEL_GAP =
 3`, `MENU_MIN_DESCRIPTION = 24`, `MIN_LABEL = 14`.
 
-`MenuItem(label, detail="", metadata="", value="")`. `value` is what your
-callback gets; it defaults to `""`, so fall back to `label` yourself when
-unset.
+`MenuItem(label, detail="", metadata="", value="", id="", badge="", hint="")`.
+`value` is what your callback gets; it defaults to `""`, so fall back to
+`label` yourself when unset. `id` is the stable handle a refresh matches on
+(`value`, then `label`, when unset), `badge` is a glyph in front of the label,
+and `hint` is a right-aligned note that takes the column over `metadata` while
+it is set. Groups, multi-select and incremental refresh have their own page:
+[menu.md](menu.md).
 
 | Function | Notes |
 |---|---|
 | `window(count, selected, max_rows)` | `(start, end)` visible range, edge-style scrolling. |
 | `header(*, noun, count, start, end, cols, type_hint=False)` | Dim `"<noun> <count>"` plus `" · type to filter"` if asked; the `start+1–end` range goes right when the window is partial. |
 | `column_widths(available, max_label, max_meta, reserved)` | Column widths for custom rows: label gets what it needs, metadata at most a third of the rest, label keeps `MIN_LABEL` before metadata may push it. `rows()` doesn't use this — it measures the shown items itself. |
-| `rows(*, cols, items, selected, noun="Commands", type_hint=False, max_rows=6)` | Header, blank row, items. Selection is brightness only, no caret. Metadata only shows if it fits with `MENU_MIN_DESCRIPTION` kept for the description. Empty items or `cols <= 0` → `[]`. |
+| `rows(*, cols, items, selected, noun="Commands", type_hint=False, max_rows=6)` | Header, blank row, items. Selection is brightness only, no caret. Metadata only shows if it fits with `MENU_MIN_DESCRIPTION` kept for the description. Empty items or `cols <= 0` → `[]`. Delegates to `list_rows`. |
+| `list_rows(*, cols, entries, selected=None, chosen=None, noun="Commands", type_hint=False, max_rows=6)` | Rows for `(header, None)` / `(None, item)` entries: a titled section row per group and the items under it. Never opens a window on a group header alone, pulls the header in with its first item, counts only items in the header range, and returns every content row exactly `cols` cells wide. `selected` is an item (identity), `chosen` a predicate that draws the multi-select tick. |
 | `hint(*, cols, variants)` | First variant in the given order that fits `cols`; if none do, the **last** one (conventionally the shortest, like `"esc"`). |
 
-### `class Menu(items=[], selected=0, query="", noun="Commands", filterable=True, type_hint=False, max_rows=6)` (`menu.py:160`)
+### `class Menu(items=[], selected=0, query="", noun="Commands", filterable=True, type_hint=False, max_rows=6, multi=False, groups=None, chosen_keys=[])`
 
-`selected` indexes the *filtered* list.
+`selected` indexes the *filtered* items, so group headers are never cursor
+targets. `groups=[("Models", items), ("Skills", items)]` draws titled
+sections; `multi=True` turns the badge column into checkboxes. Full guide and
+renders: [menu.md](menu.md).
 
 | Method | Notes |
 |---|---|
-| `filtered()` | All items if query empty or `filterable=False`; else fuzzy over `f"{label} {detail}"`. Metadata is not searched. |
+| `filtered()` | All items if query empty or `filterable=False`; else fuzzy over `f"{label} {detail}"`, ranked inside each group. Metadata is not searched. |
+| `entries()` | Draw order for a renderer that wants its own layout: `(header, None)` and `(None, item)` pairs. |
 | `current()` | Selected item, clamped; `None` when the filtered list is empty. |
-| `move(delta) -> bool` / `up()` / `down()` | Clamped movement. `False` on empty (and `selected` resets to 0). |
-| `set_query(q)` | Sets query, `selected = 0`. |
+| `move(delta) -> bool` / `up()` / `down()` | Clamped movement across items, straight past group headers. `False` on empty (and `selected` resets to 0). |
+| `set_query(q)` | Sets query; the cursor stays on the same item while it survives the filter, else clamps. Clearing the query puts it back. |
+| `update(id, label=None, *, detail=None, badge=None, hint=None, metadata=None) -> bool` | Change one row in place, keeping the cursor. `False` for a key that is not in the list. |
+| `set_items(items, *, groups=None)` | Replace the list (or the sections), keeping the cursor on the same item key. Without `groups`, items keep the section they were in. |
+| `toggle(index=None) -> bool` | Multi-select: flip the row (default the cursor) and return whether it is chosen now. |
+| `chosen()` / `chosen_items()` / `is_chosen(item)` / `clear_chosen()` | The ticked values, the ticked items, a predicate, and a reset. Keys survive a refresh. |
 | `render(cols)` | Rows for the filtered list; noun becomes `"<noun> · <query>"` while querying. `[]` when nothing matches. Type hint only shows while the query is empty. |
 
 ## `viewport` — block transcript (`viewport.py`)
@@ -229,6 +242,28 @@ as growth. A width change doesn't hold the anchor at all.
   `visible()` call. With neither, `ValueError`. All clamp through one
   formula.
 
+  The viewport carries the same moves as plain methods for hosts that never
+  touch the offset, plus the two that need the block list:
+
+  | Call | What it does |
+  |---|---|
+  | `vp.page_up()` / `vp.page_down()` | One screenful (`height - 2` rows), same as `vp.scroll.page.*`. |
+  | `vp.to_top()` / `vp.to_bottom()` | First row / the tail (`unseen` cleared). |
+  | `vp.scroll_to_block(index \| block, align="top")` | Bring a block's first row to `"top"`, `"center"` or `"bottom"` of the scrolling area. Negative indexes count from the end; `False` when the block has no rows (pruned or empty); `ValueError` for an unknown `align`. Pinned rows are frame: `"top"` puts the block directly under them. |
+  | `vp.at_bottom` | Whether the tail is on screen. |
+  | `vp.unfollow()` / `vp.refollow()` | Stop sticking to the tail (new rows hold the view) / jump back and stick (`follow` on, `unseen` cleared). |
+
+  `follow` is the same flag the tail paints from: it turns itself off when the
+  reader scrolls up -- by any of these, by `scroll.up()` or by a mouse wheel
+  handler that sets `scroll` -- and back on the moment the window reaches the
+  bottom again. That is the whole contract a streaming chat host needs:
+  append blocks, gate the paint on `vp.follow`, and read `vp.at_bottom` to
+  decide whether to show a "jump to latest" chip.
+
+  Every helper leaves the window mapping in step: `hit_test`, `doc_point` and
+  `v.window` answer for what the next `visible()` paints, not for the frame
+  before the scroll.
+
 Cells, the pointer, and selection:
 
 - `v.window` (`viewport.py:804`) — read-only tuple with one entry per visible
@@ -271,7 +306,8 @@ its text.
 | `anchor` / `cursor -> tuple[int, int] \| None` | The two `(doc_row, cell)` corners, in drag order. |
 | `span -> tuple[tuple[int, int], tuple[int, int]] \| None` | `(start, end)` in transcript order, whichever way the drag went. |
 | `selected_text() -> str` | Plain, clipboard-ready text. |
-| `highlight(rows) -> list[str]` | Reverse-video overlay for rows about to be painted. |
+| `highlight(rows) -> list[str]` | Style-stack overlay for rows about to be painted (see *Composing highlights* below). |
+| `styles` | The `(on, off)` SGR stack; `None` picks the defaults for the terminal's colour mode. |
 
 ```python
 vp.selection.begin(mouse_row, mouse_col)        # left press
@@ -295,9 +331,34 @@ dropped. A soft-wrapped **code** line whose continuation starts with a short
 token can therefore be taken for a newline -- the honest limit of inferring
 wrap from geometry.
 
-The selection highlight and the search `highlight` both use reverse video, so
-applying the selection over a search match turns the match's reverse off at
-the selection edge. Compose them in one pass if both must show at once.
+Selection and search highlights **compose**. Both paint through a style stack
+rather than one escape: the layer reads which attributes the row already has
+lit at that cell and picks the first stack entry that adds something new.
+
+| Layer | Colour terminal | `NO_COLOR` / `TERM=dumb` |
+|---|---|---|
+| Selection | reverse video, `bold+underline` where reverse is taken | underline |
+| Search match | reverse video, underline where reverse is taken | bold |
+
+So a search hit inside a selection keeps its reverse and the selection turns
+bold+underline over it; a selection edge on a row that is already reversed
+(diff rows, a title bar) still reads because it lands as underline; and a
+match outside a selection is plain reverse. Rows never change width -- the
+overlay only inserts escapes, a glyph is covered when its first cell is in the
+span, and the match's character offsets are converted to cells first so a wide
+glyph in front of a hit cannot shift it.
+
+```python
+rows = vp.highlights(vp.visible(cols, height))   # hits first, then the selection
+```
+
+`vp.highlights(rows)` is the one call that does both in the order that keeps
+both visible; `vp.highlight(rows)` (hits) and `vp.selection.highlight(rows)`
+(selection) still work alone, and compose in either order. Override either
+stack with `vp.selection.styles = ((on, off), ...)` or `vp.match_styles`,
+where each entry is an `(SGR on, SGR off)` pair tried in order. With
+`NO_COLOR` the fallback is attribute-only (underline, bold): visible in a
+monochrome terminal, and the only part a consumer that strips all SGR loses.
 
 Search:
 
@@ -306,9 +367,11 @@ Search:
   recomputed on every rebuild. Blank query clears.
 - `search_next(delta, width, height)` — cycles (`n`/`N`), scrolls the
   match into view, returns it or `None`.
-- `highlight(rows)` — reverse-videos matches on screen. Only works on the
-  exact list last returned by `visible()`; any other length and it hands
-  the rows back unchanged.
+- `highlight(rows)` — marks matches on screen. Only works on the exact list
+  last returned by `visible()`; any other length and it hands the rows back
+  unchanged. `match_styles` overrides its `(on, off)` stack.
+- `highlights(rows)` — `highlight` then `vp.selection.highlight`, so search
+  hits and the selection both stay visible.
 
 ## `chrome` — frame furniture (`chrome.py`)
 
