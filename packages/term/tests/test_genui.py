@@ -362,6 +362,16 @@ b = Text(@FormatDate(@AddDays("2026-10-09", 2), "iso"))"""
         text = plain(genui.render(src, 50))
         assert "1.2M" in text and "45%" in text and "2026-10-11" in text
 
+    def test_add_months_keeps_the_day_across_the_year(self):
+        # ``_add_months`` indexed a two-entry "days in month" list, so every
+        # month past February raised and the call went null.
+        src = """root = Col([a, b, c])
+a = Text(@AddMonths("2026-10-09", 2))
+b = Text(@AddMonths("2026-01-31", 1))
+c = Text(@AddMonths("2026-12-15", 1))"""
+        rows = [row for row in plain(genui.render(src, 40)).splitlines() if row]
+        assert rows == ["2026-12-09", "2026-02-28", "2027-01-15"]
+
 
 class TestConcatText:
     """``@Concat`` builds one line; it used to hand the renderer a list."""

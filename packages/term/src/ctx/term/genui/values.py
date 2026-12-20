@@ -8,6 +8,7 @@ the renderer all read an evaluated tree with."""
 
 from __future__ import annotations
 
+import calendar
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TypeGuard
@@ -151,6 +152,6 @@ def _as_date(value: object) -> date | None:
 def _add_months(day: date, months: int) -> date:
     month = day.month - 1 + months
     year, month = day.year + month // 12, month % 12 + 1
-    days_in_month = [31, 29 if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) else 28]
-    last = days_in_month[month - 1] if month != 2 else days_in_month[1]
-    return date(year, month, min(day.day, last if month != 2 else days_in_month[1]))
+    # The last day of the target month, so 31 Jan + 1 month is 28/29 Feb.
+    last = calendar.monthrange(year, month)[1]
+    return date(year, month, min(day.day, last))
