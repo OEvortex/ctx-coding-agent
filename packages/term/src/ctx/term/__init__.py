@@ -73,6 +73,7 @@ __all__ = [
     "layout",
     "markdown",
     "menu",
+    "table",
     "terminal",
     "theme",
     "viewport",
