@@ -197,13 +197,18 @@ def _start(total: int, height: int, scroll: int) -> int:
 
 
 def paint(term: terminal.Terminal, rows: list[str], height: int, cols: int, scroll: int) -> None:
-    """Draw ``rows`` from the top, ``scroll`` rows up from the bottom."""
+    """Draw ``rows`` from the top, ``scroll`` rows up from the bottom.
+
+    Each row is cleared *before* it is painted: a trailing ``K`` would erase
+    the row's last cell, because that is where the cursor ends up after a row
+    that fills the width.
+    """
     start = _start(len(rows), height, scroll)
     parts: list[str] = []
     for offset in range(height):
         index = start + offset
         text = ansi.clip(rows[index] if index < len(rows) else "", cols)
-        parts.append(f"\x1b[{offset + 1};1H{text}\x1b[K")
+        parts.append(f"\x1b[{offset + 1};1H\x1b[K{text}")
     term.write("".join(parts) + "\x1b[J")
 
 
