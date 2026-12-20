@@ -214,6 +214,88 @@ measures the single-column items in it; spanning items contribute
 `justify_items` defaults to `align_items`. Non-stretch items keep their
 own size (0 = fill) aligned in the cell.
 
+### `measure(text) -> int` (`layout.py:711`)
+
+The natural width of a thing in cells: the widest line, measured with
+`ansi.width`, so escapes and two-cell glyphs count correctly. `""` is 0.
+
+```python
+layout.measure("日本語")          # 6
+layout.measure("a\nbbbb\ncc")    # 4
+```
+
+### `split(cols, tracks, *, gap=0, y=0, height=1) -> list[tuple[str, Rect]]` (`layout.py:796`)
+
+One row cut into named tracks, left to right. A track is `(name, width)`;
+entries may be bare widths (named by index).
+
+| Track | Cells |
+|---|---|
+| `30`, `"30ch"`, `"30px"` | 30 |
+| `"50%"` | half of what the earlier tracks left |
+| `None`, `"fill"` | whatever is left, split evenly among fill tracks |
+
+Percentages all resolve against the space remaining after the fixed tracks,
+so `50%` next to a `30` at 80 columns is 25 and not 40. Anything awkward
+degrades instead of raising: a track wider than the window is clipped,
+percentages summing past 100% are scaled to fit, `"0%"` is zero cells, and
+the widths plus gaps add up to exactly `cols` whenever a fill track is
+present.
+
+```python
+layout.split(80, [("a", 30), ("b", "50%"), ("c", None)])
+# [('a', Rect(x=0, y=0, width=30, height=1)),
+#  ('b', Rect(x=30, y=0, width=25, height=1)),
+#  ('c', Rect(x=55, y=0, width=25, height=1))]
+```
+
+The same three tracks at every width a real terminal is seen at — `a` is a
+fixed 30, `b` is half of what is left, `c` fills:
+
+| cols | `a` | `b` | `c` |
+| ---: | --- | --- | --- |
+| 80 | 0 + 30 | 30 + 25 | 55 + 25 |
+| 40 | 0 + 30 | 30 + 5 | 35 + 5 |
+| 20 | 0 + 20 | 20 + 0 | 20 + 0 |
+| 1 | 0 + 1 | 1 + 0 | 1 + 0 |
+
+At 40 the fixed track still wins its 30 and the two flexible columns share
+the 10 left over; below that there is nothing to share, the fixed track is
+clipped to the window, and every track still starts inside the frame. No
+width ever sums past 80/40/20/1.
+
+### `overlay(base, modal, *, cols=None, rows=None, x=None, y=None, width=None, height=None, opaque=True) -> list[Layer]` (`layout.py:833`)
+
+The `canvas.compose` input for a modal over a full-screen base: the base as a
+layer at `0,0` the size of the frame, the modal centred on it (anchored to
+the top-left corner when it is too big to centre). `cols`/`rows` default to
+the base's own size, `width`/`height` to the modal's `measure` and its row
+count.
+
+```python
+base = ["The build finished in 12s. 三つのテストが失敗しました。",
+        "  ✓ distilled 1,204 files",
+        "  ✗ 日本語のログ行はここに続きます、とても長い行",
+        "Ask: should I retry?", "", "又、別の質問があります。"]
+modal = ["╭─ confirm ──────────╮", "│ 重试失败的构建？   │",
+         "│  [y] yes   [n] no  │", "╰────────────────────╯"]
+print("\n".join(canvas.compose(layout.overlay(base, modal))))
+```
+
+```text
+The build finished in 12s. 三つのテストが失敗しました。
+  ✓ distilled 1,╭─ confirm ──────────╮
+  ✗ 日本語のログ│ 重试失败的构建？   │ても長い行
+Ask: should I re│  [y] yes   [n] no  │
+                ╰────────────────────╯
+又、別の質問があります。
+```
+
+The modal's blanks clear what they cover — the box is opaque by default —
+and the CJK rows underneath are cut on glyph boundaries. See
+[painting.md](painting.md#canvascompose--layers-canvaspy230) for what
+composition does at the edges, and for `opaque=False`.
+
 ## `fuzzy` (`fuzzy.py`)
 
 Subsequence matching ported from pi-mono, scores flipped so higher wins.
