@@ -253,23 +253,25 @@ epoch seconds; anything else is null in and null out.
 |---|---|
 | `@Today()` / `@Now()` | today's ISO date / the current time as ISO seconds |
 | `@FormatDate(value, style="date"?)` | text in that style — see below |
-| `@AddDays(date, days)` / `@AddMonths(date, months)` | ISO date; `@AddMonths` clamps to the month's last day (`Jan 31 + 1` → `Feb 28`) |
+| `@AddDays(date, days)` / `@AddMonths(date, months)` | ISO date, or the ISO datetime with its clock kept when the input had one; `@AddMonths` clamps to the month's last day (`Jan 31 + 1` → `Feb 28`) |
 | `@DaysBetween(start, end)` | whole days from start to end (negative when earlier) |
 | `@MonthsBetween(start, end)` | whole calendar months between the two |
 | `@StartOf(date, unit)` | ISO date of the start of that `week` (Monday), `month` or `year` |
 | `@Weekday(date, style?)` | `Wednesday` / `Wed` (`"short"`) / ISO number 1–7 (`"number"`) |
 | `@RelativeDate(date, from=@Today()?)` | `today`, `tomorrow`, `in 16 days`, `3 months ago`, `in 1 year` |
 
-`@FormatDate` styles: `date` (`Mar 4, 2026`), `iso`, `short` (`Mar 4`),
+`@FormatDate` styles: `date` (`Mar 4, 2026`), `iso` (`2026-03-04`, or the
+whole `2026-03-04T14:05:00` when the value carries a clock), `short` (`Mar 4`),
 `long` (`Wednesday, March 4, 2026`), `weekday` (`Wed`), `month` (`Mar 2026`),
 `time` and `datetime`.
 
-**Known defect:** `time` and `datetime` paint `12:00 AM` for every ISO
-timestamp. `values._parse_date` tries the first ten characters as a plain
-date first, so the clock is dropped before `_fn_format_date` looks for it —
-`@FormatDate(@Now(), "time")` → `12:00 AM`, not the current time. Until that
-is fixed, format the date half only (`@FormatDate(x, "short")`) and leave the
-clock to the host.
+Parsing keeps the clock: a timestamp stays a datetime through the whole
+family, so `@FormatDate(@Now(), "time")` paints the current time. The clock
+is the one written in the string — a space separator, an offset or a trailing
+`Z` all parse, and an offset or `Z` is dropped rather than used to shift the
+hours. A value dated only (`2026-03-04`) is midnight for `time`/`datetime`,
+and `@Weekday`, `@DaysBetween`, `@MonthsBetween`, `@RelativeDate` and
+`@StartOf` read its date half on purpose.
 
 `@Today`, `@Now` and `@RelativeDate` (with no `from`) are the
 nondeterministic set together with `@Random`, `@Shuffle` and `@Pick`: they
@@ -278,16 +280,18 @@ are never memoised, so they answer fresh on every render.
 Worked example:
 
 ```text
-root = Col([a, b, c], 0)
+root = Col([a, b, c, d], 0)
 a = Text(@FormatDate("2026-03-04", "long"))
 b = Text("ships " + @RelativeDate("2026-03-20", "2026-03-04"))
 c = Text(@Weekday("2026-03-04") + ", " + @DaysBetween("2026-03-04", "2026-04-01") + " days left")
+d = Text("opens " + @FormatDate("2026-03-04T14:05:00", "time") + ", " + @FormatDate(@AddDays("2026-03-04T14:05", 2), "datetime"))
 ```
 
 ```text
 Wednesday, March 4, 2026
 ships in 16 days
 Wednesday, 28 days left
+opens 2:05 PM, Mar 6, 2026 2:05 PM
 ```
 
 ### Aggregates and row shaping
