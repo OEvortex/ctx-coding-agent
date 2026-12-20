@@ -64,7 +64,7 @@ class TestMouseReporting:
             def __init__(self):
                 pass
 
-            def exit(self):
+            def exit(self, replay=None):
                 nonlocal called
                 called = True
 
