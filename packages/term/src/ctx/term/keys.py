@@ -612,6 +612,8 @@ def _kitty_functional(seq: str) -> KeyEvent | None:
 
 def _kitty_sequence(seq: str) -> KeyEvent | None:
     """A ``CSI`` parameter string in either kitty form, or None to fall back."""
+    if not seq:  # the matcher reports a malformed CSI as an empty parameter set
+        return None
     if seq.endswith("u"):
         return _kitty_key(seq)
     return _kitty_functional(seq)

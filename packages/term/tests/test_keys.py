@@ -440,6 +440,10 @@ class TestKittyProtocol:
 
     def test_malformed_sequences_recover(self):
         assert kitty(b"\x1b[u")[0].kind == "unknown"
+        # The matcher hands a bad CSI back with no parameters at all; that
+        # must be an unknown event, not an exception.
+        events = kitty(b"\x1b[\x07", b"a")
+        assert [e.kind for e in events] == ["unknown", "text"]
         events = kitty(b"\x1b[9999999999u", b"a")  # no such code point
         assert [e.kind for e in events] == ["unknown", "text"]
         assert events[1].text == "a"
