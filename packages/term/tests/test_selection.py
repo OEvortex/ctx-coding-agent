@@ -97,6 +97,29 @@ class TestSelectedText:
         vp.selection.extend_to(1, 9)
         assert vp.selection.selected_text() == "short\nnext line"
 
+    def test_wrapped_list_item_stays_one_line(self):
+        rows = ["\x1b[38;5;245m• \x1b[0mone two three", "  four"]
+        vp = view(rows, width=15)
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(1, 6)
+        assert vp.selection.selected_text() == "• one two three four"
+
+    def test_a_drawn_frame_is_not_a_wrap(self):
+        rows = ["─ py ─────────", "def f(x):", "──────────────"]
+        vp = view(rows, width=14)
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(2, 14)
+        assert vp.selection.selected_text() == "─ py ─────────\ndef f(x):\n──────────────"
+
+    def test_markdown_list_copies_one_item_per_line(self):
+        from ctx.term import markdown
+
+        rows = markdown.render("- one two three four\n- five six seven eight", 15)
+        vp = view(rows, width=15)
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(len(rows) - 1, ansi.width(rows[-1]))
+        assert vp.selection.selected_text() == "• one two three four\n• five six seven eight"
+
     def test_cjk_across_a_wrap(self):
         text = "你好世界，这是一个测试。"
         vp = view(ansi.wrap(text, 12), width=12)

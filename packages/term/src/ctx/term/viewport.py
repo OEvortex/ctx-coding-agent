@@ -322,7 +322,12 @@ class Selection:
             high = end_col if doc == end_row else ansi.width(line) + 1
             piece = _cells_text(line, low, high).rstrip()
             if pieces:
-                pieces.append(_join_between(rows, blocks, doc - 1, doc, cols))
+                join = _join_between(rows, blocks, doc - 1, doc, cols)
+                if join != "\n":
+                    # A wrapped continuation keeps its own indent in front of
+                    # the text; the join is the separator, so the indent goes.
+                    piece = piece.lstrip()
+                pieces.append(join)
             pieces.append(piece)
         return "".join(pieces).rstrip()
 
@@ -355,6 +360,18 @@ class Selection:
         return out
 
 
+#: The box-drawing block, where a frame's edges live.
+_BOX_DRAWING = range(0x2500, 0x2580)
+
+
+def _edge(line: str, end: int) -> bool:
+    """Whether a row starts (``end=0``) or ends (``end=1``) on a drawn edge."""
+    text = line.lstrip() if end == 0 else line.rstrip()
+    if not text:
+        return False
+    return ord(text[0] if end == 0 else text[-1]) in _BOX_DRAWING
+
+
 def _soft_wrapped(previous: str, following: str, cols: int) -> bool:
     """Whether ``following`` is where a wrapped row of ``previous`` continues.
 
@@ -368,7 +385,7 @@ def _soft_wrapped(previous: str, following: str, cols: int) -> bool:
     used = ansi.width(previous)
     if used >= cols:
         return True
-    head = following.split(" ", 1)[0]
+    head = following.lstrip().split(" ", 1)[0]
     return used + 1 + ansi.width(head) > cols
 
 
@@ -390,6 +407,10 @@ def _join_between(
         return "\n"
     before_plain = ansi.strip_ansi(rows[previous])
     after_plain = ansi.strip_ansi(rows[current])
+    if _edge(before_plain, 1) or _edge(after_plain, 0):
+        # A border drawn box to box is a frame, not a wrap: a code fence, a
+        # card, a table. Gluing a line of text onto it copies the frame.
+        return "\n"
     if not _soft_wrapped(before_plain, after_plain, cols):
         return "\n"
     if not any(ch.isspace() for ch in before_plain):
@@ -403,8 +424,7 @@ def _join_between(
     if tail[-1][3] != 1 or head[0][3] != 1:
         return ""
     if before_plain[tail[-1][0] : tail[-1][1]].isspace():
-        return ""
-    if after_plain[head[0][0] : head[0][1]].isspace():
+        # The space the wrap broke at is already the last cell of the row.
         return ""
     return " "
 
