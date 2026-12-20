@@ -269,3 +269,122 @@ class TestSearch:
         v.set_search("alpha", 80)
         v.set_search("", 80)
         assert v.search_matches == []
+
+
+class TestHitTest:
+    def _vp(self, height: int = 8):
+        v = Viewport()
+        first = StubBlock(lines=["alpha", "beta"])
+        second = StubBlock(lines=["gamma"])
+        v.add(first)
+        v.add(second)
+        v.visible(40, height)
+        return v, first, second
+
+    def test_first_row_and_column(self):
+        v, first, _ = self._vp()
+        assert v.hit_test(0, 0) == (first, 0, 0)
+        assert v.hit_test(0, 4) == (first, 0, 4)
+
+    def test_second_row_of_a_block(self):
+        v, first, _ = self._vp()
+        assert v.hit_test(1, 2) == (first, 1, 2)
+
+    def test_last_content_row(self):
+        v, _, second = self._vp()
+        assert v.hit_test(2, 4) == (second, 0, 4)
+
+    def test_blank_padding_under_short_content(self):
+        v, _, _ = self._vp()
+        assert v.hit_test(3, 0) is None
+        assert v.hit_test(7, 0) is None
+
+    def test_out_of_range_both_directions(self):
+        v, _, _ = self._vp()
+        assert v.hit_test(-1, 0) is None
+        assert v.hit_test(8, 0) is None
+        assert v.hit_test(99, 99) is None
+
+    def test_negative_column(self):
+        v, _, _ = self._vp()
+        assert v.hit_test(0, -1) is None
+
+    def test_column_past_the_line_clamps_to_its_end(self):
+        v, first, _ = self._vp()
+        assert v.hit_test(0, 999) == (first, 0, 5)
+
+    def test_wrapped_rows_are_local_rows(self):
+        v = Viewport()
+        block = StubBlock(lines=["0123456789", "abcdefghij"])
+        v.add(block)
+        v.visible(10, 6)
+        assert v.hit_test(0, 1) == (block, 0, 1)
+        assert v.hit_test(1, 3) == (block, 1, 3)
+
+    def test_scrolled_to_the_middle(self):
+        v = Viewport()
+        blocks = [StubBlock(lines=[f"row{i}"]) for i in range(30)]
+        for block in blocks:
+            v.add(block)
+        v.visible(40, 8)
+        v.scroll.by(5, 40, 8)
+        v.visible(40, 8)
+        top = v.window[2]  # row 0 and 1 stay pinned above the scrolling tail
+        assert top is not None and top > 0
+        assert v.hit_test(2, 0) == (blocks[top], 0, 0)
+
+    def test_blank_row_inside_a_block_is_still_the_block(self):
+        v = Viewport()
+        block = StubBlock(lines=["a", "", "b"])
+        v.add(block)
+        v.visible(20, 6)
+        assert v.hit_test(1, 0) == (block, 1, 0)
+
+    def test_spacing_gap_has_no_block(self):
+        v = Viewport(spacing=lambda previous, kind: 1 if previous else 0)
+        v.add(StubBlock(lines=["a"]))
+        v.add(StubBlock(lines=["b"]))
+        v.visible(20, 6)
+        assert v.hit_test(1, 0) is None
+
+    def test_hit_test_needs_no_size_after_a_paint(self):
+        v, first, _ = self._vp()
+        assert v.hit_test(0, 1) == (first, 0, 1)
+
+    def test_size_arguments_repaint_the_window(self):
+        v, first, _ = self._vp()
+        assert v.hit_test(0, 1, width=40, height=8) == (first, 0, 1)
+
+
+class TestWindow:
+    def test_window_maps_visible_rows_to_transcript_rows(self):
+        v = Viewport()
+        v.add(StubBlock(lines=["a", "b"]))
+        v.visible(20, 6)
+        assert v.window == (0, 1, None, None, None, None)
+        assert v.doc_row(1) == 1
+        assert v.doc_row(5) is None
+        assert v.doc_row(6) is None
+        assert v.doc_row(-1) is None
+
+    def test_private_window_still_matches(self):
+        v = Viewport()
+        v.add(StubBlock(lines=["a"]))
+        v.visible(20, 4)
+        assert list(v.window) == v._window
+
+    def test_window_follows_the_scroll(self):
+        v = Viewport()
+        for i in range(20):
+            v.add(StubBlock(lines=[f"row{i}"]))
+        v.visible(20, 8)
+        assert v.window[0] == 0
+        v.scroll.by(3, 20, 8)
+        v.visible(20, 8)
+        assert v.window[2] is not None and v.window[2] > 2
+
+    def test_window_is_read_only(self):
+        v = Viewport()
+        v.add(StubBlock(lines=["a"]))
+        v.visible(20, 4)
+        assert isinstance(v.window, tuple)

@@ -159,6 +159,8 @@ class Viewport:
         self.search_index = 0
         #: Full-transcript row behind each visible row, for highlighting.
         self._window: list[int | None] = []
+        #: The (width, height) the window was mapped at.
+        self._window_size: tuple[int, int] | None = None
         #: Which block and local row each full-transcript row belongs to.
         self._row_blocks: list[tuple[Block | None, int]] = []
 
@@ -209,6 +211,7 @@ class Viewport:
         self.search_matches = []
         self.search_index = 0
         self._window = []
+        self._window_size = None
         self._row_blocks = []
 
     def limit_history(self, rows: int) -> None:
@@ -421,6 +424,45 @@ class Viewport:
 
     # -- window ------------------------------------------------------------
 
+    def _paint(self, width: int, height: int) -> tuple[list[str], list[int | None]]:
+        """The body rows on screen, and the transcript row behind each.
+
+        One pass serves both the paint (:meth:`visible`) and every coordinate
+        question (:meth:`hit_test`, :meth:`doc_point`), so what a click lands
+        on is by construction what the last frame drew.
+        """
+        height = max(1, height)
+        self._view_size = (width, height)
+        rows = self.lines(width)
+        body = max(1, height - 1)  # keep one blank row as the footer gap
+        window: list[str]
+        where: list[int | None]
+
+        if len(rows) <= body:
+            window = list(rows)
+            where = list(range(len(rows)))
+            window += [""] * (body - len(rows))
+            where += [None] * (body - len(rows))
+        else:
+            pinned = min(self._pinned_rows, body - 1, len(rows))
+            tail_space = max(1, body - pinned)
+            self.scroll = Scroll(self, max(0, min(self.scroll, self._max_scroll(width, height))))
+            if self.scroll == 0 and not self.follow:
+                self._set_follow()
+            end = len(rows) - self.scroll
+            start = max(pinned, end - tail_space)
+            window = list(rows[:pinned]) + list(rows[start:end])
+            window = window[:body]
+            where = []
+            where.extend(range(pinned))
+            where.extend(range(start, start + len(window) - pinned))
+            where = where[:body]
+            window += [""] * (body - len(window))
+            where += [None] * (body - len(window))
+        self._window = [*where, None]
+        self._window_size = (width, height)
+        return window, where
+
     def visible(self, width: int, height: int) -> list[str]:
         """Exactly ``height`` rows for the transcript area.
 
@@ -428,36 +470,101 @@ class Viewport:
         head), the last row stays blank as the idle gap above the divider, and
         once content overflows the pinned blocks stay above the scrolling tail.
         """
-        height = max(1, height)
-        self._view_size = (width, height)
-        rows = self.lines(width)
-        body = max(1, height - 1)  # keep one blank row as the footer gap
-
-        if len(rows) <= body:
-            window = list(rows)
-            where: list[int | None] = list(range(len(rows)))
-            window += [""] * (body - len(rows))
-            where += [None] * (body - len(rows))
-            self._window = [*where, None]
-            return [*window, ""]
-
-        pinned = min(self._pinned_rows, body - 1, len(rows))
-        tail_space = max(1, body - pinned)
-        self.scroll = Scroll(self, max(0, min(self.scroll, self._max_scroll(width, height))))
-        if self.scroll == 0 and not self.follow:
-            self._set_follow()
-        end = len(rows) - self.scroll
-        start = max(pinned, end - tail_space)
-        window = list(rows[:pinned]) + list(rows[start:end])
-        window = window[:body]
-        where: list[int | None] = []
-        where.extend(range(pinned))
-        where.extend(range(start, start + len(window) - pinned))
-        where = where[:body]
-        window += [""] * (body - len(window))
-        where += [None] * (body - len(window))
-        self._window = [*where, None]
+        window, _ = self._paint(width, height)
         return [*window, ""]
+
+    @property
+    def window(self) -> tuple[int | None, ...]:
+        """The transcript row behind each visible row; ``None`` for blanks.
+
+        This is the mapping a mouse handler needs and used to dig out of
+        ``_window``: ``window[row]`` is the full-transcript row painted at
+        that screen row, or ``None`` for padding, the footer gap and spacing
+        between blocks.
+        """
+        return tuple(self._window)
+
+    def doc_row(self, row: int) -> int | None:
+        """The transcript row painted at visible ``row``, if anything."""
+        if 0 <= row < len(self._window):
+            return self._window[row]
+        return None
+
+    def _sync_window(self, width: int, height: int) -> None:
+        """Make ``_window`` match what a paint at this size would show."""
+        stale = self._dirty
+        self.lines(width)
+        if stale or self._window_size != (width, height):
+            self._paint(width, height)
+
+    def doc_point(self, row: int, col: int) -> tuple[int, int] | None:
+        """The transcript point a visible cell covers: ``(doc_row, cell)``.
+
+        ``col`` is a cell column, so a click past the end of a short line
+        lands at the end of that line rather than off the edge. Blank filler,
+        spacing gaps and out-of-range coordinates have no block under them
+        and answer ``None``.
+        """
+        if self._view_size is None:
+            raise ValueError("pass width/height or call visible() first")
+        width, height = self._view_size
+        self._sync_window(width, height)
+        if row < 0 or col < 0 or row >= len(self._window):
+            return None
+        doc = self._window[row]
+        if doc is None or not 0 <= doc < len(self._row_blocks):
+            return None
+        block, _ = self._row_blocks[doc]
+        if block is None:
+            return None
+        return doc, min(col, ansi.width(self._rows[doc]))
+
+    def hit_test(
+        self, row: int, col: int, *, width: int | None = None, height: int | None = None
+    ) -> tuple[Block, int, int] | None:
+        """What sits under a visible cell: ``(block, local_row, local_col)``.
+
+        ``row`` and ``col`` are the visible coordinates a mouse event carries
+        (the transcript area starts at row 0), and the answer is in the
+        block's own rows, so wrapped rows and tall blocks need no arithmetic
+        at the call site. Out-of-range coordinates, the footer gap, spacing
+        between blocks and the blank padding under short content return
+        ``None`` instead of raising, which is what a hit test wants when the
+        pointer is somewhere no block is.
+        """
+        width, height = self._resolve_size(width, height)
+        self.lines(width)
+        point = self.doc_point(row, col)
+        if point is None:
+            return None
+        doc, local_col = point
+        block, local_row = self._row_blocks[doc]
+        if block is None:
+            return None
+        return block, local_row, local_col
+
+    def _nearest_point(self, row: int, col: int) -> tuple[int, int] | None:
+        """The closest selectable transcript point to a visible position.
+
+        A drag that runs past the last painted row, or over the blank padding
+        under short content, still means "through here": the nearest real row
+        above or below stands in, at its end or its start respectively.
+        """
+        order = sorted(range(len(self._window)), key=lambda index: abs(index - row))
+        for index in order:
+            doc = self._window[index]
+            if doc is None or not 0 <= doc < len(self._row_blocks):
+                continue
+            block, _ = self._row_blocks[doc]
+            if block is None:
+                continue
+            line_width = ansi.width(self._rows[doc])
+            if index < row:
+                return doc, line_width
+            if index > row:
+                return doc, 0
+            return doc, min(max(0, col), line_width)
+        return None
 
     # -- scrolling ---------------------------------------------------------
 
