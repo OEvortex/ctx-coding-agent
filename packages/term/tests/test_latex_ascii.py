@@ -9,7 +9,6 @@ the memoisation went in, and must not change.
 import timeit
 
 import pytest
-
 from ctx.term.latex import ascii as lascii
 
 CASES = [
