@@ -35,6 +35,8 @@ DOC = corpus.markdown_doc()
 FRAMES = corpus.canvas_frames()
 TABLE_ROWS = corpus.table_cells()
 DIFF_OLD, DIFF_NEW = corpus.diff_texts()
+#: The same shape five times longer: 5 000 rows, 2 500 of them changed.
+WIDE_OLD, WIDE_NEW = corpus.diff_texts(seed=11, changed=2500)
 VIEWPORT = corpus.viewport_fixture()
 COLS = 100
 
@@ -107,6 +109,10 @@ def _diff_render() -> list[str]:
     return diff.render(DIFF_OLD, DIFF_NEW, COLS)
 
 
+def _wide_diff_render() -> list[str]:
+    return diff.render(WIDE_OLD, WIDE_NEW, COLS)
+
+
 def _latex_convert() -> str:
     return latex.preprocess_latex(corpus.LATEX)
 
@@ -137,6 +143,7 @@ def cases() -> list[Case]:
         Case("canvas.all_new_rows", "canvas", _all_new_rows, max_iters=2000),
         Case("table.200x8@100", "table", _table_render, max_iters=200),
         Case("diff.400_lines", "diff", _diff_render, max_iters=60),
+        Case("diff.5000_lines", "diff", _wide_diff_render, max_iters=8),
         Case("latex.mixed", "latex", _latex_convert, max_iters=300),
         Case("genui.parse+render", "genui", _genui_render, max_iters=400),
         Case("viewport.selected_text", "viewport", _selected_text, max_iters=4000),
