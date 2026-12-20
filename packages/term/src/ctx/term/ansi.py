@@ -136,11 +136,12 @@ def sanitize_text(text: str) -> str:
       the title, anything unrecognised or truncated);
     * every remaining C0/C1 control character (``U+0000``-``U+001F``,
       ``U+007F``-``U+009F``, i.e. ``unicodedata`` category ``Cc``) is dropped,
-      including ``\\n`` and ``\\r``, except ``\\t``; format characters such as
+      including ``\\r``, except ``\\t`` and ``\\n``; format characters such as
       ZWJ and soft hyphen are not controls and pass through.
 
-    Because line breaks go too, sanitize a multi-line document one line at a
-    time. Text without a control character or ``ESC`` is returned unchanged.
+    Line breaks survive, so a whole document can go through in one call; use
+    :func:`sanitize_line` instead when the result must be exactly one row.
+    Text without a control character or ``ESC`` is returned unchanged.
     """
     if "\x1b" not in text:
         # No escapes to weigh: strip every control in one pass.
@@ -168,16 +169,29 @@ def sanitize_text(text: str) -> str:
                 continue
             i += 1
             continue
-        if ch == "\t" or unicodedata.category(ch) != "Cc":
+        if ch in "\t\n" or unicodedata.category(ch) != "Cc":
             out.append(ch)
         i += 1
     return "".join(out)
 
 
-#: Every C0/C1 control character mapped to nothing, ``\\t`` excepted.
+def sanitize_line(text: str) -> str:
+    """``sanitize_text`` for a string that has to be exactly one row.
+
+    Same escaping rules, plus every newline is removed: this is the
+    last-resort guard a row painter can apply without first proving its
+    input holds no line break.
+    """
+    return sanitize_text(text).translate(_NEWLINE_TABLE)
+
+
+#: Every C0/C1 control character mapped to nothing, tab and newline excepted.
 _CONTROL_TABLE = str.maketrans(
-    "", "", "".join(chr(c) for c in (*range(0x20), *range(0x7F, 0xA0)) if c != 0x09)
+    "", "", "".join(chr(c) for c in (*range(0x20), *range(0x7F, 0xA0)) if c not in (0x09, 0x0A))
 )
+
+#: What :func:`sanitize_line` removes on top of :func:`sanitize_text`.
+_NEWLINE_TABLE = str.maketrans("", "", "\n")
 
 
 #: Cells a tab advances to, the terminal's default tab stop.

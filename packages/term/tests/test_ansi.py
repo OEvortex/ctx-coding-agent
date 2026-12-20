@@ -82,9 +82,20 @@ class TestSanitizeText:
         link = ansi.osc8("https://example.com", "docs")
         assert ansi.sanitize_text(link) == link
 
-    def test_newlines_go_too(self):
-        # Documented contract: callers sanitize one line at a time.
-        assert ansi.sanitize_text("a\nb") == "ab"
+    def test_line_breaks_survive(self):
+        assert ansi.sanitize_text("a\nb") == "a\nb"
+        assert ansi.sanitize_text("a\nb\x1b[2J\r\tc") == "a\nb\tc"
+
+    def test_a_styled_document_survives(self):
+        doc = "\x1b[31mfirst\x1b[0m\nsecond\n\x1b[1mthird\x1b[0m"
+        assert ansi.sanitize_text(doc) == doc
+
+    def test_sanitize_line_flattens_newlines(self):
+        assert ansi.sanitize_line("a\nb\r\tc") == "ab\tc"
+        assert ansi.sanitize_line("one\ntwo\n") == "onetwo"
+        assert ansi.sanitize_line("x\x1b[2Jy") == "xy"
+        assert ansi.sanitize_line("\x1b[31mred\x1b[0m") == "\x1b[31mred\x1b[0m"
+        assert ansi.sanitize_line("") == ""
 
     def test_truncated_escape_loses_its_esc(self):
         # A dangling ESC is not a sequence: the byte goes, the rest is text.

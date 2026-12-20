@@ -24,7 +24,7 @@ it. Conventions used on those pages:
 | `ctx.term.canvas` | [painting.md](painting.md) | `Painter` |
 | `ctx.term.cache` | [painting.md](painting.md#ctxtermcache) | `generation`, `bump_generation`, `Revisioned` |
 | `ctx.term.theme` | [painting.md](painting.md#ctxtermtheme) | `Theme`, `SyntaxPalette`, `SwarmPalette`, `VX_DARK`, `VX_LIGHT`, `current`, `style`, `apply_theme`, `apply_named`, `resolve_theme`, `list_themes`, `set_theme_source`, `make_theme`, `color_enabled`, `reduced_motion` |
-| `ctx.term.ansi` | [text-and-layout.md](text-and-layout.md) | `RESET`…`TAB_CELLS`, `style`, `dim`, `tag`, `strip_ansi`, `sanitize_text`, `char_width`, `width`, `set_ambiguous`, `ambiguous`, `ambiguous_pinned`, `clip`, `clip_ellipsis`, `pad`, `repeat`, `fit_widths`, `wrap`, `hard_wrap`, `wrap_cached`, `hard_wrap_cached`, `mark_matches`, `osc8`, `link_at`, `markup_to_ansi`, `fg`, `bg`, `truecolor` |
+| `ctx.term.ansi` | [text-and-layout.md](text-and-layout.md) | `RESET`…`TAB_CELLS`, `style`, `dim`, `tag`, `strip_ansi`, `sanitize_text`, `sanitize_line`, `char_width`, `width`, `set_ambiguous`, `ambiguous`, `ambiguous_pinned`, `clip`, `clip_ellipsis`, `pad`, `repeat`, `fit_widths`, `wrap`, `hard_wrap`, `wrap_cached`, `hard_wrap_cached`, `mark_matches`, `osc8`, `link_at`, `markup_to_ansi`, `fg`, `bg`, `truecolor` |
 | `ctx.term.layout` | [text-and-layout.md](text-and-layout.md#ctxtermlayout) | `Rect`, `Item`, `flex_row`, `flex_column`, `flex`, `grid`, `grid_tracks` |
 | `ctx.term.fuzzy` | [text-and-layout.md](text-and-layout.md#ctxtermfuzzy) | `fuzzy_match`, `fuzzy_filter`, `NO_MATCH` |
 | `ctx.term.formatting` | [text-and-layout.md](text-and-layout.md#ctxtermformatting) | `format_tokens`, `plain_line` |
