@@ -240,8 +240,7 @@ def set_ambiguous(wide: bool | None) -> None:
     char_width.cache_clear()
     # Every layer that measured a whole string caches its answer: leaving one
     # warm reported the old measurement for every row already drawn once.
-    _width_cached.cache_clear()
-    _width_row_cached.cache_clear()
+    width.cache_clear()
     _clip_cached.cache_clear()
     _clip_ellipsis_cached.cache_clear()
     _pad_cached.cache_clear()
@@ -306,21 +305,20 @@ def char_width(ch: str) -> int:
     return 1
 
 
+@lru_cache(maxsize=4096)
 def width(text: str) -> int:
-    """Visible cells of ``text`` ignoring SGR/OSC sequences."""
-    return _width_row_cached(text)
+    """Visible cells of ``text`` ignoring SGR/OSC sequences.
 
-
-@lru_cache(maxsize=4096)
-def _width_row_cached(text: str) -> int:
-    if text.isascii() and text.isprintable() and "\t" not in text and "\x1b" not in text:
-        # The overwhelmingly common row: no escapes, one cell per character.
+    Memoized on the row itself, because a frame measures the same rows again
+    on the next tick (and the same table cells on every streamed token). The
+    cache is cleared with ``char_width`` when the ambiguous-width policy
+    changes, so a policy flip cannot leave a stale answer behind.
+    """
+    if text.isascii() and text.isprintable():
+        # The overwhelmingly common row: no escapes and no control character
+        # (which is what makes it printable), so one cell per character. Its
+        # answer cannot depend on the width policy either.
         return len(text)
-    return _width_cached(text)
-
-
-@lru_cache(maxsize=4096)
-def _width_cached(text: str) -> int:
     plain = text if "\x1b" not in text else strip_ansi(text)
     if plain.isascii() and plain.isprintable() and "\t" not in plain:
         return len(plain)
@@ -349,6 +347,12 @@ def _width_cached(text: str) -> int:
         if cells:
             previous = cells
     return total
+
+
+#: ``width`` under its historical private name: the test conftest and
+#: ``center`` clear or read the width memo through it, and both names are the
+#: same cache.
+_width_cached = width
 
 
 def repeat(ch: str, cells: int) -> str:
