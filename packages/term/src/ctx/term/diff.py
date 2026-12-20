@@ -31,10 +31,23 @@ from dataclasses import dataclass, field, replace
 
 from ctx.term import ansi, theme
 
-__all__ = ["ADDED_TINT", "DEFAULT_CONTEXT", "REMOVED_TINT", "STYLES", "render", "render_patch"]
+__all__ = [
+    "ADDED_TINT",
+    "DEFAULT_CONTEXT",
+    "REMOVED_TINT",
+    "STYLES",
+    "render",
+    "render_patch",
+    "render_rows",
+]
 
-#: The three shapes ``style=`` accepts.
-STYLES: tuple[str, ...] = ("unified", "card", "split")
+#: The shapes ``style=`` accepts: three that paint the text through difflib,
+#: and two variants of ``unified`` that mark a row with a tint or a bar.
+STYLES: tuple[str, ...] = ("unified", "card", "split", "soft", "bar")
+
+#: Unified rows that carry a ruled header (``── ± path ─────``) rather than the
+#: bare ``± path`` label: a style that paints the whole row wants the rule too.
+_RULED_STYLES = ("soft", "bar")
 
 #: Unchanged rows shown either side of a change when ``context`` is not given.
 DEFAULT_CONTEXT = 3
@@ -90,6 +103,8 @@ class _Section:
     binary: bool = False
     hunks: list[_Hunk] = field(default_factory=list)
     trailing: int = 0
+    window: bool = False
+    """The rows are a slice a host handed in, not a patch: no ``@@`` ranges."""
 
 
 # -- public API --------------------------------------------------------------
@@ -149,6 +164,60 @@ def render_patch(
     for section in _parse_patch(patch, max(0, int(context))):
         rows.extend(_render(section, cols, style, palette, emphasis))
     return rows
+
+
+def render_rows(
+    rows: Sequence[Sequence[str]],
+    cols: int,
+    *,
+    path: str | None = None,
+    style: str = "unified",
+    styles: Mapping[str, str] | None = None,
+    emphasis: bool = False,
+) -> list[str]:
+    """Rows for a diff the host already holds line by line.
+
+    A tool that hands back its own diff lines -- or a patch still being
+    written -- has no old and new text left to compare, so it passes what it
+    has: ``(op, number, text)`` triples with ``op`` one of ``" "``, ``"+"``,
+    ``"-"`` for a content row and ``"~"`` for a run of unchanged rows the host
+    has already folded, whose ``number`` is then the count of hidden lines.
+    A content row's ``number`` is the row's line in the old file for a removal
+    and in the new one otherwise; an empty number paints a blank gutter.
+
+    The rows are a window, not a patch: no ``@@`` range labels are painted,
+    because the host's slice is not the file's hunk.
+    """
+    palette = _palette(styles)
+    _check_style(style)
+    cols = max(1, int(cols))
+    section = _Section(path=path or "", window=True)
+    pending = 0
+    hunk: list[_Row] = []
+    for op, number, text in rows:
+        if op == "~":
+            if hunk:
+                section.hunks.append(_Hunk(rows=tuple(hunk), fold=pending))
+                hunk = []
+                pending = 0
+            pending += _count(number)
+            continue
+        if op not in (" ", "+", "-"):
+            continue
+        number_value = _count(number)
+        hunk.append(
+            _Row(
+                op,
+                0 if op == "+" else number_value,
+                0 if op == "-" else number_value,
+                _clean(text),
+            )
+        )
+    if hunk:
+        section.hunks.append(_Hunk(rows=tuple(hunk), fold=pending))
+        pending = 0
+    section.trailing = pending
+    return _render(section, cols, style, palette, emphasis)
 
 
 # -- diff computation --------------------------------------------------------
@@ -461,6 +530,26 @@ def _number(row: _Row) -> int:
     return row.old or row.new
 
 
+def _gutter_number(row: _Row, gutter: int) -> str:
+    """A row's number in ``gutter`` cells, or blanks when the host sent none."""
+    return str(_number(row)).rjust(gutter) if (row.old or row.new) else " " * gutter
+
+
+def _count(value: object) -> int:
+    """A line number or folded-row count as an int, ``0`` for anything else."""
+    text = str(value).strip()
+    return int(text) if text.isdigit() else 0
+
+
+def _accent(row: _Row, palette: Mapping[str, str]) -> str:
+    """The ``bar`` style's one-cell accent: a removal's, an addition's, or air."""
+    if row.op == "-":
+        return f"{palette['removed_marker']}▎{palette['reset']}"
+    if row.op == "+":
+        return f"{palette['added_marker']}▎{palette['reset']}"
+    return " "
+
+
 def _count_text(count: int) -> str:
     noun = "line" if count == 1 else "lines"
     return f"{count} {noun} unchanged"
@@ -661,7 +750,7 @@ def _render(
         return _card(section, cols, palette, emphasis)
     if style == "split":
         return _split(section, cols, palette, emphasis)
-    return _unified(section, cols, palette, emphasis)
+    return _unified(section, cols, palette, emphasis, style)
 
 
 def _rows_of(section: _Section, emphasis: bool) -> list[tuple[_Hunk, Sequence[_Row]]]:
@@ -669,31 +758,51 @@ def _rows_of(section: _Section, emphasis: bool) -> list[tuple[_Hunk, Sequence[_R
 
 
 def _unified(
-    section: _Section, cols: int, palette: Mapping[str, str], emphasis: bool
+    section: _Section,
+    cols: int,
+    palette: Mapping[str, str],
+    emphasis: bool,
+    style: str = "unified",
 ) -> list[str]:
-    """One column: gutter, marker, text -- the transcript's diff shape."""
+    """One column: gutter, marker, text -- the transcript's diff shape.
+
+    ``soft`` paints each changed row's whole column with its tint and ``bar``
+    spends one cell on a coloured accent bar, which costs that cell out of the
+    text column so neither shape can push a row past ``cols``.
+    """
     if section.binary:
         return [_binary_label(section.path, cols, palette)]
     muted, reset = palette["muted"], palette["reset"]
     gutter_style = palette["gutter"]
     out: list[str] = []
     if section.path:
-        out.append(_label(section.path, cols, palette))
+        out.append(
+            _ruled_label(section.path, cols, palette)
+            if style in _RULED_STYLES
+            else _label(section.path, cols, palette)
+        )
     gutter = _gutter_width([row for hunk in section.hunks for row in hunk.rows])
-    width = max(1, cols - gutter - 7)
-    several = len(section.hunks) > 1
+    width = max(1, cols - gutter - (8 if style == "bar" else 7))
+    several = len(section.hunks) > 1 and not section.window
     for hunk, rows in _rows_of(section, emphasis):
         if hunk.fold:
             out.append(_fold_label(hunk.fold, gutter, cols, palette))
         if several:
             out.append(_hunk_label(_bounds(rows), palette))
         for row in rows:
-            mark, fg, _bg = _look(row, palette)
+            mark, fg, bg = _look(row, palette)
             for index, chunk in enumerate(_chunks(row.text, width)):
-                number = str(_number(row)).rjust(gutter) if index == 0 else " " * gutter
+                number = _gutter_number(row, gutter) if index == 0 else " " * gutter
                 sign = mark if index == 0 else f"{muted}↪{reset}"
                 cell = f"{gutter_style}{number}{muted}" if gutter_style else number
-                out.append(f"{muted}  {cell} │{reset}{sign} {fg}{chunk}{reset}")
+                lead = f"{muted}  {cell} │{reset}"
+                if style == "bar":
+                    out.append(f"{lead}{_accent(row, palette)}{sign} {fg}{chunk}{reset}")
+                elif style == "soft" and bg:
+                    pad = " " * max(0, width - ansi.width(chunk))
+                    out.append(f"{lead} {sign} {bg}{fg}{chunk}{pad}{reset}")
+                else:
+                    out.append(f"{lead}{sign} {fg}{chunk}{reset}")
     if section.trailing:
         out.append(_fold_label(section.trailing, gutter, cols, palette))
     return out
@@ -817,7 +926,7 @@ def _cell(
     column = gutter + width + 3
     cells: list[str] = []
     for index, chunk in enumerate(_chunks(text, width)):
-        label = str(number).rjust(gutter) if index == 0 else " " * gutter
+        label = (str(number) if number else "").rjust(gutter) if index == 0 else " " * gutter
         sign = marker if index == 0 else f"{muted}↪{palette['reset']}"
         pad = " " * max(0, width - ansi.width(chunk))
         body = f"{fg}{sign} {chunk}{pad}{palette['reset']}"

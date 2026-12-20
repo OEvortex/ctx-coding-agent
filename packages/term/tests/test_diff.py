@@ -8,6 +8,7 @@ is the only way the three styles stay stable for the app that adopted them.
 from __future__ import annotations
 
 import re
+from typing import ClassVar
 
 import pytest
 from ctx.term import ansi, diff, theme
@@ -568,3 +569,109 @@ class TestThemedTints:
         theme.apply_theme(theme.VX_DARK)
         row = diff.render("a\n", "b\n", 40)[0]
         assert row.startswith(f"{theme.VX_DARK.dim_style}  1 │")
+
+
+class TestRenderRows:
+    """A host that already holds the rows hands them in instead of re-diffing."""
+
+    @staticmethod
+    def _window(old: str, new: str, cols: int) -> list[tuple[str, str, str]]:
+        rows = diff._diff_rows(old, new)
+        hunks, trailing = diff._hunks(rows, diff.DEFAULT_CONTEXT)
+        lines: list[tuple[str, str, str]] = []
+        for hunk in hunks:
+            if hunk.fold:
+                lines.append(("~", str(hunk.fold), ""))
+            lines.extend((row.op, str(diff._number(row)), row.text) for row in hunk.rows)
+        if trailing:
+            lines.append(("~", str(trailing), ""))
+        return lines
+
+    @pytest.mark.parametrize(
+        ("old", "new", "cols"),
+        [
+            ("one\ntwo\n", "one\ntwo\nthree\n", 40),
+            ("one\ntwo\nthree\n", "one\nthree\n", 40),
+            (LONG_OLD, LONG_NEW, 60),
+            (WIDE_OLD, WIDE_NEW, 24),
+            ("名前 = 1\nok\n", "名前 = 2\nok\n", 40),
+        ],
+    )
+    def test_a_window_paints_what_render_paints_minus_the_ranges(self, old, new, cols):
+        lines = self._window(old, new, cols)
+        assert diff.render_rows(lines, cols) == without_ranges(diff.render(old, new, cols))
+
+    def test_a_window_never_paints_a_range_row(self):
+        rows = diff.render_rows(self._window(LONG_OLD, LONG_NEW, 60), 60)
+        assert not any("@@" in ansi.strip_ansi(row) for row in rows)
+
+    def test_an_empty_number_paints_a_blank_gutter(self):
+        rows = plain(diff.render_rows([("+", "", "x = 1")], 40))
+        assert rows == ["    │+ x = 1"]
+
+    def test_a_fold_row_counts_the_lines_it_hides(self):
+        rows = plain(
+            diff.render_rows(
+                [("+", "1", "a"), ("~", "7", ""), ("+", "9", "b"), ("~", "2", "")], 40
+            )
+        )
+        assert rows == [
+            "  1 │+ a",
+            "      ··· 7 lines unchanged",
+            "  9 │+ b",
+            "      ··· 2 lines unchanged",
+        ]
+
+    def test_the_card_paints_a_host_window_as_a_box(self):
+        rows = plain(
+            diff.render_rows(
+                [(" ", "1", "one"), ("-", "2", "two"), ("+", "2", "TWO")],
+                30,
+                path="a.py",
+                style="card",
+            )
+        )
+        assert rows[0].startswith("  ╭─ ± a.py ─")
+        assert any(row.rstrip().endswith("╯") for row in rows)
+        assert rows[-1].startswith("  ╰")
+        assert all(ansi.width(row) <= 30 for row in rows)
+
+    def test_no_rows_is_no_output(self):
+        assert diff.render_rows([], 40) == []
+        assert plain(diff.render_rows([("~", "3", "")], 40)) == ["      ··· 3 lines unchanged"]
+
+    def test_an_unknown_op_is_skipped(self):
+        assert plain(diff.render_rows([("?", "1", "x"), ("+", "1", "y")], 40)) == ["  1 │+ y"]
+
+
+class TestSoftAndBar:
+    """The two marking styles the tool rows use: a tint, or one accent cell."""
+
+    ROWS: ClassVar[list[tuple[str, str, str]]] = [
+        (" ", "1", "one"),
+        ("-", "2", "two"),
+        ("+", "2", "TWO"),
+    ]
+
+    def test_soft_tints_every_changed_row_to_the_full_column(self):
+        rows = diff.render_rows(self.ROWS, 40, style="soft")
+        tinted = [row for row in rows if diff.REMOVED_TINT in row or diff.ADDED_TINT in row]
+        assert len(tinted) == 2
+        assert all(ansi.width(row) == 40 for row in tinted)
+        assert diff.ADDED_TINT not in rows[0]
+
+    def test_bar_spends_one_cell_on_the_accent(self):
+        rows = plain(diff.render_rows(self.ROWS, 40, style="bar"))
+        assert rows[1].startswith("  2 │▎- two")
+        assert rows[2].startswith("  2 │▎+ TWO")
+        assert rows[0].startswith("  1 │   one")
+
+    @pytest.mark.parametrize("style", ["soft", "bar"])
+    def test_every_marking_style_fits_the_width(self, style):
+        for cols in (20, 24, 40, 80):
+            for row in diff.render_rows(self.ROWS, cols, path="a.py", style=style):
+                assert ansi.width(row) <= cols, (style, cols, ansi.strip_ansi(row))
+
+    def test_a_ruled_style_stretches_its_header(self):
+        rows = plain(diff.render_rows(self.ROWS, 40, path="a.py", style="soft"))
+        assert rows[0].startswith("  ── ± a.py ──")
