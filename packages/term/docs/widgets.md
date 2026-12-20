@@ -152,7 +152,7 @@ three things: `spacing`, `pinned`, `fold`.
 
 ### Blocks
 
-A block is anything with this shape (`viewport.py:24`). No base class
+A block is anything with this shape (`viewport.py:28`). No base class
 needed; `cache.Revisioned` is the usual starting point.
 
 ```python
@@ -177,7 +177,7 @@ everything re-renders (theme switches, global toggles).
 `Fold` is the pruned-rows marker protocol: a block with a mutable
 `dropped: int`. The viewport updates it with the cumulative count.
 
-Hooks (`viewport.py:45`):
+Hooks (`viewport.py:49`):
 
 | Hook | Signature | Default |
 |---|---|---|
@@ -185,7 +185,7 @@ Hooks (`viewport.py:45`):
 | `pinned` | `(block) -> bool` leading blocks pinned above the tail | none |
 | `fold` | `(dropped_rows: int) -> Fold` marker factory, called with the cumulative total | `None` = prune silently, count still kept |
 
-### `class Viewport(*, spacing=None, pinned=None, fold=None)` (`viewport.py:117`)
+### `class Viewport(*, spacing=None, pinned=None, fold=None)` (`viewport.py:441`)
 
 Public state: `blocks`, `scroll`, `history_rows` (0 = unlimited),
 `dropped_rows`, `fold`, `follow`, `unseen`, `search`, `search_matches`,
@@ -228,6 +228,76 @@ as growth. A width change doesn't hold the anchor at all.
   Each takes optional `width`/`height`, falling back to the last
   `visible()` call. With neither, `ValueError`. All clamp through one
   formula.
+
+Cells, the pointer, and selection:
+
+- `v.window` (`viewport.py:804`) — read-only tuple with one entry per visible
+  row: the transcript row painted there, or `None` for blank padding, the
+  footer gap and the spacing between blocks. This is the mapping a mouse
+  handler needs; it is kept in step with `visible()`, so a hit test and the
+  frame on screen cannot disagree.
+- `doc_row(row)` (`viewport.py:814`) — the transcript row painted at visible
+  `row`, or `None` when nothing is.
+- `doc_point(row, col)` (`viewport.py:827`) — `(doc_row, cell)` for a visible
+  cell. `col` is a cell column, so a click past the end of a short line lands
+  at the end of that line. Requires a size: `ValueError` when neither
+  `visible()` nor `hit_test()` has run at this width/height, the same rule
+  `scroll.up()` follows.
+- `hit_test(row, col, *, width=None, height=None)` (`viewport.py:849`) —
+  `(block, local_row, local_col)` for a visible cell, the block's own
+  coordinates so wrapped rows and tall blocks need no arithmetic at the call
+  site. `None` for out-of-range coordinates, the footer gap, spacing and the
+  blank padding under short content.
+
+  ```python
+  block, local_row, local_col = vp.hit_test(mouse_row, mouse_col)
+  ```
+
+### `v.selection` — a drag selection (`viewport.py:223`)
+
+A viewport owns one `Selection` (`v.selection`, `viewport.py:489`). `begin`
+and `extend_to` take the **visible** coordinates a mouse event carries and
+settle them into transcript coordinates immediately, so scrolling afterwards
+moves the window under the selection instead of dragging the selection off
+its text.
+
+| Member | What it does |
+|---|---|
+| `begin(row, col) -> bool` | Start at a visible cell; `False` when nothing is there (blank padding, a gap). Raises `ValueError` before any `visible()`. |
+| `extend_to(row, col) -> bool` | Drag the far corner; clamps past the ends. `False` before a `begin`. |
+| `to(row, col) -> bool` | The same, under the name a drag handler likes. |
+| `clear()` | Drop it. |
+| `active -> bool` | A click with no drag is not a selection. |
+| `anchor` / `cursor -> tuple[int, int] \| None` | The two `(doc_row, cell)` corners, in drag order. |
+| `span -> tuple[tuple[int, int], tuple[int, int]] \| None` | `(start, end)` in transcript order, whichever way the drag went. |
+| `selected_text() -> str` | Plain, clipboard-ready text. |
+| `highlight(rows) -> list[str]` | Reverse-video overlay for rows about to be painted. |
+
+```python
+vp.selection.begin(mouse_row, mouse_col)        # left press
+vp.selection.to(mouse_row, mouse_col)           # drag
+clipboard.copy_text(vp.selection.selected_text())   # ctrl+shift+c / release
+rows = vp.selection.highlight(vp.visible(cols, height))   # before painting
+```
+
+`highlight` accepts either `visible(w, h)` or `lines(w)` rows and maps them
+itself. A glyph is selected iff its first cell falls inside `[start, end)`,
+and the whole glyph then joins the selection, so an edge in the middle of a
+two-cell glyph leaves that glyph out entirely: no row changes width and no
+glyph is split. The overlay toggles reverse video (`7`/`27`, as
+`ansi.mark_matches` does), so the row keeps its own colours.
+
+Rows carry no wrap flag, so `selected_text()` decides the joiner between two
+rows geometrically: a different block, a non-consecutive row, a row with room
+to spare, or a row ending on box-drawing cells (a fence, a rule) joins with a
+newline; a soft wrap joins with nothing, or with the one space the renderer
+dropped. A soft-wrapped **code** line whose continuation starts with a short
+token can therefore be taken for a newline -- the honest limit of inferring
+wrap from geometry.
+
+The selection highlight and the search `highlight` both use reverse video, so
+applying the selection over a search match turns the match's reverse off at
+the selection edge. Compose them in one pass if both must show at once.
 
 Search:
 

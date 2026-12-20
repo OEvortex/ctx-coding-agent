@@ -20,7 +20,7 @@ it. Conventions used on those pages:
 |---|---|---|
 | `ctx.term.terminal` | [terminal.md](terminal.md) | `Terminal`, `TerminalError` |
 | `ctx.term.keys` | [terminal.md](terminal.md#class-keydecoder) | `KeyDecoder` |
-| `ctx.term.clipboard` | [terminal.md](terminal.md#ctxtermclipboard) | `copy_text`, `read_image` |
+| `ctx.term.clipboard` | [terminal.md](terminal.md#ctxtermclipboard) | `copy_text`, `read_text`, `read_image`, `capture_tool`, `paste_commands` |
 | `ctx.term.canvas` | [painting.md](painting.md) | `Painter` |
 | `ctx.term.cache` | [painting.md](painting.md#ctxtermcache) | `generation`, `bump_generation`, `Revisioned` |
 | `ctx.term.theme` | [painting.md](painting.md#ctxtermtheme) | `Theme`, `SyntaxPalette`, `SwarmPalette`, `VX_DARK`, `VX_LIGHT`, `current`, `style`, `apply_theme`, `apply_named`, `resolve_theme`, `list_themes`, `set_theme_source`, `make_theme`, `color_enabled`, `reduced_motion` |
@@ -30,8 +30,9 @@ it. Conventions used on those pages:
 | `ctx.term.formatting` | [text-and-layout.md](text-and-layout.md#ctxtermformatting) | `format_tokens`, `plain_line`, `duration`, `bytes`, `percent`, `relative_time`, `ordinal`, `plural`, `count`, `shorten_path`, `truncate_words` |
 | `ctx.term.composer` | [widgets.md](widgets.md) | `PROMPT`, `CONTINUATION`, `INDENT`, `wrap_input`, `caret_visual`, `caret_window`, `clamp_scroll`, `render_rows`, `prompt_row`, `Composer`, `Scroll` |
 | `ctx.term.menu` | [widgets.md](widgets.md#ctxtermmenu) | `MENU_MAX_ROWS`, `MENU_LABEL_GAP`, `MENU_MIN_DESCRIPTION`, `MIN_LABEL`, `MenuItem`, `window`, `header`, `column_widths`, `rows`, `hint`, `Menu` |
-| `ctx.term.viewport` | [widgets.md](widgets.md#ctxtermviewport) | `Block`, `Fold`, `Spacing`, `Pinned`, `MakeFold`, `Viewport`, `Scroll` |
+| `ctx.term.viewport` | [widgets.md](widgets.md#ctxtermviewport) | `Block`, `Fold`, `Spacing`, `Pinned`, `MakeFold`, `Viewport`, `Selection`, `Scroll` |
 | `ctx.term.chrome` | [widgets.md](widgets.md#ctxtermchrome) | `rule`, `status_line`, `centered_pill`, `chip_row`, `input_block`, `frame`, `box`, `card`, `progress`, `spinner`, `SPINNER` |
+| `ctx.term.table` | [table.md](table.md) | `render`, `STYLES` |
 | `ctx.term.markdown` | [markdown.md](markdown.md) | `render`, `code_panel`, `highlight_line`, `RULE_WIDTH` |
 | `ctx.term.diff` | [diff.md](diff.md) | `render`, `render_patch`, `STYLES`, `DEFAULT_CONTEXT`, `ADDED_TINT`, `REMOVED_TINT` |
 | `ctx.term.genui` | [genui.md](genui.md) | `GenUI`, `Segment`, `render`, `extract_segments`, `system_prompt`, `fence_prompt`, `validate` |
@@ -70,4 +71,5 @@ All of them. The `VX_`/`VTX_` spellings are what the code reads.
 | `VX_LATEX_STYLE` | `latex.convert` | Set (not `0`/`false`/`no`/`off`) → dim fraction/radical styling in the linear converter. Unset → TTY only, never with `NO_COLOR`/`TERM=dumb`. |
 | `VTX_GFX` | `graphics.detect` | `blocks`/`quadrants`/`braille`/`sixel`/`kitty`/`iterm` forces that backend (`source="forced"`). `auto` or unset → probe, then env hints. |
 | `TERM`, `TERM_PROGRAM`, `KITTY_WINDOW_ID`, `TMUX`, `COLORTERM` | `graphics.detect`, `blocks.has_truecolor` | Capability hints. See [graphics.md](graphics.md) (`Caps`/`detect`). |
-| `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE`, `TERMUX_VERSION` | `clipboard` | Pick `wl-copy`/`wl-paste` or `termux-clipboard-set`. |
+| `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE` | `clipboard` | Pick `wl-copy`/`wl-paste` over the X11 tools. |
+| `TERMUX_VERSION` | `clipboard` | Prefer `termux-clipboard-set`/`-get`; a Termux clipboard tool that fails still falls through to the piped copy. |
