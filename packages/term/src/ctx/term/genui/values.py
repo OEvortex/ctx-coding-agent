@@ -27,6 +27,14 @@ def _is_number(value: object) -> TypeGuard[int | float]:
 
 
 def _str(value: object) -> str:
+    """One value as text, the way the renderer paints a bare value.
+
+    Every text position goes through here -- a widget's label, a ``+``
+    operand, an item ``@Join`` joins -- so a container is written as its
+    parts rather than as Python's ``str()``: a list joins its items with
+    spaces and a record its ``key: value`` fields. Anything else put a list
+    repr on the screen (``['a', 'b']``), which is syntax, not an answer.
+    """
     if value is None:
         return ""
     if isinstance(value, bool):
@@ -35,6 +43,10 @@ def _str(value: object) -> str:
         return str(int(value))
     if isinstance(value, _Binding):
         return _str(value.value)
+    if isinstance(value, list):
+        return " ".join(part for part in (_str(item) for item in value) if part)
+    if isinstance(value, dict):
+        return ", ".join(f"{key}: {_str(item)}" for key, item in value.items())
     return str(value)
 
 
