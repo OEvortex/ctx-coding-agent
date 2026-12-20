@@ -59,6 +59,63 @@ def _strip_ansi_cached(text: str) -> str:
     return _ANSI_RE.sub("", _OSC_RE.sub("", text))
 
 
+def sanitize_text(text: str) -> str:
+    """Make untrusted text safe to paint, keeping deliberate styling.
+
+    A renderer fed model output or tool stdout must not hand the terminal a
+    raw ``ESC``: ``\\x1b[2J`` clears the screen, ``\\x1b]0;x\\x07`` retitles
+    it. The rule is:
+
+    * an SGR sequence (``ESC [ … m``) is kept — it only styles text;
+    * an OSC 8 hyperlink sequence is kept — it only links text;
+    * every other escape sequence is dropped (CSI like ``2J``, other OSC like
+      the title, anything unrecognised or truncated);
+    * every remaining C0/C1 control character (``U+0000``-``U+001F``,
+      ``U+007F``-``U+009F``, i.e. ``unicodedata`` category ``Cc``) is dropped,
+      including ``\\n`` and ``\\r``, except ``\\t``; format characters such as
+      ZWJ and soft hyphen are not controls and pass through.
+
+    Because line breaks go too, sanitize a multi-line document one line at a
+    time. Text without a control character or ``ESC`` is returned unchanged.
+    """
+    if "\x1b" not in text:
+        # No escapes to weigh: strip every control in one pass.
+        return text.translate(_CONTROL_TABLE)
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\x1b":
+            m = _OSC_RE.match(text, i)
+            if m:
+                seq = m.group(0)
+                body = seq[2:-1] if seq.endswith("\x07") else seq[2:-2]
+                if body.startswith("8;;"):
+                    out.append(seq)
+                i = m.end()
+                continue
+            m = _ANSI_RE.match(text, i)
+            if m:
+                seq = m.group(0)
+                if seq.endswith("m"):
+                    out.append(seq)
+                i = m.end()
+                continue
+            i += 1
+            continue
+        if ch == "\t" or unicodedata.category(ch) != "Cc":
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+#: Every C0/C1 control character mapped to nothing, ``\\t`` excepted.
+_CONTROL_TABLE = str.maketrans(
+    "", "", "".join(chr(c) for c in (*range(0x20), *range(0x7F, 0xA0)) if c != 0x09)
+)
+
+
 #: Cells a tab advances to, the terminal's default tab stop.
 TAB_CELLS = 8
 

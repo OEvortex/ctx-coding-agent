@@ -31,6 +31,44 @@ class TestStripAndWidth:
         assert ansi.width("1️⃣") == 2
 
 
+class TestSanitizeText:
+    """Untrusted text loses its control bytes before it reaches a terminal."""
+
+    def test_clear_screen_escape_is_dropped(self):
+        assert ansi.sanitize_text("x\x1b[2Jy") == "xy"
+
+    def test_osc_title_is_dropped(self):
+        assert ansi.sanitize_text("\x1b]0;pwn\x07plain") == "plain"
+        assert ansi.sanitize_text("\x1b]0;pwn\x1b\\plain") == "plain"
+
+    def test_bare_controls_are_dropped(self):
+        assert ansi.sanitize_text("a\x07b") == "ab"
+        assert ansi.sanitize_text("a\rb") == "ab"
+        assert ansi.sanitize_text("a\x00b") == "ab"
+        assert ansi.sanitize_text("a\x9bb") == "ab"
+
+    def test_tab_survives(self):
+        assert ansi.sanitize_text("a\tb") == "a\tb"
+
+    def test_deliberate_styling_survives(self):
+        styled = "\x1b[31mred\x1b[0m"
+        assert ansi.sanitize_text(styled) == styled
+        link = ansi.osc8("https://example.com", "docs")
+        assert ansi.sanitize_text(link) == link
+
+    def test_newlines_go_too(self):
+        # Documented contract: callers sanitize one line at a time.
+        assert ansi.sanitize_text("a\nb") == "ab"
+
+    def test_truncated_escape_loses_its_esc(self):
+        # A dangling ESC is not a sequence: the byte goes, the rest is text.
+        assert ansi.sanitize_text("a\x1b[31") == "a[31"
+
+    def test_plain_text_is_unchanged(self):
+        assert ansi.sanitize_text("hello world") == "hello world"
+        assert ansi.sanitize_text("") == ""
+
+
 class TestClip:
     def test_clip_plain(self):
         assert ansi.clip("hello", 3) == "hel"
