@@ -220,6 +220,14 @@ class TestImages:
         rows = plain_rows("see ![a](b.png) above")
         assert rows == ["see [image: a] above"]
 
+    def test_the_hook_reaches_an_image_inside_a_quote(self):
+        calls = []
+        rows = markdown.render(
+            "> ![a](b.png)", 40, images=lambda *args: calls.append(args) or ["<pic>"]
+        )
+        assert calls == [("b.png", "a", 38)]
+        assert [ansi.strip_ansi(r) for r in rows] == ["│ <pic>"]
+
     def test_a_bad_images_argument_is_refused(self):
         with pytest.raises(TypeError):
             markdown.render("![a](b.png)", 40, images="placeholder")

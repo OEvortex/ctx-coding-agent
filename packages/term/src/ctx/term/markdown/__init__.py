@@ -636,11 +636,17 @@ def _ordered(indent: int, number: str, body: str, cols: int) -> list[str]:
     return out
 
 
-def _quote_block(lines_in: list[str], cols: int, *, streaming: bool = False) -> list[str]:
+def _quote_block(
+    lines_in: list[str],
+    cols: int,
+    *,
+    streaming: bool = False,
+    images: ImageRenderer | str | None = None,
+) -> list[str]:
     """Render quoted content with a dim rail, supporting nested markdown."""
     rail = f"{ansi.dim()}│ {ansi.RESET}"
     inner_width = max(1, cols - 2)
-    inner = render("\n".join(lines_in), inner_width, streaming=streaming)
+    inner = render("\n".join(lines_in), inner_width, streaming=streaming, images=images)
     if not inner:
         return [rail.rstrip()]
     return [f"{rail}{r}" if r else rail.rstrip() for r in inner]
@@ -1183,7 +1189,7 @@ def _render(
                 # Lazy continuation line.
                 quote_lines.append(nxt.strip())
                 i += 1
-            rows.extend(_quote_block(quote_lines, cols, streaming=streaming))
+            rows.extend(_quote_block(quote_lines, cols, streaming=streaming, images=images))
             continue
 
         bm = _BULLET_RE.match(line)
