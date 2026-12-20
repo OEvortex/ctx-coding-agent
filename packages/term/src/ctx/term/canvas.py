@@ -109,6 +109,15 @@ class Painter:
                 body.append(f"\x1b[{index + 1};1H")
                 body.append(clipped)
 
+        if height < self._rows and cols == self._cols:
+            # The frame got shorter: the rows it no longer owns would keep
+            # showing the previous frame's text. Same terminal width, so those
+            # rows are still on screen and an erase-line each is enough. A
+            # resize (cols changed) reflows the screen, so nothing is inferred
+            # there.
+            for index in range(height, self._rows):
+                body.append(f"\x1b[{index + 1};1H\x1b[K")
+
         if cursor is not None:
             # A row is written padded to the full width, so every row write
             # leaves the cursor on that row's last cell. The caret has to be

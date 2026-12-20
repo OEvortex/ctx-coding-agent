@@ -119,3 +119,35 @@ class TestRowGuard:
         row = "\x1b]8;;https://x.com\x1b\\link\x1b]8;;\x1b\\"
         assert "\x1b]8;;https://x.com\x1b\\link\x1b]8;;\x1b\\" in p.paint([row], 20)
 
+
+class TestGhostRows:
+    """A shorter frame clears the rows it no longer owns."""
+
+    def test_shrink_clears_the_dropped_rows(self):
+        p = Painter()
+        p.paint(["a", "b", "c"], 5)
+        out = p.paint(["a"], 5)
+        assert "\x1b[2;1H\x1b[K" in out
+        assert "\x1b[3;1H\x1b[K" in out
+
+    def test_the_frame_after_a_shrink_is_quiet(self):
+        p = Painter()
+        p.paint(["a", "b", "c"], 5)
+        p.paint(["a"], 5)
+        assert p.paint(["a"], 5) == ""
+
+    def test_grow_then_shrink_again(self):
+        p = Painter()
+        p.paint(["a"], 5)
+        out = p.paint(["a", "b"], 5)
+        assert "b" in out
+        out = p.paint(["a"], 5)
+        assert "\x1b[2;1H\x1b[K" in out
+        assert p.paint(["a"], 5) == ""
+
+    def test_shrink_to_zero_height(self):
+        p = Painter()
+        p.paint(["a", "b"], 5)
+        out = p.paint([], 5)
+        assert "\x1b[1;1H\x1b[K" in out and "\x1b[2;1H\x1b[K" in out
+        assert p.paint([], 5) == ""
