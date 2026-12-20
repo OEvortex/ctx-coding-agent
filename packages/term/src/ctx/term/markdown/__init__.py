@@ -50,6 +50,27 @@ _IMAGE_LABEL = "image"
 #: calling :mod:`ctx.term.graphics` and painting the result.
 ImageRenderer = Callable[[str, str, int], Sequence[str]]
 
+#: A link reference definition, ``[label]: destination``.
+_REF_DEF_RE = re.compile(
+    r"^ {0,3}\[([^\]\n]+)\]:[ \t]*(<[^>\n]*>|\S+)(?:[ \t]+\"[^\"]*\")?[ \t]*$"
+)
+#: A footnote definition, ``[^label]: text``.
+_FOOT_DEF_RE = re.compile(r"^ {0,3}\[\^([^\]\s]+)\]:[ \t]*(.*)$")
+#: A footnote reference, ``[^label]``.
+_FOOT_REF_RE = re.compile(r"\[\^([^\]\s]+)\]")
+#: An autolink: ``<scheme:...>`` or ``<user@host>``.
+_AUTOLINK_RE = re.compile(
+    r"<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\s]*|[^<>\s@]+@[^<>\s@]+\.[A-Za-z]{2,})>"
+)
+
+#: What starts a bare URL in prose.
+_BARE_URLS = ("http://", "https://", "www.")
+
+#: The sentinel a resolved footnote reference becomes inline, carrying the
+#: number it was given. Deterministic for a given text, so the inline cache
+#: stays honest; ``_inline_impl`` paints it dim.
+_FOOT_MARK = "\x00fn:"
+
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _BOLD_RE = re.compile(r"\*\*(?!\s)(.+?)(?<!\s)\*\*")
 _UNDER_BOLD_RE = re.compile(r"(?<![\w_])__(?!\s)(.+?)(?<!\s)__(?![\w_])")
@@ -222,6 +243,12 @@ def _inline_impl(text: str) -> str:
             out.append("\n")
             i += len(_BR_LINE)
             continue
+        if text.startswith(_FOOT_MARK, i):
+            end = text.find("\x00", i + len(_FOOT_MARK))
+            if end != -1:
+                out.append(f"{t.dim_style}[{text[i + len(_FOOT_MARK) : end]}]{ansi.RESET}")
+                i = end + 1
+                continue
         if ch == "\\" and i + 1 < n and text[i + 1] in "\\`*_{}[]()#+-.!|>~":
             out.append(text[i + 1])
             i += 2
@@ -271,6 +298,15 @@ def _inline_impl(text: str) -> str:
                 i = m.end()
                 continue
         if ch == "<":
+            auto = _AUTOLINK_RE.match(text, i)
+            if auto is not None:
+                target = auto.group(1)
+                href = target if ":" in target else f"mailto:{target}"
+                label = target[7:] if target.startswith("mailto:") else target
+                link = f"{t.link_style}{ansi.UNDERLINE}{label}{ansi.UNDERLINE_OFF}\x1b[39m"
+                out.append(ansi.osc8(href, link))
+                i = auto.end()
+                continue
             tag_end = _markup_tag_end(text, i)
             if tag_end is not None:
                 # Raw HTML passes through as its inner text, tags dropped.
@@ -320,7 +356,7 @@ def _inline_impl(text: str) -> str:
                 out.append(f"{ansi.ITALIC}{_inline(text[i + 1 : found])}{ansi.ITALIC_OFF}")
                 i = found + 1
                 continue
-        if (text.startswith("http://", i) or text.startswith("https://", i)) and (
+        if (text.startswith(_BARE_URLS, i)) and (
             i == 0 or not (text[i - 1].isalnum() or text[i - 1] in "_[(")
         ):
             j = i
@@ -334,9 +370,11 @@ def _inline_impl(text: str) -> str:
                     break
                 trail = url[-1] + trail
                 url = url[:-1]
-            if len(url) > 8:
+            bare = url.startswith("www.")
+            if len(url) > 8 or (bare and "." in url[4:]):
+                href = f"https://{url}" if bare else url
                 link = f"{t.link_style}{ansi.UNDERLINE}{url}{ansi.UNDERLINE_OFF}\x1b[39m"
-                out.append(ansi.osc8(url, link))
+                out.append(ansi.osc8(href, link))
                 if trail:
                     out.append(trail)
                 i += len(url) + len(trail)
@@ -344,6 +382,155 @@ def _inline_impl(text: str) -> str:
         out.append(ch)
         i += 1
     return "".join(out)
+
+
+def _link_markup(text: str, url: str) -> str:
+    """``[text](url)``, angle-bracketing a destination that needs it."""
+    if (" " in url or "\t" in url or url.count("(") != url.count(")")) and ">" not in url:
+        return f"[{text}](<{url}>)"
+    return f"[{text}]({url})"
+
+
+def _collect_definitions(lines: list[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Take the link and footnote definitions out of *lines* in one pass.
+
+    A definition line is not part of the prose around it, so it is blanked
+    rather than deleted: the blank line keeps the paragraphs on either
+    side apart, as GFM does. Fenced code is left alone -- a line in a code
+    block that looks like a definition is code.
+    """
+    links: dict[str, str] = {}
+    notes: dict[str, str] = {}
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for index, raw in enumerate(lines):
+        fm = _FENCE_RE.match(raw)
+        if in_fence:
+            if (
+                fm
+                and fm.group("marker")[0] == fence_char
+                and len(fm.group("marker")) >= fence_len
+                and not fm.group("info").strip()
+            ):
+                in_fence = False
+            continue
+        if fm:
+            in_fence = True
+            fence_char = fm.group("marker")[0]
+            fence_len = len(fm.group("marker"))
+            continue
+        if ":" not in raw:
+            continue
+        note = _FOOT_DEF_RE.match(raw)
+        if note:
+            notes.setdefault(note.group(1).lower(), note.group(2).strip())
+            lines[index] = ""
+            continue
+        link = _REF_DEF_RE.match(raw)
+        if link:
+            label = " ".join(link.group(1).split()).lower()
+            url = link.group(2)
+            if url.startswith("<") and url.endswith(">"):
+                url = url[1:-1]
+            if label:
+                links.setdefault(label, url)
+                lines[index] = ""
+    return links, notes
+
+
+def _resolve_refs(
+    line: str, links: dict[str, str], notes: dict[str, str], numbers: dict[str, int]
+) -> str:
+    """Rewrite one line's footnote and reference-link uses in place.
+
+    Code spans and backslash escapes are skipped; a reference with no
+    matching definition is left exactly as written.
+    """
+    brackets = _bracket_matches(line)
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "\\" and i + 1 < n:
+            out.append(line[i : i + 2])
+            i += 2
+            continue
+        if ch == "`":
+            tick_end = i
+            while tick_end < n and line[tick_end] == "`":
+                tick_end += 1
+            ticks = line[i:tick_end]
+            end = line.find(ticks, tick_end)
+            if end == -1:
+                out.append(ticks)
+                i = tick_end
+            else:
+                end += len(ticks)
+                out.append(line[i:end])
+                i = end
+            continue
+        if ch == "[" and (close := brackets.get(i)) is not None:
+            label = line[i + 1 : close]
+            if label.startswith("^"):
+                key = label[1:].strip().lower()
+                if key in notes:
+                    number = numbers.setdefault(key, len(numbers) + 1)
+                    out.append(f"{_FOOT_MARK}{number}\x00")
+                    i = close + 1
+                    continue
+            elif close + 1 < n and line[close + 1] == "[":
+                ref_end = brackets.get(close + 1)
+                if ref_end is not None:
+                    ref = line[close + 2 : ref_end].strip() or label
+                    url = links.get(" ".join(ref.split()).lower())
+                    if url is not None:
+                        out.append(_link_markup(label, url))
+                        i = ref_end + 1
+                        continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _apply_references(
+    lines: list[str], links: dict[str, str], notes: dict[str, str], numbers: dict[str, int]
+) -> None:
+    """Resolve references line by line, leaving fenced code untouched."""
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for index, raw in enumerate(lines):
+        fm = _FENCE_RE.match(raw)
+        if in_fence:
+            if (
+                fm
+                and fm.group("marker")[0] == fence_char
+                and len(fm.group("marker")) >= fence_len
+                and not fm.group("info").strip()
+            ):
+                in_fence = False
+            continue
+        if fm:
+            in_fence = True
+            fence_char = fm.group("marker")[0]
+            fence_len = len(fm.group("marker"))
+            continue
+        if "[" in raw and "\x00" not in raw:
+            lines[index] = _resolve_refs(raw, links, notes, numbers)
+
+
+def _footnote_rows(notes: dict[str, str], numbers: dict[str, int], cols: int) -> list[str]:
+    """The numbered block every referenced footnote collects into."""
+    rows: list[str] = []
+    for key, number in numbers.items():
+        marker = f"{ansi.dim()}[{number}]{ansi.RESET}"
+        width = max(1, cols - ansi.width(marker) - 1)
+        body = ansi.wrap_cached(_inline(notes[key]), width) or [""]
+        for index, row in enumerate(body):
+            rows.append(f"{marker} {row}" if index == 0 else " " * (ansi.width(marker) + 1) + row)
+    return rows
 
 
 def _image_label(alt: str, src: str) -> str:
@@ -546,7 +733,7 @@ def _split_row(line: str) -> tuple[str, ...]:
     memoized; it is a tuple because every caller reads it.
     """
     body = line.strip()
-    if "http" not in body and not any(c in body for c in "`\\[*_~<"):
+    if "http" not in body and "www." not in body and not any(c in body for c in "`\\[*_~<"):
         if body.startswith("|"):
             body = body[1:]
         if body.endswith("|"):
@@ -596,7 +783,7 @@ def _split_row(line: str) -> tuple[str, ...]:
         elif ch in "*_~" and (span_end := _span_end(body, i, dead_emphasis)) is not None:
             current.append(body[i:span_end])
             i = span_end
-        elif (body.startswith("http://", i) or body.startswith("https://", i)) and (
+        elif body.startswith(_BARE_URLS, i) and (
             i == 0 or not (body[i - 1].isalnum() or body[i - 1] in "_[(")
         ):
             j = i
@@ -790,6 +977,11 @@ def _render(
             lines.append(raw)
             continue
         lines.append(_html_breaks(raw))
+
+    links, notes = ({}, {}) if "]:" not in text else _collect_definitions(lines)
+    numbers: dict[str, int] = {}
+    if links or notes:
+        _apply_references(lines, links, notes, numbers)
 
     i = 0
     n = len(lines)
@@ -1037,6 +1229,10 @@ def _render(
     flush_table()
     if fence_marker is not None:
         rows.extend(_render_code(fence_rows, cols))
+    if numbers:
+        if rows and rows[-1] != "":
+            rows.append("")
+        rows.extend(_footnote_rows(notes, numbers, cols))
 
     while rows and rows[-1] == "":
         rows.pop()

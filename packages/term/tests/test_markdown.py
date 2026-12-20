@@ -14,6 +14,11 @@ def plain_rows(text: str, cols: int = 80) -> list[str]:
     return [_STRIP.sub("", r) for r in markdown.render(text, cols)]
 
 
+def stripped_rows(text: str, cols: int = 80) -> list[str]:
+    """Rows with SGR *and* OSC 8 removed, for asserts on visible text."""
+    return [ansi.strip_ansi(r) for r in markdown.render(text, cols)]
+
+
 class TestHeadings:
     def test_h1_renders_bold_underlined(self):
         rows = markdown.render("# Title", 80)
@@ -223,6 +228,115 @@ class TestImages:
         )
         assert calls == []
         assert any("[image: a]" in ansi.strip_ansi(r) for r in rows)
+
+
+class TestReferences:
+    def test_footnotes_collect_into_a_numbered_block(self):
+        md = "Text[^a] and more[^b].\n\n[^a]: The first note.\n[^b]: The second note."
+        rows = stripped_rows(md)
+        assert rows[0] == "Text[1] and more[2]."
+        assert rows[1] == ""
+        assert rows[2] == "[1] The first note."
+        assert rows[3] == "[2] The second note."
+
+    def test_footnotes_number_in_order_of_first_reference(self):
+        md = "Second[^b] first[^a].\n\n[^a]: A.\n[^b]: B."
+        rows = stripped_rows(md)
+        assert rows[0] == "Second[1] first[2]."
+        assert rows[2] == "[1] B."
+        assert rows[3] == "[2] A."
+
+    def test_footnote_marker_is_dim_and_the_body_wraps_hanging(self):
+        md = "Note[^n].\n\n[^n]: " + "word " * 12
+        rows = markdown.render(md, 24)
+        assert rows[0].count("\x1b") >= 2
+        assert ansi.strip_ansi(rows[2]).startswith("[1] word")
+        assert ansi.strip_ansi(rows[3]).startswith("    ")
+        assert all(ansi.width(r) <= 24 for r in rows)
+
+    def test_footnote_definition_line_is_not_prose(self):
+        rows = stripped_rows("Body[^1].\n\n[^1]: note text")
+        assert not any("[^1]:" in r for r in rows)
+
+    def test_unreferenced_footnote_definition_is_dropped(self):
+        rows = stripped_rows("Body.\n\n[^1]: never used")
+        assert rows == ["Body."]
+
+    def test_unresolved_footnote_stays_literal(self):
+        rows = stripped_rows("Broken[^nope] here.")
+        assert rows == ["Broken[^nope] here."]
+
+    def test_reference_link_resolves_with_its_hyperlink(self):
+        rows = markdown.render("See [the docs][docs].\n\n[docs]: https://example.com/d", 60)
+        assert ansi.strip_ansi(rows[0]) == "See the docs."
+        assert "\x1b]8;;https://example.com/d\x1b\\" in rows[0]
+
+    def test_collapsed_and_case_insensitive_references(self):
+        md = "A [Docs][] and a [manual][MANUAL].\n\n[docs]: https://x.example/d\n[manual]: https://x.example/m"
+        rows = stripped_rows(md)
+        assert rows[0] == "A Docs and a manual."
+
+    def test_shortcut_reference_without_a_second_bracket_is_not_a_link(self):
+        rows = stripped_rows("A [docs] word.\n\n[docs]: https://x.example")
+        assert rows == ["A [docs] word."]
+
+    def test_unresolved_reference_stays_literal(self):
+        rows = stripped_rows("See [text][nope] here.\n\n[docs]: https://x.example")
+        assert rows == ["See [text][nope] here."]
+
+    def test_reference_inside_a_table_cell(self):
+        md = "| A | B |\n|---|---|\n| [link][r] | 2 |\n\n[r]: https://x.example"
+        rows = stripped_rows(md)
+        assert rows[2] == "link│2"
+
+    def test_definition_inside_a_fence_stays_code(self):
+        md = "```\n[docs]: https://x.example\n```\n\nSee [docs][docs]."
+        rows = stripped_rows(md)
+        assert "[docs]: https://x.example" in "\n".join(rows)
+        assert rows[-1] == "See [docs][docs]."
+
+    def test_malformed_references_never_raise(self):
+        for md in (
+            "[][]: x",
+            "[a][",
+            "[^]: note",
+            "[]",
+            "[[[[]]]]",
+            "[a][]",
+            "[^1]:",
+            "[x]: ",
+            "[a][b](c)",
+        ):
+            rows = markdown.render(md, 40)
+            assert isinstance(rows, list)
+            assert all("\x00" not in r for r in rows)
+
+    def test_autolink_drops_the_angle_brackets(self):
+        rows = markdown.render("Visit <https://example.com/x> now.", 60)
+        assert ansi.strip_ansi(rows[0]) == "Visit https://example.com/x now."
+        assert "\x1b]8;;https://example.com/x\x1b\\" in rows[0]
+
+    def test_email_autolink_links_to_mailto(self):
+        rows = markdown.render("Write <me@example.com> today.", 60)
+        assert ansi.strip_ansi(rows[0]) == "Write me@example.com today."
+        assert "\x1b]8;;mailto:me@example.com\x1b\\" in rows[0]
+
+    def test_bare_www_url_is_a_link(self):
+        rows = markdown.render("go to www.example.com now", 60)
+        assert ansi.strip_ansi(rows[0]) == "go to www.example.com now"
+        assert "\x1b]8;;https://www.example.com\x1b\\" in rows[0]
+
+    def test_trailing_punctuation_on_a_bare_www_url(self):
+        rows = stripped_rows("see www.example.com.", 60)
+        assert rows == ["see www.example.com."]
+        assert (
+            "\x1b]8;;https://www.example.com\x1b\\"
+            in markdown.render("see www.example.com.", 60)[0]
+        )
+
+    def test_www_inside_a_word_is_not_a_link(self):
+        rows = markdown.render("awww.example.com", 60)
+        assert "\x1b]8" not in rows[0]
 
 
 class TestTable:
