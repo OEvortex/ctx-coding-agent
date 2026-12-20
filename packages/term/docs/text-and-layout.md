@@ -67,6 +67,8 @@ results are cached, and pinning clears that cache).
 |---|---|
 | `clip(text, limit)` | At most `limit` cells, cut on a unit boundary — never splits a wide glyph, a tab stop, or a ZWJ sequence. If the cut lands inside a style or OSC 8 link, the closer is appended so the rest of the string can't restyle whatever follows. `limit <= 0` → `""`. |
 | `clip_ellipsis(text, limit)` | Fits → unchanged. `limit == 1` → `"…"`. Otherwise `clip(text, limit-1) + "…"`. |
+| `truncate_start(text, limit)` | The mirror of `clip_ellipsis`: the last `limit` cells with a leading `…`, so a path keeps its file name. Styling or a hyperlink open at the cut is re-opened on the tail. Fits → unchanged; a limit too narrow for the mark → `""`. |
+| `center(text, width)` | Leading spaces so `text` sits in the middle of `width` cells; the trailing cells are the caller's to fill. Text wider than `width` is trimmed, never overflowed. |
 | `pad(text, target)` | Spaces to `target` cells. Never clips. |
 | `repeat(ch, cells)` | Fill `cells` cells with `ch`: `cells // char_width(ch)` copies plus spaces for the remainder. Use this for rules, not `"─" * cols`. |
 | `fit_widths(widths, available, *, minimum=3)` | Shrink columns into `available` cells, widest first. Floors are `min(minimum, width)`; empty columns count as 1. Returns widths, `[]` for none, or `None` when the floors don't fit. |
@@ -74,6 +76,8 @@ results are cached, and pinning clears that cache).
 ```python
 ansi.clip("\x1b[1mhello world\x1b[0m", 5)   # '\x1b[1mhello\x1b[0m'
 ansi.clip_ellipsis("hello world", 8)        # 'hello w…'
+ansi.truncate_start("src/ctx/term/ansi.py", 12)  # '…erm/ansi.py'
+ansi.center("hi", 6)                        # '  hi'
 ansi.repeat("─", 10)                        # 10 glyphs narrow, 5 glyphs + 5 spaces wide-ambiguous
 ansi.fit_widths([20, 5, 5], 20)             # [10, 5, 5]
 ansi.fit_widths([20, 5], 5)                 # None (floors 3+3 > 5)

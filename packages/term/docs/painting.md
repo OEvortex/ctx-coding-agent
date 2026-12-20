@@ -73,7 +73,7 @@ global generation.
   whatever else matters.
 
 The `Viewport` cache keys on `(identity, width, generation, signature)`.
-Details in [widgets.md](widgets.md#block-protocol-and-the-row-cache).
+Details in [widgets.md](widgets.md#blocks).
 
 ## `theme`
 
