@@ -8,7 +8,7 @@ and painting.
 
 | | |
 |---|---|
-| Package | `ctx-term` 0.1.0 (`packages/term/pyproject.toml`) |
+| Package | `ctx-term` 2.0.1 (`packages/term/pyproject.toml`) |
 | Import name | `ctx.term` (namespace package, `packages/term/src/ctx/`) |
 | Python | ≥ 3.12 |
 | Core dependencies | none, stdlib only |
@@ -112,7 +112,7 @@ Each layer only uses the ones below it, plus `theme` and `cache`.
 | Renderers | `markdown`, `diff`, `html`, `latex`, `graphics` | source text/images/diffs → styled rows |
 
 Source is under `packages/term/src/ctx/term/`; `latex/` and `graphics/`
-are subpackages. `ctx.term.__version__` is `"0.1.0"`.
+are subpackages. `ctx.term.__version__` reads `2.0.1` from the installed package metadata.
 
 ## Things that will bite you
 
@@ -123,7 +123,7 @@ are subpackages. `ctx.term.__version__` is `"0.1.0"`.
   actually changes. Each non-empty frame is one atomic repaint (DEC 2026
   synchronized output where the terminal supports it).
 - Widgets hold state and compute rows. They don't read keys or paint.
-- No TTY, no TUI. `Terminal.enter()` raises `TerminalError` (`terminal.py:366`).
+- No TTY, no TUI. `Terminal.enter()` raises `TerminalError` (`terminal.py:499`).
   Its message tells you to use `-p/--prompt`; that text is written for the
   Ctx CLI. Catch the exception and offer your own fallback.
 - The `vx`/`VTX_` names are the real names: theme ids `vx-dark`/`vx-light`,

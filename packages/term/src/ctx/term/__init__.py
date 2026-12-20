@@ -52,6 +52,7 @@ the same submodule, on first touch.
 from __future__ import annotations
 
 import importlib as _importlib
+from importlib import metadata as _metadata
 from typing import Any as _Any
 
 __all__ = [
@@ -77,7 +78,13 @@ __all__ = [
     "viewport",
 ]
 
-__version__ = "2.0.0"
+try:
+    # ``pyproject.toml`` is the single source: the installed distribution
+    # carries the version. The literal is a fallback for an uninstalled
+    # source tree (and the release bump point).
+    __version__ = _metadata.version("ctx-term")
+except _metadata.PackageNotFoundError:  # pragma: no cover - source tree only
+    __version__ = "2.0.1"
 
 
 def __getattr__(name: str) -> _Any:

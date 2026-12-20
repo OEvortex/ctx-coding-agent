@@ -37,6 +37,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   an interactive program with keyboard and mouse routing, action handling
   (`@ToAssistant`, `@Export`, `@OpenUrl`, `@Prefill`) and state that
   survives until the next run.
+- **`ctx.term.diff`** — a unified/card/split diff renderer over two texts or
+  a unified patch, with folding, wrap, `@@` ranges and opt-in word emphasis.
+- **Frame furniture** — `chrome.box`, `chrome.card`, `chrome.progress` and
+  `chrome.spinner` (plus `chrome.SPINNER`), each exactly `cols` cells wide.
+- **Humanisers** — `formatting.duration`, `bytes`, `percent`,
+  `relative_time`, `ordinal`, `plural`, `count`, `shorten_path` and
+  `truncate_words`, all measured in cells and free of I/O and colour.
+- **Theme registry restored** — `VX_LIGHT`, `make_theme`, `list_themes`,
+  `apply_named`, `set_theme_source` and a `resolve_theme` that honours
+  `VX_THEME`/`COLORFGBG`, plus `theme.style()` and the `diff_added_bg_style`,
+  `diff_removed_bg_style` and `diff_gutter_style` slots.
+- **Terminal options** — alternate screen, mouse and focus control, plus
+  `set_title`, `notify`, `set_progress`, `bell` and scrollback replay on exit.
 
 ### Changed
 
@@ -51,6 +64,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   keep their value across renders until a `$variable` or referenced definition
   they read changes; text wrapping, measuring and `ansi.width`/`strip_ansi`
   are memoized. A streamed frame is ~2.5x cheaper and a hover repaint ~3x.
+- **Hermetic test environment** — `packages/term/tests/conftest.py` pins
+  `TERM`, `NO_COLOR` and the `VX_*`/`VTX_*` variables per test, so the suite
+  no longer turns red under `TERM=dumb` or an inherited `NO_COLOR`.
 
 ### Fixed
 
@@ -65,9 +81,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   closing fence (one or two backticks) is no longer treated as program text,
   so the segment keeps growing instead of shrinking and making the host
   restart the program (and throw away the user's `$state`).
-
-### Fixed
-
+- **Escape hole closed** — HTML text, attributes and pseudo content, LaTeX,
+  GenUI `Text`/`Markdown`/`Link`, and every canvas row now pass through
+  `ansi.sanitize_text`, so a control byte in file or model output cannot reach
+  the terminal.
+- **Renderer fixes** — nested-list indenting, ANSI-aware `hard_wrap`, markup no
+  longer leaking a closed tag's style, overlapping `mark_matches` spans merged,
+  canvas ghost rows after a shorter frame, an HTML width floor below 20
+  columns, grapheme-aware composer wrapping, the graphics probe sent to the
+  terminal's output, and GenUI pages that render nothing now report why.
+- **`NO_COLOR` semantics** — an empty `NO_COLOR` is ignored (per
+  no-color.org) and `FORCE_COLOR`/`CLICOLOR_FORCE` override it.
 - **`set_ambiguous` left the string-width cache warm** — it cleared the
   per-character width cache but not `_width_cached`, so every string measured
   before the change kept reporting its old width until it was evicted.
