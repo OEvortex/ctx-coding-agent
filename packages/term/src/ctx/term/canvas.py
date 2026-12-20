@@ -20,11 +20,18 @@ Two things matter beyond correctness, and they are what a GPU-rendered terminal
 Autowrap is turned off for the session by :class:`ctx.term.terminal.Terminal`, so a
 row padded to the full width ends in a plain last cell rather than the terminal's
 pending-wrap state.
+
+:func:`compose` builds the frame a painter consumes from ordered
+:class:`Layer` s -- a modal over the transcript, a drawer over the sidebar --
+clipping each layer at the screen edges without ever cutting a two-cell glyph
+in half.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import lru_cache
 
 from ctx.term import ansi
@@ -185,3 +192,302 @@ class Painter:
         if not body and not tail:
             return ""
         return _SYNC_ON + "".join(body) + "".join(tail) + _SYNC_OFF
+
+
+# -- composition --------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Layer:
+    """Rows painted at a placement (``x``, ``y``, ``width``, ``height``).
+
+    ``width``/``height`` default to the layer's natural size -- its widest row
+    and its row count. An **opaque** layer (the default) owns its whole box:
+    the blank cells it carries clear whatever sits underneath, which is what a
+    modal expects. A transparent layer (``opaque=False``) paints only the cells
+    whose glyph is not a space, so a badge or a corner ornament can sit on top
+    of live content.
+    """
+
+    rows: Sequence[str] = ()
+    x: int = 0
+    y: int = 0
+    width: int | None = None
+    height: int | None = None
+    opaque: bool = True
+
+
+@dataclass(frozen=True)
+class _Placed:
+    rows: Sequence[str]
+    x: int
+    y: int
+    width: int
+    height: int
+    opaque: bool
+
+
+def compose(
+    layers: Sequence[Layer], cols: int | None = None, rows: int | None = None
+) -> list[str]:
+    """Paint ``layers`` in order onto one frame of ``cols`` x ``rows`` cells.
+
+    Later layers win. ``cols``/``rows`` default to the smallest frame that
+    holds every layer box, so ``compose([base, modal])`` with a full-screen
+    base needs no size at all. Layers are clipped at every edge: a layer
+    placed partly off-screen contributes only the cells inside the frame, and
+    the cell that would be half-covered of a two-cell glyph becomes a space in
+    that layer rather than half a glyph on the screen.
+
+    The rows come back exactly ``cols`` cells wide, ready for
+    :meth:`Painter.paint`, which still diffs them, so a composed frame costs
+    the same as a plain one.
+    """
+    placed = tuple(_placed(layer) for layer in layers)
+    width = max(0, int(cols or 0)) if cols is not None else _span(placed, "x", "width")
+    height = max(0, int(rows or 0)) if rows is not None else _span(placed, "y", "height")
+    return list(_composed(placed, width, height))
+
+
+@lru_cache(maxsize=16)
+def _composed(placed: tuple[_Placed, ...], cols: int, rows: int) -> tuple[str, ...]:
+    """The frame itself, kept for the last few layer stacks.
+
+    Hashing the stack costs a scan of the rows; painting it costs a window per
+    row per layer. A host composes the same stack again whenever something
+    *else* asked for a repaint, and every row of the answer is the same string
+    object it was last time, so the painter's identity check recognises them
+    without re-measuring.
+    """
+    frame: list[str] = [" " * cols] * rows
+    if cols and rows:
+        for layer in placed:
+            _paint(frame, layer, cols, rows)
+    return tuple(frame)
+
+
+def _placed(layer: Layer) -> _Placed:
+    rows = tuple(layer.rows)
+    width = layer.width if layer.width is not None else max(map(ansi.width, rows), default=0)
+    height = layer.height if layer.height is not None else len(rows)
+    return _Placed(
+        rows,
+        int(layer.x),
+        int(layer.y),
+        max(0, int(width)),
+        max(0, int(height)),
+        bool(layer.opaque),
+    )
+
+
+def _span(placed: Sequence[_Placed], start: str, size: str) -> int:
+    return max((max(0, getattr(p, start)) + getattr(p, size) for p in placed), default=0)
+
+
+def _paint(frame: list[str], layer: _Placed, cols: int, rows: int) -> None:
+    skip_x = max(0, -layer.x)
+    skip_y = max(0, -layer.y)
+    x = max(0, layer.x)
+    width = min(layer.width - skip_x, cols - x)
+    for index in range(skip_y, layer.height):
+        row = layer.y + index
+        if not 0 <= row < rows:
+            continue
+        source = layer.rows[index] if index < len(layer.rows) else ""
+        frame[row] = _paint_row(frame[row], source, x, skip_x, width, cols, layer.opaque)
+
+
+@lru_cache(maxsize=8192)
+def _paint_row(
+    base: str, source: str, x: int, skip: int, width: int, cols: int, opaque: bool
+) -> str:
+    """One row of one layer over one base row.
+
+    Memoized on the pair, so the frame a modal sits on is composed again only
+    where the modal or the row underneath it actually changed -- a quiet
+    composed frame then costs a dictionary lookup per row, which is what keeps
+    it in the same range as a plain one.
+    """
+    if width <= 0:
+        return base
+    if opaque:
+        body = ansi.pad(_window(source, skip, width), width) if source else " " * width
+        if x == 0 and width >= cols:
+            return body
+        return _window(base, 0, x) + body + _window(base, x + width, cols - x - width)
+    pieces: list[str] = []
+    cursor = 0
+    for start, cells, text in _runs(_window(source, skip, width)):
+        left = x + start
+        if left > cursor:
+            pieces.append(_window(base, cursor, left - cursor))
+        pieces.append(text)
+        cursor = left + cells
+    if cursor < cols:
+        pieces.append(_window(base, cursor, cols - cursor))
+    return "".join(pieces)
+
+
+@lru_cache(maxsize=4096)
+def _units(row: str) -> tuple[tuple[str, int], ...]:
+    """One row as ``(piece, cells)`` pairs; an escape is a piece of 0 cells.
+
+    A tab carries ``-1`` cells: how far it advances depends on the column it
+    lands in, so only the walker that knows the running cell count can resolve
+    it. The accounting is :func:`ctx.term.ansi.width`'s, so a window cut here
+    and a row measured there never disagree.
+    """
+    units: list[tuple[str, int]] = []
+    previous, joined = 1, False
+    i, n = 0, len(row)
+    while i < n:
+        ch = row[i]
+        if ch == "\x1b":
+            match = ansi._OSC_RE.match(row, i) or ansi._ANSI_RE.match(row, i)
+            if match:
+                units.append((match.group(0), 0))
+                i = match.end()
+                continue
+            i += 1
+            continue
+        if ch == "\t":
+            cells, next_previous, next_joined = -1, 1, False
+        elif ch == "\ufe0f":
+            cells, next_previous, next_joined = (1 if previous == 1 else 0), 2, False
+        elif ch == "\u200d":
+            cells, next_previous, next_joined = 0, 1, True
+        else:
+            cells = 0 if joined else ansi.char_width(ch)
+            next_previous, next_joined = (cells if cells else previous), False
+        units.append((ch, cells))
+        previous, joined = next_previous, next_joined
+        i += 1
+    return tuple(units)
+
+
+@lru_cache(maxsize=8192)
+def _window(row: str, start: int, width: int) -> str:
+    """Cells ``[start, start + width)`` of one styled row, on glyph boundaries.
+
+    The result is exactly ``width`` cells unless the row ends first, and it is
+    self-contained: styling (and a hyperlink) still open where the window
+    starts is re-opened on it and closed at its end, so it cannot colour the
+    row it is spliced into. A two-cell glyph straddling either edge is dropped
+    and the cell it half-covered becomes a space -- a half glyph would shift
+    every cell after it and corrupt the frame.
+
+    A tab is expanded to the spaces it advances over, measured from the start
+    of ``row``: its stop is the row's, not the frame's, which is the same
+    measure ``Painter`` pads the composed row by.
+
+    Memoized because a composed frame asks for the same window of the same
+    base row on every tick, and only the layers above it moved.
+    """
+    if width <= 0 or start < 0 or not row:
+        return ""
+    if "\x1b" not in row and row.isascii() and row.isprintable():
+        return row[start : start + width]
+    if start == 0 and "\t" not in row and ansi.width(row) <= width:
+        return row
+    out: list[str] = []
+    style: list[str] = []
+    link = ""
+    cell = 0
+    used = 0
+    started = False
+    for piece, cells in _units(row):
+        if piece.startswith("\x1b"):
+            if piece == ansi.RESET:
+                style.clear()
+            elif piece.startswith("\x1b]8;;"):
+                body = piece[2:-1] if piece.endswith("\x07") else piece[2:-2]
+                link = piece if body[3:] else ""
+            elif piece.endswith("m"):
+                style.append(piece)
+            if started:
+                out.append(piece)
+            continue
+        if cells == -1:
+            cells = ansi.TAB_CELLS - (cell % ansi.TAB_CELLS)
+        if not started:
+            if cell + cells <= start:
+                cell += cells
+                continue
+            started = True
+            if cell < start:
+                # The glyph straddles the left edge: its half-covered cell is
+                # a space, and the glyph itself is dropped whole.
+                filler = start - cell
+                out.append(" " * filler)
+                used = filler
+                cell += cells
+                continue
+            out.append(link + "".join(style))
+        if cells == 0:
+            # A joiner, a variation selector, a combining mark: it rides on
+            # the glyph before it and takes no cell of its own.
+            out.append(piece)
+            continue
+        room = width - used
+        if cells > room:
+            out.append(" " * room)
+            break
+        out.append(" " * cells if piece == "\t" else piece)
+        used += cells
+        cell += cells
+        if used >= width:
+            break
+    text = "".join(out)
+    if link:
+        text += "\x1b]8;;\x1b\\"
+    if style:
+        text += ansi.RESET
+    return text
+
+
+@lru_cache(maxsize=4096)
+def _runs(text: str) -> list[tuple[int, int, str]]:
+    """The non-blank runs of one windowed row as ``(start cell, cells, text)``.
+
+    A transparent layer paints only these; every other cell stays the base
+    row's. Each run carries the styling open where it starts and closes it, so
+    a run cannot colour the base cells on either side of it.
+    """
+    runs: list[tuple[int, int, str]] = []
+    pending: list[str] = []
+    buffer: list[str] = []
+    start = 0
+    cells = 0
+    cell = 0
+    for piece, width in _units(text):
+        if piece.startswith("\x1b"):
+            pending.append(piece)
+            continue
+        if width == -1:
+            width = ansi.TAB_CELLS - (cell % ansi.TAB_CELLS)
+        if width == 0:
+            if buffer:
+                buffer.append(piece)
+            continue
+        if piece == " " and width == 1:
+            if buffer:
+                runs.append((start, cells, _closed("".join(buffer))))
+                buffer = []
+                cells = 0
+            pending.clear()
+        else:
+            if not buffer:
+                start = cell
+            buffer.extend(pending)
+            buffer.append(" " * width if piece == "\t" else piece)
+            cells += width
+            pending.clear()
+        cell += width
+    if buffer:
+        runs.append((start, cells, _closed("".join(buffer))))
+    return runs
+
+
+def _closed(text: str) -> str:
+    """``text`` with any styling it still has open closed off."""
+    return text + ansi.RESET if "\x1b" in text and not text.endswith(ansi.RESET) else text
