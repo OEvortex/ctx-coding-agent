@@ -618,3 +618,31 @@ class TestEscapeSafety:
         rows = render('<a href="https://x.com">t</a>', 40)
         assert "\x1b]8;;https://x.com" in "".join(rows)
 
+
+class TestNarrowWidths:
+    """A caller's width is the contract, even under 20 columns."""
+
+    def test_root_width_is_honoured(self):
+        for cols in (1, 8, 10, 19):
+            rows = render("aaaa bbbb cccc dddd", cols)
+            assert rows
+            assert all(ansi.width(row) <= cols for row in rows), (cols, rows)
+
+    def test_narrow_table_does_not_overflow(self):
+        fragment = (
+            "<table><tr><th>name</th><th>value</th></tr><tr><td>alpha</td><td>1</td></tr></table>"
+        )
+        for cols in (1, 8, 10, 19):
+            rows = render(fragment, cols)
+            assert rows
+            assert all(ansi.width(row) <= cols for row in rows), (cols, rows)
+
+    def test_narrow_flex_and_list_do_not_overflow(self):
+        fragment = (
+            '<div style="display:flex"><p>left text</p><p>right text</p></div>'
+            "<ul><li>one</li><li>two</li></ul>"
+        )
+        for cols in (1, 8, 10, 19):
+            rows = render(fragment, cols)
+            assert rows
+            assert all(ansi.width(row) <= cols for row in rows), (cols, rows)

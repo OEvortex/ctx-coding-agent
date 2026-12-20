@@ -12,8 +12,16 @@ html.render('<p>Hello <b>world</b></p>', 40)   # styled rows
 html.HTMLView(40, css="p { color: #ff922b }").render(fragment)
 ```
 
-`cols` is clamped to at least 20 (`HTMLView.__init__`, `html.py:1187`), so
-`render(..., 5)` renders at 20.
+`cols` is the width the caller gets, clamped to at least 1: `render(...,
+5)` renders five-cell rows. Nothing is drawn past it — a framed block drops
+its border and padding when they cannot fit, a list item drops its marker
+when that leaves no room for text, and a flex row wraps when its items
+cannot each keep a cell.
+
+Text is untrusted: text nodes, attribute values and `::before`/`::after`
+`content` are run through `ansi.sanitize_text` as the fragment is parsed, so
+an `ESC` in the source styles nothing and clears nothing (SGR and OSC 8 from
+the stylesheet are the renderer's own).
 
 | Symbol | Signature |
 |---|---|

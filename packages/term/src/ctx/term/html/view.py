@@ -33,7 +33,7 @@ class HTMLView:
     """
 
     def __init__(self, cols: int, css: str = "") -> None:
-        self.cols = max(20, cols)
+        self.cols = max(1, cols)
         self._extra_css = css
         self._sheet = _Stylesheet(cols=self.cols)
         self._computed: dict[int, _Overrides] = {}
@@ -182,7 +182,7 @@ class HTMLView:
         # An allocated width is honoured exactly (no 8-cell floor) — the
         # floor only guards the top-level view against degenerate indents.
         total_width = self.cols if width is None else width
-        floor = 1 if width is not None else 8
+        floor = 1
         width = max(floor, total_width - indent)
         prev_mb = 0  # collapsed bottom margin of the previous emitted block
         pending_mt = 0  # top margin of the next block, collapsed with prev_mb
@@ -225,9 +225,22 @@ class HTMLView:
                     rows.extend(ansi.wrap(text, width))
                 continue
 
+            # A border costs ``│ `` and `` │`` at emit time, so a framed block
+            # has 4 fewer cells inside than its outer width. Drop decoration
+            # from the outside in when the caller's width cannot hold it, so
+            # the text always keeps at least one cell and the row never grows
+            # past ``width``.
+            frame = 4 if own.border else 0
+            while width - own.pl - own.pr - frame < 1:
+                if own.border:
+                    own, frame = own.with_(border=0), 0
+                elif own.pl or own.pr:
+                    own = own.with_(pl=0, pr=0)
+                else:
+                    break
             content: list[str] = []
-            inner_width = max(floor, width - own.pl - own.pr - 2 * (1 if own.border else 0))
-            inner_indent = indent + own.pl + (1 if own.border else 0)
+            inner_width = max(floor, width - own.pl - own.pr - frame)
+            inner_indent = indent + own.pl + (2 if own.border else 0)
 
             def emit(inner: list[str], own: _Style = own) -> None:
                 nonlocal prev_mb, pending_mt
@@ -516,6 +529,11 @@ class HTMLView:
                     max_width=style.max_width,
                 )
             )
+        # Items shrink to fit (CSS default), but a row whose items cannot each
+        # keep one cell in ``width`` would be drawn past the right edge, so that
+        # degenerate case wraps instead of overflowing the caller's width.
+        min_total = sum(max(1, record.style.min_width or 1) for record in seq)
+        min_total += max(0, len(seq) - 1) * (container.col_gap or 0)
         rects = layout.flex_row(
             items,
             width,
@@ -523,7 +541,7 @@ class HTMLView:
             row_gap=container.row_gap,
             justify=container.justify_content or "flex-start",
             align=align_mode,
-            wrap=container.flex_wrap == "wrap",
+            wrap=container.flex_wrap == "wrap" or min_total > width,
         )
         rendered = [
             self._render_item(record, max(1, rect.width))
@@ -689,8 +707,12 @@ class HTMLView:
         )
         prefix_w = indent + ansi.width(marker) + 1
         available = self.cols if width is None else width
+        if available <= prefix_w:
+            # Narrower than the marker: the text gets the whole row rather
+            # than the row growing past the caller's width.
+            lead, bullet, prefix_w = "", "", 0
         if inline_text:
-            lines = ansi.wrap(inline_text, max(8, available - prefix_w))
+            lines = ansi.wrap(inline_text, max(1, available - prefix_w))
             rows.append(lead + bullet + lines[0])
             rows.extend(" " * prefix_w + line for line in lines[1:])
         for sub in nested:
@@ -699,14 +721,14 @@ class HTMLView:
     def _pre(self, node: _Node, rows: list[str], style: _Style, indent: int, width: int) -> None:
         classes = node.attrs.get("class", "").split()
         lang = classes[-1].removeprefix("language-")[:16] if classes else ""
-        label = f"─ {lang} " if lang else "─ code "
+        label = ansi.clip(f"─ {lang} " if lang else "─ code ", width)
         fill = ansi.repeat("─", max(0, min(width, 60) - ansi.width(label)))
         rows.append(f"{ansi.dim()}{label}{fill}{ansi.RESET}")
         code_style = style.with_(fg="#d6deeb")
         for line in node.content().splitlines() or [""]:
-            for chunk in ansi.hard_wrap(line.expandtabs(4), max(8, width - indent)):
+            for chunk in ansi.hard_wrap(line.expandtabs(4), max(1, width - indent)):
                 rows.append(code_style.wrap(chunk))
-        rows.append(f"{ansi.dim()}{ansi.repeat('─', min(width, 60))}{ansi.RESET}")
+        rows.append(f"{ansi.dim()}{ansi.repeat('─', max(0, min(width, 60)))}{ansi.RESET}")
 
     def _table(self, node: _Node, rows: list[str], style: _Style, width: int) -> None:
         """Draw tables like ``markdown.render``: no outer rails, a bold header."""
