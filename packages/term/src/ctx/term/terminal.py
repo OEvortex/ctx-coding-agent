@@ -356,6 +356,11 @@ def _term_name() -> str:
     return os.environ.get("TERM", "").strip().lower()
 
 
+def _term_is_dumb() -> bool:
+    """``TERM=dumb``: the terminal has no escape parser, so nothing is written."""
+    return _term_name() == "dumb"
+
+
 def _term_program() -> str:
     return os.environ.get("TERM_PROGRAM", "").strip().lower()
 
@@ -516,8 +521,6 @@ class Terminal:
         # the whole frame is silently dropped, leaving torn, half-painted
         # screens. select() below already guarantees a read cannot block.
         self.write(self._enter_sequences())
-        if self.alternate_screen:
-            self.write("\x1b[2J\x1b[H")
 
     def _enter_windows(self) -> None:
         if not _stdin_is_tty(self.stdin, self._fd):
@@ -541,17 +544,22 @@ class Terminal:
         self._running = True
         _ACTIVE_TERMINALS.add(self)
         self.write(self._enter_sequences())
-        if self.alternate_screen:
-            self.write("\x1b[2J\x1b[H")
 
     def _enter_sequences(self) -> str:
         """The screen/paste/mouse/focus escapes :meth:`enter` writes.
 
-        With every default the result is :data:`_ALTERNATE_SCREEN_ON`, byte for
-        byte. Inline mode drops the screen switch, the cursor hide and the
+        With every default the result is :data:`_ALTERNATE_SCREEN_ON` plus the
+        clear+home, byte for byte. Inline mode drops the screen switch, the cursor hide and the
         autowrap toggle the full-screen frame depends on; bracketed paste is
         input, not painting, so it stays on in both.
+
+        A ``TERM=dumb`` terminal has no escape parser, so every sequence here
+        (and the clear+home) is dropped rather than printed as garbage. That is
+        the only terminal exempted: ``NO_COLOR`` and an unset ``TERM`` still
+        get the full-screen lifecycle.
         """
+        if _term_is_dumb():
+            return ""
         parts: list[str] = []
         if self.alternate_screen:
             parts.append(_SCREEN_ON + _CURSOR_HIDE)
@@ -562,10 +570,13 @@ class Terminal:
             parts.append(_FOCUS_ON)
         if self.alternate_screen:
             parts.append(_NO_WRAP_OFF)
+            parts.append("\x1b[2J\x1b[H")
         return "".join(parts)
 
     def _exit_sequences(self) -> str:
         """The exact teardown counterpart of :meth:`_enter_sequences`."""
+        if _term_is_dumb():
+            return ""
         parts: list[str] = []
         if self.mouse:
             parts.append(_MOUSE_OFF)
@@ -795,7 +806,12 @@ class Terminal:
         terminal does not answer (many do not), and ``leftover`` holds any bytes
         that arrived meanwhile, which belong to the key decoder.
         """
-        if not self._running or not _is_tty(self._fd) or not _stdout_is_tty(self.stdout):
+        if (
+            not self._running
+            or _term_is_dumb()
+            or not _is_tty(self._fd)
+            or not _stdout_is_tty(self.stdout)
+        ):
             return None, b""
         deadline = time.monotonic() + timeout
         self.write("\r" + _CPR_QUERY)

@@ -58,6 +58,13 @@ default row is byte-identical to the sequence the toolkit emitted before
 the options existed. Inline hosts should **not** pad rows to the full width
 (the autowrap trade-off only applies to a padded, screen-owning frame).
 
+One terminal is exempt from both rows: `TERM=dumb` has no escape parser, so
+`enter()` and `exit()` write **nothing** there — no screen switch, no mouse,
+no focus, no bracketed paste, no clear. That is the only exemption: an unset
+`TERM` and `NO_COLOR=1` still get the full lifecycle, because the screen is
+not colour. `probe_ambiguous()` is skipped there too, so no cursor-position
+query is printed.
+
 #### Capability fallbacks
 
 Window-level escapes go through one gate (`_escapes_ok()`): stdout must be a

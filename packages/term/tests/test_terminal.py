@@ -85,8 +85,24 @@ class TestScreenOptions:
         assert term.alternate_screen is True
         assert term.mouse is True
         assert term.focus_events is False
-        assert term._enter_sequences() == terminal._ALTERNATE_SCREEN_ON
+        assert term._enter_sequences() == terminal._ALTERNATE_SCREEN_ON + "\x1b[2J\x1b[H"
         assert term._exit_sequences() == terminal._ALTERNATE_SCREEN_OFF
+
+    def test_dumb_terminal_gets_no_escape_at_all(self, monkeypatch):
+        monkeypatch.setenv("TERM", "dumb")
+        with _fake_tty() as (term, out):
+            term.enter()
+            assert out.getvalue() == ""  # no alt screen, mouse, paste or clear
+            _reset(out)
+            term.exit()
+            assert out.getvalue() == ""
+
+    def test_no_color_terminal_still_gets_the_lifecycle(self, monkeypatch):
+        monkeypatch.setenv("NO_COLOR", "1")
+        with _fake_tty() as (term, out):
+            term.enter()
+            assert out.getvalue() == terminal._ALTERNATE_SCREEN_ON + "\x1b[2J\x1b[H"
+            term.exit()
 
     def test_enter_and_exit_write_only_the_historical_sequences(self):
         with _fake_tty() as (term, out):
