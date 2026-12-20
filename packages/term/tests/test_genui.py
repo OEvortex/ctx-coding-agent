@@ -387,8 +387,11 @@ class TestConcatText:
         assert "[]" not in text
         assert [row for row in plain(genui.render(src, 40)).splitlines() if row] == ["a", "x", "b"]
 
-    def test_nested_lists_and_floats_join_like_a_bare_value(self):
-        assert genui_functions._FUNCTIONS["Concat"]([["a", [1, 2]], 2.0]) == "a[1, 2]2"
+    def test_nested_lists_contribute_their_items(self):
+        concat = genui_functions._FUNCTIONS["Concat"]
+        assert concat([["a", ["b", ["c"]]], 2.0]) == "abc2"
+        src = 'root = Text(@Concat([@Split("a,b", ","), " c"]))'
+        assert plain(genui.render(src, 40)) == "ab c"
 
     def test_text_transforms_map_over_a_list(self):
         # The other list-taking builtins had the same repr defect: a list

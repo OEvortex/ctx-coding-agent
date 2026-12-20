@@ -418,16 +418,22 @@ def _fn_concat(args: list) -> str:
 
     ``@Concat(["Saving ", @Format(500, "currency", 0)])`` builds one line out
     of strings and numbers; a number is written the way the renderer paints a
-    bare value. A list argument contributes its items, so ``@Concat(a, b)``
-    and ``@Concat([a, b])`` mean the same thing.
+    bare value. Lists contribute their items at any depth, so ``@Concat(a, b)``,
+    ``@Concat([a, b])`` and ``@Concat([@Split($csv, ",")])`` all mean the same
+    thing.
     """
     parts: list[str] = []
-    for value in args:
-        unwrapped = _unwrap(value)
-        if isinstance(unwrapped, list):
-            parts.extend(_str(item) for item in unwrapped)
+
+    def add(value: object) -> None:
+        value = _unwrap(value)
+        if isinstance(value, list):
+            for item in value:
+                add(item)
         else:
-            parts.append(_str(unwrapped))
+            parts.append(_str(value))
+
+    for value in args:
+        add(value)
     return "".join(parts)
 
 
