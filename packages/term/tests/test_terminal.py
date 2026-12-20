@@ -762,3 +762,14 @@ class TestKeyboardProtocol:
             terminal._close_terminals()
             assert out.getvalue().startswith(terminal._KEYBOARD_POP)
             assert keys.keyboard_protocol() is False
+
+    def test_a_kitty_escape_reaches_the_decoder_as_a_chord(self, monkeypatch):
+        # The capability flag the decoder reads is the one enter() sets.
+        monkeypatch.setenv("TERM", "xterm-kitty")
+        with _fake_tty(keyboard_protocol=True) as (term, _):
+            term.enter()
+            decoder = keys.KeyDecoder(structured=True)
+            (event,) = decoder.feed(b"\x1b[13;2u")
+            assert event.chord == "shift+enter"
+            assert keys.Bindings().on("shift+enter", "newline").lookup(event) == "newline"
+            term.exit()

@@ -152,6 +152,34 @@ _KITTY_NAMES = {
     57357: "end",
     **{57364 + n: f"f{n + 1}" for n in range(35)},
 }
+_KITTY_CODES = {name: code for code, name in _KITTY_NAMES.items()}
+
+#: What shift produces on a US layout for the keys where it does not simply
+#: upper-case a letter, used for the shifted-key field and for the text.
+_US_SHIFTED = {
+    "1": "!",
+    "2": "@",
+    "3": "#",
+    "4": "$",
+    "5": "%",
+    "6": "^",
+    "7": "&",
+    "8": "*",
+    "9": "(",
+    "0": ")",
+    "-": "_",
+    "=": "+",
+    "[": "{",
+    "]": "}",
+    "\\": "|",
+    ";": ":",
+    "'": '"',
+    ",": "<",
+    ".": ">",
+    "/": "?",
+    "`": "~",
+}
+
 #: Event-type sub-field values; press is the default when it is absent.
 _KITTY_EVENT = {1: "press", 2: "repeat", 3: "release"}
 
@@ -660,7 +688,7 @@ class KeyEvent:
     def chord(self) -> str | None:
         if self.kind not in ("key", "text"):
             return None
-        name = "space" if self.kind == "text" and self.name == " " else self.name
+        name = "space" if self.name == " " else self.name
         mods = [mod for mod in _MOD_ORDER if mod in self.mods]
         return "+".join([*mods, name])
 
@@ -771,6 +799,43 @@ def _encode(base: str, mods: frozenset[str]) -> bytes | None:
     return b"\x1b" + data if alt else data
 
 
+def _encode_kitty(base: str, mods: frozenset[str]) -> bytes | None:
+    """The protocol's bytes for a chord: ``CSI key[:shifted];mods;text u``.
+
+    A letter's shifted key is its upper case and a digit's is what shift types
+    on a US layout, which is the pair a terminal reports. Ctrl chords carry no
+    text field, exactly as their legacy bytes insert nothing.
+    """
+    if len(base) == 1:
+        code = ord(base)
+        shifted: int | None = None
+        if "shift" in mods:
+            if base.isalpha():
+                shifted = ord(base.upper())
+            elif base in _US_SHIFTED:
+                shifted = ord(_US_SHIFTED[base])
+        if "ctrl" in mods:
+            text = None
+        elif shifted is not None:
+            text = chr(shifted)
+        else:
+            text = base
+    elif base in _KITTY_CODES:
+        code = _KITTY_CODES[base]
+        shifted = None
+        text = None
+    else:
+        return None
+    key = str(code) if shifted is None else f"{code}:{shifted}"
+    mask = 1 + ("shift" in mods) + 2 * ("alt" in mods) + 4 * ("ctrl" in mods)
+    if text is None and mask == 1:
+        return f"\x1b[{key}u".encode()
+    params = f"\x1b[{key};{mask}"
+    if text is not None:
+        params += ";" + ":".join(str(ord(ch)) for ch in text)
+    return (params + "u").encode()
+
+
 def _decode_one(data: bytes, *, kitty: bool = False) -> KeyEvent | None:
     decoder = KeyDecoder(structured=True, kitty=kitty)
     events = decoder.feed(data)
@@ -781,7 +846,11 @@ def _decode_one(data: bytes, *, kitty: bool = False) -> KeyEvent | None:
     return events[0]
 
 
-def parse_chord(text: str) -> KeyEvent:
+def _mode(kitty: bool | None) -> bool:
+    return _KEYBOARD_PROTOCOL if kitty is None else kitty
+
+
+def parse_chord(text: str, *, kitty: bool | None = None) -> KeyEvent:
     """The event a terminal reports for a written chord, e.g. ``"ctrl+shift+a"``.
 
     Normalisation is the decoder's own answer, so it cannot drift: ``shift+a``
@@ -790,30 +859,47 @@ def parse_chord(text: str) -> KeyEvent:
     sends its ctrl byte and no more. Raises :class:`ValueError` for a chord no
     legacy sequence can express (``shift+enter`` needs the kitty keyboard
     protocol).
+
+    ``kitty=True`` (or the process-wide :func:`set_keyboard_protocol` state when
+    it is unset) answers for a terminal running the protocol instead: nothing
+    collapses, so ``shift+a`` is ``shift+a``, ``ctrl+i`` stays ``ctrl+i``, and
+    ``shift+enter``, ``ctrl+enter``, ``shift+1`` and ``f13`` become real.
     """
+    mode = _mode(kitty)
     mods, base = _split_chord(text)
-    data = _encode(base, mods)
-    event = None if data is None else _decode_one(data)
+    if mode and len(base) == 1 and base.isalpha() and base.isupper():
+        # A capital is the shift+a chord in this mode, so it normalises to it.
+        mods = mods | {"shift"}
+        base = base.lower()
+    data = _encode_kitty(base, mods) if mode else _encode(base, mods)
+    event = None if data is None else _decode_one(data, kitty=mode)
     if event is None:
+        if mode:
+            raise ValueError(
+                f"{text!r} is not a chord the decoder can report; "
+                "the kitty keyboard protocol has no key for it"
+            )
         raise ValueError(
             f"{text!r} is not a chord the decoder can report; "
-            "a legacy terminal has no sequence for it"
+            "a legacy terminal has no sequence for it "
+            "(enable the kitty keyboard protocol to bind it)"
         )
     return event
 
 
-def bytes_for_chord(text: str) -> bytes:
+def bytes_for_chord(text: str, *, kitty: bool | None = None) -> bytes:
     """The bytes a terminal sends for ``text``; the inverse of :func:`parse_chord`."""
-    event = parse_chord(text)
-    data = _encode(event.name, event.mods)
+    mode = _mode(kitty)
+    event = parse_chord(text, kitty=mode)
+    data = _encode_kitty(event.name, event.mods) if mode else _encode(event.name, event.mods)
     if data is None:  # pragma: no cover - parse_chord round-trips its own answer
         raise ValueError(f"{text!r} is not a chord the decoder can report")
     return data
 
 
-def canonical(text: str) -> str:
+def canonical(text: str, *, kitty: bool | None = None) -> str:
     """``"Ctrl+Shift+Left"`` -> ``"ctrl+shift+left"``; raises for a dead chord."""
-    chord = parse_chord(text).chord
+    chord = parse_chord(text, kitty=kitty).chord
     if chord is None:  # pragma: no cover - keyboard chords always have one
         raise ValueError(f"{text!r} is not a chord")
     return chord
@@ -833,13 +919,18 @@ class Bindings:
     keeps its first description unless the new call passes one (last wins for
     the description, first wins for the order).
 
+    ``kitty=True`` registers chords only the kitty keyboard protocol delivers
+    (``shift+enter``, ``ctrl+enter``, ``shift+1``, ``f13``); the default of
+    ``None`` follows :func:`set_keyboard_protocol`, which
+    :class:`~ctx.term.terminal.Terminal` maintains.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, kitty: bool | None = None) -> None:
         self._rows: dict[str, str] = {}
+        self._kitty = kitty
 
     def on(self, chord: str, description: str = "") -> Bindings:
-        key = canonical(chord)
+        key = canonical(chord, kitty=self._kitty)
         if key not in self._rows or description:
             self._rows[key] = description
         return self

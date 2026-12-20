@@ -190,3 +190,152 @@ class TestHelpRows:
         rows = registry().help_rows(60)
         assert all(row.startswith("\x1b[") for row in rows)
         assert all(ansi.width(row) == 60 for row in rows)
+
+
+@pytest.fixture(autouse=True)
+def protocol_off():
+    """The protocol flag is process state; never let a test leak it."""
+    keys.set_keyboard_protocol(False)
+    yield
+    keys.set_keyboard_protocol(False)
+
+
+def kitty_registry(**kwargs) -> Bindings:
+    return (
+        Bindings(**kwargs)
+        .on("shift+enter", "insert newline")
+        .on("ctrl+enter", "submit")
+        .on("ctrl+r", "search history")
+        .on("shift+1", "select first")
+        .on("f13", "nudge")
+    )
+
+
+class TestKittyChords:
+    """Chords the legacy encoding cannot express, once the protocol is on."""
+
+    def test_opt_in_registry_accepts_them(self):
+        assert kitty_registry(kitty=True).chords() == [
+            "shift+enter",
+            "ctrl+enter",
+            "ctrl+r",
+            "shift+1",
+            "f13",
+        ]
+
+    def test_the_process_flag_is_the_default(self):
+        with pytest.raises(ValueError):
+            Bindings().on("shift+enter", "newline")
+        keys.set_keyboard_protocol(True)
+        assert Bindings().on("shift+enter", "newline").chords() == ["shift+enter"]
+
+    def test_they_come_back_from_their_own_bytes(self, clock):
+        b = kitty_registry(kitty=True)
+        for chord in b.chords():
+            decoder = KeyDecoder(structured=True, kitty=True)
+            events = decoder.feed(keys.bytes_for_chord(chord, kitty=True))
+            assert len(events) == 1, chord
+            assert b.lookup(events[0]) is not None, chord
+
+    def test_the_documented_sequences(self):
+        assert keys.bytes_for_chord("shift+enter", kitty=True) == b"\x1b[13;2u"
+        assert keys.bytes_for_chord("ctrl+enter", kitty=True) == b"\x1b[13;5u"
+        assert keys.bytes_for_chord("shift+1", kitty=True) == b"\x1b[49:33;2;33u"
+        assert keys.bytes_for_chord("f13", kitty=True) == b"\x1b[57376u"
+
+    def test_nothing_collapses_in_kitty_mode(self):
+        assert keys.canonical("shift+a", kitty=True) == "shift+a"
+        assert keys.canonical("A", kitty=True) == "shift+a"
+        assert keys.canonical("ctrl+shift+a", kitty=True) == "ctrl+shift+a"
+        assert keys.canonical("ctrl+i", kitty=True) == "ctrl+i"
+        assert keys.canonical("ctrl+[", kitty=True) == "ctrl+["
+        assert keys.canonical("alt+esc", kitty=True) == "alt+esc"
+        assert keys.canonical("shift+space", kitty=True) == "shift+space"
+
+    def test_a_release_still_finds_its_press_row(self, clock):
+        # A host that debounces reads event.event; the row must still resolve.
+        b = kitty_registry(kitty=True)
+        decoder = KeyDecoder(structured=True, kitty=True)
+        (release,) = decoder.feed(b"\x1b[13;2:3u")
+        assert release.event == "release"
+        assert b.lookup(release) == "insert newline"
+
+    def test_still_impossible_chords_are_refused(self):
+        for chord in ("f36", "caps_lock", "super+a", "hyper+a", "ctrl+"):
+            with pytest.raises(ValueError):
+                keys.parse_chord(chord, kitty=True)
+
+    def test_help_rows_print_kitty_chords_at_the_right_width(self, clock):
+        b = kitty_registry(kitty=True)
+        for cols in (20, 40, 80):
+            rows = b.help_rows(cols)
+            assert len(rows) == 5
+            for row in rows:
+                assert ansi.width(row) == cols
+
+
+class TestKittyRoundTripInvariant:
+    """Accepted means the decoder reports it; refused means nothing can."""
+
+    NAMES = (
+        "enter",
+        "tab",
+        "esc",
+        "backspace",
+        "insert",
+        "delete",
+        "up",
+        "down",
+        "left",
+        "right",
+        "home",
+        "end",
+        "pageup",
+        "pagedown",
+        "space",
+        "a",
+        "b",
+        "1",
+        "2",
+        "[",
+        ",",
+        # Names the decoder has no key for: every one of them must be refused.
+        "f36",
+        "caps_lock",
+        "media_play",
+        *(f"f{n}" for n in range(1, 36)),
+    )
+
+    MODS = ((), ("shift",), ("ctrl",), ("alt",), ("shift", "ctrl"), ("shift", "alt"))
+
+    def candidates(self):
+        for name in self.NAMES:
+            for mods in self.MODS:
+                yield "+".join([*mods, name])
+
+    def test_every_candidate_is_accepted_with_a_round_trip_or_refused(self, clock):
+        accepted = refused = 0
+        for chord in self.candidates():
+            try:
+                event = keys.parse_chord(chord, kitty=True)
+            except ValueError:
+                refused += 1
+                with pytest.raises(ValueError):
+                    keys.bytes_for_chord(chord, kitty=True)
+                with pytest.raises(ValueError):
+                    Bindings(kitty=True).on(chord)
+                continue
+            accepted += 1
+            decoder = KeyDecoder(structured=True, kitty=True)
+            events = decoder.feed(keys.bytes_for_chord(chord, kitty=True))
+            assert len(events) == 1, chord
+            assert events[0].chord == event.chord, chord
+            assert events[0].chord == keys.canonical(chord, kitty=True), chord
+        assert accepted > 200 and refused > 0
+
+    def test_the_legacy_registry_is_unchanged_by_the_kitty_one(self):
+        # Same written chord, both modes: the legacy answer still collapses.
+        assert keys.canonical("ctrl+shift+a") == "ctrl+a"
+        assert keys.canonical("ctrl+shift+a", kitty=True) == "ctrl+shift+a"
+        with pytest.raises(ValueError):
+            keys.parse_chord("shift+enter")
