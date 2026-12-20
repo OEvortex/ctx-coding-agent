@@ -66,16 +66,28 @@ def _fit(row: str, cols: int) -> str:
     for nearly every row a renderer produces, before ``sanitize_line`` has to
     walk the string.
     """
-    if _CONTROL_RE.search(row) or _FOREIGN_ESCAPE_RE.search(row):
+    if not row.isprintable() and (_CONTROL_RE.search(row) or _FOREIGN_ESCAPE_RE.search(row)):
+        # ``isprintable`` is one C-level scan and answers "nothing here can be
+        # a control or an escape" for a plain row, which skips both regexes.
         row = ansi.sanitize_line(row)
     if not row:
         return " " * cols
+    cells = ansi.width(row)
+    # Both of these are the result of the clip+pad pair below, without
+    # measuring the row a second time to fill it.
+    if cells == cols:
+        return row
+    if cells < cols:
+        return row + " " * (cols - cells)
     return ansi.pad(ansi.clip(row, cols), cols)
 
 
 class Painter:
     def __init__(self) -> None:
         self._last: list[str] = []
+        #: The rows ``_last`` was fitted from, so an untouched row can be
+        #: recognised by identity instead of re-measured.
+        self._source: list[str] = []
         self._rows = 0
         self._cols = 0
         self._cursor: tuple[int, int] | None = None
@@ -87,6 +99,7 @@ class Painter:
 
     def reset(self) -> None:
         self._last = []
+        self._source = []
         self._rows = 0
         self._cols = 0
         self._cursor = None
@@ -97,17 +110,29 @@ class Painter:
         height = len(rows)
         full = height != self._rows or cols != self._cols or not self._last
         body: list[str] = []
-        padded: list[str] = []
-        for index, row in enumerate(rows):
-            # Always emit exactly one full-width row. A separate 2K first would
-            # briefly blank the line, and a screenshot (or a busy terminal)
-            # catches that gap as a solid bar through the picture.
-            clipped = _fit(row, cols)
-            padded.append(clipped)
-            previous = self._last[index] if index < len(self._last) else None
-            if full or previous != clipped:
+        if full:
+            padded = [_fit(row, cols) for row in rows]
+            for index, clipped in enumerate(padded):
+                # Always emit exactly one full-width row. A separate 2K first
+                # would briefly blank the line, and a screenshot (or a busy
+                # terminal) catches that gap as a solid bar through the picture.
                 body.append(f"\x1b[{index + 1};1H")
                 body.append(clipped)
+        else:
+            padded = list(self._last)
+            source = self._source
+            for index, row in enumerate(rows):
+                # A renderer that rebuilt its rows still hands back the same
+                # string objects for the rows it did not touch, and its fitted
+                # form is already known. Identity is only ever true of equal
+                # content, so this cannot serve a stale row.
+                if row is source[index]:
+                    continue
+                clipped = _fit(row, cols)
+                padded[index] = clipped
+                if clipped != self._last[index]:
+                    body.append(f"\x1b[{index + 1};1H")
+                    body.append(clipped)
 
         if height < self._rows and cols == self._cols:
             # The frame got shorter: the rows it no longer owns would keep
@@ -140,6 +165,7 @@ class Painter:
                 tail.append(f"\x1b[{cursor[0] + 1};{cursor[1] + 1}H")
 
         self._last = padded
+        self._source = list(rows)
         self._rows = height
         self._cols = cols
         self._cursor = cursor
