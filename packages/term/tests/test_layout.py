@@ -3,7 +3,19 @@
 from __future__ import annotations
 
 import pytest
-from ctx.term.layout import Item, Rect, flex, flex_column, flex_row, grid, grid_tracks
+from ctx.term import canvas
+from ctx.term.layout import (
+    Item,
+    Rect,
+    flex,
+    flex_column,
+    flex_row,
+    grid,
+    grid_tracks,
+    measure,
+    overlay,
+    split,
+)
 
 
 class TestFlexRow:
@@ -123,3 +135,92 @@ class TestGrid:
     def test_align_items_non_stretch(self):
         rects = grid([Item(2, 1), Item(2, 3)], 20, columns=2, align_items="flex-end")
         assert (rects[0].y, rects[0].width, rects[0].height) == (2, 2, 1)
+
+
+class TestMeasure:
+    def test_plain_text(self):
+        assert measure("abc") == 3
+
+    def test_styled_text_is_measured_by_cells(self):
+        assert measure("\x1b[1mabc\x1b[0m") == 3
+
+    def test_wide_glyphs(self):
+        assert measure("日本語") == 6
+
+    def test_widest_line_of_many(self):
+        assert measure("a\nbbbb\ncc") == 4
+
+    def test_empty(self):
+        assert measure("") == 0
+
+
+class TestSplit:
+    def track(self, cols, tracks, **kwargs):
+        return [(name, rect.x, rect.width) for name, rect in split(cols, tracks, **kwargs)]
+
+    def test_percentage_is_of_what_is_left(self):
+        tracks = [("a", 30), ("b", "50%"), ("c", None)]
+        assert self.track(80, tracks) == [("a", 0, 30), ("b", 30, 25), ("c", 55, 25)]
+        assert self.track(40, tracks) == [("a", 0, 30), ("b", 30, 5), ("c", 35, 5)]
+        assert self.track(20, tracks) == [("a", 0, 20), ("b", 20, 0), ("c", 20, 0)]
+        assert self.track(1, tracks) == [("a", 0, 1), ("b", 1, 0), ("c", 1, 0)]
+
+    def test_percentages_past_one_hundred_are_scaled_down(self):
+        assert self.track(10, [("a", "70%"), ("b", "70%")]) == [("a", 0, 5), ("b", 5, 5)]
+
+    def test_a_percentage_of_zero_leaves_the_fill_work(self):
+        assert self.track(10, [("a", "0%"), ("b", None)]) == [("a", 0, 0), ("b", 0, 10)]
+
+    def test_one_column(self):
+        assert self.track(7, [("only", None)]) == [("only", 0, 7)]
+
+    def test_a_fixed_track_is_clipped_to_the_window(self):
+        assert self.track(5, [("a", 30), ("b", None)]) == [("a", 0, 5), ("b", 5, 0)]
+
+    def test_without_a_fill_the_rest_stays_empty(self):
+        assert self.track(10, [("a", "60%")]) == [("a", 0, 6)]
+
+    def test_gaps_come_out_of_the_space(self):
+        assert self.track(10, [("x", 4), ("y", None), ("z", None)], gap=1) == [
+            ("x", 0, 4),
+            ("y", 5, 2),
+            ("z", 8, 2),
+        ]
+
+    def test_unnamed_tracks_are_numbered(self):
+        assert [name for name, _ in split(6, [2, None])] == ["0", "1"]
+
+    def test_rounding_never_leaves_a_cell_over_or_short(self):
+        for cols in range(4, 121):
+            tracks = [("a", 3), ("b", "33%"), ("c", "17%"), ("d", None)]
+            rects = split(cols, tracks, gap=1)
+            assert sum(rect.width for _, rect in rects) + 3 == cols
+
+    def test_y_and_height_place_the_rects(self):
+        ((_, rect),) = split(4, [("a", None)], y=2, height=3)
+        assert rect == Rect(0, 2, 4, 3)
+
+
+class TestOverlay:
+    def test_a_modal_is_centred(self):
+        base = ["x" * 20 for _ in range(6)]
+        layers = overlay(base, ["┌──┐", "│ok│", "└──┘"])
+        frame = canvas.compose(layers)
+        assert [rect for rect in (layer.y for layer in layers)] == [0, 1]
+        assert frame[0] == "x" * 20
+        assert frame[1] == "x" * 8 + "┌──┐" + "x" * 8
+        assert frame[2] == "x" * 8 + "│ok│" + "x" * 8
+        assert frame[5] == "x" * 20
+
+    def test_placement_can_be_given(self):
+        layers = overlay(["a" * 10], ["[]"], x=0, y=0)
+        assert canvas.compose(layers) == ["[]aaaaaaaa"]
+
+    def test_a_modal_bigger_than_the_base_keeps_its_top_left(self):
+        layers = overlay(["ab"], ["@@@@@@", "@@@@@@"], cols=4, rows=1)
+        assert canvas.compose(layers, 4, 1) == ["@@@@"]
+        assert (layers[1].x, layers[1].y) == (0, 0)
+
+    def test_a_transparent_overlay_leaves_the_base_visible(self):
+        layers = overlay(["abcdefgh"], ["  ──  "], opaque=False)
+        assert canvas.compose(layers) == ["abc──fgh"]

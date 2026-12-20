@@ -16,6 +16,11 @@ never past ``min_width``/``max_width``), then ``justify`` spreads what growth
 left over. Grid ``columns`` accepts a track template string — ``"10ch 1fr
 2fr"``, ``"repeat(3, 1fr)"``, percentages, ``auto`` (the widest item placed in
 that column) — or a plain column count.
+
+:func:`split` is the one-axis form for a window cut into a few named columns
+(``"50%"`` of what is left, ``None`` for the rest), :func:`measure` is the
+natural size a thing asks for, and :func:`overlay` returns the ``compose``
+input for a modal centred over a full-screen base.
 """
 
 from __future__ import annotations
@@ -25,7 +30,21 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-__all__ = ["Item", "Rect", "flex", "flex_column", "flex_row", "grid", "grid_tracks"]
+from ctx.term import ansi, canvas
+
+__all__ = [
+    "Item",
+    "Rect",
+    "Track",
+    "flex",
+    "flex_column",
+    "flex_row",
+    "grid",
+    "grid_tracks",
+    "measure",
+    "overlay",
+    "split",
+]
 
 
 @dataclass(frozen=True)
@@ -680,3 +699,172 @@ def grid(
             )
         )
     return rects
+
+
+# -- named tracks -------------------------------------------------------------
+
+#: One track: cells (``30``, ``"30ch"``), a percentage of what is left
+#: (``"50%"``), or the rest of the row (``None``/``"fill"``).
+type Track = int | float | str | None
+
+
+def measure(text: str) -> int:
+    """The natural width of ``text`` in cells: its widest line.
+
+    Styled text is measured through :func:`ctx.term.ansi.width`, so an escape
+    sequence or a two-cell glyph never counts as one character. An empty
+    string measures 0 -- callers that need a floor (a box needs at least its
+    border) apply it themselves.
+    """
+    if not text:
+        return 0
+    if "\n" not in text:
+        return ansi.width(text)
+    return max((ansi.width(line) for line in text.split("\n")), default=0)
+
+
+def _spec(track: Track) -> tuple[str, float]:
+    """``(kind, amount)`` for one track: ``cells``, ``percent`` or ``fill``."""
+    if track is None:
+        return ("fill", 0.0)
+    if isinstance(track, bool):
+        return ("cells", float(track))
+    if isinstance(track, (int, float)):
+        return ("cells", max(0.0, float(track)))
+    text = str(track).strip().lower()
+    if text in ("", "fill", "auto", "rest"):
+        return ("fill", 0.0)
+    if text.endswith("%"):
+        try:
+            return ("percent", max(0.0, float(text[:-1])))
+        except ValueError:
+            return ("percent", 0.0)
+    for unit in ("cells", "cell", "ch", "px", "em"):
+        if text.endswith(unit):
+            text = text[: -len(unit)]
+            break
+    try:
+        return ("cells", max(0.0, float(text)))
+    except ValueError:
+        return ("cells", 0.0)
+
+
+def _track_sizes(available: int, kinds: list[tuple[str, float]]) -> list[int]:
+    """Cell widths for one line, summing to exactly ``available`` when a fill exists.
+
+    Fixed tracks take their cells first, in order — a fixed track wider than
+    what is left is clipped to it so a narrow window degrades instead of
+    overflowing. Percentages are then taken of *what is left*, all against the
+    same remaining space; a set summing past 100% is scaled down to fit rather
+    than allowed to overflow or raise. Fill tracks share whatever remains.
+    """
+    count = len(kinds)
+    if count == 0:
+        return []
+    available = max(0, available)
+    exact = [0.0] * count
+    fixed = [i for i, (kind, _) in enumerate(kinds) if kind == "cells"]
+    percents = [i for i, (kind, _) in enumerate(kinds) if kind == "percent"]
+    fills = [i for i, (kind, _) in enumerate(kinds) if kind == "fill"]
+
+    left = float(available)
+    for index in fixed:
+        exact[index] = min(kinds[index][1], left)
+        left -= exact[index]
+    percent_total = sum(kinds[index][1] for index in percents)
+    if percents and percent_total > 0:
+        unit = left / max(100.0, percent_total)
+        for index in percents:
+            exact[index] = kinds[index][1] * unit
+        left -= sum(exact[index] for index in percents)
+    for index in fills:
+        exact[index] = left / len(fills)
+
+    sizes = [max(0, int(value)) for value in exact]
+    # Only the cells lost to truncation are handed back, largest remainder
+    # first: a space no track asked for stays empty instead of being pushed
+    # into a percentage that did not want it.
+    drift = round(sum(exact)) - sum(sizes)
+    growable = fills or percents
+    if drift > 0 and growable:
+        order = sorted(growable, key=lambda i: (-(exact[i] - sizes[i]), i))
+        for step in range(drift):
+            sizes[order[step % len(order)]] += 1
+    return sizes
+
+
+def split(
+    cols: int,
+    tracks: Sequence[tuple[str, Track] | Track],
+    *,
+    gap: int = 0,
+    y: int = 0,
+    height: int = 1,
+) -> list[tuple[str, Rect]]:
+    """Cut one row of ``cols`` cells into named tracks, left to right.
+
+    A track is a name and a width: cells (``30``, ``"30ch"``), a percentage of
+    what the tracks before it left (``"50%"``), or the rest of the row
+    (``None``/``"fill"``). Entries without a name are called by their index.
+
+    >>> rows = split(80, [("a", 30), ("b", "50%"), ("c", None)])
+    >>> [(name, rect.x, rect.width) for name, rect in rows]
+    [('a', 0, 30), ('b', 30, 25), ('c', 55, 25)]
+
+    Nothing here raises: a track wider than the window is clipped, percentages
+    summing past 100% are scaled down, ``"0%"`` is zero cells, and the widths
+    plus ``gap`` always add up to exactly ``cols`` when a fill track is present.
+    """
+    specs = [_spec(track[1]) if isinstance(track, tuple) else _spec(track) for track in tracks]
+    names = [
+        str(track[0]) if isinstance(track, tuple) else str(index)
+        for index, track in enumerate(tracks)
+    ]
+    usable = max(0, int(cols)) - max(0, gap) * max(0, len(specs) - 1)
+    sizes = _track_sizes(usable, specs)
+    out: list[tuple[str, Rect]] = []
+    x = 0
+    for name, size in zip(names, sizes, strict=True):
+        out.append((name, Rect(x, y, size, height)))
+        x += size + gap
+    return out
+
+
+def overlay(
+    base: Sequence[str],
+    modal: Sequence[str],
+    *,
+    cols: int | None = None,
+    rows: int | None = None,
+    x: int | None = None,
+    y: int | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    opaque: bool = True,
+) -> list[canvas.Layer]:
+    """The :func:`ctx.term.canvas.compose` input for a modal over a base frame.
+
+    ``cols``/``rows`` default to the base frame's own size and the modal is
+    centred on it (anchored to the top-left corner when it is too big to be
+    centred); pass ``x``/``y`` in cells from the top-left, negative included,
+    to place it yourself. ``width``/``height`` default to the modal's natural
+    size, :func:`measure` of its widest row and its row count.
+
+    >>> layers = overlay(["background"], ["┌──┐", "│ok│", "└──┘"])
+    >>> len(canvas.compose(layers)), len(canvas.compose(layers)[0])
+    (3, 10)
+    """
+    base_rows = list(base)
+    modal_rows = list(modal)
+    frame_cols = max((measure(row) for row in base_rows), default=0) if cols is None else int(cols)
+    frame_rows = len(base_rows) if rows is None else int(rows)
+    box_w = max((measure(row) for row in modal_rows), default=0) if width is None else int(width)
+    box_h = len(modal_rows) if height is None else int(height)
+    # Centred, but never pulled off the top or left edge: a modal bigger than
+    # the frame it is over keeps its title row instead of losing it.
+    at_x = max(0, (frame_cols - box_w) // 2) if x is None else int(x)
+    at_y = max(0, (frame_rows - box_h) // 2) if y is None else int(y)
+    return [
+        canvas.Layer(base_rows, 0, 0, frame_cols, frame_rows),
+        canvas.Layer(modal_rows, at_x, at_y, box_w, box_h, opaque),
+    ]
