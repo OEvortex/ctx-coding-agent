@@ -982,3 +982,23 @@ class TestFrozenOutput:
         expected = GOLDEN_OUTPUTS[name]
         for op, fn in _GOLDEN_OPS.items():
             assert fn(text) == expected[op], f"{op} changed for {name!r}"
+
+
+class TestWidthMemo:
+    """``width`` memoizes, so the policy reset points have to reach its cache."""
+
+    def test_both_names_are_one_cache(self):
+        # The conftest and the ambiguous-width tests clear the width memo
+        # through the private name; if that were a second cache, they would
+        # leave the measured one warm. Two names, one measurement.
+        assert ansi.width("memo-probe-row") == ansi._width_cached("memo-probe-row")
+        assert ansi._width_cached.cache_info().hits >= 1
+
+    def test_the_policy_reset_clears_the_measurement(self, monkeypatch):
+        monkeypatch.delenv("VX_AMBIGUOUS_WIDTH", raising=False)
+        ansi.set_ambiguous(None)
+        assert ansi.width("─") == 1
+        monkeypatch.setenv("VX_AMBIGUOUS_WIDTH", "wide")
+        ansi.set_ambiguous(None)
+        assert ansi.width("─") == 2
+        ansi.set_ambiguous(None)
