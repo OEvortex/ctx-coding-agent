@@ -23,6 +23,7 @@ and painting.
 - [text-and-layout.md](text-and-layout.md) — `ansi`, `layout`, `fuzzy`, `formatting`.
 - [widgets.md](widgets.md) — `Composer`, `Menu`, `Viewport`, `chrome`.
 - [markdown.md](markdown.md) — markdown renderer.
+- [diff.md](diff.md) — unified, card and split diff renderer.
 - [genui.md](genui.md) — generative UI: model-streamed programs painted as rows, with a keyboard runtime.
 - [genui-prompt.md](genui-prompt.md) — the copy-paste genui system prompt for your own work.
 - [html.md](html.md) — HTML/CSS renderer and its builder.
@@ -108,7 +109,7 @@ Each layer only uses the ones below it, plus `theme` and `cache`.
 | Painting | `canvas`, `cache`, `theme` | changed-row diff, paint generation, palettes |
 | Text & layout | `ansi`, `layout`, `fuzzy`, `formatting` | cell widths, wrapping/clipping, rect allocation, matching |
 | Widgets | `composer`, `menu`, `viewport`, `chrome` | editing, picking, scrolling, frame furniture |
-| Renderers | `markdown`, `html`, `latex`, `graphics` | source text/images → styled rows |
+| Renderers | `markdown`, `diff`, `html`, `latex`, `graphics` | source text/images/diffs → styled rows |
 
 Source is under `packages/term/src/ctx/term/`; `latex/` and `graphics/`
 are subpackages. `ctx.term.__version__` is `"0.1.0"`.

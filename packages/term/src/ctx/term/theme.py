@@ -102,6 +102,12 @@ class Theme:
     link_style: str
     syntax: SyntaxPalette
     swarm: SwarmPalette
+    #: Diff row backdrops and the line-number column. Defaulted so a host's
+    #: own ``Theme(...)`` keeps building; ``""`` means "no opinion" and the
+    #: diff renderer falls back to its own tints and ``dim_style``.
+    diff_added_bg_style: str = ""
+    diff_removed_bg_style: str = ""
+    diff_gutter_style: str = ""
 
 
 VX_DARK = Theme(
@@ -164,6 +170,9 @@ VX_DARK = Theme(
         tool=_c(244),
         people=_people(111, 179, 80, 174, 141, 108, 169, 186),
     ),
+    diff_added_bg_style="\x1b[48;2;22;52;32m",
+    diff_removed_bg_style="\x1b[48;2;58;24;28m",
+    diff_gutter_style="\x1b[38;5;245m",
 )
 
 VX_LIGHT = Theme(
@@ -226,6 +235,9 @@ VX_LIGHT = Theme(
         tool=_c(244),
         people=_people(25, 130, 30, 95, 55, 22, 90, 136),
     ),
+    diff_added_bg_style="\x1b[48;2;227;245;230m",
+    diff_removed_bg_style="\x1b[48;2;251;228;230m",
+    diff_gutter_style="\x1b[38;5;247m",
 )
 
 
@@ -319,6 +331,10 @@ def make_theme(theme_id: str, colors: dict[str, Any]) -> Theme | None:
     border = role("border", dim)
     syntax = colors.get("syntax") or {}
     light = _luminance(role("bg", "#000000")) > 0.5
+    # A host theme names its own tints when it wants them; the defaults are the
+    # vx-dark/vx-light values, keyed off the background's brightness.
+    added_bg = role("diff_added_bg", "#e3f5e6" if light else "#163420")
+    removed_bg = role("diff_removed_bg", "#fbe4e6" if light else "#3a181c")
 
     return Theme(
         name=theme_id,
@@ -383,6 +399,9 @@ def make_theme(theme_id: str, colors: dict[str, Any]) -> Theme | None:
             tool=_fg(muted),
             people=(_fg(accent), _fg(title), _fg(success), _fg(role("info", accent))),
         ),
+        diff_added_bg_style=_bg(added_bg),
+        diff_removed_bg_style=_bg(removed_bg),
+        diff_gutter_style=_fg(muted),
     )
 
 

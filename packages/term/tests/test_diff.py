@@ -525,3 +525,46 @@ class TestOptions:
         import ctx.term as term
 
         assert term.diff.render("a\n", "b\n", 40) == diff.render("a\n", "b\n", 40)
+
+
+class TestThemedTints:
+    """The tints and the number column come from the theme, not constants."""
+
+    @staticmethod
+    def _themed(**slots):
+        from dataclasses import replace
+
+        return theme.apply_theme(replace(theme.VX_DARK, **slots))
+
+    def test_added_and_removed_rows_use_the_theme_tints(self):
+        self._themed(diff_added_bg_style="\x1b[48;5;22m", diff_removed_bg_style="\x1b[48;5;52m")
+        rows = diff.render("a\n", "b\n", 40, style="card")
+        assert "\x1b[48;5;22m" in rows[2]
+        assert "\x1b[48;5;52m" in rows[1]
+
+    def test_a_theme_without_tints_falls_back_to_the_library_ones(self):
+        self._themed(diff_added_bg_style="", diff_removed_bg_style="")
+        rows = diff.render("a\n", "b\n", 40, style="card")
+        assert diff.ADDED_TINT in rows[2]
+        assert diff.REMOVED_TINT in rows[1]
+
+    def test_the_built_ins_carry_their_own_tints(self):
+        assert theme.VX_DARK.diff_added_bg_style == diff.ADDED_TINT
+        assert theme.VX_DARK.diff_removed_bg_style == diff.REMOVED_TINT
+        assert theme.VX_LIGHT.diff_added_bg_style != theme.VX_DARK.diff_added_bg_style
+
+    def test_a_styles_override_beats_the_theme(self):
+        self._themed(diff_added_bg_style="\x1b[48;5;22m")
+        rows = diff.render("a\n", "b\n", 40, style="card", styles={"added_bg": "\x1b[48;5;93m"})
+        assert "\x1b[48;5;93m" in rows[2]
+        assert "\x1b[48;5;22m" not in rows[2]
+
+    def test_the_gutter_slot_styles_the_number_column(self):
+        self._themed(diff_gutter_style="\x1b[38;5;208m")
+        row = diff.render("a\n", "b\n", 40)[0]
+        assert "\x1b[38;5;208m1\x1b[38;5;245m" in row
+
+    def test_a_default_gutter_costs_no_extra_escape(self):
+        theme.apply_theme(theme.VX_DARK)
+        row = diff.render("a\n", "b\n", 40)[0]
+        assert row.startswith(f"{theme.VX_DARK.dim_style}  1 │")

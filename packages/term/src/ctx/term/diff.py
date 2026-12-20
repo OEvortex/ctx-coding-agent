@@ -39,10 +39,10 @@ STYLES: tuple[str, ...] = ("unified", "card", "split")
 #: Unchanged rows shown either side of a change when ``context`` is not given.
 DEFAULT_CONTEXT = 3
 
-#: ``soft`` background tints, the two values the transcript already paints.
-#: They are constants until :mod:`ctx.term.theme` grows ``diff_added_bg`` and
-#: ``diff_removed_bg`` slots; ``styles={"added_bg": ..., "removed_bg": ...}``
-#: overrides them per call in the meantime.
+#: The fallback ``soft`` tints for a theme that sets no
+#: ``diff_added_bg_style``/``diff_removed_bg_style`` of its own. Both
+#: built-ins set the slots, so these only reach a hand-built ``Theme(...)``.
+#: ``styles={"added_bg": ..., "removed_bg": ...}`` overrides them per call.
 ADDED_TINT = "\x1b[48;2;22;52;32m"
 REMOVED_TINT = "\x1b[48;2;58;24;28m"
 
@@ -57,6 +57,7 @@ _SLOTS = (
     "removed_marker",
     "context",
     "muted",
+    "gutter",
     "border",
     "added_bg",
     "removed_bg",
@@ -358,9 +359,12 @@ def _palette(styles: Mapping[str, str] | None) -> dict[str, str]:
         "removed_marker": current.diff_removed_marker_style,
         "context": current.diff_ctx_style,
         "muted": current.dim_style,
+        # ``""`` when the gutter is the muted slot: the rows already open with
+        # it, so re-emitting the same escape would only spend bytes.
+        "gutter": _gutter_style(current),
         "border": current.divider_style,
-        "added_bg": ADDED_TINT,
-        "removed_bg": REMOVED_TINT,
+        "added_bg": current.diff_added_bg_style or ADDED_TINT,
+        "removed_bg": current.diff_removed_bg_style or REMOVED_TINT,
         "reset": ansi.RESET,
     }
     if not theme.color_enabled():
@@ -373,6 +377,12 @@ def _palette(styles: Mapping[str, str] | None) -> dict[str, str]:
             raise ValueError(f"Unknown diff style slot(s): {', '.join(unknown)}")
         palette.update({name: value for name, value in styles.items() if value is not None})
     return palette
+
+
+def _gutter_style(active: theme.Theme) -> str:
+    """The line-number column's escape, or ``""`` when it is ``dim_style``."""
+    gutter = active.diff_gutter_style or active.dim_style
+    return "" if gutter == active.dim_style else gutter
 
 
 def _check_style(style: str) -> None:
@@ -665,6 +675,7 @@ def _unified(
     if section.binary:
         return [_binary_label(section.path, cols, palette)]
     muted, reset = palette["muted"], palette["reset"]
+    gutter_style = palette["gutter"]
     out: list[str] = []
     if section.path:
         out.append(_label(section.path, cols, palette))
@@ -681,7 +692,8 @@ def _unified(
             for index, chunk in enumerate(_chunks(row.text, width)):
                 number = str(_number(row)).rjust(gutter) if index == 0 else " " * gutter
                 sign = mark if index == 0 else f"{muted}↪{reset}"
-                out.append(f"{muted}  {number} │{reset}{sign} {fg}{chunk}{reset}")
+                cell = f"{gutter_style}{number}{muted}" if gutter_style else number
+                out.append(f"{muted}  {cell} │{reset}{sign} {fg}{chunk}{reset}")
     if section.trailing:
         out.append(_fold_label(section.trailing, gutter, cols, palette))
     return out
@@ -693,6 +705,7 @@ def _card(section: _Section, cols: int, palette: Mapping[str, str], emphasis: bo
         return [_binary_label(section.path, cols, palette)]
     inner = max(1, cols - 4)
     muted = palette["muted"]
+    gutter_style = palette["gutter"]
     border = palette["border"]
     out: list[str] = []
     if section.path:
@@ -723,8 +736,9 @@ def _card(section: _Section, cols: int, palette: Mapping[str, str], emphasis: bo
                     if bg
                     else f"{fg}{chunk}{pad}{palette['reset']}"
                 )
+                cell = f"{gutter_style}{number}{muted}" if gutter_style else number
                 out.append(
-                    f"  {border}│{palette['reset']} {muted}{number} │{palette['reset']} {sign} "
+                    f"  {border}│{palette['reset']} {cell} │{palette['reset']} {sign} "
                     f"{body} {border}│{palette['reset']}"
                 )
     if section.trailing:
@@ -797,6 +811,7 @@ def _cell(
 ) -> list[str]:
     """One side of a split row: its number, marker and wrapped text."""
     muted = palette["muted"]
+    gutter_style = palette["gutter"]
     fg = palette[slot]
     bg = palette[tint] if tint else ""
     column = gutter + width + 3
@@ -806,7 +821,8 @@ def _cell(
         sign = marker if index == 0 else f"{muted}↪{palette['reset']}"
         pad = " " * max(0, width - ansi.width(chunk))
         body = f"{fg}{sign} {chunk}{pad}{palette['reset']}"
-        cells.append(f"{muted}{label} {palette['reset']}{bg}{body}")
+        cell = f"{muted}{gutter_style}{label}{muted}" if gutter_style else f"{muted}{label}"
+        cells.append(f"{cell} {palette['reset']}{bg}{body}")
         if ansi.width(cells[-1]) < column:
             cells[-1] += " " * (column - ansi.width(cells[-1]))
     return cells

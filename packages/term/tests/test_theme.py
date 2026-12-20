@@ -208,3 +208,35 @@ class TestSwarmPalette:
         assert palette.working != palette.waiting
         assert len(palette.people) >= 4
         assert len(set(palette.people)) == len(palette.people)
+
+
+class TestDiffSlots:
+    def test_both_built_ins_tint_added_and_removed_rows(self):
+        for palette in (theme.VX_DARK, theme.VX_LIGHT):
+            assert palette.diff_added_bg_style.startswith("\x1b[48;")
+            assert palette.diff_removed_bg_style.startswith("\x1b[48;")
+            assert palette.diff_gutter_style.startswith("\x1b[38;")
+
+    def test_the_slots_are_defaulted_so_older_constructors_build(self):
+        from dataclasses import fields
+
+        for name in ("diff_added_bg_style", "diff_removed_bg_style", "diff_gutter_style"):
+            field = next(item for item in fields(theme.Theme) if item.name == name)
+            assert field.default == ""
+
+    def test_make_theme_derives_tints_from_the_host_palette(self):
+        built = theme.make_theme(
+            "folio", {"fg": "#ffffff", "bg": "#000000", "diff_added_bg": "#001100"}
+        )
+        assert built is not None
+        assert built.diff_added_bg_style == "\x1b[48;2;0;17;0m"
+        assert built.diff_removed_bg_style == "\x1b[48;2;58;24;28m"
+        light = theme.make_theme("folio-light", {"fg": "#111111", "bg": "#ffffff"})
+        assert light is not None and light.diff_added_bg_style == "\x1b[48;2;227;245;230m"
+
+    def test_no_colour_empties_the_diff_slots(self, monkeypatch):
+        monkeypatch.setenv("NO_COLOR", "1")
+        applied = theme.apply_theme(theme.VX_DARK)
+        assert applied.diff_added_bg_style == ""
+        assert applied.diff_removed_bg_style == ""
+        assert applied.diff_gutter_style == ""

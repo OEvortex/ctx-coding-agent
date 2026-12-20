@@ -99,7 +99,14 @@ theme.list_themes()        # [('vx-dark', 'vx dark'), ('vx-light', 'vx light')]
 `user_card_marker_style`, `user_card_accent_style`, `inline_code_open`,
 `inline_code_close`, `task_completed_open`, `tool_stdout_style`,
 `tool_stderr_style`, `link_style`. Plus `syntax: SyntaxPalette` and
-`swarm: SwarmPalette`.
+`swarm: SwarmPalette`, then three defaulted diff slots:
+`diff_added_bg_style`, `diff_removed_bg_style`, `diff_gutter_style`.
+They default to `""`, which means "no opinion": `ctx.term.diff` then falls
+back to its own `ADDED_TINT`/`REMOVED_TINT` and to `dim_style` for the
+line-number column, so a hand-built `Theme(...)` written before these slots
+existed still paints exactly what it used to. A theme that sets
+`diff_gutter_style` to the same value as `dim_style` also gets the old bytes:
+the renderer only re-emits the escape when the two differ.
 
 Each slot is a complete escape, e.g. `"\x1b[38;5;255m"`. Append
 `ansi.RESET` yourself. Note `green_style`/`red_style` are grey in both
@@ -172,6 +179,8 @@ either are swallowed at call time.
 values → truecolor SGR). Empty dict → `None`. Roles: `fg` (default
 `#e5e7eb`), `dim` (`#6b7280`), `muted` (=dim), `accent` (=fg), `title`
 (=accent), `error` (=fg), `success` (=`diff_added`), `notice` (=muted),
-`border` (=dim), `diff_added` (`#00c853`), `diff_removed` (`#ff1744`), `selected`,
+`border` (=dim), `diff_added` (`#00c853`), `diff_removed` (`#ff1744`),
+`diff_added_bg`/`diff_removed_bg` (the built-in tints, picked by `bg`
+luminance), `selected`,
 `info`, `warning`, `markdown_code`, and a `syntax` sub-dict. `light` is
 whether `bg` luminance is over 0.5. The swarm palette borrows these roles.
