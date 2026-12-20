@@ -408,3 +408,141 @@ class TestTabs:
     def test_an_unknown_style_is_refused(self):
         with pytest.raises(ValueError, match="Unknown tab style"):
             chrome.tabs(["a"], 0, 10, style="fancy")
+
+
+TREE = [
+    (
+        "src",
+        [("ctx", [("term", [("chrome.py", []), ("ansi.py", [])]), ("code", [])]), ("main.py", [])],
+    ),
+    ("README.md", []),
+    ("tests", [("test_chrome.py", [])]),
+]
+
+
+class TestTree:
+    def test_a_nested_tree_draws_the_guides(self):
+        rows = plain_rows(chrome.Tree(TREE).rows(40))
+        assert [row.rstrip() for row in rows] == [
+            "├─ ▾ src",
+            "│  ├─ ▾ ctx",
+            "│  │  ├─ ▾ term",
+            "│  │  │  ├─   chrome.py",
+            "│  │  │  └─   ansi.py",
+            "│  │  └─   code",
+            "│  └─   main.py",
+            "├─   README.md",
+            "└─ ▾ tests",
+            "   └─   test_chrome.py",
+        ]
+
+    @pytest.mark.parametrize("cols", [1, 2, 20, 40])
+    def test_every_row_is_exactly_cols(self, cols):
+        rows = chrome.Tree(TREE).rows(cols)
+        assert all(ansi.width(row) == cols for row in rows)
+
+    def test_a_label_wider_than_the_row_is_clipped(self):
+        tree = chrome.Tree([("a file name that is far too long for the pane", [])])
+        rows = tree.rows(20)
+        assert ansi.width(rows[0]) == 20
+        assert "…" in plain(rows[0])
+
+    def test_cjk_labels_keep_the_guides_aligned(self):
+        tree = chrome.Tree([("src", [("参数目录", [("中文文件.py", [])])])])
+        rows = plain_rows(tree.rows(30))
+        assert [ansi.clip(row, 6) for row in rows] == ["└─ ▾ s", "   └─ ", "      "]
+        assert all(ansi.width(row) == 30 for row in tree.rows(30))
+
+    def test_collapsing_keeps_the_cursor_on_the_same_node(self):
+        tree = chrome.Tree(TREE)
+        assert tree.label(2) == "term"
+        assert tree.rows(40, cursor=2)[2].startswith(theme.current().selected_completion_style)
+        tree.toggle(1)  # close "ctx" above the cursor
+        assert "term" not in [label for label, _depth, _last in tree.flatten()]
+        assert tree.label(2) == "term"
+        tree.toggle(1)
+        assert ("term", 2, False) in tree.flatten()
+        assert tree.index_at(2) == 2
+        assert tree.rows(40, cursor=2)[2].startswith(theme.current().selected_completion_style)
+
+    def test_flatten_lists_the_visible_nodes(self):
+        tree = chrome.Tree(TREE)
+        assert [label for label, _depth, _last in tree.flatten()] == [
+            "src",
+            "ctx",
+            "term",
+            "chrome.py",
+            "ansi.py",
+            "code",
+            "main.py",
+            "README.md",
+            "tests",
+            "test_chrome.py",
+        ]
+        tree.collapse_all()
+        assert tree.flatten() == [("src", 0, False), ("README.md", 0, False), ("tests", 0, True)]
+
+    def test_expand_all_shows_the_leaves(self):
+        tree = chrome.Tree(TREE)
+        tree.collapse_all()
+        tree.expand_all()
+        assert len(tree.flatten()) == 10
+
+    def test_expand_overrides_fold_state_for_one_render(self):
+        tree = chrome.Tree(TREE)
+        assert len(tree.rows(40, expand=False)) == 3
+        assert len(tree.rows(40, expand=True)) == 10
+        assert len(tree.rows(40, expand=1)) == 6
+        assert len(tree.rows(40)) == 10  # the override did not stick
+
+    def test_ascii_guides(self):
+        rows = plain_rows(chrome.Tree(TREE).rows(30, guides="ascii"))
+        assert rows[0] == "|- v src"
+        assert rows[2] == "|  |  |- v term"
+        assert rows[4] == "|  |  |  `-   ansi.py"
+        assert all(ansi.width(row) == 30 for row in chrome.Tree(TREE).rows(30, guides="ascii"))
+
+    def test_no_guides_is_plain_indentation(self):
+        rows = plain_rows(chrome.Tree(TREE).rows(30, guides="none"))
+        assert rows[0].startswith("▾ src")
+        assert rows[1].startswith("  ▾ ctx")
+        assert "│" not in "".join(rows) and "├" not in "".join(rows)
+
+    def test_the_cursor_row_is_styled(self):
+        rows = chrome.Tree(TREE).rows(30, cursor=0)
+        assert rows[0].startswith(theme.current().selected_completion_style)
+        assert all(not row.startswith("\x1b[1;38;5;255m") for row in rows[1:])
+
+    def test_index_at_hit_tests_visible_rows(self):
+        tree = chrome.Tree(TREE)
+        assert tree.index_at(0) == 0
+        assert tree.index_at(3) == 3
+        assert tree.index_at(99) is None
+        assert tree.index_at(-1) is None
+        tree.toggle(2)
+        assert tree.index_at(2) == 2
+        assert tree.index_at(3) is None or tree.label(tree.index_at(3)) != "chrome.py"
+
+    def test_objects_with_label_and_children_are_accepted(self):
+        class Node:
+            def __init__(self, label, children=(), expanded=True):
+                self.label = label
+                self.children = list(children)
+                self.expanded = expanded
+
+        tree = chrome.Tree([Node("root", [Node("leaf")], expanded=False)])
+        assert [label for label, _d, _l in tree.flatten()] == ["root"]
+        tree.toggle(0)
+        assert [label for label, _d, _l in tree.flatten()] == ["root", "leaf"]
+
+    def test_a_leaf_toggle_does_not_change_anything(self):
+        tree = chrome.Tree([("leaf", [])])
+        assert tree.toggle(0) is True
+        assert len(tree.flatten()) == 1
+
+    def test_the_node_count(self):
+        assert len(chrome.Tree(TREE)) == 10
+
+    def test_an_unknown_guides_style_is_refused(self):
+        with pytest.raises(ValueError, match="Unknown tree guides"):
+            chrome.Tree(TREE).rows(20, guides="braille")

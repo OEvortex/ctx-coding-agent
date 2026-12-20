@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 from ctx.term import ansi
 from ctx.term import theme as _theme
@@ -426,3 +427,187 @@ def _tab_underline(start: int, span: int, width: int, t: _theme.Theme) -> str:
         f"{t.tag_style}{ansi.repeat('━', mid)}{ansi.RESET}"
         f"{t.divider_style}{ansi.repeat('─', tail)}{ansi.RESET}"
     )
+
+
+#: Guide glyphs per ``guides=`` style: ancestor column, tee, last, blank
+#: column, folded marker, open marker. All are three cells of prefix each.
+_TREE_GLYPHS: dict[str, tuple[str, str, str, str, str, str]] = {
+    "unicode": ("│  ", "├─ ", "└─ ", "   ", "▸ ", "▾ "),
+    "ascii": ("|  ", "|- ", "`- ", "   ", "> ", "v "),
+}
+
+
+@dataclass
+class _TreeNode:
+    label: str
+    depth: int
+    parent: int | None
+    expanded: bool
+    is_last: bool
+    children: list[int] = field(default_factory=list)
+
+
+def _node_parts(node: object) -> tuple[str, list[object], bool]:
+    """``(label, children, expanded)`` from a tuple or a label/children object."""
+    if isinstance(node, (tuple, list)):
+        parts = list(node)
+        if not parts:
+            return "", [], True
+        label = parts[0]
+        children = parts[1] if len(parts) > 1 and parts[1] is not None else []
+        expanded = bool(parts[2]) if len(parts) > 2 else True
+        return str(label), list(children), expanded
+    label = getattr(node, "label", node)
+    children = getattr(node, "children", None) or ()
+    expanded = bool(getattr(node, "expanded", True))
+    return str(label), list(children), expanded
+
+
+class Tree:
+    """A foldable tree for file trees, JSON trees and call graphs.
+
+    Build from ``(label, children)`` tuples -- ``children`` may be omitted, a
+    third item sets the initial fold state -- or from any object with
+    ``label``, optional ``children`` and optional ``expanded``. Node indices
+    are pre-order over *every* node, hidden ones included, so the cursor keeps
+    naming the same node as branches open and close::
+
+        tree = Tree([("src", [("ctx", [("term", [])]), "main.py"]), "README.md"])
+        tree.toggle(1)              # close "ctx": index 1 is always "ctx"
+        tree.rows(cols, cursor=2)   # index 2 is "term" even while hidden
+
+    ``rows`` paints the visible nodes as exactly ``cols`` cells; ``expand``
+    overrides fold state for one render only (``True`` all open, ``False`` all
+    closed, an ``int`` opens everything shallower than that depth), and
+    ``guides`` picks ``unicode`` (default), ``ascii`` or ``none`` (plain
+    indentation, no connector glyphs).
+    """
+
+    def __init__(self, nodes: Sequence[object]) -> None:
+        self._nodes: list[_TreeNode] = []
+        self._roots: list[int] = []
+        self._build(list(nodes), None, 0)
+        for index, node in enumerate(self._nodes):
+            if node.parent is None:
+                self._roots.append(index)
+            else:
+                self._nodes[node.parent].children.append(index)
+
+    def _build(self, items: Sequence[object], parent: int | None, depth: int) -> None:
+        for position, item in enumerate(items):
+            label, children, expanded = _node_parts(item)
+            index = len(self._nodes)
+            self._nodes.append(
+                _TreeNode(label, depth, parent, expanded, position == len(items) - 1)
+            )
+            self._build(children, index, depth + 1)
+
+    def __len__(self) -> int:
+        return len(self._nodes)
+
+    def label(self, index: int) -> str:
+        return self._nodes[index].label
+
+    def is_expanded(self, index: int) -> bool:
+        return self._nodes[index].expanded
+
+    def toggle(self, index: int) -> bool:
+        """Flip one node's fold state; a leaf keeps its state. Returns the state."""
+        node = self._nodes[index]
+        if node.children:
+            node.expanded = not node.expanded
+        return node.expanded
+
+    def expand_all(self) -> None:
+        for node in self._nodes:
+            node.expanded = True
+
+    def collapse_all(self) -> None:
+        for node in self._nodes:
+            node.expanded = False
+
+    def _visible(self, is_open) -> list[int]:
+        out: list[int] = []
+
+        def walk(index: int) -> None:
+            out.append(index)
+            node = self._nodes[index]
+            if node.children and is_open(node):
+                for child in node.children:
+                    walk(child)
+
+        for root in self._roots:
+            walk(root)
+        return out
+
+    def flatten(self) -> list[tuple[str, int, bool]]:
+        """The visible nodes as ``(label, depth, is_last)``, top to bottom."""
+        return [
+            (self._nodes[index].label, self._nodes[index].depth, self._nodes[index].is_last)
+            for index in self._visible(lambda node: node.expanded)
+        ]
+
+    def index_at(self, row: int) -> int | None:
+        """The node index painted on visible ``row``, for hit testing."""
+        visible = self._visible(lambda node: node.expanded)
+        return visible[row] if 0 <= row < len(visible) else None
+
+    def _prefix(self, index: int, guides: str) -> str:
+        node = self._nodes[index]
+        if guides == "none":
+            return "  " * node.depth
+        column, tee, last, blank, _closed, _open = _TREE_GLYPHS[guides]
+        parts: list[str] = []
+        parent = node.parent
+        while parent is not None:
+            parts.append(blank if self._nodes[parent].is_last else column)
+            parent = self._nodes[parent].parent
+        parts.reverse()
+        return "".join(parts) + (last if node.is_last else tee)
+
+    def _fold(self, index: int, guides: str, is_open) -> str:
+        node = self._nodes[index]
+        if not node.children:
+            return "  "
+        glyphs = _TREE_GLYPHS.get(guides, _TREE_GLYPHS["unicode"])
+        return glyphs[5] if is_open(node) else glyphs[4]
+
+    def rows(
+        self,
+        cols: int,
+        *,
+        expand: bool | int | None = None,
+        cursor: int | None = None,
+        guides: str = "unicode",
+    ) -> list[str]:
+        """The visible tree as rows of exactly ``cols`` cells.
+
+        A label wider than its row is clipped with
+        :func:`ctx.term.ansi.clip_ellipsis`, so the guide columns never lose
+        their alignment and a wide glyph is never halved. ``cursor`` styles
+        one node's row with ``selected_completion_style``.
+        """
+        if guides not in ("unicode", "ascii", "none"):
+            raise ValueError(f"Unknown tree guides {guides!r}. Choose from: unicode, ascii, none")
+        t = _theme.current()
+        width = max(0, int(cols))
+
+        def is_open(node: _TreeNode) -> bool:
+            if expand is None:
+                return node.expanded
+            if expand is True or expand is False:
+                return bool(expand)
+            return node.depth < int(expand)
+
+        out: list[str] = []
+        for index in self._visible(is_open):
+            node = self._nodes[index]
+            prefix = self._prefix(index, guides)
+            fold = self._fold(index, guides, is_open)
+            room = max(0, width - ansi.width(prefix) - ansi.width(fold))
+            label = ansi.clip_ellipsis(node.label, room)
+            row = ansi.pad(ansi.clip(prefix + fold + label, width), width)
+            if cursor is not None and index == cursor:
+                row = f"{t.selected_completion_style}{row}{ansi.RESET}"
+            out.append(row)
+        return out
