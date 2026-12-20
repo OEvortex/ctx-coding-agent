@@ -7,9 +7,9 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
-from ctx.code.tui.blocks.base import Block, _duration, _elapsed_label, _short, expanded
+from ctx.code.tui.blocks.base import Block, _short, expanded
 from ctx.code.tui.ext import seam
-from ctx.term import ansi, markdown
+from ctx.term import ansi, formatting, markdown
 from ctx.term import theme as _theme
 from ctx.term.cache import Revisioned
 
@@ -123,7 +123,7 @@ class ToolRow(Block):
     def duration(self) -> str:
         if self.elapsed is None:
             return ""
-        return f" {ansi.dim()}· {_elapsed_label(self.elapsed)}{ansi.RESET}"
+        return f" {ansi.dim()}· {formatting.duration(self.elapsed)}{ansi.RESET}"
 
     @property
     def category(self) -> str:
@@ -392,7 +392,7 @@ class TurnSummary(Block):
 
     def rows(self, width: int) -> list[str]:
         t = _theme.current()
-        parts = [part for part in (self.recap, _duration(self.seconds)) if part]
+        parts = [part for part in (self.recap, formatting.duration(self.seconds)) if part]
         if not parts:
             return []
         return [ansi.clip_ellipsis(f"  {t.dim_style}{' · '.join(parts)}{ansi.RESET}", width)]

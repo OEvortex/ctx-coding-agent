@@ -11,7 +11,7 @@ from functools import lru_cache
 
 from ctx.code.brand import ITALIC_BRAND
 from ctx.code.tui.ext import seam
-from ctx.term import ansi, cache, markdown
+from ctx.term import ansi, cache, formatting, markdown
 from ctx.term import theme as _theme
 
 #: vx's assistant gutter: two columns of breathing room on every reply row.
@@ -378,7 +378,7 @@ class Thinking(Block):
         t = _theme.current()
         head = f"{t.dim_style}● Thinking{ansi.RESET}"
         if self.elapsed is not None and not self.streaming:
-            head += f"{t.dim_style} · {_elapsed_label(self.elapsed)}{ansi.RESET}"
+            head += f"{t.dim_style} · {formatting.duration(self.elapsed)}{ansi.RESET}"
         body = self._rows(width)
         if not body:
             return [head]
@@ -471,22 +471,6 @@ class Notice(Block):
                 for chunk in ansi.wrap(source, max(1, width - 5)):
                     out.append(f"{t.dim_style}│    {chunk}{ansi.RESET}")
         return out
-
-
-def _duration(seconds: float) -> str:
-    total = round(seconds)
-    if total < 60:
-        return f"{total}s"
-    minutes, rest = divmod(total, 60)
-    if minutes < 60:
-        return f"{minutes}m {rest}s" if rest else f"{minutes}m"
-    hours, rest = divmod(minutes, 60)
-    return f"{hours}h {rest}m" if rest else f"{hours}h"
-
-
-def _elapsed_label(seconds: float) -> str:
-    """``1.4s`` under ten seconds, ``2m 5s`` above it, as tool rows read."""
-    return f"{seconds:.1f}s" if seconds < 10 else _duration(seconds)
 
 
 @dataclass
@@ -658,7 +642,11 @@ class AskUser(Block):
             f"{t.dim_style} · {min(self.at + 1, total)}/{total}{ansi.RESET}" if total > 1 else ""
         )
         seconds = self.elapsed()
-        clock = f" · {_elapsed_label(seconds)}" if seconds is not None and not self.waiting else ""
+        clock = (
+            f" · {formatting.duration(seconds)}"
+            if seconds is not None and not self.waiting
+            else ""
+        )
         if self.skipped:
             tail = f"{clock} {t.red_style}✗{ansi.RESET}"
         elif self.waiting:
@@ -779,9 +767,8 @@ def _ask_hint(count: int) -> str:
 
 
 def _short(text: str, limit: int = 70) -> str:
-    """Truncate text to *limit* chars, adding ellipsis if needed."""
-    flat = " ".join(str(text).split())
-    return flat[: limit - 1] + "…" if len(flat) > limit else flat
+    """``text`` on one row, cut to ``limit`` cells without breaking a word."""
+    return formatting.truncate_words(" ".join(str(text).split()), limit)
 
 
 @seam("blocks.spacing")

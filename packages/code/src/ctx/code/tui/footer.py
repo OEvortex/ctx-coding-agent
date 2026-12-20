@@ -152,23 +152,6 @@ def hint_row(
     return chrome.status_line(cols=cols, left=left, right=right_str)
 
 
-def _fit_identity(workspace: str, branch: str | None, room: int) -> str:
-    """vx keeps the tail of a long path and the branch beside it."""
-    path = _short_home(workspace)
-    tail = f" ({branch})" if branch else ""
-    if ansi.width(path) + ansi.width(tail) <= room:
-        return path + tail
-    keep = room - 1 - ansi.width(tail)
-    if keep >= 3:
-        return "…" + ansi._suffix_plain(path, keep) + tail
-    return "…" + ansi._suffix_plain(path, max(1, room - 1))
-
-
-def _short_home(path: str) -> str:
-    home = os.path.expanduser("~")
-    return "~" + path[len(home) :] if path.startswith(home) else path
-
-
 def _workspace_identity(workspace: str, branch: str | None, cols: int) -> str:
     if not workspace:
         return ""

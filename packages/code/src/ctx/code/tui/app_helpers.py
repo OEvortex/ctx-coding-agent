@@ -15,6 +15,7 @@ from contextlib import suppress
 from typing import Any
 
 from ctx.code.tui import blocks, sidebar
+from ctx.code.tui.blocks.base import _short
 from ctx.term import ansi
 
 _TERMINAL_LINGER_SECONDS = 6.0
@@ -125,10 +126,9 @@ def _job_rows() -> list[sidebar.JobRow]:
     return rows
 
 
-def _pad_to(row: str, width: int) -> str:
-    """A row widened to ``width`` visible cells, escapes kept intact."""
-    gap = width - ansi.width(row)
-    return row + " " * gap if gap > 0 else row
+#: A row widened to ``width`` visible cells, escapes kept intact. ``app``
+#: imports the name, so it stays an alias rather than a second copy.
+_pad_to = ansi.pad
 
 
 def _make_tool_status_block(tool_name: str) -> blocks.ToolStatusBlock:
@@ -467,11 +467,6 @@ def _populate_tool_block_display(block: blocks.Block, display: str) -> None:
         block.query = display
     elif isinstance(block, blocks.ToolStatus) and not block.target:
         block.target = display
-
-
-def _short(text: str, limit: int = 70) -> str:
-    flat = " ".join(str(text).split())
-    return flat[: limit - 1] + "…" if len(flat) > limit else flat
 
 
 def _strip_markup(text: str) -> str:

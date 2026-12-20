@@ -6,7 +6,7 @@ import re
 import zlib
 
 from ctx.code.tui.ext import seam
-from ctx.term import ansi, theme
+from ctx.term import ansi, formatting, theme
 
 MENTION_RE = re.compile(r"(@#?[A-Za-z0-9][A-Za-z0-9_-]*|@all)")
 
@@ -97,13 +97,7 @@ def spinner(now: float) -> str:
 @seam("swarm.duration")
 def duration(secs: float) -> str:
     """A tool call's length in the fewest cells that still read as seconds."""
-    secs = max(0.0, secs)
-    if secs < 9.95:
-        return f"{secs:.1f}s"
-    if secs < 59.5:
-        return f"{secs:.0f}s"
-    minutes, seconds = divmod(round(secs), 60)
-    return f"{minutes}m{seconds:02d}s"
+    return formatting.duration(secs)
 
 
 def sparkline(values: list[int], width: int) -> str:
