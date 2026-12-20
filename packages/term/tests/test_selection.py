@@ -5,7 +5,7 @@ from __future__ import annotations
 import timeit
 
 from ctx.term import ansi
-from ctx.term.viewport import Viewport
+from ctx.term.viewport import Selection, Viewport
 
 
 class RowBlock:
@@ -312,6 +312,120 @@ class TestHighlight:
         vp = view(["aaa"])
         rows = vp.visible(40, 6)
         assert vp.selection.highlight(rows) == rows
+
+
+class TestSelectionOverRows:
+    """``Selection.for_rows``: a pane painted from its own list of rows."""
+
+    def test_single_row(self):
+        sel = Selection.for_rows(["Hello world"])
+        assert sel.begin(0, 0) is True
+        assert sel.extend_to(0, 5) is True
+        assert sel.selected_text() == "Hello"
+
+    def test_multi_row(self):
+        sel = Selection.for_rows(["one", "two", "three"])
+        sel.begin(0, 1)
+        sel.extend_to(2, 3)
+        assert sel.selected_text() == "ne\ntwo\nthr"
+
+    def test_backwards_drag(self):
+        sel = Selection.for_rows(["abc", "defgh"])
+        sel.begin(1, 3)
+        sel.extend_to(0, 2)
+        assert sel.anchor == (1, 3)
+        assert sel.cursor == (0, 2)
+        assert sel.span == ((0, 2), (1, 3))
+        assert sel.selected_text() == "c\ndef"
+
+    def test_a_blank_row_copies_as_a_newline(self):
+        sel = Selection.for_rows(["top", "", "bottom"])
+        sel.begin(0, 0)
+        sel.extend_to(2, 6)
+        assert sel.selected_text() == "top\n\nbottom"
+
+    def test_wide_glyph_on_an_edge_comes_whole(self):
+        sel = Selection.for_rows(["你好世界"])
+        sel.begin(0, 0)
+        sel.extend_to(0, 4)
+        assert sel.selected_text() == "你好"
+        sel.begin(0, 1)
+        sel.extend_to(0, 3)
+        assert sel.selected_text() == "好"
+
+    def test_emoji_edges(self):
+        family = "👨\u200d👩\u200d👧"
+        sel = Selection.for_rows([f"a{family}b"])
+        sel.begin(0, 1)
+        sel.extend_to(0, 2)
+        assert sel.selected_text() == family
+        other = Selection.for_rows(["a❤️b"])
+        other.begin(0, 1)
+        other.extend_to(0, 2)
+        assert other.selected_text() == "❤️"
+
+    def test_dragging_past_the_last_row_clamps(self):
+        sel = Selection.for_rows(["one", "two"])
+        sel.begin(0, 0)
+        assert sel.extend_to(19, 0) is True
+        assert sel.selected_text() == "one\ntwo"
+
+    def test_begin_off_the_rows_fails(self):
+        sel = Selection.for_rows(["only"])
+        assert sel.begin(1, 0) is False
+        assert sel.begin(0, -1) is False
+        assert sel.active is False
+        assert sel.extend_to(0, 1) is False
+
+    def test_styling_is_stripped(self):
+        sel = Selection.for_rows(["\x1b[31mred\x1b[0m and \x1b[1mbold\x1b[0m"])
+        sel.begin(0, 0)
+        sel.extend_to(0, 12)
+        assert sel.selected_text() == "red and bold"
+
+    def test_the_rows_list_is_read_live(self):
+        rows = ["one"]
+        sel = Selection.for_rows(rows)
+        rows[:] = ["one", "two"]
+        sel.begin(0, 0)
+        assert sel.extend_to(1, 3) is True
+        assert sel.selected_text() == "one\ntwo"
+
+    def test_highlight_keeps_every_row_the_input_width(self):
+        rows = ["\x1b[32mgreen 宽字\x1b[0m a long row here", "plain 你好世界 row"]
+        sel = Selection.for_rows(rows)
+        sel.begin(0, 3)
+        sel.extend_to(1, 9)
+        out = sel.highlight(list(rows))
+        assert len(out) == len(rows)
+        assert [ansi.width(row) for row in out] == [ansi.width(row) for row in rows]
+        assert ansi.strip_ansi(out[0]) == ansi.strip_ansi(rows[0])
+
+    def test_highlight_leaves_unselected_rows_alone(self):
+        rows = ["first", "second", "third"]
+        sel = Selection.for_rows(rows)
+        sel.begin(1, 0)
+        sel.extend_to(1, 6)
+        out = sel.highlight(list(rows))
+        assert ansi.REVERSE not in out[0]
+        assert ansi.REVERSE in out[1]
+        assert ansi.REVERSE not in out[2]
+
+    def test_agrees_with_the_viewport_path(self):
+        lines = ["a red apple 宽字 ok", "second line", "third 行 line", "emoji ❤️ row"]
+        vp = Viewport()
+        vp.add(RowBlock(lines))
+        painted = vp.visible(40, len(lines) + 1)[:-1]
+        by_rows = Selection.for_rows(vp.lines(40))
+        drags = [((0, 0), (1, 5)), ((1, 2), (0, 4)), ((2, 0), (3, 20)), ((0, 3), (3, 1))]
+        for start, end in drags:
+            for sel in (vp.selection, by_rows):
+                sel.clear()
+                sel.begin(*start)
+                sel.extend_to(*end)
+            assert by_rows.span == vp.selection.span
+            assert by_rows.selected_text() == vp.selection.selected_text()
+            assert by_rows.highlight(list(painted)) == vp.selection.highlight(list(painted))
 
 
 def searched(lines: list[str], query: str, *, width: int = 40, height: int = 10) -> Viewport:

@@ -310,6 +310,64 @@ def _overlay(
     return "".join(out)
 
 
+class SelectionSource(Protocol):
+    """What :class:`Selection` asks of whatever it selects over.
+
+    A :class:`Viewport` answers these from the window it painted; the
+    plain-rows target behind :meth:`Selection.for_rows` answers them with
+    identity coordinates. Both are internal seams, not a host-facing API.
+    """
+
+    _rows: list[str]
+    _row_blocks: list[tuple[Block | None, int]]
+    _width: int
+    _view_size: tuple[int, int] | None
+
+    @property
+    def _window(self) -> list[int | None]: ...
+
+    def doc_point(self, row: int, col: int) -> tuple[int, int] | None: ...
+
+    def _nearest_point(self, row: int, col: int) -> tuple[int, int] | None: ...
+
+
+class _Rows:
+    """Plain painted rows as a selection target: screen coords are row indices.
+
+    A pane painted from a host's own rows -- a markdown reply, a diff, a table
+    -- has no viewport under it, so there is no window to map through: what is
+    painted on row ``n`` is row ``n`` of the transcript.
+    """
+
+    def __init__(self, rows: list[str]) -> None:
+        self._rows = rows
+        self._view_size: tuple[int, int] | None = (0, 0)
+        #: Rows have no block or wrap structure, so an empty list is what
+        #: ``_join_between`` reads as "every boundary is a newline".
+        self._row_blocks: list[tuple[Block | None, int]] = []
+        self._width = 0
+
+    @property
+    def _window(self) -> list[int | None]:
+        return list(range(len(self._rows)))
+
+    def doc_point(self, row: int, col: int) -> tuple[int, int] | None:
+        if row < 0 or col < 0 or row >= len(self._rows):
+            return None
+        return row, min(col, ansi.width(self._rows[row]))
+
+    def _nearest_point(self, row: int, col: int) -> tuple[int, int] | None:
+        """A drag past an edge still means "through here", as on a viewport."""
+        if not self._rows:
+            return None
+        last = len(self._rows) - 1
+        if row < 0:
+            return 0, 0
+        if row > last:
+            return last, ansi.width(self._rows[last])
+        return row, min(max(0, int(col)), ansi.width(self._rows[row]))
+
+
 class Selection:
     """A text selection over a viewport's transcript.
 
@@ -319,10 +377,13 @@ class Selection:
     under the selection instead of dragging the selection off its text. A
     click with no drag is not a selection: ``active`` is false and
     ``selected_text()`` is empty until the corner is dragged away.
+
+    :meth:`for_rows` builds the same object over a plain list of painted rows,
+    for a pane that has no viewport under it.
     """
 
     def __init__(
-        self, owner: Viewport, *, styles: Sequence[tuple[str, str]] | None = None
+        self, owner: SelectionSource, *, styles: Sequence[tuple[str, str]] | None = None
     ) -> None:
         self._owner = owner
         self._anchor: tuple[int, int] | None = None
@@ -330,6 +391,23 @@ class Selection:
         #: ``(on, off)`` SGR pairs tried in order, first not-already-lit wins.
         #: ``None`` picks the defaults for the terminal's colour mode.
         self.styles = styles
+
+    @classmethod
+    def for_rows(
+        cls, rows: list[str], *, styles: Sequence[tuple[str, str]] | None = None
+    ) -> Selection:
+        """A selection over plain rows, with no viewport behind it.
+
+        ``begin`` and ``extend_to`` take the row and cell indices a host
+        painted, so a pane that draws from its own list of rows selects text
+        without building a throwaway viewport: ``highlight`` hands the same
+        rows back with the selection lit and ``selected_text`` copies it.
+
+        The list is read live, so a host that reuses one list (``rows[:] =
+        new``) keeps the selection object across frames; rows carry no block
+        or wrap structure, so every boundary copies as a newline.
+        """
+        return cls(_Rows(rows), styles=styles)
 
     def __repr__(self) -> str:
         return f"Selection(anchor={self._anchor!r}, cursor={self._cursor!r})"
