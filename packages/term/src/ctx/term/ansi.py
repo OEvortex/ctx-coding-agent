@@ -238,9 +238,12 @@ def set_ambiguous(wide: bool | None) -> None:
     global _ambiguous_override
     _ambiguous_override = wide
     char_width.cache_clear()
-    # width() caches whole strings too: leaving that layer warm reported the
-    # old measurement for every row already drawn once.
+    # Every layer that measured a whole string caches its answer: leaving one
+    # warm reported the old measurement for every row already drawn once.
     _width_cached.cache_clear()
+    _clip_cached.cache_clear()
+    _clip_ellipsis_cached.cache_clear()
+    _pad_cached.cache_clear()
 
 
 def ambiguous_pinned() -> bool:
@@ -364,6 +367,12 @@ def clip(text: str, limit: int) -> str:
     """
     if limit <= 0:
         return ""
+    return _clip_cached(text, limit)
+
+
+@lru_cache(maxsize=8192)
+def _clip_cached(text: str, limit: int) -> str:
+    """``clip`` memoized: a streamed table or diff clips the same cells again."""
     if "\x1b" not in text and "\t" not in text and text.isascii() and text.isprintable():
         return text if len(text) <= limit else text[:limit]
     if width(text) <= limit:
@@ -435,6 +444,11 @@ def clip_ellipsis(text: str, limit: int) -> str:
     """
     if limit <= 0:
         return ""
+    return _clip_ellipsis_cached(text, limit)
+
+
+@lru_cache(maxsize=8192)
+def _clip_ellipsis_cached(text: str, limit: int) -> str:
     if width(text) <= limit:
         return text
     mark = "…"
@@ -677,6 +691,11 @@ def _suffix_plain(text: str, limit: int) -> str:
 
 def pad(text: str, target: int) -> str:
     """Pad a styled row with spaces to ``target`` cells."""
+    return _pad_cached(text, target)
+
+
+@lru_cache(maxsize=8192)
+def _pad_cached(text: str, target: int) -> str:
     missing = target - width(text)
     if missing <= 0:
         return text
