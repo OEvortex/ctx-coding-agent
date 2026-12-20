@@ -154,7 +154,18 @@ def current() -> Theme:
 
 
 def color_enabled() -> bool:
-    if os.environ.get("NO_COLOR") is not None:
+    """Whether the terminal should get SGR colour at all.
+
+    ``FORCE_COLOR``/``CLICOLOR_FORCE`` win over everything (any non-empty
+    value but ``0``), then a non-empty ``NO_COLOR`` (no-color.org ignores an
+    empty one), then ``TERM=dumb``. There is no ``isatty`` test here: whether
+    stdout is a terminal is the host's call, not the palette's.
+    """
+    for name in ("FORCE_COLOR", "CLICOLOR_FORCE"):
+        value = os.environ.get(name, "").strip()
+        if value and value != "0":
+            return True
+    if os.environ.get("NO_COLOR", "").strip():
         return False
     return os.environ.get("TERM", "").strip().lower() != "dumb"
 

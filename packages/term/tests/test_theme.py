@@ -16,6 +16,43 @@ class TestHardcodedTheme:
         assert theme.current() is theme.VX_DARK
 
 
+class TestColorEnabled:
+    @staticmethod
+    def _env(monkeypatch, **values):
+        for name in ("NO_COLOR", "FORCE_COLOR", "CLICOLOR_FORCE", "TERM"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in values.items():
+            monkeypatch.setenv(name, value)
+
+    def test_colour_by_default(self, monkeypatch):
+        self._env(monkeypatch, TERM="xterm-256color")
+        assert theme.color_enabled() is True
+
+    def test_dumb_terminal_has_no_colour(self, monkeypatch):
+        self._env(monkeypatch, TERM="dumb")
+        assert theme.color_enabled() is False
+
+    def test_no_color_any_value_disables(self, monkeypatch):
+        self._env(monkeypatch, TERM="xterm-256color", NO_COLOR="1")
+        assert theme.color_enabled() is False
+
+    def test_an_empty_no_color_is_ignored(self, monkeypatch):
+        self._env(monkeypatch, TERM="xterm-256color", NO_COLOR="")
+        assert theme.color_enabled() is True
+
+    def test_force_color_beats_no_color_and_dumb(self, monkeypatch):
+        self._env(monkeypatch, TERM="dumb", NO_COLOR="1", FORCE_COLOR="1")
+        assert theme.color_enabled() is True
+
+    def test_clicolor_force_beats_no_color(self, monkeypatch):
+        self._env(monkeypatch, TERM="xterm-256color", NO_COLOR="1", CLICOLOR_FORCE="1")
+        assert theme.color_enabled() is True
+
+    def test_force_color_zero_is_not_force(self, monkeypatch):
+        self._env(monkeypatch, TERM="xterm-256color", NO_COLOR="1", FORCE_COLOR="0")
+        assert theme.color_enabled() is False
+
+
 class TestSwarmPalette:
     def test_vx_dark_colours_the_board(self):
         palette = theme.VX_DARK.swarm
