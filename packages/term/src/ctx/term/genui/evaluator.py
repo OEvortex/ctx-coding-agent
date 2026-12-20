@@ -204,7 +204,14 @@ class _Evaluator:
         if fn is None:
             self.errors.add(f"unknown function: @{name}")
             return None
+        known = len(self.errors)
         values = [self.eval(arg, local, cache) for arg in args]
+        if len(self.errors) > known:
+            # An argument that could not be evaluated makes the call null, the
+            # way a bad value does. Without this a nesting call quietly built a
+            # value out of the hole (``@Concat`` dropped it) and the error was
+            # left unread by every caller but the blank-page fallback.
+            return None
         try:
             return fn(values)
         except Exception:  # a bad argument makes a call null, as in OpenUI 1.0  # noqa: BLE001

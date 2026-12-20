@@ -1003,6 +1003,31 @@ class TestRenderDiagnostics:
         assert "unknown function: @NoSuch" in plain(rows)
         assert ui.last_errors == ["unknown function: @NoSuch"]
 
+    def test_unknown_call_nested_in_concat_is_reported(self):
+        # A call inside @Concat used to be dropped and the page painted on.
+        for src in (
+            'root = Text(@Concat(["a", @NoSuch(1)]))',
+            'root = Text(@Concat(["a", @Concat(["b", @NoSuch(1)])]))',
+        ):
+            ui = genui.GenUI(src)
+            text = plain(ui.render(40))
+            assert text.startswith("⚠ genui: unknown function: @NoSuch"), src
+            assert ui.last_errors == ["unknown function: @NoSuch"], src
+
+    def test_a_nested_failure_matches_the_top_level_one(self):
+        # In a slot that paints anyway (a Stat value), the nested call is as
+        # empty as a top-level one, and the error is recorded either way.
+        top = genui.GenUI('root = Col([Stat("x", @NoSuch(1))])')
+        nested = genui.GenUI('root = Col([Stat("x", @Concat(["a", @NoSuch(1)]))])')
+        assert plain(top.render(40)) == plain(nested.render(40))
+        assert top.last_errors == nested.last_errors == ["unknown function: @NoSuch"]
+
+    def test_an_undefined_value_still_joins_as_nothing(self):
+        # Only a recorded error nulls a call; a plain null is empty text.
+        ui = genui.GenUI('root = Text(@Concat([$missing, "x"]))')
+        assert plain(ui.render(40)) == "x"
+        assert ui.last_errors == []
+
     def test_parse_error_is_reported(self):
         ui = genui.GenUI("root = ((")
         assert plain(ui.render(40)).startswith("⚠ genui: line 1:")
