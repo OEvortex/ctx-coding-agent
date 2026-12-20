@@ -144,8 +144,10 @@ per-module API reference (signatures, parameters, return values, and
 examples for every public symbol):
 
 - [API reference index](docs/api-reference.md) — every public symbol, exception, and environment variable in one index
-- [Terminal, keys & clipboard](docs/terminal.md), [painting](docs/painting.md), [text & layout](docs/text-and-layout.md), [widgets](docs/widgets.md)
-- [Markdown](docs/markdown.md), [HTML](docs/html.md), [LaTeX](docs/latex.md), [diffs](docs/diff.md), [tables](docs/table.md), [generative UI](docs/genui.md), [graphics](docs/graphics.md)
+- [Terminal & clipboard](docs/terminal.md), [keys](docs/keys.md), [painting](docs/painting.md), [text & layout](docs/text-and-layout.md)
+- [Widgets](docs/widgets.md), [menu](docs/menu.md), [chrome](docs/chrome.md)
+- [Markdown](docs/markdown.md), [HTML](docs/html.md), [LaTeX](docs/latex.md), [diffs](docs/diff.md), [tables](docs/table.md), [generative UI](docs/genui.md) and [its system prompt](docs/genui-prompt.md), [graphics](docs/graphics.md)
+- [Gallery](docs/gallery.md) — every renderer on one screen, with captured frames
 - [Performance](docs/performance.md) — the benchmark harness, its fixtures, and measured before/after numbers, against `rich` and `textual` too
 
 ## Modules
@@ -161,7 +163,7 @@ examples for every public symbol):
 | [`composer`](src/ctx/term/composer.py) | Text wrapping, caret placement, built-in scrolling, editable `Composer` |
 | [`menu`](src/ctx/term/menu.py) | Picker item/window/rows, fuzzy-filterable `Menu` |
 | [`viewport`](src/ctx/term/viewport.py) | Block row cache, scroll anchor, search, visible window |
-| [`chrome`](src/ctx/term/chrome.py) | Rules, status line, chips, centred pill, composer block, boot frame, titled boxes and cards, progress bar, spinner |
+| [`chrome`](src/ctx/term/chrome.py) | Rules, status line, chips, centred pill, composer block, boot frame, titled boxes and cards, progress bar, spinner, tab strip, tree, log pane, sparkline, big digits |
 | [`theme`](src/ctx/term/theme.py) | vx-dark / vx-light palettes and a host palette hook |
 | [`markdown`](src/ctx/term/markdown/__init__.py) | Headings, lists, fences, quotes, tables, inline styles |
 | [`diff`](src/ctx/term/diff.py) | Unified, card and split rows for a file-to-file or patch diff |
