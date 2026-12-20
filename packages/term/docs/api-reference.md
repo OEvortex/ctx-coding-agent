@@ -33,7 +33,7 @@ it. Conventions used on those pages:
 | `ctx.term.viewport` | [widgets.md](widgets.md#viewport--block-transcript-viewportpy) | `Block`, `Fold`, `Spacing`, `Pinned`, `MakeFold`, `Viewport`, `Selection`, `Scroll` |
 | `ctx.term.chrome` | [widgets.md](widgets.md#chrome--frame-furniture-chromepy) | `rule`, `status_line`, `centered_pill`, `chip_row`, `input_block`, `frame`, `box`, `card`, `progress`, `spinner`, `SPINNER` |
 | `ctx.term.table` | [table.md](table.md) | `render`, `STYLES` |
-| `ctx.term.markdown` | [markdown.md](markdown.md) | `render`, `code_panel`, `highlight_line`, `RULE_WIDTH` |
+| `ctx.term.markdown` | [markdown.md](markdown.md) | `render`, `code_panel`, `highlight_line`, `register_language`, `unregister_language`, `languages`, `set_highlighter`, `pygments_highlighter`, `Grammar`, `Highlighter`, `ImageRenderer`, `RULE_WIDTH` |
 | `ctx.term.diff` | [diff.md](diff.md) | `render`, `render_patch`, `render_rows`, `STYLES`, `DEFAULT_CONTEXT`, `ADDED_TINT`, `REMOVED_TINT` |
 | `ctx.term.genui` | [genui.md](genui.md) | `GenUI`, `Segment`, `render`, `extract_segments`, `system_prompt`, `fence_prompt`, `validate` |
 | `ctx.term.html` | [html.md](html.md) | `render`, `HTMLView`, `CSS`, `HTML`, `raw`, `b`, `i`, `u`, `s`, `mark`, `small`, `code`, `span`, `link` |
