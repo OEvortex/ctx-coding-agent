@@ -19,9 +19,11 @@ and painting.
 
 - [api-reference.md](api-reference.md) — index of every public symbol, exception, and env var.
 - [terminal.md](terminal.md) — `Terminal`, `KeyDecoder`, clipboard.
+- [keys.md](keys.md) — key events, chords and the kitty keyboard protocol.
 - [painting.md](painting.md) — `Painter`, cache, theme.
 - [text-and-layout.md](text-and-layout.md) — `ansi`, `layout`, `fuzzy`, `formatting`.
-- [widgets.md](widgets.md) — `Composer`, `Menu`, `Viewport`, `chrome`.
+- [widgets.md](widgets.md) — `Composer`, `Viewport`, `chrome`, and the picker helpers `Menu` is built from.
+- [menu.md](menu.md) — the picker: groups, multi-select, badges and refresh.
 - [markdown.md](markdown.md) — markdown renderer.
 - [diff.md](diff.md) — unified, card and split diff renderer.
 - [table.md](table.md) — rows of cells that fit the pane, with columns that shrink in proportion.
@@ -30,6 +32,7 @@ and painting.
 - [html.md](html.md) — HTML/CSS renderer and its builder.
 - [latex.md](latex.md) — LaTeX math.
 - [graphics.md](graphics.md) — images, GIFs, pixel protocols.
+- [gallery.md](gallery.md) — every renderer on one screen, with captured frames.
 - [performance.md](performance.md) — the benchmark harness, what each case measures, and measured before/after numbers.
 
 One import is enough. Submodules load on first touch, numpy-style:
