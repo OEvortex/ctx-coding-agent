@@ -845,3 +845,50 @@ class TestExploratoryFixes:
         src = 'root = Chart("bar", [{x: "A", a: 5, b: -3}], "x", ["a", "b"], "number", true)'
         text = plain(genui.render(src, 40))
         assert "A · a" in text and "A · b" in text and "-" in text
+
+
+class TestRenderDiagnostics:
+    """A finished program that paints nothing says why instead of going blank."""
+
+    def test_undefined_variable_paints_a_reason(self):
+        rows = genui.render("root = Text($missing)", 40)
+        assert len(rows) == 1
+        assert plain(rows).startswith("⚠ genui: ")
+        assert term.ansi.width(plain(rows)) <= 40
+
+    def test_unknown_call_names_the_call(self):
+        ui = genui.GenUI("root = Text(@NoSuch(1))")
+        rows = ui.render(40)
+        assert "unknown function: @NoSuch" in plain(rows)
+        assert ui.last_errors == ["unknown function: @NoSuch"]
+
+    def test_parse_error_is_reported(self):
+        ui = genui.GenUI("root = ((")
+        assert plain(ui.render(40)).startswith("⚠ genui: line 1:")
+        assert ui.last_errors == ["line 1: unexpected end of statement"]
+
+    def test_division_by_zero_and_cycles_are_not_blank(self):
+        for src in ("root = Text(1/0)", "root = a\na = b\nb = a"):
+            text = plain(genui.render(src, 40))
+            assert text.startswith("⚠ genui:"), (src, text)
+
+    def test_streaming_stays_blank_until_definitions_arrive(self):
+        ui = genui.GenUI("root = Col([title, body])")
+        assert ui.render(40, streaming=True) == []
+        ui.feed('\ntitle = Text("a")\nbody = Text("b")\n')
+        assert "a" in plain(ui.render(40))
+        assert ui.last_errors == []
+
+    def test_empty_program_stays_blank(self):
+        assert genui.render("", 40) == []
+        assert genui.render("   \n", 40) == []
+
+    def test_long_reason_is_clipped_to_width(self):
+        rows = genui.GenUI('root = Text("a" "unterminated').render(12)
+        assert rows and all(term.ansi.width(r) <= 12 for r in rows)
+        assert "…" in plain(rows)
+
+    def test_a_painted_page_is_never_prefixed_with_a_warning(self):
+        ui = genui.GenUI('root = Text("hi")')
+        assert ui.render(40) == ["hi"]
+        assert ui.last_errors == []

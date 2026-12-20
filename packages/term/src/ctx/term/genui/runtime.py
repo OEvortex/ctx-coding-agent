@@ -87,6 +87,7 @@ class GenUI:
     _render_key: tuple | None = field(default=None, repr=False)
     _render_cache: list[str] = field(default_factory=list, repr=False)
     _focus_cache: list = field(default_factory=list, repr=False)
+    _last_errors: list[str] = field(default_factory=list, repr=False)
 
     # -- source --------------------------------------------------------------
 
@@ -118,6 +119,17 @@ class GenUI:
     def errors(self) -> list[str]:
         self._ensure_parsed()
         return list(self._program.errors) if self._program else []
+
+    @property
+    def last_errors(self) -> list[str]:
+        """What the most recent :meth:`render` could not make sense of.
+
+        Parse problems first, then evaluation ones (an undefined ``$var``, an
+        unknown ``@call``, an argument no component takes). A finished program
+        that painted nothing also shows the first of these on its own row, so a
+        host that ignores this list is not left with a blank block.
+        """
+        return list(self._last_errors)
 
     @property
     def is_complete(self) -> bool:
@@ -232,7 +244,8 @@ class GenUI:
         self._ensure_parsed()
         assert self._program is not None
         if "root" not in self._program.defs:
-            return []
+            self._last_errors = list(self._program.errors)
+            return self._nothing_rows(streaming)
         cache_key = (
             self._tree_version,
             tuple(sorted((k, type(v), v) for k, v in self.state.items())),
@@ -270,13 +283,17 @@ class GenUI:
         if self._hover_index >= len(self._focusables):
             self._hover_index = -1
         # Undefined references mid-stream are expected (definitions arrive
-        # later), so evaluator/renderer errors are not surfaced here; parse
-        # errors in ``self.errors`` are the host's completion signal.
-        _ = streaming, ctx.errors, evaluator.errors
+        # later), so they are recorded rather than raised: ``last_errors`` is
+        # the host's completion signal, and a finished program that paints
+        # nothing says why on its own row instead of leaving a blank block.
+        problems = [*self._program.errors, *sorted(evaluator.errors), *sorted(ctx.errors)]
+        self._last_errors = problems
         end = len(rows)
         while end and not rows[end - 1]:
             end -= 1
         rows = rows[:end]
+        if not rows:
+            rows = self._nothing_rows(streaming)
         if self.notice:
             notice = ansi.clip_ellipsis(self.notice, width)
             rows.append(f"{_theme.current().dim_style}{notice}{ansi.RESET}")
@@ -284,6 +301,24 @@ class GenUI:
         self._render_cache = list(rows)
         self._focus_cache = list(ctx.focusables)
         return rows
+
+    def _nothing_rows(self, streaming: bool) -> list[str]:
+        """One dim row naming the first problem, when a finished page is blank.
+
+        Mid-stream a page is *expected* to be blank until its definitions
+        arrive, so nothing is painted then; an empty program is blank because
+        it is empty, not broken.
+        """
+        if streaming or not self._program:
+            return []
+        if self._last_errors:
+            reason = self._last_errors[0]
+        elif self._program.defs:
+            reason = "root rendered nothing"
+        else:
+            return []
+        note = ansi.clip_ellipsis(f"⚠ genui: {reason}", self._last_width)
+        return [f"{_theme.current().dim_style}{note}{ansi.RESET}"]
 
     @property
     def focusables(self) -> list:
