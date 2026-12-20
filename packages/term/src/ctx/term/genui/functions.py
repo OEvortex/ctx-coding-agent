@@ -329,7 +329,7 @@ def _fn_random(args: list) -> object:
 
 
 def _fn_plural(args: list) -> object:
-    if len(args) < 2:
+    if len(args) < 2 or isinstance(_unwrap(args[0]), (list, dict)):
         return None
     word = _str(args[1])
     if _num(args[0]) == 1:
@@ -413,13 +413,39 @@ def _fn_prepend(args: list) -> object:
     return [args[1], *values] if values is not None and len(args) > 1 else None
 
 
-def _fn_concat(args: list) -> object:
-    out: list = []
+def _fn_concat(args: list) -> str:
+    """The arguments' text, joined in order with no separator.
+
+    ``@Concat(["Saving ", @Format(500, "currency", 0)])`` builds one line out
+    of strings and numbers; a number is written the way the renderer paints a
+    bare value. A list argument contributes its items, so ``@Concat(a, b)``
+    and ``@Concat([a, b])`` mean the same thing.
+    """
+    parts: list[str] = []
     for value in args:
         unwrapped = _unwrap(value)
         if isinstance(unwrapped, list):
-            out.extend(unwrapped)
-    return out
+            parts.extend(_str(item) for item in unwrapped)
+        else:
+            parts.append(_str(unwrapped))
+    return "".join(parts)
+
+
+def _each_text(fn: Callable[[list], object]) -> Callable[[list], object]:
+    """Apply a one-text-argument ``fn`` to each item when the text is a list.
+
+    ``@Abs`` and ``@Round`` already map over a list; the text transforms do
+    the same, so ``@Join(@Upper(@Split($tags, ",")), ", ")`` works and a list
+    argument never reaches the screen as Python's list repr.
+    """
+
+    def call(args: list) -> object:
+        value = _unwrap(args[0]) if args else None
+        if isinstance(value, list):
+            return [fn([item, *args[1:]]) for item in value]
+        return fn(args)
+
+    return call
 
 
 def _fn_toggle(args: list) -> object:
@@ -632,15 +658,17 @@ _FUNCTIONS: dict[str, Callable[[list], object]] = {
     "Random": _fn_random,
     "Format": _fn_format,
     "Plural": _fn_plural,
-    "Pad": lambda a: (
-        _str(a[0]).rjust(int(a[1]), _str(a[2])[:1] or "0")
-        if len(a) > 1 and _is_number(a[1])
-        else None
+    "Pad": _each_text(
+        lambda a: (
+            _str(a[0]).rjust(int(a[1]), _str(a[2])[:1] or "0")
+            if len(a) > 1 and _is_number(a[1])
+            else None
+        )
     ),
-    "Upper": lambda a: _str(a[0]).upper() if a else None,
-    "Lower": lambda a: _str(a[0]).lower() if a else None,
-    "Trim": lambda a: _str(a[0]).strip() if a else None,
-    "Capitalize": lambda a: _str(a[0]).title() if a else None,
+    "Upper": _each_text(lambda a: _str(a[0]).upper() if a else None),
+    "Lower": _each_text(lambda a: _str(a[0]).lower() if a else None),
+    "Trim": _each_text(lambda a: _str(a[0]).strip() if a else None),
+    "Capitalize": _each_text(lambda a: _str(a[0]).title() if a else None),
     "Join": lambda a: (
         (_str(a[1]) if len(a) > 1 and a[1] is not None else ", ").join(
             _str(r.get(_str(a[2])) if len(a) > 2 and a[2] and isinstance(r, dict) else r)
@@ -650,16 +678,20 @@ _FUNCTIONS: dict[str, Callable[[list], object]] = {
         if _list_of(a) is not None
         else None
     ),
-    "Split": lambda a: (
-        [
-            p.strip()
-            for p in _str(a[0]).split(_str(a[1]) if len(a) > 1 and a[1] else ",")
-            if p.strip()
-        ]
-        if a
-        else None
+    "Split": _each_text(
+        lambda a: (
+            [
+                p.strip()
+                for p in _str(a[0]).split(_str(a[1]) if len(a) > 1 and a[1] else ",")
+                if p.strip()
+            ]
+            if a
+            else None
+        )
     ),
-    "Replace": lambda a: _str(a[0]).replace(_str(a[1]), _str(a[2])) if len(a) > 2 else None,
+    "Replace": _each_text(
+        lambda a: _str(a[0]).replace(_str(a[1]), _str(a[2])) if len(a) > 2 else None
+    ),
     "Duration": _fn_duration,
     "Default": lambda a: (
         a[1]
@@ -716,9 +748,9 @@ _FUNCTIONS: dict[str, Callable[[list], object]] = {
     "MinBy": _fn_min_by,
     "MaxBy": _fn_max_by,
     "SortBy": lambda a: _sort(a),
-    "Truncate": _fn_truncate,
-    "StartsWith": _fn_starts_with,
-    "EndsWith": _fn_ends_with,
+    "Truncate": _each_text(_fn_truncate),
+    "StartsWith": _each_text(_fn_starts_with),
+    "EndsWith": _each_text(_fn_ends_with),
     "Median": _fn_median,
     "Log": _fn_log,
     "Exp": _fn_exp,

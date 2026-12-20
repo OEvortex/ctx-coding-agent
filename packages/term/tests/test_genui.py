@@ -363,6 +363,51 @@ b = Text(@FormatDate(@AddDays("2026-10-09", 2), "iso"))"""
         assert "1.2M" in text and "45%" in text and "2026-10-11" in text
 
 
+class TestConcatText:
+    """``@Concat`` builds one line; it used to hand the renderer a list."""
+
+    def test_number_then_string(self):
+        # The reported defect: a Stat value painted ``[14, ' b']``.
+        src = 'root = Col([Stat("x", @Concat([$n, " b"]))])\n$n = 14'
+        text = plain(genui.render(src, 40))
+        assert "14 b" in text
+        assert "'" not in text and "[" not in text and "]" not in text
+
+    def test_string_then_number(self):
+        src = 'root = Stat("x", @Concat(["n=", $n]))\n$n = 14'
+        assert "n=14" in plain(genui.render(src, 40))
+
+    def test_several_arguments_keep_their_order(self):
+        src = 'root = Stat("x", @Concat("a", 1, "b", true, null, "c"))'
+        assert "a1btruec" in plain(genui.render(src, 40))
+
+    def test_an_empty_list_is_empty_text(self):
+        src = 'root = Col([Text("a"), Stat("x", @Concat([])), Text("b")])'
+        text = plain(genui.render(src, 40))
+        assert "[]" not in text
+        assert [row for row in plain(genui.render(src, 40)).splitlines() if row] == ["a", "x", "b"]
+
+    def test_nested_lists_and_floats_join_like_a_bare_value(self):
+        assert genui_functions._FUNCTIONS["Concat"]([["a", [1, 2]], 2.0]) == "a[1, 2]2"
+
+    def test_text_transforms_map_over_a_list(self):
+        # The other list-taking builtins had the same repr defect: a list
+        # reaching @Upper and friends was stringified to ``['A', 'B']``.
+        src = """root = Col([row, trimmed, cut])
+row = Text(@Join(@Upper(@Split("a, b,c", ",")), "/"))
+trimmed = Text(@Join(@Trim([" x ", "y "]), "|"))
+cut = Text(@Join(@Truncate(["abcdef", "ghijkl"], 3, ".."), "|"))"""
+        text = plain(genui.render(src, 40))
+        assert "A/B/C" in text
+        assert "x|y" in text
+        assert "a..|g.." in text
+        assert "[" not in text and "'" not in text
+
+    def test_plural_rejects_a_list_count(self):
+        # A list is not a count: the call goes null instead of painting a repr.
+        assert genui_functions._FUNCTIONS["Plural"]([[1, 2], "year"]) is None
+
+
 class TestMouse:
     def test_parse_mouse_event(self):
         assert genui.parse_mouse_event("mouse:wheelup:10:5") == ("wheelup", 4, 9)
