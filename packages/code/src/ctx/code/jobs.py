@@ -53,6 +53,11 @@ MAX_LOG_BYTES = 8 * 1024 * 1024
 #: How much a pipe reader takes per call: a chatty build should be a few
 #: big reads, not thousands of 4 KB ones.
 _READ_CHUNK_BYTES = 64 * 1024
+#: How long a reader may go without producing a line after the command exited
+#: before it is cancelled: a command that leaves a daemon behind holds its
+#: pipes open forever, and the job is over either way. The clock restarts on
+#: every line, so a slow reader that is still making progress is never cut off.
+_DRAIN_GRACE_SECONDS = 0.3
 #: Where a job's full output lands. One file per job, appended as it speaks.
 LOG_DIR = Path(tempfile.gettempdir()) / "vx-jobs"
 
@@ -98,8 +103,16 @@ class Job:
     #: Set on every write or status change; ``wait_for`` sleeps on this
     #: instead of polling, so a waiter wakes the moment there is something.
     updated: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    #: Set once nothing can append another line: every pipe reader has finished
+    #: or been cancelled and the last unterminated line is flushed. ``status``
+    #: never leaves ``running`` before this, so a job that reads as finished
+    #: has its final output already in ``lines`` and its log.
+    drained: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     #: Set only when the job reaches a terminal status; promotion waits here.
     settled: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    #: True from the moment a kill starts: the job is still running, but it is
+    #: on its way out, so it takes no more input and posts no finished notice.
+    _stopping: bool = field(default=False, repr=False)
     #: Lines ever written per stream, so a status reply can lead with counts
     #: and let the model decide whether to read the payload at all.
     stdout_lines: int = 0
@@ -198,7 +211,7 @@ class Job:
 
     def _note_input_request(self) -> None:
         """One model notice when the job's output turns into a question."""
-        if self.status != "running" or self.asked_for_input is not None:
+        if self.status != "running" or self._stopping or self.asked_for_input is not None:
             return
         hint = looks_like_a_prompt(self._recent)
         if hint is None:
@@ -250,7 +263,11 @@ class Job:
     # -- input --------------------------------------------------------------
 
     def can_take_input(self) -> bool:
-        return self.status == "running" and getattr(self.proc, "stdin", None) is not None
+        return (
+            self.status == "running"
+            and not self._stopping
+            and getattr(self.proc, "stdin", None) is not None
+        )
 
     def send_input(self, text: str) -> bool:
         """Write raw keystrokes to a running command's stdin. True if written."""
@@ -273,6 +290,7 @@ class JobRegistry:
         self.jobs: dict[str, Job] = {}
         self._next = 0
         self._watchers: dict[str, asyncio.Task[None]] = {}
+        self._readers: dict[str, list[asyncio.Task[None]]] = {}
 
     # -- reads ---------------------------------------------------------------
 
@@ -340,29 +358,69 @@ class JobRegistry:
             asyncio.create_task(self._read(job, "out", job.proc.stdout)),
             asyncio.create_task(self._read(job, "err", job.proc.stderr)),
         ]
+        self._readers[job.id] = readers
         try:
             # Not proc.wait(): that also waits for pipe EOF, which a command that
             # leaves a daemon behind ("npm run dev &") never delivers. Same trap
             # as bash.py's _wait_exit.
             await _wait_exit(job.proc)
-            code = job.proc.returncode
         except asyncio.CancelledError:
             for reader in readers:
                 reader.cancel()
             raise
-        # The command exited; what still holds its pipes is a child it left
-        # behind, and the job is over regardless of that child.
-        await asyncio.wait(readers, timeout=0.3)
+        except Exception:  # noqa: BLE001 - a broken watcher must not strand the job
+            # Nobody else will ever settle this job, so it ends here: drained,
+            # failed, and with the exit code the process was able to report.
+            job.exit_code = _shell_code(getattr(job.proc, "returncode", None)) or 1
+        await self._finish(job)
+
+    async def _drain(self, job: Job, readers: list[asyncio.Task[None]]) -> None:
+        """Let the readers finish, then close the buffer for good.
+
+        The exit is not the end of the output: the pipe still holds what the
+        process wrote in its last moments, and a child it left behind can hold
+        that pipe open forever. So the readers get a grace period that restarts
+        every time a line lands, and are cancelled only once the output has
+        stopped moving. Either way nothing can write after this returns.
+        """
+        pending = [reader for reader in readers if not reader.done()]
+        while pending:
+            seen = job.total
+            _done, pending = await asyncio.wait(pending, timeout=_DRAIN_GRACE_SECONDS)
+            if pending and job.total == seen:
+                break
+        for reader in pending:
+            reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reader
         for reader in readers:
-            if not reader.done():
-                reader.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await reader
+            if reader.done() and not reader.cancelled():
+                # Retrieve the exception so a dead reader does not log
+                # "never retrieved"; the job's exit code still stands.
+                reader.exception()
         job.flush()
-        job.exit_code = _shell_code(code)
-        job.ended = time.monotonic()
-        if job.status != "stopped":
-            job.status = "done" if code == 0 else "failed"
+        job.drained.set()
+
+    async def _finish(self, job: Job) -> None:
+        """Drain the job, close its log, then publish how it ended.
+
+        Order matters: ``status`` and ``settled`` are what every other view
+        waits on, so they change only after the tail is final. A status reply,
+        a promotion and ``tail()`` that see a finished job see all its output.
+        """
+        if job.settled.is_set():
+            return
+        await self._drain(job, list(self._readers.pop(job.id, ())))
+        if job.exit_code is None:
+            job.exit_code = _shell_code(getattr(job.proc, "returncode", None))
+        job.ended = job.ended or time.monotonic()
+        if job._stopping:
+            # The terminal line goes in before the status does: once the job
+            # reads as stopped, no line may be added to it.
+            job.note(f"[vx] {job.id} terminated · exit {job.exit_code}")
+            job.status = "stopped"
+        else:
+            job.status = "done" if getattr(job.proc, "returncode", None) == 0 else "failed"
             NOTICES.post(
                 JobNotice(
                     kind=FINISHED,
@@ -405,19 +463,21 @@ class JobRegistry:
         """Stop a job's whole process group and record how it went."""
         if job.status != "running":
             return
-        job.status = "stopped"
+        # Still "running" and still drained-in-progress: whatever the dying
+        # command already wrote reaches the buffer before anyone can read the
+        # job as stopped.
+        job._stopping = True
         job.note("[vx] sent SIGTERM to the process group")
-        await _kill_process_tree(job.proc, job.group)
+        with contextlib.suppress(Exception):
+            # Best effort, like the helper itself: a process handle that is
+            # already gone must not leave the job running with nobody to stop
+            # it a second time.
+            await _kill_process_tree(job.proc, job.group)
+        if job.exit_code is None:
+            job.exit_code = _shell_code(getattr(job.proc, "returncode", None)) or 143
         with contextlib.suppress(Exception):
             await self._settle(job)
-        job.flush()
-        job.ended = job.ended or time.monotonic()
-        if job.exit_code is None:
-            job.exit_code = _shell_code(job.proc.returncode) or 143
-        job.note(f"[vx] {job.id} terminated · exit {job.exit_code}")
-        job.close_log()
-        job.settled.set()
-        job.updated.set()
+        await self._finish(job)
 
     async def _settle(self, job: Job) -> None:
         """Give the watcher a moment to record the exit it is about to see."""
@@ -435,7 +495,9 @@ class JobRegistry:
         """Block until the job says something new or stops; True when it did.
 
         Sleeps on the job's event rather than polling: a waiter wakes on the
-        write that produced the output, not on the next tick.
+        write that produced the output, not on the next tick. New output can
+        arrive long before the job is over, so this is a progress wait, not a
+        completion one; a stop is only reported once the tail is final.
         """
         deadline = time.monotonic() + max(0.0, seconds)
         while True:
@@ -453,7 +515,7 @@ class JobRegistry:
                 await asyncio.wait_for(job.updated.wait(), remaining)
 
     async def wait_settled(self, job: Job, seconds: float) -> bool:
-        """Block until the job reaches a terminal status; False on timeout."""
+        """Block until the job is over and its output drained; False on timeout."""
         if job.status != "running":
             return True
         with contextlib.suppress(TimeoutError):
@@ -465,6 +527,7 @@ class JobRegistry:
         if job.status != "running":
             self.jobs.pop(job.id, None)
             self._watchers.pop(job.id, None)
+            self._readers.pop(job.id, None)
 
 
 #: One registry per process: the panel, the drawer and the tool all read it.
