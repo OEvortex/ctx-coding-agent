@@ -9,7 +9,7 @@ from typing import Any
 
 from ctx.code.tui.blocks.base import DAY_INITIALS, DAY_LABELLED, HEAT_GLYPHS, Block
 from ctx.code.tui.ext import seam
-from ctx.term import ansi
+from ctx.term import ansi, chrome
 
 #: Cells one heatmap square takes: two, so the grid stays square whether the
 #: terminal draws ``█`` narrow or double-width.
@@ -83,11 +83,11 @@ def _total_line(usage: Any) -> str:
     return f" {format_tokens(total)} · {total:,}"
 
 
-def _usage_cells(title: str, usage: Any, inner: int, reset: str) -> list[str]:
-    """The four inner rows of one summary card, each padded to ``inner``."""
+def _usage_cells(title: str, usage: Any, inner: int) -> list[str]:
+    """One summary card: a titled box ``inner`` cells of body wide."""
     from ctx.term.formatting import format_tokens
 
-    border = _usage_style("border")
+    reset = ansi.RESET
     strong = _usage_style("fg", bold=True)
     quiet = _usage_style("dim")
 
@@ -103,24 +103,13 @@ def _usage_cells(title: str, usage: Any, inner: int, reset: str) -> list[str]:
             quiet,
         ),
     ]
-    out: list[str] = []
-    for text, style in lines:
-        text = ansi.clip(text, inner)
-        fill = " " * max(0, inner - ansi.width(text))
-        out.append(f"{border}│{reset}{style}{text}{reset}{fill}{border}│{reset}")
-    top_title = ansi.clip(f"─ {title} ", inner)
-    fill = ansi.repeat("─", max(0, inner - ansi.width(top_title)))
-    return [
-        f"{border}╭{reset}{strong}{top_title}{reset}{border}{fill}╮{reset}",
-        *out,
-        f"{border}╰{ansi.repeat('─', inner)}╯{reset}",
-    ]
+    body = [f"{style}{text}{reset}" for text, style in lines]
+    return chrome.box(body, inner + 2, title=title)
 
 
 @seam("blocks.usage_cards")
 def _usage_cards(session: Any, report: Any, width: int) -> list[str]:
     """Session / last 30 days / lifetime, side by side or stacked."""
-    reset = ansi.RESET
     summaries = (
         ("Session", session),
         ("Last 30 days", getattr(report, "last_30_days", None)),
@@ -134,7 +123,7 @@ def _usage_cards(session: Any, report: Any, width: int) -> list[str]:
 
     if width >= CARD_MIN_WIDTH * 3 + CARD_GAP * 2:
         card_w = min(CARD_MAX_WIDTH, max(CARD_MIN_WIDTH, (width - CARD_GAP * 2) // 3))
-        cards = [_usage_cells(title, usage, card_w - 2, reset) for title, usage in summaries]
+        cards = [_usage_cells(title, usage, card_w - 2) for title, usage in summaries]
         gap = " " * CARD_GAP
         return [gap.join(card[row] for card in cards) for row in range(len(cards[0]))]
 
@@ -143,7 +132,7 @@ def _usage_cards(session: Any, report: Any, width: int) -> list[str]:
     for title, usage in summaries:
         if out:
             out.append("")
-        out += _usage_cells(title, usage, card_w - 2, reset)
+        out += _usage_cells(title, usage, card_w - 2)
     return out
 
 
