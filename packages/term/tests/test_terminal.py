@@ -176,6 +176,79 @@ def _window_text(monkeypatch, action, env=None):
         return text
 
 
+class TestScrollbackReplay:
+    """Rows survive the exit in inline mode; plain lines, clipped to the width."""
+
+    def test_inline_exit_writes_the_rows_then_shows_the_cursor(self):
+        with _fake_tty(alternate_screen=False, mouse=False) as (term, out):
+            term.enter()
+            _reset(out)
+            term.exit(replay=["first", "second"])
+            assert out.getvalue() == (
+                terminal._PASTE_OFF + "\rfirst\r\n\rsecond\r\n" + "\x1b[0m" + terminal._CURSOR_SHOW
+            )
+
+    def test_alt_screen_exit_ignores_the_replay(self):
+        with _fake_tty() as (term, out):
+            term.enter()
+            _reset(out)
+            term.exit(replay=["first", "second"])
+            assert out.getvalue() == terminal._ALTERNATE_SCREEN_OFF
+
+    def test_trailing_blank_rows_are_dropped_but_inner_ones_kept(self):
+        with _fake_tty(alternate_screen=False, mouse=False) as (term, out):
+            term.enter()
+            _reset(out)
+            term.exit(replay=["a", "", "b", "   ", "\x1b[0m   "])
+            assert out.getvalue() == (
+                terminal._PASTE_OFF + "\ra\r\n\r\r\n\rb\r\n" + "\x1b[0m" + terminal._CURSOR_SHOW
+            )
+
+    def test_rows_are_clipped_to_the_terminal_width(self):
+        with _fake_tty(alternate_screen=False, mouse=False) as (term, out):  # 20 cols
+            term.enter()
+            _reset(out)
+            term.exit(replay=["x" * 40])
+            assert out.getvalue() == (
+                terminal._PASTE_OFF + "\r" + "x" * 20 + "\r\n" + "\x1b[0m" + terminal._CURSOR_SHOW
+            )
+
+    def test_explicit_cols_beats_the_screen_width(self):
+        with _fake_tty(alternate_screen=False, mouse=False) as (term, out):
+            term.enter()
+            _reset(out)
+            term.write_scrollback(["hello world"], cols=5)
+            assert out.getvalue() == "\rhello\r\n\x1b[0m"
+            term.exit()
+
+    def test_colour_survives_the_clip(self):
+        with _fake_tty(alternate_screen=False, mouse=False) as (term, out):
+            term.enter()
+            _reset(out)
+            term.write_scrollback(["\x1b[31m" + "x" * 30 + "\x1b[0m"], cols=10)
+            written = out.getvalue()
+            assert written.startswith("\r\x1b[31m" + "x" * 10)
+            assert "\x1b[0m" in written  # the style is closed at the cut
+            assert written.count("x") == 10
+            term.exit()
+
+    def test_nothing_to_replay_writes_nothing(self):
+        with _fake_tty(alternate_screen=False, mouse=False) as (term, out):
+            term.enter()
+            _reset(out)
+            term.exit(replay=[])
+            assert out.getvalue() == terminal._PASTE_OFF
+
+    def test_dumb_terminal_gets_plain_text_without_styles(self, monkeypatch):
+        monkeypatch.setenv("TERM", "dumb")
+        with _fake_tty(alternate_screen=False, mouse=False) as (term, out):
+            term.enter()
+            _reset(out)
+            term.write_scrollback(["\x1b[31mred\x1b[0m"], cols=10)
+            assert out.getvalue() == "\rred\r\n"
+            term.exit()
+
+
 class TestWindowState:
     """Title/notify/progress/bell: exact bytes when supported, silence otherwise."""
 

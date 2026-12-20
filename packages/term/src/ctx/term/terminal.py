@@ -23,6 +23,7 @@ import signal
 import sys
 import time
 import unicodedata
+from collections.abc import Sequence
 from typing import Any, Protocol
 
 try:
@@ -575,13 +576,23 @@ class Terminal:
             parts.append(_CURSOR_SHOW + _NO_WRAP_ON + _SCREEN_OFF)
         return "".join(parts)
 
-    def exit(self) -> None:
+    def exit(self, replay: Sequence[str] | None = None) -> None:
+        """Restore the terminal; in inline mode, keep ``replay`` as history.
+
+        ``replay`` is the host's last painted frame. In inline mode it is
+        written as plain lines after the teardown, so the transcript survives
+        the process and sits above the shell prompt. In alternate-screen mode
+        it is ignored: that screen is discarded on the way out, so the rows
+        would only duplicate what the user already saw.
+        """
         if not self._running:
             return
         self._running = False
         _ACTIVE_TERMINALS.discard(self)
         self.write(self._reset_sequences())
         self.write(self._exit_sequences())
+        if replay is not None and not self.alternate_screen and self.write_scrollback(replay):
+            self.write(_CURSOR_SHOW)
         if self._is_windows():
             if self._win_saved is not None:
                 with contextlib.suppress(Exception):
@@ -664,6 +675,37 @@ class Terminal:
         """Ring the terminal bell once (``BEL``); no-op on a dumb/non-tty."""
         if self._escapes_ok():
             self.write("\x07")
+
+    def write_scrollback(self, rows: Sequence[str], *, cols: int | None = None) -> bool:
+        """Write finished frame rows into the terminal's own history.
+
+        Each row becomes one plain line: clipped to ``cols`` cells (the
+        terminal width by default) so a row painted at a wider size cannot
+        wrap, carried over with its SGR colour, and terminated with ``\\r\\n``
+        because raw mode leaves the kernel's newline translation off. Trailing
+        blank rows are dropped — a frame is padded to the screen height — and
+        styles are stripped when the output cannot carry colour.
+
+        Returns whether any row was written (a frame of only blanks writes
+        nothing, so exit does not move the cursor for it).
+        """
+        lines = list(rows)
+        from ctx.term import ansi
+
+        while lines and not ansi.strip_ansi(lines[-1]).strip():
+            lines.pop()
+        if not lines:
+            return False
+        width = cols if cols is not None else self.size()[1]
+        escapes = self._escapes_ok()
+        out: list[str] = []
+        for row in lines:
+            text = ansi.clip(row, width) if width > 0 else ""
+            out.append("\r" + (text if escapes else ansi.strip_ansi(text)) + "\r\n")
+        if escapes:
+            out.append("\x1b[0m")
+        self.write("".join(out))
+        return True
 
     def _reset_sequences(self) -> str:
         """Clear the window-level state this run set, so exit leaves no trace."""
