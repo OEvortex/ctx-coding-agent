@@ -1,7 +1,7 @@
 # LaTeX math
 
 Source: `packages/term/src/ctx/term/latex/`. Public surface is four names
-(`latex/__init__.py:30`): `render`, `preprocess_latex`, `render_display`,
+(`latex/__init__.py:32`): `render`, `preprocess_latex`, `render_display`,
 `DISPLAY_BREAK`. The rest of the subpackage is private — underscore names
 throughout. Import from `ctx.term.latex`, nowhere else.
 
@@ -36,7 +36,7 @@ Input is untrusted: `render` and `render_display` run the text through
 other control character but tab) in a formula — or in the prose around it —
 never reaches the terminal.
 
-## `preprocess_latex(text, unicode=None) -> str` (`latex/__init__.py:156`)
+## `preprocess_latex(text, unicode=None) -> str` (`latex/__init__.py:158`)
 
 | Parameter | Default | Description |
 |---|---|---|

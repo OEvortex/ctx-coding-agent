@@ -9,7 +9,7 @@ match, `cache` says when rows are stale, `theme` holds the colours.
 from ctx.term import canvas, cache, theme
 ```
 
-## `canvas.Painter` (`canvas.py:56`)
+## `canvas.Painter` (`canvas.py:76`)
 
 One instance per screen. `paint()` returns `""` when nothing changed —
 quiet frames shouldn't cost a write.
@@ -21,7 +21,7 @@ p.paint(["hi"], 5)                    # ''  (unchanged)
 p.paint(["hi!"], 5, cursor=(0, 3))   # changed-only row + caret placement
 ```
 
-### `paint(rows: list[str], cols: int, cursor: tuple[int, int] | None = None) -> str` (`canvas.py:75`)
+### `paint(rows: list[str], cols: int, cursor: tuple[int, int] | None = None) -> str` (`canvas.py:95`)
 
 | Parameter | Description |
 |---|---|
@@ -130,25 +130,25 @@ state colours that stay coloured even where `green`/`red` are grey.
 runs. Renderers read `theme.current().<slot>` directly; that's the whole
 mechanism.
 
-`apply_theme(theme: Theme | None = None) -> Theme` (`theme.py:527`) — set
+`apply_theme(theme: Theme | None = None) -> Theme` (`theme.py:546`) — set
 the active theme (`None` re-resolves from the environment), return it.
 Two side effects: if colours are disabled, every slot is emptied
 (`syntax` field by field, `swarm.people` becomes `()`), and the paint
 generation is bumped so cached rows rebuild. Use this, not a bare
 assignment, when the palette changes.
 
-`style(role: str, *, bold: bool = False) -> str` (`theme.py:423`) — a
+`style(role: str, *, bold: bool = False) -> str` (`theme.py:442`) — a
 slot by name, optionally bolded: `theme.style("dim_style", bold=True)`.
 Use it instead of prefixing `\x1b[1m` by hand — on a no-colour terminal
 the slot is `""` and the result stays empty, where a hand-written prefix
 would spend a bold escape nobody asked to see.
 
-`apply_named(name: str) -> Theme` (`theme.py:398`) — switch by id.
+`apply_named(name: str) -> Theme` (`theme.py:417`) — switch by id.
 Lowercased first. `dark`/`vx-dark`/`default`/`""` → dark,
 `light`/`vx-light` → light. Anything else is a host theme id, and an
 unknown one raises `ValueError("Unknown theme: <name>")`.
 
-`resolve_theme() -> Theme` (`theme.py:478`) — resolve without applying:
+`resolve_theme() -> Theme` (`theme.py:497`) — resolve without applying:
 `VX_THEME` pin first (`light`/`vx-light`/anything ending `-light` → light,
 any other non-empty value → dark), then `COLORFGBG` (last `;`-field ≥ 7 →
 light, unparseable → dark), then dark. Note this is not the same rule as
@@ -159,7 +159,7 @@ light, unparseable → dark), then dark. Note this is not the same rule as
 `(id, label)`, plus whatever the host listing returns. A listing that
 raises contributes nothing.
 
-`color_enabled() -> bool` (`theme.py:444`) — `FORCE_COLOR`/
+`color_enabled() -> bool` (`theme.py:463`) — `FORCE_COLOR`/
 `CLICOLOR_FORCE` win first (any value but `0`), then a non-empty
 `NO_COLOR` (`NO_COLOR=""` is ignored, per no-color.org), then
 `TERM=dumb`. There is no `isatty` test: whether stdout is a terminal is
@@ -169,13 +169,13 @@ the host's decision. Layout doesn't change; only the escapes go away, at
 `reduced_motion() -> bool` — `True` if `VX_REDUCED_MOTION` is set to
 something other than `0`/`false`/`off`/`no`.
 
-`set_theme_source(lookup, listing=None) -> None` (`theme.py:282`) —
+`set_theme_source(lookup, listing=None) -> None` (`theme.py:294`) —
 register host palettes. `lookup(id) -> dict | None` maps an id to a
 colours dict; `listing() -> [(id, label)]` feeds pickers. Exceptions from
 either are swallowed at call time.
 
 `make_theme(theme_id: str, colors: dict) -> Theme | None`
-(`theme.py:297`) — build a `Theme` from a host colours dict (`#rrggbb`
+(`theme.py:309`) — build a `Theme` from a host colours dict (`#rrggbb`
 values → truecolor SGR). Empty dict → `None`. Roles: `fg` (default
 `#e5e7eb`), `dim` (`#6b7280`), `muted` (=dim), `accent` (=fg), `title`
 (=accent), `error` (=fg), `success` (=`diff_added`), `notice` (=muted),

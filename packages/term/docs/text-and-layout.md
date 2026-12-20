@@ -47,7 +47,7 @@ ansi.strip_ansi("\x1b[1mhi\x1b[0m")      # 'hi'
 ### Ambiguous-width policy
 
 Most terminals draw ambiguous glyphs (`─`, `│`) in one cell. Some draw
-them in two, which doubles every rule you print. `ansi.py:91` decides:
+them in two, which doubles every rule you print. `ansi.py:236` decides:
 
 1. `set_ambiguous(True/False)` — an explicit pin. Hosts set this
    from `Terminal.probe_ambiguous()`. Pass `None` to unpin.
@@ -102,7 +102,7 @@ ansi.fit_widths([20, 5], 5)                 # None (floors 3+3 > 5)
   character spans (indices into the escape-stripped text) with SGR 27
   off-switches, so colours around the match survive.
 
-### `markup_to_ansi(text)` (`ansi.py:623`)
+### `markup_to_ansi(text)` (`ansi.py:826`)
 
 `[dim]x[/dim]` → ANSI. Attributes: `bold dim italic underline blink
 reverse strike`. Named colours all collapse to the theme's `dim_style`
@@ -110,10 +110,10 @@ code — the palettes are monochrome on purpose. `[term-code]` is the
 inline-code slot. Unknown tags and unmatched closers pass through
 literally. Unclosed openers style to the end of the string.
 
-One trap: `[#ff0000]` doesn't parse. The tag regex needs a leading
-letter or underscore, so hex tags (and `[color=#…]`, which has `=` in it)
-come out literal, even though there's a hex branch in `_sgr_for_tag`
-that the regex can never reach.
+Hex tags parse: `[#ff0000]x[/#ff0000]` becomes a colour SGR through
+`ansi.fg` (truecolor where `COLORTERM` says so, else the nearest xterm-256
+index). A `[color=#…]` tag, with the `=` in it, still comes out literal —
+the tag regex has no `=` arm.
 
 ## `layout` — flex and grid in cells
 
@@ -132,7 +132,7 @@ layout.grid_tracks("10ch 1fr 2fr", 40)   # [10, 10, 20]
 `right`/`bottom` properties. `inset(*, x=0, y=0)` shrinks from both
 sides, clamped at 0.
 
-### `Item` (frozen, `layout.py:55`)
+### `Item` (frozen, `layout.py:56`)
 
 | Field | Default | Notes |
 |---|---|---|
@@ -237,10 +237,22 @@ ties keeping input order. Empty query → `list(items)` unchanged.
 
 ## `formatting` (`formatting.py`)
 
-`format_tokens(n)` — 1024-based, one decimal, trailing `.0` dropped:
-`940` → `"940"`, `1024` → `"1k"`, `1536` → `"1.5k"`, `33800` → `"33k"`,
-`2**20` → `"1M"`, `1200000` → `"1.1M"`.
+Pure, I/O-free, colour-free. Words are measured in cells with `ansi.width`,
+so a helper that shortens a CJK string shortens what the terminal draws.
 
-`plain_line(text)` — one line of markdown flattened
-to its words: code-span contents kept, other `*`/`_` markers stripped.
-No `*`, `_`, or backtick in the line → returned as-is.
+| Function | Reads as | Notes |
+|---|---|---|
+| `format_tokens(n)` | `"940"`, `"1k"`, `"1.5k"`, `"33k"`, `"1M"`, `"1.1M"` | 1024-based, one decimal, trailing `.0` dropped. |
+| `bytes(n, *, suffix="B")` | `"0 B"`, `"940 B"`, `"1 KB"`, `"1.5 KB"`, `"2.4 MB"` | Same ladder as `format_tokens`, but spelled `KB`/`MB`/`GB`/`TB`. A negative keeps its sign. |
+| `duration(seconds)` | `"0.4s"`, `"9.9s"`, `"12s"`, `"1m 23s"`, `"2h 05m"`, `"3d 4h"` | Under ten seconds keeps one decimal; above that, whole units. Seconds unpadded (`1m 5s`), minutes inside an hour zero-padded (`2h 05m`). Negatives and `0` read `"0s"`. |
+| `percent(fraction, digits=0)` | `"42%"`, `"42.3%"` | Out of one. Negatives clamp to `0%`; above one is kept (`150%`); `inf` → `100%`, `nan` → `0%`. |
+| `relative_time(then, now)` | `"now"`, `"5m ago"`, `"in 2h"` | Epoch seconds. Under a second either way is `"now"`; units floor (`119s` → `1m`); past ends `" ago"`, future starts `"in "`. |
+| `ordinal(n)` | `"1st"`, `"2nd"`, `"3rd"`, `"4th"` | Last-two-digits rule, so `11th`–`13th` are right. A negative keeps its sign. |
+| `plural(n, word, plural_word=None)` | `"turn"` / `"turns"` | Noun only. `n == 1` keeps `word`; otherwise `plural_word`, or a regular plural (`-y` → `-ies`, `s`/`x`/`z`/`ch`/`sh` → `-es`). Irregulars must be passed. |
+| `count(n, word, plural_word=None)` | `"0 lines"`, `"1 line"`, `"1000 tokens"` | `plural` with the number in front; a whole number drops its `.0`. |
+| `shorten_path(path, width, home=None)` | `"~/…/term"`, `"…/code.py"` | At most `width` cells, most-specific end kept: `~` first, then leading segments behind `…/`, then the tail behind `…`. Never splits a wide glyph; `width <= 0` → `""`. |
+| `truncate_words(text, width)` | `"the quick…"` | Cuts between words to `width` cells, ellipsis costs one; an over-wide first word is clipped inside itself. |
+
+`plain_line(text)` — one line of markdown flattened to its words: code-span
+contents kept, other `*`/`_` markers stripped. A line with no `*`, `_`, or
+backtick is returned as-is.

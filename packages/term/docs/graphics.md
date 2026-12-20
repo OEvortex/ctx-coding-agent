@@ -21,7 +21,7 @@ from ctx.term.graphics import png, blocks, quadrants, braille, gif, palette, pro
 
 ## Entry points (`graphics/__init__.py`)
 
-### `Caps` (`__init__.py:68`)
+### `Caps` (`__init__.py:69`)
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -38,7 +38,7 @@ from ctx.term.graphics import png, blocks, quadrants, braille, gif, palette, pro
 | `best() -> str` | `prefer` if it's in `backends`, else first of kitty → sixel → iterm available, else `"blocks"`. `VTX_GFX=bogus` → `"blocks"`. |
 | `pixel_box(cols, rows) -> (int, int)` | Pixels in a cols×rows cell rect. `Caps(cell=(10, 20)).pixel_box(3, 2) == (30, 40)`. |
 
-### `detect(term=None, *, timeout=0.3, env=None) -> Caps` (`__init__.py:145`)
+### `detect(term=None, *, timeout=0.3, env=None) -> Caps` (`__init__.py:175`)
 
 Order: `VTX_GFX` forced value (`blocks|quadrants|braille|sixel|kitty|
 iterm`, `source="forced"`) → environment hints → live probe if `term`

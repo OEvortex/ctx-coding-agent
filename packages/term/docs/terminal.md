@@ -89,7 +89,7 @@ to guess, and a shell prompt never inherits `ctx`'s title.
 | `early_input: bytes` | Starts `b""`. The toolkit never writes it. Hosts stash bytes read during a startup probe here; the Ctx CLI appends probe leftovers and its app consumes and clears them before the first decode. |
 | `eof: bool` (property) | Latched once stdin hits EOF or a pty hangup (`EIO`). Check it instead of guessing from empty reads. |
 
-#### `enter() -> None` (`terminal.py:366`)
+#### `enter() -> None` (`terminal.py:499`)
 
 POSIX path: save `termios` attrs, `tty.setraw(fd)`, write the alternate
 screen sequence (1049, hide cursor, bracketed paste 2004, mouse 1000+1006,
@@ -101,7 +101,7 @@ terminal file description, so `O_NONBLOCK` would also apply to stdout and
 `flush()` would start failing mid-frame. `select()` is what stops reads
 blocking.
 
-Windows path (`terminal.py:393`): save both console modes, set VT input +
+Windows path (`terminal.py:525`): save both console modes, set VT input +
 raw input on stdin and VT processing with wrap off on stdout (Win32 via
 `ctypes`), reconfigure both streams to UTF-8, then the same escape
 sequence as POSIX.
@@ -184,7 +184,7 @@ closing the window kills the process anyway.
 (Windows), then `shutil.get_terminal_size()`, then `LINES`/`COLUMNS`, then
 24×80. A zero from any source falls through to the next.
 
-#### `probe_ambiguous(*, timeout: float = 0.15) -> tuple[int | None, bytes]` (`terminal.py:505`)
+#### `probe_ambiguous(*, timeout: float = 0.15) -> tuple[int | None, bytes]` (`terminal.py:797`)
 
 How wide this terminal draws `│` — every rule/box glyph in the toolkit is
 East-Asian Ambiguous, 1 cell normally and 2 on terminals set to draw them

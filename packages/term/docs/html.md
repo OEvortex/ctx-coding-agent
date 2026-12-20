@@ -59,7 +59,7 @@ Blocks: `h1`–`h6`, `p`, `div`, `section`, `article`, `header`, `footer`,
   widest-first (floor 3) and cell text wraps. Alignment from the `align`
   attribute or CSS `text-align`. **`colspan`/`rowspan` are ignored** —
   every cell is one column. (The module docstring says colspan works. It
-  doesn't; `_table` at `html.py:1860` never reads the attributes.)
+  doesn't; `_table` at `html/view.py:733` never reads the attributes.)
 
 Built-in inline looks, before any author CSS: `b`/`strong` bold,
 `i`/`em`/`cite` italic, `u` underline, `s`/`del`/`strike` strike, `small`

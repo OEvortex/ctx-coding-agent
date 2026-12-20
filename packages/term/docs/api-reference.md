@@ -38,13 +38,13 @@ it. Conventions used on those pages:
 | `ctx.term.html` | [html.md](html.md) | `render`, `HTMLView`, `CSS`, `HTML`, `raw`, `b`, `i`, `u`, `s`, `mark`, `small`, `code`, `span`, `link` |
 | `ctx.term.latex` | [latex.md](latex.md) | `render`, `preprocess_latex`, `render_display`, `DISPLAY_BREAK` |
 | `ctx.term.graphics` | [graphics.md](graphics.md) | `Caps`, `detect`, `render`, `load`, `DEFAULT_CELL`, `RGBA`, plus submodules `png`, `blocks`, `quadrants`, `braille`, `gif`, `palette`, `protocols` |
-| `ctx.term` | [README.md](README.md) | `__version__ = "2.0.0"` |
+| `ctx.term` | [README.md](README.md) | `__version__` (from package metadata; currently `"2.0.1"`) |
 
 ## Exceptions
 
 | Exception | Raised by |
 |---|---|
-| `TerminalError` (`RuntimeError`) | `Terminal.enter()` when there's no usable TTY/console (`terminal.py:366`) |
+| `TerminalError` (`RuntimeError`) | `Terminal.enter()` when there's no usable TTY/console (`terminal.py:499`) |
 | `ValueError` | `apply_named()` on an unregistered theme; `box.scroll.follow()`/`bottom()` (composer) and `vp.scroll.up()` etc. (viewport) with no dimensions and no prior render; `layout.flex()` on a bad `direction`; `HTML(**sections)` on an unknown section; `png.encode()` on a wrong-length buffer; `png.scale()` on a zero/negative target |
 | `PNGError` (`ValueError`) | `png.decode()` on bytes Pillow can't open |
 | `GIFError` (`ValueError`) | `gif.decode()` on non-GIF or frameless data |

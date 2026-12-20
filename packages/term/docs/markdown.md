@@ -82,14 +82,14 @@ dead emphasis markers are remembered, so star-heavy paragraphs don't go
 quadratic (there are perf tests for this in `test_latex_perf.py`'s
 siblings).
 
-## `code_panel(body, language, cols)` (`markdown.py:1025`)
+## `code_panel(body, language, cols)` (`markdown/code.py:12`)
 
 `` ─ zig ─── `` header, code, bottom rule. Panel width is
 `min(cols, max(6, widest code line, label + 4))`. Code is tab-expanded,
 hard-wrapped at `cols - 2`, highlighted. A `"\x00lang:…"` first line (the
 fence carrier) is stripped. `cols <= 0` → `[]`.
 
-## `highlight_line(line, t=None)` (`markdown.py:1126`)
+## `highlight_line(line, t=None)` (`markdown/code.py:113`)
 
 Small highlighter. Comment-prefixed lines (`#`, `//`, `/*`, `*`, `--`,
 `;;`) paint whole-line in `comment_style`. Otherwise strings, a fixed

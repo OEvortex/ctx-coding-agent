@@ -37,7 +37,7 @@ blank-padded. First row gets `prompt`, the rest `continuation`.
 - `scrollbar=True` puts `▲`/`▼`/`↕` in the last cell when content is
   off-screen.
 
-### `class Composer(text="", cursor=0, history=[], scroll=0)` (`composer.py:164`)
+### `class Composer(text="", cursor=0, history=[], scroll=0)` (`composer.py:295`)
 
 Fields: `text`, `cursor` (char index), `history` (submitted prompts),
 `scroll` (first visible row — an int with methods on it, see scrolling
@@ -132,7 +132,7 @@ unset.
 | `rows(*, cols, items, selected, noun="Commands", type_hint=False, max_rows=6)` | Header, blank row, items. Selection is brightness only, no caret. Metadata only shows if it fits with `MENU_MIN_DESCRIPTION` kept for the description. Empty items or `cols <= 0` → `[]`. |
 | `hint(*, cols, variants)` | First variant in the given order that fits `cols`; if none do, the **last** one (conventionally the shortest, like `"esc"`). |
 
-### `class Menu(items=[], selected=0, query="", noun="Commands", filterable=True, type_hint=False, max_rows=6)` (`menu.py:161`)
+### `class Menu(items=[], selected=0, query="", noun="Commands", filterable=True, type_hint=False, max_rows=6)` (`menu.py:160`)
 
 `selected` indexes the *filtered* list.
 
@@ -177,7 +177,7 @@ everything re-renders (theme switches, global toggles).
 `Fold` is the pruned-rows marker protocol: a block with a mutable
 `dropped: int`. The viewport updates it with the cumulative count.
 
-Hooks (`viewport.py:44`):
+Hooks (`viewport.py:45`):
 
 | Hook | Signature | Default |
 |---|---|---|
@@ -185,7 +185,7 @@ Hooks (`viewport.py:44`):
 | `pinned` | `(block) -> bool` leading blocks pinned above the tail | none |
 | `fold` | `(dropped_rows: int) -> Fold` marker factory, called with the cumulative total | `None` = prune silently, count still kept |
 
-### `class Viewport(*, spacing=None, pinned=None, fold=None)` (`viewport.py:63`)
+### `class Viewport(*, spacing=None, pinned=None, fold=None)` (`viewport.py:117`)
 
 Public state: `blocks`, `scroll`, `history_rows` (0 = unlimited),
 `dropped_rows`, `fold`, `follow`, `unseen`, `search`, `search_matches`,
@@ -253,5 +253,22 @@ words in here; you supply those.
 | `chip_row(chips, *, cols, hint="", marker="⧉ ")` | Chips joined by two spaces, then the dim hint after three spaces. Two-space left inset, clipped to `cols`. |
 | `input_block(text, cursor, *, cols, max_rows, prompt=None, above=(), secret=False, scroll=None)` | Rule, optional prompt label, your `above` rows, composer. Returns `(rows, caret)` with caret inside the block, or `None` when a pinned scroll hides it. |
 | `frame(head, foot, *, rows)` | Exactly `rows` rows: head clipped to make room for the foot, blank-filled between. Foot taller than `rows` gets its tail cut. |
+| `box(body, cols, *, title=None, right=None, style="round", theme=None)` | `body` rows inside a frame exactly `cols` cells wide. `title` and `right` share the top rule — title first, note pinned to the right end (`╭─ Plan ────── 2/3 ─╮`), either may be omitted and both are `ansi.clip_ellipsis`-clipped. `style` picks the corners: `round` (default), `heavy`, `ascii`, or `none` (drops the frame and returns the body alone). Borders paint in `divider_style`, the title bold (`tag_style`), the note dim. Below three columns it degrades to a rule, the clipped rows, and a rule. |
+| `card(body, cols, *, title=None, right=None, style="round", theme=None)` | A `box` with breathing room: one blank row inside each edge and a one-cell body inset. Extra rows, never extra width — still exactly `cols`. |
+| `progress(fraction, cols, *, filled="█", empty="░")` | A meter exactly `cols` cells wide (`████░░░░`). `fraction` is out of one and clamps to `0..1`; a NaN reads empty. Laid out with `ansi.repeat`, so a wide glyph still totals `cols`. |
+| `spinner(frame, *, reduced=None)` | `SPINNER[frame % len(SPINNER)]`, the ten-frame braille wheel. `reduced=True` holds the first frame still; `None` reads `theme.reduced_motion()` (`VX_REDUCED_MOTION`). |
+
+Constant: `SPINNER`, the ten braille frames (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`).
 
 Typical assembly: `chrome.frame(transcript, chrome.input_block(...)[0], rows=height)` into `canvas.Painter`.
+
+```python
+# ╭─ Checks ─────────────────────────── 2/2 ─╮
+# │tests 1051 passed                         │
+# │ruff + ty clean                           │
+# ╰──────────────────────────────────────────╯
+chrome.box(["tests 1051 passed", "ruff + ty clean"], 44, title="Checks", right="2/2")
+# ████████░░░░░░░░░░░░ 20
+chrome.progress(0.4, 20)
+chrome.spinner(3)                      # fourth frame; frozen on frame 0 under reduced motion
+```

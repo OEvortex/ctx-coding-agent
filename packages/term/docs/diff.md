@@ -14,7 +14,7 @@ from ctx.term import diff
 | `render_patch(patch, cols, *, style="unified", context=3, emphasis=False, styles=None)` | Rows for a unified diff, exactly what `git diff` emits. Handles several files, renames, binary stubs. |
 | `STYLES` | `("unified", "card", "split")`. |
 | `DEFAULT_CONTEXT` | `3`. |
-| `ADDED_TINT`, `REMOVED_TINT` | The two `soft` background tints, until theme grows `diff_added_bg`/`diff_removed_bg`. |
+| `ADDED_TINT`, `REMOVED_TINT` | The two `soft`/`card` background tints used when the active theme leaves `diff_added_bg_style`/`diff_removed_bg_style` empty. |
 
 `cols` is the full width the rows are painted into. `context` is how many
 unchanged rows show either side of a change; the rest fold into a
@@ -137,7 +137,9 @@ paint silently.
 
 The defaults come from the active theme: `diff_added_style`,
 `diff_removed_style`, `diff_added_marker_style`, `diff_removed_marker_style`,
-`diff_ctx_style`, `dim_style` (`muted`) and `divider_style` (`border`).
+`diff_ctx_style`, `dim_style` (`muted`) and `divider_style` (`border`). The
+`soft`/`card` tints come from `diff_added_bg_style`/`diff_removed_bg_style`,
+and the number column from `diff_gutter_style`.
 
 ## Parity with `ctx.code.tui.blocks.diff`
 
@@ -155,12 +157,18 @@ through both and compares. Where they differ, on purpose:
 | No `@@` rows, no file ranges | `@@ -a,b +c,d @@` when a file has more than one hunk |
 | Caller assembles `(op, number, text)` rows itself | `render`/`render_patch` compute them |
 
-## What the theme still needs
+## Theme slots
 
-`diff_added_bg` and `diff_removed_bg` slots for the `soft`/`card` tints, and
-`diff_gutter_style` for the number column — today those borrow `ADDED_TINT`,
-`REMOVED_TINT` and `dim_style`. Until then `styles=` covers a host that wants
-its own values.
+`Theme` carries the three diff slots this module reads — `diff_added_bg_style`,
+`diff_removed_bg_style` and `diff_gutter_style` (see
+[painting.md](painting.md#theme)). All three default to `""`,
+meaning "no opinion": the tints fall back to `ADDED_TINT`/`REMOVED_TINT` and
+the number column to `dim_style`, so a hand-built `Theme(...)` written before
+the slots existed paints the same bytes. The built-ins set explicit values
+(vx-dark keeps the dark tints, vx-light gets pale ones). A theme that sets
+`diff_gutter_style` equal to `dim_style` also keeps the old bytes, because the
+renderer only emits the gutter escape when the two differ. `styles=` still
+overrides every slot for one call.
 
 ## See also
 
