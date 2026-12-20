@@ -87,6 +87,21 @@ function, so a value paints the same way wherever it lands:
 | list | its items' text, separated by one space, empties dropped | `Text([1, 2, 3])` → `1 2 3`; `Text([[1,2],[3]])` → `1 2 3` |
 | record | each `key: value`, separated by `, ` | `Text({n: 1, m: "b"})` → `n: 1, m: b` |
 
+**A record in a text position paints.** This is the contract, not an
+accident: a partially-structured value (a row a program forgot to pick a
+field from, a `@Find` result dropped straight into a `Text`) is *visible*
+rather than fatal, and the user sees `n: 1, m: b` where they can spot the
+mistake. It is not listed in `last_errors` either, because nothing failed. A
+host that would rather fail hard has to look at the value itself before
+painting it — a `Text` argument that evaluates to an object is a program
+bug — and should treat `last_errors` as the signal for everything else
+(undefined references, unknown `@calls`, bad named arguments). A record
+painted at the *root* of a page is a different case: the renderer has nothing
+to paint for it, so the page is blank and shows the `⚠ genui:` row below.
+
+Nesting composes the same way: `{a: {b: 1}}` paints `a: b: 1`, and a list of
+records paints `a: 1 b: 2`.
+
 ### Text
 
 | call | returns |
