@@ -52,12 +52,23 @@ def _tok_kind(text: str) -> str:
     return "ws" if text.isspace() else "op"
 
 
+def _scan_error(line: str, pos: int) -> ValueError:
+    """The error for the first character the scanner cannot take.
+
+    A quote that never closes is the normal state of a string between two
+    stream frames, so it gets its own message instead of reading as junk.
+    """
+    if line[pos] in "\"'":
+        return ValueError(f"unterminated string at column {pos}")
+    return ValueError(f"bad character {line[pos]!r} at column {pos}")
+
+
 def _tokenize(line: str) -> list[_Tok]:
     tokens: list[_Tok] = []
     pos = 0
     for match in _TOKEN_RE.finditer(line):
         if match.start() != pos:
-            raise ValueError(f"bad character {line[pos]!r} at column {pos}")
+            raise _scan_error(line, pos)
         pos = match.end()
         text = match.group()
         kind = _tok_kind(text)
@@ -65,7 +76,7 @@ def _tokenize(line: str) -> list[_Tok]:
             continue
         tokens.append(_Tok(kind, text))
     if pos < len(line):
-        raise ValueError(f"bad character {line[pos]!r} at column {pos}")
+        raise _scan_error(line, pos)
     return tokens
 
 
@@ -346,7 +357,14 @@ def _parse_line(line: str) -> tuple:
     match = _ASSIGN_RE.match(line)
     if match is None:
         return ("err", f"not an assignment: {stripped[:40]!r}")
-    return _parse_tokens(match.group(1), _tokenize(match.group(2)))
+    try:
+        tokens = _tokenize(match.group(2))
+    except ValueError as exc:
+        # Half-written strings and junk are per-statement: a host receiving
+        # model output character by character sees the first on most frames,
+        # and it must cost that statement, never the program.
+        return ("err", str(exc))
+    return _parse_tokens(match.group(1), tokens)
 
 
 def _open_depth(text: str) -> int:

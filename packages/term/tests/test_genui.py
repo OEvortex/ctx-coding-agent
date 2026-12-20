@@ -31,6 +31,37 @@ total = Title(@Format($initial * @Pow(1 + $rate / 100, $years), "currency", 0), 
 slider = Slider($years, 1, 50, 1, "Years")
 reset = Button("Reset", @Reset($years, $initial), "ghost")"""
 
+#: The demo program's shape: wrapped call arguments, a dict list inside an
+#: ``@Each``, a ternary and a trailing ``@Concat`` -- every construct that used
+#: to leave a half-written string or bracket in the middle of a stream frame.
+STREAMED = """root = Card([head, body, actions], "outline", 1, 2)
+$years = 20
+$rate = 7
+$name = "friend"
+head = Row([
+  Title("A " + @Plural($years, "year") + " plan, " + $name, "lg"),
+  Badge("live", "success")
+], 2, "center", "between")
+body = Col([slider, stats, growth], 1)
+slider = Slider($years, 1, 40, 1, "Years", " yr")
+deposited = 500 * 12 * $years
+compounded = @Round(deposited * @Pow(1 + $rate / 100, $years))
+projected = $years > 10 ? compounded : deposited
+stats = Row([
+  Stat("Deposited", @Format(deposited, "currency", 0)),
+  Stat("Projected", @Format(projected, "currency", 0))
+], 2, "center", "between")
+growth = Chart("line", @Each(@Range(0, 6), "i", {
+  year: $years * i / 5,
+  balance: @Round(deposited * i / 5 * @Pow(1 + $rate / 100, $years * (1 - i / 5)))
+}), "year", ["balance"], "currency", false, 5)
+summary = @Concat(["Saving ", @Format(500, "currency", 0), " a month for ",
+  @Plural($years, "year")])
+actions = Row([
+  Button("Copy summary", @CopyToClipboard(summary), "outline", null, "sm", "copy")
+], 2)
+"""
+
 
 def plain(rows):
     return term.ansi.strip_ansi("\n".join(rows))
@@ -57,6 +88,46 @@ class TestStreaming:
         ui.feed('")\n')
         assert "unterminated" in plain(ui.render(40))
         assert ui.is_complete
+
+    def test_partial_programs_never_raise(self):
+        # Each pair is (still arriving, the same input once it is complete).
+        # A multi-line statement is the shape that used to raise: the joined
+        # logical line went through the tokenizer, which rejected a half-written
+        # string mid-stream.
+        pairs = [
+            ('root = Col([\n  Text("hello")\n]', 'root = Col([\n  Text("hello")\n])'),
+            ('root = Col([\n  Text("hello', 'root = Col([\n  Text("hello")\n])'),
+            ("root = Col([\n  Text(1), 2", "root = Col([\n  Text(1), 2\n])"),
+            ('root = Card([\n  Title("x")\n], 1', 'root = Card([\n  Title("x")\n], 1)'),
+            (
+                'root = Col([head])\nhead = Text("a" +',
+                'root = Col([head])\nhead = Text("a" + "b")',
+            ),
+            ('root = Text("a\\', 'root = Text("a\\"b")'),
+            ('root = Col([\n  Text("a",', 'root = Col([\n  Text("a", "sm")\n])'),
+        ]
+        for partial, complete in pairs:
+            ui = genui.GenUI()
+            for char in partial:
+                ui.feed(char)
+                rows = ui.render(40, streaming=True)  # must not raise
+                assert isinstance(rows, list)
+            assert not ui.is_complete
+            assert plain(genui.GenUI(complete).render(40)).startswith("⚠") is False, complete
+            assert genui.GenUI(complete).is_complete, complete
+
+    def test_character_by_character_stream_never_raises(self):
+        program = STREAMED
+        ui = genui.GenUI()
+        frames = []
+        for char in program:
+            ui.feed(char)
+            rows = ui.render(64, streaming=True)
+            assert isinstance(rows, list)
+            frames.append(rows)
+        assert frames[-1] == ui.render(64)
+        assert ui.is_complete
+        assert ui.render(64) and not ui.last_errors
 
     def test_references_may_precede_definitions(self):
         # Hoisting: root is first, data last (the streaming order).
