@@ -604,11 +604,63 @@ class TestLog:
         assert log.at_bottom
         assert plain_rows(log.rows(20))[-1] == "line 10"
 
-    def test_scrolling_past_the_top_shows_the_first_row(self):
+    def test_scrolling_past_the_top_stops_at_the_oldest_line(self):
         log = chrome.Log(rows=3)
-        log.append("one\ntwo\n")
+        log.append("\n".join(f"line {i}" for i in range(1, 6)) + "\n")
+        log.scroll_up(99)
+        assert plain_rows(log.rows(20)) == ["line 1", "line 2", "line 3"]
+
+    def test_a_log_that_fits_the_pane_ignores_scroll_up(self):
+        log = chrome.Log(rows=10)
+        log.append("one\ntwo\nthree\n")
+        log.scroll_up(1)
+        assert plain_rows(log.rows(20)) == ["one", "two", "three"]
+        log.scroll_up(99)
+        assert plain_rows(log.rows(20)) == ["one", "two", "three"]
+        assert log.at_bottom
+
+    def test_paging_a_long_log_reaches_both_ends(self):
+        log = chrome.Log(rows=10)
+        log.append("\n".join(f"line {i}" for i in range(1, 101)) + "\n")
+        log.scroll_up(10**6)
+        assert plain_rows(log.rows(20)) == [f"line {i}" for i in range(1, 11)]
+        assert not log.at_bottom
+        # A frozen view slides with new output instead of yanking back down.
+        log.append("line 101\n")
+        assert not log.at_bottom
+        log.scroll_down(10**6)
+        assert log.at_bottom
+        assert plain_rows(log.rows(20))[-1] == "line 101"
+
+    def test_a_one_row_pane_scrolls_to_its_first_line(self):
+        log = chrome.Log(rows=1)
+        log.append("one\ntwo\nthree\n")
+        assert plain_rows(log.rows(20)) == ["three"]
         log.scroll_up(99)
         assert plain_rows(log.rows(20)) == ["one"]
+        log.scroll_down(1)
+        assert plain_rows(log.rows(20)) == ["two"]
+        assert not log.at_bottom
+
+    def test_follow_resumes_after_a_clamped_scroll(self):
+        log = chrome.Log(rows=2)
+        log.append("a\nb\nc\n")
+        log.scroll_up(99)  # clamped: the oldest line is the top of the pane
+        assert plain_rows(log.rows(20)) == ["a", "b"]
+        assert not log.at_bottom
+        log.scroll_down(99)
+        assert log.at_bottom
+        log.append("d\n")
+        assert plain_rows(log.rows(20)) == ["c", "d"]
+
+    def test_wrapped_rows_are_the_scroll_room(self):
+        log = chrome.Log(rows=4)
+        log.append("\n".join("y" * 40 for _ in range(3)) + "\n")
+        tail = plain_rows(log.rows(20))
+        log.scroll_up(99)
+        assert plain_rows(log.rows(20))[0] == "y" * 20
+        log.scroll_down(99)
+        assert plain_rows(log.rows(20)) == tail
 
     def test_to_bottom_resumes_follow(self):
         log = chrome.Log(rows=2)
@@ -622,7 +674,7 @@ class TestLog:
         log = chrome.Log(rows=2)
         log.append("a\nb\nc\n")
         log.scroll_up(2)
-        assert plain_rows(log.rows(20)) == ["a"]
+        assert plain_rows(log.rows(20)) == ["a", "b"]
         assert plain_rows(log.rows(20, follow=False)) == ["b", "c"]
 
     def test_an_empty_log_paints_nothing(self):

@@ -628,9 +628,11 @@ class Log:
     Scrolling is measured in rows from the bottom, so a frozen view slides
     with new output instead of holding one line still. ``scroll_up`` freezes
     the pane (``at_bottom`` goes false), ``scroll_down`` back onto the last row
-    and ``to_bottom`` resume follow mode. When the pane is scrolled up or the
-    ring dropped lines, the first row becomes a dim ``… N earlier lines``
-    marker, which spends one of the rows the pane was given.
+    and ``to_bottom`` resume follow mode. The offset stops at the oldest row:
+    a log that fits the pane has nowhere to scroll and stays at the bottom.
+    When the pane is scrolled up or the ring dropped lines, the first row
+    becomes a dim ``… N earlier lines`` marker, which spends one of the rows
+    the pane was given.
     """
 
     def __init__(self, *, rows: int = 10, max_lines: int = 1000) -> None:
@@ -641,6 +643,9 @@ class Log:
         self._dropped = 0
         self._offset = 0
         self._follow = True
+        #: Wrapped rows counted by the last paint: scrolling past them is
+        #: scrolling past the oldest line, so ``scroll_up`` stops here.
+        self._painted_rows = 0
 
     @property
     def lines(self) -> list[str]:
@@ -658,6 +663,7 @@ class Log:
 
     @property
     def at_bottom(self) -> bool:
+        """Whether the newest line is in view."""
         return self._offset == 0
 
     def append(self, text: str) -> None:
@@ -676,9 +682,20 @@ class Log:
             del self._lines[:overflow]
             self._dropped += overflow
 
+    def _room(self) -> int:
+        """Rows the pane can scroll back without leaving its content.
+
+        The last paint measured them; before that the line count stands in,
+        which is a floor rather than the answer whenever a line wraps and is
+        settled by the next paint.
+        """
+        known = self._painted_rows or self.count + (1 if self._partial else 0)
+        return max(0, known - self._height)
+
     def scroll_up(self, n: int = 1) -> None:
-        self._offset += max(0, int(n))
-        self._follow = False
+        """Scroll back ``n`` rows, stopping at the oldest row in the pane."""
+        self._offset = min(self._offset + max(0, int(n)), self._room())
+        self._follow = self._offset == 0
 
     def scroll_down(self, n: int = 1) -> None:
         self._offset = max(0, self._offset - max(0, int(n)))
@@ -711,7 +728,14 @@ class Log:
         t = _theme.current()
         body, starts = self._flat(width)
         total = len(body)
-        offset = min(self._offset, max(0, total - 1)) if follow else 0
+        self._painted_rows = total
+        offset = min(self._offset, max(0, total - self._height)) if follow else 0
+        if follow:
+            # A paint is the authority on how far the pane can scroll, so the
+            # offset it could not honour is dropped here rather than kept for
+            # `at_bottom` to misreport.
+            self._offset = offset
+            self._follow = offset == 0
         end = max(0, total - offset)
         start = max(0, end - self._height)
         marker = (start > 0 or self._dropped > 0) and self._height >= 3
