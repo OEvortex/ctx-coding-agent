@@ -8,6 +8,52 @@ import sys
 import tempfile
 
 
+def read_text() -> str | None:
+    """The clipboard's text, or ``None`` when it holds none.
+
+    Tries the platform's paste tools in order and returns the first text one
+    of them hands back; no tool installed, a tool that fails, or a clipboard
+    holding an image instead of text gives ``None``. Never raises -- a host
+    pasting into a composer wants silence, not a traceback.
+
+    The Linux paste tools terminate their output with a newline the
+    clipboard does not hold, so exactly one trailing ``\n`` is dropped -- and
+    macOS's ``pbpaste`` is treated the same way for one rule instead of two,
+    which costs a clip that genuinely ends in a blank line.
+    """
+    for command in paste_commands():
+        raw = capture_tool(command)
+        if not raw:
+            continue
+        encoded = raw.decode("utf-8", errors="replace")
+        if encoded.endswith("\n"):
+            encoded = encoded[:-1]
+        return encoded
+    return None
+
+
+def paste_commands() -> tuple[list[str], ...]:
+    """The paste commands tried on this platform, in preference order.
+
+    Public so a host can run the same selection for its own target (an image
+    flavour, say) instead of hard-coding a second list that drifts.
+    """
+    if sys.platform == "darwin":
+        return (["pbpaste"],)
+    if sys.platform == "win32":
+        return (["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"],)
+    commands: list[list[str]] = []
+    if os.environ.get("TERMUX_VERSION"):
+        commands.append(["termux-clipboard-get"])
+    if _on_wayland():
+        # ``--no-newline`` is wl-paste's own answer to the trailing newline
+        # the other tools append; the return of read_text() drops what is left.
+        commands.append(["wl-paste", "--no-newline"])
+    commands.append(["xclip", "-selection", "clipboard", "-o"])
+    commands.append(["xsel", "--clipboard", "--output"])
+    return tuple(commands)
+
+
 def read_image() -> tuple[bytes, str] | None:
     """Read image data from the system clipboard.
 
@@ -26,7 +72,7 @@ def read_image() -> tuple[bytes, str] | None:
         if image:
             return image
 
-    targets = _capture_tool(["xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"])
+    targets = capture_tool(["xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"])
     if targets is not None:
         for line in targets.decode(errors="replace").splitlines():
             target = line.strip()
@@ -94,7 +140,7 @@ def _run_tool(command: list[str], text: str) -> bool:
     return True
 
 
-def _capture_tool(command: list[str]) -> bytes | None:
+def capture_tool(command: list[str]) -> bytes | None:
     """Run a command and return stdout bytes, or None if unavailable/failed."""
     if shutil.which(command[0]) is None:
         return None
@@ -110,7 +156,7 @@ def _capture_tool(command: list[str]) -> bytes | None:
 
 
 def _capture_image(command: list[str]) -> tuple[bytes, str] | None:
-    data = _capture_tool(command)
+    data = capture_tool(command)
     if not data:
         return None
     mime_type = _sniff_mime(data)
@@ -202,3 +248,7 @@ def _sniff_mime(data: bytes) -> str | None:
     if data.startswith(b"BM"):
         return "image/bmp"
     return None
+
+
+#: The pre-rename spelling, kept because ``ctx.code.attachments`` imports it.
+_capture_tool = capture_tool

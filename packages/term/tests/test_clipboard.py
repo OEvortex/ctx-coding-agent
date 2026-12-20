@@ -52,6 +52,14 @@ def _linux(monkeypatch):
     monkeypatch.setattr(clipboard.sys, "platform", "linux")
 
 
+def _darwin(monkeypatch):
+    monkeypatch.setattr(clipboard.sys, "platform", "darwin")
+
+
+def _windows(monkeypatch):
+    monkeypatch.setattr(clipboard.sys, "platform", "win32")
+
+
 class TestCopyTextDispatch:
     def test_osc52_sequence_is_always_emitted(self, monkeypatch, capsys):
         _linux(monkeypatch)
@@ -273,3 +281,175 @@ class TestCaptureTool:
         _which_all(monkeypatch)
         _install_run(monkeypatch, lambda command, kwargs: (_ for _ in ()).throw(OSError()))
         assert clipboard._capture_tool(["xclip"]) is None
+
+
+class TestReadText:
+    def test_no_tool_available_is_none(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        _which_none(monkeypatch)
+        assert clipboard.read_text() is None
+
+    def test_tool_returns_text(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        _which_all(monkeypatch)
+        fake = _install_run(monkeypatch, lambda command, kwargs: b"hello clipboard")
+        assert clipboard.read_text() == "hello clipboard"
+        assert fake.calls[0][0] == ["xclip", "-selection", "clipboard", "-o"]
+
+    def test_darwin_uses_pbpaste(self, monkeypatch):
+        _darwin(monkeypatch)
+        _which_all(monkeypatch)
+        fake = _install_run(monkeypatch, lambda command, kwargs: b"from mac")
+        assert clipboard.read_text() == "from mac"
+        assert fake.calls[0][0] == ["pbpaste"]
+
+    def test_windows_uses_powershell(self, monkeypatch):
+        _windows(monkeypatch)
+        _which_all(monkeypatch)
+        fake = _install_run(monkeypatch, lambda command, kwargs: b"from win")
+        assert clipboard.read_text() == "from win"
+        assert fake.calls[0][0][0] == "powershell"
+
+    def test_wayland_prefers_wl_paste(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+        _which_all(monkeypatch)
+        fake = _install_run(monkeypatch, lambda command, kwargs: b"wayland text")
+        assert clipboard.read_text() == "wayland text"
+        assert fake.calls[0][0] == ["wl-paste", "--no-newline"]
+
+    def test_wayland_falls_through_to_xclip(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+        _which_all(monkeypatch)
+
+        def handler(command, kwargs):
+            if command[0] == "wl-paste":
+                raise subprocess.CalledProcessError(1, command)
+            return b"x11 text"
+
+        _install_run(monkeypatch, handler)
+        assert clipboard.read_text() == "x11 text"
+
+    def test_plain_x11_tries_xclip_then_xsel(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        _which_all(monkeypatch)
+        fake = _install_run(monkeypatch, lambda command, kwargs: b"")
+        assert clipboard.read_text() is None
+        assert [call[0][0] for call in fake.calls] == ["xclip", "xsel"]
+
+    def test_non_zero_exit_is_none(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        _which_all(monkeypatch)
+        _install_run(
+            monkeypatch,
+            lambda command, kwargs: (_ for _ in ()).throw(
+                subprocess.CalledProcessError(1, command)
+            ),
+        )
+        assert clipboard.read_text() is None
+
+    def test_oserror_is_none(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        _which_all(monkeypatch)
+        _install_run(monkeypatch, lambda command, kwargs: (_ for _ in ()).throw(OSError()))
+        assert clipboard.read_text() is None
+
+    def test_one_trailing_newline_is_dropped(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        _which_all(monkeypatch)
+        _install_run(monkeypatch, lambda command, kwargs: b"pasted line\n")
+        assert clipboard.read_text() == "pasted line"
+
+    def test_a_second_trailing_newline_survives(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        _which_all(monkeypatch)
+        _install_run(monkeypatch, lambda command, kwargs: b"blank line\n\n")
+        assert clipboard.read_text() == "blank line\n"
+
+    def test_interior_newlines_are_kept(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        _which_all(monkeypatch)
+        _install_run(monkeypatch, lambda command, kwargs: b"one\ntwo\nthree")
+        assert clipboard.read_text() == "one\ntwo\nthree"
+
+    def test_undecodable_bytes_are_replaced_not_raised(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        _which_all(monkeypatch)
+        _install_run(monkeypatch, lambda command, kwargs: b"ok\xff\xfe")
+        assert clipboard.read_text() == "ok\ufffd\ufffd"
+
+    def test_an_empty_clipboard_is_none(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        _which_all(monkeypatch)
+        _install_run(monkeypatch, lambda command, kwargs: b"")
+        assert clipboard.read_text() is None
+
+
+class TestPasteCommands:
+    def test_linux_order_prefers_the_newest_protocol(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+        names = [command[0] for command in clipboard.paste_commands()]
+        assert names == ["wl-paste", "xclip", "xsel"]
+
+    def test_termux_comes_first(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        monkeypatch.setenv("TERMUX_VERSION", "0.118")
+        assert clipboard.paste_commands()[0] == ["termux-clipboard-get"]
+
+    def test_macos_is_pbpaste_alone(self, monkeypatch):
+        _darwin(monkeypatch)
+        assert clipboard.paste_commands() == (["pbpaste"],)
+
+    def test_windows_is_powershell_alone(self, monkeypatch):
+        _windows(monkeypatch)
+        assert len(clipboard.paste_commands()) == 1
+        assert clipboard.paste_commands()[0][0] == "powershell"
+
+
+class TestCaptureToolIsPublic:
+    def test_the_old_private_name_is_the_same_function(self):
+        assert clipboard._capture_tool is clipboard.capture_tool
+
+    def test_public_name_reads_stdout(self, monkeypatch):
+        _which_all(monkeypatch)
+        _install_run(monkeypatch, lambda command, kwargs: b"raw")
+        assert clipboard.capture_tool(["xclip"]) == b"raw"
+
+
+class TestNoShellInjection:
+    def test_copy_content_never_reaches_a_command_line(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        _which_all(monkeypatch)
+        fake = _install_run(monkeypatch)
+        payload = "$(rm -rf ~); `id`; \"quoted\" 'single' | tee /tmp/x\n"
+        clipboard.copy_text(payload)
+        assert fake.calls, "a copy tool should have run"
+        for command, kwargs in fake.calls:
+            assert all(payload not in part for part in command)
+            assert kwargs["input"] == payload
+            assert "shell" not in kwargs
+
+    def test_pasted_text_with_metacharacters_is_returned_verbatim(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        _which_all(monkeypatch)
+        payload = b"$(id) && rm -rf / ; | cat\n"
+        _install_run(monkeypatch, lambda command, kwargs: payload)
+        assert clipboard.read_text() == "$(id) && rm -rf / ; | cat"
