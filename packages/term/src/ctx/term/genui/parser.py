@@ -30,11 +30,13 @@ _TOKEN_RE = re.compile(
 
 
 class _Tok:
-    __slots__ = ("kind", "text")
+    __slots__ = ("kind", "pos", "text")
 
-    def __init__(self, kind: str, text: str) -> None:
+    def __init__(self, kind: str, text: str, pos: int = -1) -> None:
         self.kind = kind
         self.text = text
+        #: Column of the token in the statement's expression, for parse errors.
+        self.pos = pos
 
 
 def _tok_kind(text: str) -> str:
@@ -74,7 +76,7 @@ def _tokenize(line: str) -> list[_Tok]:
         kind = _tok_kind(text)
         if kind == "ws":
             continue
-        tokens.append(_Tok(kind, text))
+        tokens.append(_Tok(kind, text, match.start()))
     if pos < len(line):
         raise _scan_error(line, pos)
     return tokens
@@ -95,9 +97,19 @@ def _unquote(raw: str) -> str:
 class _Parser:
     """Recursive-descent parser for one assignment line's expression."""
 
-    def __init__(self, tokens: list[_Tok]) -> None:
+    def __init__(self, tokens: list[_Tok], offset: int = 0) -> None:
         self._tokens = tokens
         self._pos = 0
+        #: Column of the first token within the assignment line, so an error
+        #: points at where the reader can see it.
+        self._offset = offset
+
+    def _where(self, tok: _Tok | None = None) -> str:
+        """``" at column 12"`` for a token, empty at the end of a statement."""
+        tok = tok if tok is not None else self.peek()
+        if tok is None or tok.pos < 0:
+            return ""
+        return f" at column {self._offset + tok.pos}"
 
     def peek(self) -> _Tok | None:
         return self._tokens[self._pos] if self._pos < len(self._tokens) else None
@@ -118,7 +130,7 @@ class _Parser:
 
     def expect(self, text: str) -> None:
         if not self.accept(text):
-            raise ValueError(f"expected {text!r}")
+            raise ValueError(f"expected {text!r}{self._where()}")
 
     def at_end(self) -> bool:
         return self._pos >= len(self._tokens)
@@ -190,7 +202,7 @@ class _Parser:
             if self.accept("."):
                 name = self.next()
                 if name.kind != "ident":
-                    raise ValueError("expected field name after '.'")
+                    raise ValueError(f"expected field name after '.'{self._where(name)}")
                 node = ("get", node, name.text)
             elif self.accept("["):
                 index = self.parse_expr()
@@ -216,6 +228,8 @@ class _Parser:
             if self.accept(")"):
                 return args
             self.expect(",")
+            if self.accept(")"):
+                return args  # a single trailing comma: what a formatter writes
 
     def _parse_primary(self) -> tuple:
         tok = self.next()
@@ -251,6 +265,8 @@ class _Parser:
                 if self.accept("]"):
                     return ("arr", items)
                 self.expect(",")
+                if self.accept("]"):
+                    return ("arr", items)  # a single trailing comma
         if tok.text == "{":
             pairs: list[tuple[str, tuple]] = []
             if self.accept("}"):
@@ -262,13 +278,15 @@ class _Parser:
                 elif key.kind == "ident":
                     name = key.text
                 else:
-                    raise ValueError("expected object key")
+                    raise ValueError(f"expected object key{self._where(key)}")
                 self.expect(":")
                 pairs.append((name, self.parse_expr()))
                 if self.accept("}"):
                     return ("obj", pairs)
                 self.expect(",")
-        raise ValueError(f"unexpected {tok.text!r}")
+                if self.accept("}"):
+                    return ("obj", pairs)  # a single trailing comma
+        raise ValueError(f"unexpected {tok.text!r}{self._where(tok)}")
 
 
 @dataclass
@@ -310,11 +328,11 @@ def _balanced(tokens: list[_Tok]) -> bool:
     return depth == 0
 
 
-def _parse_tokens(name: str, tokens: list[_Tok]) -> tuple:
+def _parse_tokens(name: str, tokens: list[_Tok], offset: int = 0) -> tuple:
     if not _balanced(tokens):
         return ("err", "unexpected end of statement")
     try:
-        parser = _Parser(tokens)
+        parser = _Parser(tokens, offset)
         node = parser.parse_expr()
         if not parser.at_end():
             extra = parser.peek()
@@ -364,7 +382,7 @@ def _parse_line(line: str) -> tuple:
         # model output character by character sees the first on most frames,
         # and it must cost that statement, never the program.
         return ("err", str(exc))
-    return _parse_tokens(match.group(1), tokens)
+    return _parse_tokens(match.group(1), tokens, match.start(2))
 
 
 def _open_depth(text: str) -> int:
@@ -421,7 +439,7 @@ class _TailLine:
             # yet, and the scan stays where it stopped so the next chunk only
             # picks up what is new.
             return ("err", "unexpected end of statement")
-        return _parse_tokens(match.group(1), tokens)
+        return _parse_tokens(match.group(1), tokens, match.start(2))
 
     def _scan(self, rhs: str) -> tuple[list[_Tok], bool]:
         if not rhs.startswith(self.rhs) or self.resume > len(rhs):
@@ -442,7 +460,7 @@ class _TailLine:
             if kind == "ws":
                 continue
             last_start = match.start()
-            last_token = _Tok(kind, text)
+            last_token = _Tok(kind, text, match.start())
             tokens.append(last_token)
         else:
             complete = pos == len(rhs)

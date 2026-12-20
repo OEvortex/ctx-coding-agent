@@ -129,6 +129,28 @@ class TestStreaming:
         assert ui.is_complete
         assert ui.render(64) and not ui.last_errors
 
+    def test_trailing_comma_in_lists_and_calls(self):
+        # What a formatter (or a model writing one item per line) leaves behind.
+        ui = genui.GenUI('root = Col([\n  Text("a"),\n  Text("b"),\n])\n')
+        assert ui.errors == []
+        text = plain(ui.render(40))
+        assert "a" in text and "b" in text
+        assert genui.GenUI('root = Text("a", "sm",)').errors == []
+        assert genui.GenUI('root = Text([1, 2, 3,][0] + "")').errors == []
+        assert genui.GenUI('root = Text(@Round([1.6,][0]) + "")').errors == []
+
+    def test_double_comma_is_an_error_that_names_the_spot(self):
+        for source in ('root = Text([1,,2][0] + "")', 'root = Text("a",, "sm")'):
+            ui = genui.GenUI(source)
+            assert len(ui.errors) == 1, ui.errors
+            assert "unexpected ','" in ui.errors[0] and "column" in ui.errors[0], ui.errors
+
+    def test_missing_comma_is_an_error_that_names_the_spot(self):
+        for source in ('root = Text([1 2][0] + "")', 'root = Text("a" "sm")'):
+            ui = genui.GenUI(source)
+            assert len(ui.errors) == 1, ui.errors
+            assert "expected ','" in ui.errors[0] and "column" in ui.errors[0], ui.errors
+
     def test_references_may_precede_definitions(self):
         # Hoisting: root is first, data last (the streaming order).
         rows = genui.render(STEPPER, 70)
