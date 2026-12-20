@@ -1,11 +1,14 @@
 """Every ctx.term renderer on one screen, switchable with a key.
 
-Eight panes, each one a module of the toolkit: rendered markdown (headings,
+Ten panes, each one a module of the toolkit: rendered markdown (headings,
 nested lists, a table that shrinks, footnotes, a highlighted code block,
 untrusted tool output), a ``ctx.term.diff`` card and split of a real patch, a
-``ctx.term.table`` of mixed-width data, ``chrome`` boxes/progress/spinner, a
-``formatting`` humaniser sampler, a grouped multi-select ``menu``, a ``genui``
-page, and the logo through ``graphics`` when Pillow is installed.
+``ctx.term.table`` of mixed-width data, ``chrome`` boxes/tabs/progress with a
+composed overlay, a ``formatting`` humaniser sampler beside
+``chrome.sparkline`` and ``chrome.digits``, a grouped multi-select ``menu``, a
+``genui`` page, the logo through ``graphics`` when Pillow is installed, a
+foldable ``chrome.Tree`` of files and a ``chrome.Log`` streaming a simulated
+tool output.
 
 The frame itself is built from the library it shows: the tab strip is
 ``chrome.tabs``, a pane with columns is laid out by ``layout.split``, and the
@@ -16,9 +19,11 @@ chrome pane floats a card over a body with ``layout.overlay`` and
     uv run python packages/term/examples/gallery.py --cols 100 --rows 30
     uv run python packages/term/examples/gallery.py --capture            # 3 plain frames
 
-Keys: ``1``..``8`` or ``n``/``p`` switch panes, arrows and PgUp/PgDn scroll,
-letters filter the menu, ``space`` toggles a menu row, ``tab`` focuses a genui
-widget, ``q``/``esc``/``ctrl+c`` quit.
+Keys: ``1``..``9`` and ``0`` for the tenth pane (or ``n``/``p``) switch panes,
+arrows and PgUp/PgDn scroll one; in *files* the arrows move the tree cursor and
+``enter``/``space`` folds the node under it; in *stream* PgUp freezes the log
+and PgDn walks back onto its tail; letters filter the menu and ``space``
+toggles a row; ``tab`` focuses a genui widget; ``q``/``esc``/``ctrl+c`` quit.
 
 **Screen mode.** The demo takes the alternate screen and leaves mouse reporting
 off. The frame is a fixed grid (``--cols``/``--rows`` or the terminal's own
@@ -69,14 +74,16 @@ PANES: tuple[tuple[str, str, str], ...] = (
     ("diff", "diff", "ctx.term.diff"),
     ("table", "table", "ctx.term.table"),
     ("chrome", "chrome", "ctx.term.chrome"),
-    ("numbers", "numbers", "ctx.term.formatting"),
+    ("numbers", "numbers", "ctx.term.formatting + chrome.sparkline/digits"),
     ("menu", "menu", "ctx.term.menu"),
     ("genui", "genui", "ctx.term.genui"),
     ("graphics", "graphics", "ctx.term.graphics"),
+    ("files", "files", "ctx.term.chrome.Tree"),
+    ("stream", "stream", "ctx.term.chrome.Log + chrome.sparkline/digits"),
 )
 
-#: The key that jumps to each pane, in tab order.
-_KEY_ORDER = "12345678"
+#: The key that jumps to each pane, in tab order: ``0`` is the tenth.
+_KEY_ORDER = "1234567890"
 
 #: The three panes ``--capture`` prints, in order.
 CAPTURE_PANES: tuple[str, ...] = ("markdown", "diff", "table")
@@ -86,6 +93,13 @@ QUIT_KEYS = frozenset({"q", "esc", "ctrl+c"})
 
 #: Seconds between spinner frames (the host owns the clock).
 SPIN_INTERVAL = 0.09
+
+#: Seconds between lines of the simulated tool stream.
+STREAM_INTERVAL = 0.08
+
+#: Seconds of stream already in the log when a frame is first painted, so
+#: ``--capture`` prints the same bytes on every run.
+STREAM_SEED = 44
 
 #: The logo ``graphics`` paints, relative to this file.
 LOGO = Path(__file__).resolve().parent.parent / "logo.png"
@@ -177,6 +191,112 @@ WORKERS: list[list[str]] = [
     [UNTRUSTED, "queued", "0", "—"],
 ]
 
+#: The files pane's tree: nested tuples, a third item folding a node, a CJK
+#: filename to prove a wide glyph is measured, not counted.
+FILES: list[object] = [
+    (
+        "packages",
+        [
+            (
+                "term",
+                [
+                    (
+                        "src",
+                        [
+                            (
+                                "ctx",
+                                [("term", ["ansi.py", "chrome.py", "layout.py", "viewport.py"])],
+                            )
+                        ],
+                    ),
+                    ("tests", ["test_chrome.py", "test_gallery.py", "test_selection.py"]),
+                    ("examples", ["gallery.py", "genui_demo.py"]),
+                    "pyproject.toml",
+                ],
+            ),
+            ("code", ["app.py", "tui"]),
+        ],
+    ),
+    ("docs", ["gallery.md", "api-reference.md", "日本語のノート.md"], False),
+    "README.md",
+]
+
+#: The simulated tool output the stream pane streams, one line per tick. Past
+#: the script a steady drain keeps arriving, so follow mode always has news.
+STREAM_SCRIPT: tuple[str, ...] = (
+    "$ ctx run 'uv run pytest packages/term/tests -q'",
+    "packages/term/tests/test_ansi.py ............            [  4%]",
+    "packages/term/tests/test_canvas.py ..........            [  8%]",
+    "packages/term/tests/test_chrome.py ..................   [ 14%]",
+    "packages/term/tests/test_compose.py .......              [ 17%]",
+    "packages/term/tests/test_diff.py ....................    [ 23%]",
+    "packages/term/tests/test_layout.py ..........            [ 27%]",
+    "packages/term/tests/test_markdown.py ................   [ 33%]",
+    "packages/term/tests/test_selection.py ......             [ 36%]",
+    "  · worker 2/4 · 1,204 rows · 3.1 µs/row · no dirty rows",
+    "packages/term/tests/test_table.py .....                  [ 40%]",
+    "packages/term/tests/test_viewport.py ............        [ 45%]",
+    "packages/term/tests/test_gallery.py ....                 [ 48%]",
+    "  · canvas.compose: 12 layers, 0 ghost rows",
+    "packages/term/tests/test_genui.py ..........             [ 53%]",
+    "packages/term/tests/test_terminal.py .......             [ 56%]",
+    "  · full_screen=True · alternate screen restored on exit",
+    "packages/term/tests/test_clipboard.py ...                [ 59%]",
+    "packages/term/tests/test_fuzzy.py ........               [ 63%]",
+    "packages/term/tests/test_keys.py .................       [ 68%]",
+    "packages/term/tests/test_latex.py .......                [ 71%]",
+    "packages/term/tests/test_theme.py .....                  [ 74%]",
+    "packages/term/tests/test_formatting.py ......            [ 78%]",
+    "packages/term/tests/test_layout.py ..........            [ 82%]",
+    "packages/term/tests/test_perf.py ...                     [ 84%]",
+    "packages/term/tests/test_public_api.py ......            [ 87%]",
+    "packages/term/tests/test_gallery.py ....                 [ 90%]",
+    "  · 1,697 passed · 0 failed · 0.94 s",
+    "$ ctx run 'uv run ruff check .'",
+    "All checks passed!",
+    "$ ctx run 'uv run ty check .'",
+    "All checks passed!",
+    "$ ctx run 'uv run python packages/term/examples/gallery.py'",
+    "gallery: alternate screen · 90x26 · 10 panes",
+    "  · repaint 41 µs · 0 dirty rows · canvas.compose hit",
+)
+
+#: Frame latencies the numbers pane's sparkline draws, in milliseconds.
+LATENCIES: tuple[float, ...] = (
+    12.4,
+    11.8,
+    13.1,
+    19.6,
+    17.2,
+    14.0,
+    12.9,
+    12.2,
+    24.7,
+    31.4,
+    22.8,
+    15.1,
+    13.6,
+    12.8,
+    12.1,
+    11.9,
+    18.3,
+    16.4,
+    13.2,
+    12.6,
+)
+
+#: Rows drained per second the stream pane's sparkline draws.
+DRAIN: tuple[int, ...] = (3, 5, 4, 9, 12, 7, 6, 8, 14, 11, 9, 15, 18, 12, 10, 9, 13, 16, 11, 8)
+
+
+def stream_line(index: int) -> str:
+    """Line ``index`` of the simulated stream: the script, then a steady drain."""
+    if index < len(STREAM_SCRIPT):
+        return STREAM_SCRIPT[index]
+    step = index - len(STREAM_SCRIPT) + 1
+    return f"  · drain {step:>3} · {(step * 37) % 900 + 100} rows · {(step * 7) % 9 + 200} µs"
+
+
 #: ``formatting`` helper, the input it got, and what it returned.
 NUMBERS: list[tuple[str, str, str]] = [
     ("duration", "0.42", formatting.duration(0.42)),
@@ -245,6 +365,8 @@ HINTS = {
     "menu": "letters filter · space toggles",
     "genui": "tab focuses a widget · arrows change it",
     "graphics": "half blocks, two pixels per cell",
+    "files": "↑↓ move · enter/space fold · the preview follows",
+    "stream": "a line every 80 ms · PgUp freezes · PgDn follows",
 }
 
 
@@ -295,6 +417,13 @@ class Gallery:
     scroll: dict[str, int] = field(default_factory=dict)
     picker: menu.Menu = field(default_factory=_menu_items)
     ui: GenUI = field(default_factory=lambda: GenUI(GENUI_PROGRAM))
+    #: The files pane's tree, the visible row the cursor sits on.
+    tree: chrome.Tree = field(default_factory=lambda: chrome.Tree(FILES))
+    tree_row: int = 8
+    #: Lines of the simulated stream that have been appended so far.
+    stream_pos: int = STREAM_SEED
+    _log: chrome.Log | None = field(default=None, repr=False)
+    _log_height: int = 0
     _cache: dict[tuple[str, int, int, int], list[str]] = field(default_factory=dict, repr=False)
 
     # -- panes -------------------------------------------------------------
@@ -414,14 +543,130 @@ class Gallery:
         return self._columns(cols, [("panels", "56%", panels), ("strip", None, strip)])
 
     def _pane_numbers(self, cols: int) -> list[str]:
-        rows = [self._caption("ctx.term.formatting · one home for the humanisers")]
-        rows += table.render(
-            [["helper", "input", "output"], *[[h, i, o] for h, i, o in NUMBERS]],
-            cols,
-            headers=True,
-            align="lll",
+        data = [["helper", "input", "output"], *[[h, i, o] for h, i, o in NUMBERS]]
+
+        def helpers(width: int) -> list[str]:
+            return [
+                self._caption("ctx.term.formatting · one home for the humanisers"),
+                *table.render(data, width, headers=True, align="lll", wrap=False),
+            ]
+
+        def glyphs(width: int) -> list[str]:
+            t = theme.current()
+            bar = max(6, width - 2)
+            return [
+                self._caption("chrome.sparkline · blocks"),
+                chrome.sparkline(LATENCIES, bar),
+                self._caption("chrome.sparkline · ascii"),
+                chrome.sparkline(DRAIN, bar, style="ascii"),
+                "",
+                self._caption("chrome.digits · seven"),
+                *(f"{t.tag_style}{row}{ansi.RESET}" for row in chrome.digits(1565, style="seven")),
+                "",
+                self._caption("chrome.digits · plain"),
+                *(f"{t.tag_style}{row}{ansi.RESET}" for row in chrome.digits(41828.5)),
+            ]
+
+        return self._columns(cols, [("helpers", "64%", helpers), ("glyphs", None, glyphs)])
+
+    def _pane_files(self, cols: int) -> list[str]:
+        tree = self.tree
+        visible = tree.flatten()
+        self.tree_row = max(0, min(self.tree_row, len(visible) - 1))
+        node = tree.index_at(self.tree_row) if visible else None
+        label, depth, _is_last = visible[self.tree_row] if visible else ("", 0, True)
+        # A node has children when the next visible row sits a level deeper.
+        following = visible[self.tree_row + 1] if self.tree_row + 1 < len(visible) else None
+        has_children = following is not None and following[1] > depth
+        if not has_children or node is None:
+            folded = "—"
+        else:
+            folded = "open" if tree.is_expanded(node) else "folded"
+
+        def tree_column(width: int) -> list[str]:
+            return [
+                self._caption("ctx.term.chrome.Tree · one folded node"),
+                *tree.rows(width, cursor=node),
+            ]
+
+        def preview(width: int) -> list[str]:
+            t = theme.current()
+            rows = [
+                self._caption("the node under the cursor"),
+                *chrome.box(
+                    [
+                        f"{t.tag_style}{label}{ansi.RESET}",
+                        "",
+                        f"{t.dim_style}depth{ansi.RESET}      {depth}",
+                        f"{t.dim_style}fold{ansi.RESET}       {folded}",
+                        f"{t.dim_style}tree{ansi.RESET}       {len(tree)} nodes",
+                        f"{t.dim_style}visible{ansi.RESET}    {len(visible)} rows",
+                    ],
+                    width,
+                    title=label,
+                    right=f"{self.tree_row + 1}/{len(visible)}",
+                    foot="chrome.box",
+                ),
+            ]
+            return rows
+
+        return self._columns(cols, [("tree", "48%", tree_column), ("preview", None, preview)])
+
+    def _pane_stream(self, cols: int) -> list[str]:
+        t = theme.current()
+        log = self.log_view()
+
+        def tail(width: int) -> list[str]:
+            return [
+                self._caption(f"ctx.term.chrome.log · follow {'on' if log.at_bottom else 'off'}"),
+                *log.rows(width),
+            ]
+
+        def meter(width: int) -> list[str]:
+            bar = max(6, width - 2)
+            return [
+                self._caption("rows/s"),
+                chrome.sparkline(DRAIN, bar),
+                "",
+                self._caption("lines in the ring"),
+                *(
+                    f"{t.tag_style}{row}{ansi.RESET}"
+                    for row in chrome.digits(log.count, style="seven")
+                ),
+                "",
+                f"{t.dim_style}dropped{ansi.RESET}  {log.dropped}",
+                f"{t.dim_style}follow{ansi.RESET}   {'on' if log.at_bottom else 'off'}",
+            ]
+
+        rows = self._columns(cols, [("log", "72%", tail), ("meter", None, meter)])
+        if log.at_bottom:
+            return rows
+        badge = chrome.box(
+            [f"{t.tag_style}⏸ frozen{ansi.RESET}", "PgDn to follow"], 16, title="follow"
         )
-        return rows
+        log_width = dict(layout.split(cols, [("log", "72%"), ("meter", None)], gap=2))["log"].width
+        layers = layout.overlay(rows, badge, x=max(0, log_width - 18), y=1)
+        return canvas.compose(layers, cols, len(rows))
+
+    def log_view(self) -> chrome.Log:
+        """The stream pane's log, replayed when the frame's body resizes."""
+        height = max(1, self.body_rows - 1)
+        if self._log is None or self._log_height != height:
+            log = chrome.Log(rows=height)
+            for index in range(self.stream_pos):
+                log.append(stream_line(index) + "\n")
+            self._log, self._log_height = log, height
+        return self._log
+
+    def advance(self) -> None:
+        """Append one line of the simulated stream (live mode only)."""
+        self.log_view().append(stream_line(self.stream_pos) + "\n")
+        self.stream_pos += 1
+        self.version += 1
+
+    def period(self) -> float | None:
+        """Seconds between self-driven repaints, or ``None`` for a key-driven pane."""
+        return {"chrome": SPIN_INTERVAL, "stream": STREAM_INTERVAL}.get(self.pane)
 
     def _pane_menu(self, cols: int) -> list[str]:
         items = self.picker
@@ -560,7 +805,7 @@ class Gallery:
 
     def _footer(self, cols: int) -> str:
         name = PANES[self.index()][0]
-        left = f"{HINTS[name]} · 1-8 / n p panes · q quits"
+        left = f"{HINTS[name]} · 1-9 0 / n p panes · q quits"
         right = "all rows" if self.hidden <= 0 else f"↓ {self.hidden} more"
         return chrome.status_line(cols=cols, left=left, right=right)
 
@@ -585,8 +830,10 @@ class Gallery:
         """One key event; ``False`` means quit."""
         if event in QUIT_KEYS:
             return False
-        if len(event) == 1 and event.isdigit() and 1 <= int(event) <= len(PANES):
-            self.select(PANES[int(event) - 1][0])
+        if len(event) == 1 and event.isdigit():
+            slot = (int(event) - 1) % 10
+            if slot < len(PANES):
+                self.select(PANES[slot][0])
             return True
         if event in ("n", "]"):
             self.cycle(1)
@@ -594,12 +841,12 @@ class Gallery:
         if event in ("p", "["):
             self.cycle(-1)
             return True
+        if self._pane_key(event):
+            return True
         if event in ("pageup", "pagedown", "home", "end"):
             page = max(1, self.rows - 6)
             delta = {"pageup": -page, "pagedown": page, "home": -(10**6), "end": 10**6}[event]
             self._scroll(delta)
-            return True
-        if self._pane_key(event):
             return True
         if event in ("up", "down"):
             self._scroll(-1 if event == "up" else 1)
@@ -608,6 +855,10 @@ class Gallery:
     def _pane_key(self, event: str) -> bool:
         if self.pane == "menu":
             return self._menu_key(event)
+        if self.pane == "files":
+            return self._files_key(event)
+        if self.pane == "stream":
+            return self._stream_key(event)
         if self.pane == "genui":
             try:
                 consumed = self.ui.handle_key(event)
@@ -618,6 +869,57 @@ class Gallery:
                 self.dirty = True
             return consumed
         return False
+
+    def _files_key(self, event: str) -> bool:
+        """Arrows walk the visible rows, enter and space fold the one under them."""
+        visible = self.tree.flatten()
+        if not visible:
+            return False
+        if event in ("up", "down"):
+            step = 1 if event == "down" else -1
+            self.tree_row = max(0, min(self.tree_row + step, len(visible) - 1))
+            self._reveal(1 + self.tree_row)
+        elif event in ("enter", "space", " "):
+            node = self.tree.index_at(self.tree_row)
+            if node is None:
+                return False
+            self.tree.toggle(node)
+        else:
+            return False
+        self.version += 1
+        self.dirty = True
+        return True
+
+    def _reveal(self, row: int) -> None:
+        """Scroll the pane so content ``row`` sits inside the reader's window."""
+        height = self.body_rows
+        scroll = self.scroll.get(self.pane, 0)
+        if row < scroll:
+            self.scroll[self.pane] = row
+        elif row >= scroll + height:
+            self.scroll[self.pane] = row - height + 1
+
+    def _stream_key(self, event: str) -> bool:
+        """PgUp freezes the log, PgDn walks back onto its tail and follows again."""
+        log = self.log_view()
+        page = max(1, self.body_rows - 2)
+        if event == "pageup":
+            log.scroll_up(page)
+        elif event == "pagedown":
+            log.scroll_down(page)
+        elif event == "up":
+            log.scroll_up(1)
+        elif event == "down":
+            log.scroll_down(1)
+        elif event == "home":
+            log.scroll_up(10**6)
+        elif event == "end":
+            log.to_bottom()
+        else:
+            return False
+        self.version += 1
+        self.dirty = True
+        return True
 
     def _menu_key(self, event: str) -> bool:
         items = self.picker
@@ -676,7 +978,7 @@ def run_live(gallery: Gallery) -> int:
         print(f"gallery: {exc}", file=sys.stderr)
         return 1
     decoder = keys_mod.KeyDecoder()
-    painted = 0.0
+    painted = time.monotonic()
     try:
         term.set_title("ctx.term gallery")
         while True:
@@ -685,10 +987,14 @@ def run_live(gallery: Gallery) -> int:
                 gallery.cols, gallery.rows = max(24, width), max(10, height)
                 gallery.dirty = True
             now = time.monotonic()
-            if gallery.dirty or (gallery.pane == "chrome" and now - painted >= SPIN_INTERVAL):
+            period = gallery.period()
+            if period is not None and now - painted >= period:
                 gallery.tick = int(now / SPIN_INTERVAL)
-                gallery.dirty = False
+                gallery.advance()
+                gallery.dirty = True
                 painted = now
+            if gallery.dirty:
+                gallery.dirty = False
                 term.write(paint(gallery.frame()))
             for event in decoder.feed(term.read_available()):
                 if not gallery.handle(event):
