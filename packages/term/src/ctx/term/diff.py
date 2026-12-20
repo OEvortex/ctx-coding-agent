@@ -565,6 +565,13 @@ def _fold_label(count: int, gutter: int, cols: int, palette: Mapping[str, str]) 
     return ansi.clip_ellipsis(text, cols)
 
 
+def _gutter_fold(count: int, gutter: int, cols: int, palette: Mapping[str, str]) -> str:
+    """A fold row in the shapes that keep a gutter: dots stand in for the number."""
+    dots = "·" * min(3, gutter)
+    text = f"{palette['muted']}  {dots.rjust(gutter)} │ {_count_text(count)}{palette['reset']}"
+    return ansi.clip_ellipsis(text, cols)
+
+
 def _boxed_fold(
     count: int, gutter: int, inner: int, border: str, palette: Mapping[str, str]
 ) -> str:
@@ -784,9 +791,10 @@ def _unified(
     gutter = _gutter_width([row for hunk in section.hunks for row in hunk.rows])
     width = max(1, cols - gutter - (8 if style == "bar" else 7))
     several = len(section.hunks) > 1 and not section.window
+    fold_row = _gutter_fold if style in _RULED_STYLES else _fold_label
     for hunk, rows in _rows_of(section, emphasis):
         if hunk.fold:
-            out.append(_fold_label(hunk.fold, gutter, cols, palette))
+            out.append(fold_row(hunk.fold, gutter, cols, palette))
         if several:
             out.append(_hunk_label(_bounds(rows), palette))
         for row in rows:
@@ -798,13 +806,15 @@ def _unified(
                 lead = f"{muted}  {cell} │{reset}"
                 if style == "bar":
                     out.append(f"{lead}{_accent(row, palette)}{sign} {fg}{chunk}{reset}")
-                elif style == "soft" and bg:
-                    pad = " " * max(0, width - ansi.width(chunk))
+                elif style == "soft":
+                    # The marking cell is always spent; only a changed row
+                    # carries its tint out to the end of the column.
+                    pad = " " * max(0, width - ansi.width(chunk)) if bg else ""
                     out.append(f"{lead} {sign} {bg}{fg}{chunk}{pad}{reset}")
                 else:
                     out.append(f"{lead}{sign} {fg}{chunk}{reset}")
     if section.trailing:
-        out.append(_fold_label(section.trailing, gutter, cols, palette))
+        out.append(fold_row(section.trailing, gutter, cols, palette))
     return out
 
 
