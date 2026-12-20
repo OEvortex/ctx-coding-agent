@@ -37,6 +37,9 @@ def hermetic_env(monkeypatch):
     # left it plain (NO_COLOR) would leak into every later one.
     theme.apply_theme(theme.VX_DARK)
     ansi.char_width.cache_clear()
+    # ``_width_cached`` is the historical name of the memoized ``ansi.width``,
+    # i.e. the same function and the same cache: clearing it here covers
+    # ``width`` too, and is the only reset point for a new width cache.
     ansi._width_cached.cache_clear()
     yield
     theme.apply_theme(theme.VX_DARK)

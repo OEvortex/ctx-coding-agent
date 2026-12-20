@@ -30,6 +30,7 @@ and painting.
 - [html.md](html.md) — HTML/CSS renderer and its builder.
 - [latex.md](latex.md) — LaTeX math.
 - [graphics.md](graphics.md) — images, GIFs, pixel protocols.
+- [performance.md](performance.md) — the benchmark harness, what each case measures, and measured before/after numbers.
 
 One import is enough. Submodules load on first touch, numpy-style:
 
