@@ -2,7 +2,7 @@
 
 import timeit
 
-from ctx.term.latex import preprocess_latex
+from ctx.term.latex import _preprocess_cached, preprocess_latex
 
 # A realistic ~450 char chunk of markdown with mixed inline/display math.
 CORPUS = r"""# Markov Chains
@@ -83,13 +83,20 @@ def test_preprocess_latex_unmatched_dollars() -> None:
     assert elapsed < 2.0, f"unmatched-$ preprocess took {elapsed:.2f}s"
 
 
+def _cold(text: str) -> None:
+    _preprocess_cached.cache_clear()
+    preprocess_latex(text)
+
+
 def test_preprocess_latex_scaling() -> None:
     """10x input should not blow up super-linearly (catches quadratic scans)."""
     small = CORPUS
     large = CORPUS * 10
 
-    t_small = timeit.timeit(lambda: preprocess_latex(small), number=50)
-    t_large = timeit.timeit(lambda: preprocess_latex(large), number=50)
+    # Cold: conversion is memoised per text now, so a warmed corpus would time
+    # a dict hit against a real conversion and say nothing about scaling.
+    t_small = timeit.timeit(lambda: _cold(small), number=50)
+    t_large = timeit.timeit(lambda: _cold(large), number=50)
 
     # Per-unit work for 10x input may be up to ~3x the 1x work (generous).
     ratio = (t_large / 50) / (t_small / 50)
@@ -98,3 +105,23 @@ def test_preprocess_latex_scaling() -> None:
         f"ratio={ratio:.2f}"
     )
     assert ratio < 30.0, f"10x input took {ratio:.1f}x the per-call time"
+
+
+def test_preprocess_is_memoised_per_text() -> None:
+    """A repaint converts the same reply again: the second call is a dict hit."""
+    _preprocess_cached.cache_clear()
+    first = preprocess_latex(CORPUS)
+    assert _preprocess_cached.cache_info().hits == 0
+    assert preprocess_latex(CORPUS) == first
+    assert _preprocess_cached.cache_info().hits == 1
+
+
+def test_preprocess_caches_unicode_and_ascii_separately() -> None:
+    """The terminal's Unicode choice is part of the key, not something a hit hides."""
+    _preprocess_cached.cache_clear()
+    math = r"$\alpha \ge \beta$"
+    unicode_out = preprocess_latex(math, unicode=True)
+    ascii_out = preprocess_latex(math, unicode=False)
+    assert unicode_out != ascii_out
+    assert preprocess_latex(math, unicode=True) == unicode_out
+    assert preprocess_latex(math, unicode=False) == ascii_out

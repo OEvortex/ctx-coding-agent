@@ -14,6 +14,7 @@ radical (``\\sqrt``) are laid out as a real grid by
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from .ascii import _ascii_fallback, _unicode_enabled
 from .convert import _convert_math
@@ -165,8 +166,17 @@ def preprocess_latex(text: str, unicode: bool | None = None) -> str:
         unicode: If True, convert to Unicode (default behavior). If False, convert to
             ASCII approximations. If None, auto-detect from environment.
     """
-    effective_unicode = _unicode_enabled(unicode)
+    return _preprocess_cached(text, _unicode_enabled(unicode))
 
+
+@lru_cache(maxsize=64)
+def _preprocess_cached(text: str, effective_unicode: bool) -> str:
+    """The conversion itself, memoised on text and the resolved Unicode choice.
+
+    A reply re-renders on every streamed token, every resize and every repaint,
+    and the math in the parts that have already settled converts to the same
+    string each time; nothing here reads the theme or any other global.
+    """
     if "$" not in text and "\\(" not in text and "\\[" not in text and "\\begin{" not in text:
         return text
 
