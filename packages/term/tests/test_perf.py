@@ -110,7 +110,12 @@ def _cold_markdown():
 BUDGETS = [
     ("canvas quiet frame 50x100", _painter_quiet, 200, 120.0),
     ("canvas one-dirty-row frame", _painter_one_row, 200, 150.0),
-    ("canvas all-new-rows frame", _painter_all_new, 100, 500.0),
+    # Every row carries a fresh stamp, so this fixture never repeats a row and
+    # always takes the uncached path: 50 rows of ANSI at ~7 us each. Measured
+    # 316-520 us (best of 100, fresh process) on the reference machine, i.e.
+    # the old 500 us ceiling sat inside the noise; 3x the 360 us median still
+    # fails an order-of-magnitude regression.
+    ("canvas all-new-rows frame", _painter_all_new, 100, 1200.0),
     ("ansi.wrap plain paragraph", lambda: lambda: ansi.wrap(_PLAIN, 40), 200, 120.0),
     ("ansi.wrap styled paragraph", lambda: lambda: ansi.wrap(_STYLED, 40), 100, 600.0),
     (
