@@ -123,9 +123,14 @@ silently left-aligning.
 | `none` | ` ` | none | none |
 
 ```
-CON…|IMAGE      |STAT…|  PORTS
-----+-----------+-----+-------
-vtx…|ghcr.io/vo…|Up 3…|127.0.…
+CONTA IMAGE        STATUS    PORTS
+INER                              
+vtx-w ghcr.io/vort Up 3   127.0.0.
+eb    ex/web:1.4   hours    1:8000
+vtx-d postgres:16  Up 3       5432
+b                  hours
+vtx-c redis:7      Exited        -
+ache               (0)
 ```
 
 `none` draws a plain aligned grid with a single space between columns and no
@@ -149,11 +154,11 @@ its `cols` on both kinds of terminal.
 ## Untrusted cells
 
 Cells may come straight from tool stdout, so each one goes through
-`ansi.sanitize_line` before it is measured:
+`ansi.sanitize_text` before it is measured:
 
 - an SGR colour or an OSC 8 hyperlink survives -- it only styles or links;
 - any other escape (`ESC [ 2J`, a window title) is dropped;
-- a newline becomes nothing, so a cell cannot split its row;
+- a newline is a hard line break; a `\r` becomes nothing;
 - a tab is expanded to the spaces it would advance, because a tab measured
   from the cell's start would widen the row by a different amount once the
   cell sits mid-row;
@@ -165,9 +170,9 @@ row parsed from JSON or a list of numbers needs no conversion first.
 
 ## Table vs. genui's `Table`
 
-`genui`'s `Table(columns, rows)` component wraps a long cell onto extra rows
-inside the widget and reads cell text as markup; it exists to paint a page a
-model wrote. `table.render` is the honest text renderer: one cell is one
-row, an over-long cell is cut with `…` instead of growing the table, and no
-cell is interpreted as markup. Reach for `table` when the data is yours and
+`genui`'s `Table(columns, rows)` component reads cell text as markup; it
+exists to paint a page a model wrote. `table.render` is the honest text
+renderer: no cell is interpreted as markup, and a shrunk cell wraps as plain
+text (a token it cannot break is hard-split, a glyph too wide for a one-cell
+column is cut with `…`) rather than being styled. Reach for `table` when the data is yours and
 the pane is narrow.
