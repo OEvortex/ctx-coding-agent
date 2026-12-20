@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ctx.term import ansi
-from ctx.term.menu import Menu, MenuItem, header, hint, rows, window
+from ctx.term.menu import Menu, MenuItem, header, hint, list_rows, rows, window
 
 
 def plain(text: str) -> str:
@@ -112,3 +112,183 @@ class TestMenuState:
         m.set_query("item-1")
         out = m.render(60)
         assert out and "item-1" in plain(out[0])
+
+
+def _groups() -> tuple[list[tuple[str, list[MenuItem]]], list[MenuItem], list[MenuItem]]:
+    models = [
+        MenuItem("gpt-5.1", "frontier", "OpenAI", "gpt"),
+        MenuItem("opus", "long form", "", "opus"),
+    ]
+    skills = [
+        MenuItem("python-tests", "run pytest", "local", "py"),
+        MenuItem("docs", "write docs", "", "docs"),
+    ]
+    return [("Models", models), ("Skills", skills)], models, skills
+
+
+class TestGroups:
+    def test_headers_appear_once_per_group_and_before_its_items(self):
+        m = Menu(groups=_groups()[0])
+        out = [plain(row) for row in m.render(60)]
+        assert [
+            name for name in ("Models", "Skills") if any(row.strip() == name for row in out)
+        ] == ["Models", "Skills"]
+        assert out[2].strip() == "Models"
+        assert "gpt-5.1" in out[3]
+
+    def test_cursor_never_lands_on_a_header(self):
+        m = Menu(groups=_groups()[0])
+        seen = []
+        for _ in range(3):
+            m.down()
+            seen.append(m.current().label)
+        assert seen == ["opus", "python-tests", "docs"]
+
+    def test_down_past_a_header_and_back_up(self):
+        m = Menu(groups=_groups()[0])
+        m.selected = 1  # last item of the first group
+        assert m.down() is True
+        assert m.current().label == "python-tests"
+        assert m.selected == 2
+        assert m.up() is True
+        assert m.current().label == "opus"
+
+    def test_header_is_pulled_in_with_its_first_item(self):
+        last = MenuItem("last")
+        entries = (
+            [("A", None)] + [(None, item) for item in _items(3)] + [("B", None), (None, last)]
+        )
+        out = [
+            plain(row).strip()
+            for row in list_rows(cols=40, entries=entries, selected=last, max_rows=2)
+        ]
+        assert out[2:] == ["B", "last"]
+
+    def test_group_header_clips_to_the_width(self):
+        long_name = "A group name far too long for the column"
+        m = Menu(groups=[(long_name, _items(2))])
+        out = m.render(24)
+        assert all(ansi.width(row) <= 24 for row in out)
+        assert "\u2026" in plain(out[2])
+
+    def test_ungrouped_menu_has_no_headers(self):
+        out = [plain(row) for row in Menu(items=_items(2)).render(60)]
+        assert len(out) == 4
+        assert out[2].lstrip().startswith("item-0")
+
+
+class TestMultiSelect:
+    def test_toggle_across_groups(self):
+        m = Menu(groups=_groups()[0], multi=True)
+        assert m.toggle() is True
+        assert m.chosen() == ("gpt",)
+        m.selected = 2
+        assert m.toggle() is True
+        assert m.chosen() == ("gpt", "py")
+
+    def test_toggle_off(self):
+        m = Menu(groups=_groups()[0], multi=True)
+        m.toggle(0)
+        assert m.toggle(0) is False
+        assert m.chosen() == ()
+
+    def test_chosen_marks_render_in_the_badge_column(self):
+        m = Menu(groups=_groups()[0], multi=True)
+        m.toggle(0)
+        out = [plain(row) for row in m.render(60)]
+        assert "✓ gpt-5.1" in out[3]
+
+    def test_chosen_survives_a_refresh(self):
+        m = Menu(groups=_groups()[0], multi=True)
+        m.toggle(0)
+        models, skills = _groups()[1:]
+        m.set_items([models[0]], groups=[("Models", [models[0]]), ("Skills", [])])
+        m.set_items([*models, *skills], groups=[("Models", models), ("Skills", skills)])
+        assert m.chosen() == ("gpt",)
+        assert "✓" in plain(m.render(60)[3])
+
+    def test_a_dropped_item_leaves_the_chosen_set(self):
+        m = Menu(groups=_groups()[0], multi=True)
+        m.toggle(0)
+        m.set_items([], groups=[("Models", [])])
+        assert m.chosen() == ()
+
+
+class TestBadgesAndHints:
+    def test_badge_sits_in_front_of_the_label(self):
+        m = Menu(items=[MenuItem("name", "d", "", badge="◈")])
+        out = [plain(row) for row in m.render(40)]
+        assert out[2].startswith("  ◈ name")
+
+    def test_hint_takes_the_right_column_over_metadata(self):
+        item = MenuItem("name", "", "meta", "v", hint="hint")
+        out = [plain(row) for row in Menu(items=[item]).render(60)]
+        assert "hint" in out[2]
+        assert "meta" not in out[2]
+
+    def test_rows_are_exactly_the_width(self):
+        m = Menu(groups=_groups()[0], multi=True)
+        for cols in (20, 33, 60):
+            assert all(ansi.width(row) == cols for row in m.render(cols) if row)
+
+
+class TestRefresh:
+    def test_update_keeps_the_cursor(self):
+        m = Menu(groups=_groups()[0])
+        m.selected = 2
+        assert m.update("py", "pytest", detail="run the suite") is True
+        assert m.current().label == "pytest"
+        assert m.current().detail == "run the suite"
+
+    def test_update_unknown_key(self):
+        assert Menu(items=_items(2)).update("nope", "x") is False
+
+    def test_set_items_keeps_the_cursor_by_key(self):
+        m = Menu(groups=_groups()[0])
+        m.selected = 2
+        models = [MenuItem("gpt-5.1", "frontier", "OpenAI", "gpt")]
+        skills = [
+            MenuItem("brand-new", "fresh", "", "new"),
+            MenuItem("python-tests", "run pytest", "local", "py"),
+        ]
+        m.set_items(models + skills, groups=[("Models", models), ("Skills", skills)])
+        assert m.current().value == "py"
+        assert m.selected == 2
+
+    def test_set_items_without_groups_keeps_sections(self):
+        m = Menu(groups=_groups()[0])
+        first, second = _groups()[1], _groups()[2]
+        m.set_items([*first, *second, MenuItem("extra", "", "", "extra")])
+        assert [name for name, members in m.groups if members] == ["Models", "Skills"]
+        assert m.groups[-1][1][-1].value == "extra"
+
+
+class TestFiltering:
+    def test_shrinking_then_restoring_keeps_the_item(self):
+        m = Menu(items=_items(10), filterable=True)
+        m.selected = 7
+        m.set_query("item-7")
+        assert [item.value for item in m.filtered()] == ["v7"]
+        assert m.current().value == "v7"
+        m.set_query("")
+        assert m.current().value == "v7"
+        assert m.selected == 7
+
+    def test_filtering_inside_groups_keeps_group_order(self):
+        m = Menu(groups=_groups()[0])
+        m.set_query("doc")
+        assert [item.value for item in m.filtered()] == ["docs"]
+        assert [name for name, item in m.entries() if item is None] == ["Skills"]
+
+
+class TestCJK:
+    def test_wide_labels_keep_the_description_column_aligned(self):
+        items = [MenuItem("模型调试", "描述", "", "a"), MenuItem("ascii-name", "desc", "", "b")]
+        out = [plain(row) for row in rows(cols=40, items=items, selected=0)]
+        first = ansi.width(out[2][: out[2].index("描述")])
+        second = ansi.width(out[3][: out[3].index("desc")])
+        assert first == second
+
+    def test_wide_group_header_and_labels_fit_the_width(self):
+        m = Menu(groups=[("分组", [MenuItem("模型调试", "描述中文", "", "a")])])
+        assert all(ansi.width(row) <= 24 for row in m.render(24))

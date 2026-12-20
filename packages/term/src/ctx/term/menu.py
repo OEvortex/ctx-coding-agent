@@ -1,4 +1,4 @@
-"""A neutral picker menu: items, a scrolling window, and three-column rows.
+"""A neutral picker menu: items, groups, a scrolling window, and column rows.
 
 A picker draws a header with a count and the visible range, then one row per
 item: a label on the left, a description in the middle, and a metadata column
@@ -6,12 +6,15 @@ pinned to the right edge. The window scrolls to keep the selection on screen,
 in the same edge style the composer pages.
 
 :class:`Menu` holds the list, the selection and the fuzzy query, so a host can
-render it with :func:`rows` and move it with a handful of key handlers.
+render it with :func:`rows` and move it with a handful of key handlers. It can
+also hold *groups* (headed sections whose headers the cursor never lands on),
+a multi-select set, a badge column in front of each label, and an incremental
+refresh that keeps the cursor on the same logical item.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from ctx.term import ansi, fuzzy
@@ -25,17 +28,38 @@ MENU_LABEL_GAP = 3
 MENU_MIN_DESCRIPTION = 24
 #: Cells the label keeps before the metadata column may push it.
 MIN_LABEL = 14
+#: Cells the badge/chosen column takes, and the gap after it.
+MENU_BADGE_CELLS = 2
+#: The glyph a multi-select row shows while it is chosen.
+MENU_CHOSEN_MARK = "\u2713"
 
 
 @dataclass
 class MenuItem:
-    """One picker row: label, description, and the metadata column label."""
+    """One picker row: label, description, badge, and the right-hand column."""
 
     label: str
     detail: str = ""
     metadata: str = ""
     #: What a picker callback sees; defaults to the label when unset.
     value: str = ""
+    #: Stable handle for :meth:`Menu.update` / :meth:`Menu.set_items`; falls
+    #: back to ``value`` and then ``label``.
+    id: str = ""
+    #: A short glyph drawn in front of the label (an eye for images, a dot for
+    #: state). Padded to one column so labels keep their left edge.
+    badge: str = ""
+    #: A note pinned to the right edge. Takes the right column over
+    #: ``metadata`` while it is set.
+    hint: str = ""
+
+    def key(self) -> str:
+        """The identity a refresh anchors on."""
+        return self.id or self.value or self.label
+
+    def right(self) -> str:
+        """What the right-aligned column shows."""
+        return self.hint or self.metadata
 
 
 def window(count: int, selected: int, max_rows: int) -> tuple[int, int]:
@@ -80,50 +104,101 @@ def column_widths(available: int, max_label: int, max_meta: int, reserved: int) 
     return max(1, label_col), metadata_col
 
 
-def rows(
+def _mark(item: MenuItem, chosen: Callable[[MenuItem], bool] | None, cells: int) -> str:
+    """The badge/chosen column in front of a label, padded to ``cells``."""
+    if cells <= 0:
+        return ""
+    mark = MENU_CHOSEN_MARK if chosen is not None and chosen(item) else item.badge
+    return ansi.pad(ansi.clip_ellipsis(mark, cells), cells) if mark else " " * cells
+
+
+def list_rows(
     *,
     cols: int,
-    items: Sequence[MenuItem],
-    selected: int,
+    entries: Sequence[tuple[str | None, MenuItem | None]],
+    selected: MenuItem | None = None,
+    chosen: Callable[[MenuItem], bool] | None = None,
     noun: str = "Commands",
     type_hint: bool = False,
     max_rows: int = MENU_MAX_ROWS,
 ) -> list[str]:
-    """A three-column picker: label, description, metadata at the right edge.
+    """Rows for headed sections: ``(header, None)`` and ``(None, item)`` entries.
 
-    The selection is brightness only (no caret), the label column is as wide as
-    its widest row plus the gap, and the metadata column is left-aligned at
-    ``width - 1 - metadata_width`` so every row lines up.
+    A header entry is drawn as a dim-titled section row and never goes into the
+    window's item budget on its own: the window keeps the selected item's row
+    and pulls in the group header directly above it rather than orphaning the
+    header from its group. Every content row is exactly ``cols`` cells wide;
+    long labels, details and headers clip with ellipses. ``chosen`` marks the
+    multi-select column.
     """
     t = _theme.current()
-    if not items or cols <= 0:
+    if not entries or cols <= 0:
         return []
-    selected = max(0, min(selected, len(items) - 1))
-    start, end = window(len(items), selected, max_rows)
-    shown = items[start:end]
-
     content_width = max(1, cols - 1)
     indent = 2
-    label_col = max((ansi.width(item.label) for item in shown), default=0)
-    metadata_col = max((ansi.width(item.metadata) for item in shown), default=0)
+    budget = max(1, max_rows)
+    positions = [index for index, (_name, item) in enumerate(entries) if item is not None]
+    if not positions:
+        return []
+    selected_row = next(
+        (
+            index
+            for index, (_name, item) in enumerate(entries)
+            if item is not None and item is selected
+        ),
+        positions[0],
+    )
+    if len(entries) <= budget:
+        start, end = 0, len(entries)
+    else:
+        start = max(0, min(selected_row - budget + 1, len(entries) - budget))
+        end = start + budget
+        if start > 0 and entries[start - 1][1] is None and end - 1 > selected_row:
+            start, end = start - 1, end - 1
+        while end - start > 1 and entries[end - 1][1] is None:
+            end -= 1
+    shown = entries[start:end]
+
+    item_indices = [index for index in positions if start <= index < end]
+    flat = {index: rank for rank, index in enumerate(positions)}
+    first = flat[item_indices[0]] if item_indices else 0
+    count = len(positions)
+    shown_items = [item for _name, item in shown if item is not None]
+    badge_col = (
+        MENU_BADGE_CELLS
+        if chosen is not None or any(item is not None and item.badge for _name, item in entries)
+        else 0
+    )
+    labels = {id(item): _mark(item, chosen, badge_col) + item.label for item in shown_items}
+    label_col = max((ansi.width(label) for label in labels.values()), default=0)
+    metadata_col = max((ansi.width(item.right()) for item in shown_items), default=0)
     description_start = min(content_width, indent + label_col + MENU_LABEL_GAP)
     metadata_start = content_width - metadata_col
 
-    out = [
-        header(noun=noun, count=len(items), start=start, end=end, cols=cols, type_hint=type_hint),
-        "",
-    ]
-    for index, item in enumerate(shown):
-        is_selected = start + index == selected
-        style = t.selected_completion_style if is_selected else t.dim_style
-        row = f"{style}{' ' * indent}"
-        row += ansi.clip_ellipsis(item.label, max(1, content_width - indent))
-        label_width = ansi.width(item.label)
+    title = header(
+        noun=noun,
+        count=count,
+        start=first,
+        end=first + len(item_indices),
+        cols=cols,
+        type_hint=type_hint,
+    )
+    out = [ansi.clip(ansi.pad(title, cols), cols), ""]
+    for name, item in shown:
+        if item is None:
+            title = ansi.clip_ellipsis(name or "", max(1, content_width - indent))
+            row = f"{t.tag_style}{' ' * indent}{title}{ansi.RESET}"
+            out.append(ansi.clip(ansi.pad(row, cols), cols))
+            continue
+        label = labels[id(item)]
+        label_width = ansi.width(label)
+        style = t.selected_completion_style if item is selected else t.dim_style
+        row = f"{style}{' ' * indent}{ansi.clip_ellipsis(label, max(1, content_width - indent))}"
         gap = max(description_start, indent + max(label_col, label_width) + MENU_LABEL_GAP)
-
+        right = item.right()
         metadata_fits = (
             metadata_col > 0
-            and item.metadata != ""
+            and right != ""
             and metadata_col <= content_width
             and metadata_start >= gap + MENU_LABEL_GAP
         )
@@ -140,9 +215,38 @@ def rows(
             row += f"{t.dim_style}{ansi.clip_ellipsis(item.detail, description_width)}{ansi.RESET}"
         if show_metadata:
             row = ansi.pad(row, metadata_start)
-            row += f"{t.dim_style}{item.metadata}{ansi.RESET}"
-        out.append(row)
-    return [ansi.clip(row, cols) if row else "" for row in out]
+            row += f"{t.dim_style}{ansi.clip(right, metadata_col)}{ansi.RESET}"
+        out.append(ansi.clip(ansi.pad(row, cols), cols))
+    return out
+
+
+def rows(
+    *,
+    cols: int,
+    items: Sequence[MenuItem],
+    selected: int,
+    noun: str = "Commands",
+    type_hint: bool = False,
+    max_rows: int = MENU_MAX_ROWS,
+) -> list[str]:
+    """A three-column picker: label, description, metadata at the right edge.
+
+    The selection is brightness only (no caret), the label column is as wide as
+    its widest row plus the gap, and the metadata column is left-aligned at
+    ``width - 1 - metadata_width`` so every row lines up.
+    """
+    if not items or cols <= 0:
+        return []
+    selected = max(0, min(selected, len(items) - 1))
+    entries: list[tuple[str | None, MenuItem | None]] = [(None, item) for item in items]
+    return list_rows(
+        cols=cols,
+        entries=entries,
+        selected=items[selected],
+        noun=noun,
+        type_hint=type_hint,
+        max_rows=max_rows,
+    )
 
 
 def hint(*, cols: int, variants: Sequence[str]) -> str:
@@ -161,7 +265,14 @@ class Menu:
     """A filterable, scrolling selection over :class:`MenuItem` rows.
 
     The host owns key dispatch and painting. ``query`` narrows the list through
-    the toolkit's fuzzy matcher; ``selected`` indexes the *filtered* list.
+    the toolkit's fuzzy matcher; ``selected`` indexes the *filtered* items, so
+    moving across a group header is ordinary index arithmetic and the header
+    never becomes the cursor's target.
+
+    ``groups=[("Models", items), ("Skills", items)]`` renders a titled section
+    per group. ``multi=True`` turns the picker into a checkbox list: the host
+    calls :meth:`toggle` and reads :meth:`chosen`. ``update`` / ``set_items``
+    refresh rows in place and keep the cursor on the same logical item.
     """
 
     items: list[MenuItem] = field(default_factory=list)
@@ -171,13 +282,79 @@ class Menu:
     filterable: bool = True
     type_hint: bool = False
     max_rows: int = MENU_MAX_ROWS
+    #: Checkbox behaviour; the check takes the badge column.
+    multi: bool = False
+    #: ``(title, items)`` sections in draw order; an empty title means "no
+    #: header". Built from ``items`` as one untitled section when omitted.
+    groups: list[tuple[str, list[MenuItem]]] | None = None
+    #: Chosen item keys, in the order they were chosen (multi-select only).
+    chosen_keys: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.groups:
+            self.groups = [(name, list(members)) for name, members in self.groups]
+            self.items = [item for _name, members in self.groups for item in members]
+        else:
+            self.items = list(self.items)
+            self.groups = [("", self.items)]
+
+    # -- lookup ------------------------------------------------------------
+
+    def find(self, item_id: str | MenuItem) -> MenuItem | None:
+        """The item a key (or item) names, wherever it sits."""
+        if isinstance(item_id, MenuItem):
+            return item_id if any(item is item_id for item in self.items) else None
+        for item in self.items:
+            if item.key() == item_id:
+                return item
+        return None
+
+    def index_of(self, item: MenuItem) -> int | None:
+        """The item's index in the filtered list, or ``None`` when it is hidden."""
+        for index, candidate in enumerate(self.filtered()):
+            if candidate is item:
+                return index
+        return None
+
+    def _select(self, item: MenuItem | None) -> bool:
+        """Put the cursor on ``item`` if it is visible; otherwise clamp."""
+        visible = self.filtered()
+        if item is not None:
+            index = self.index_of(item)
+            if index is not None:
+                self.selected = index
+                return True
+        self.selected = max(0, min(self.selected, len(visible) - 1)) if visible else 0
+        return False
+
+    # -- content -----------------------------------------------------------
 
     def filtered(self) -> list[MenuItem]:
-        if not self.query or not self.filterable:
-            return list(self.items)
-        return fuzzy.fuzzy_filter(
-            self.items, self.query, lambda item: f"{item.label} {item.detail}"
-        )
+        """The visible items, group by group; fuzzy ranking stays inside a group."""
+        out: list[MenuItem] = []
+        for _name, members in self.groups or ():
+            if not self.query or not self.filterable:
+                out.extend(members)
+            else:
+                out.extend(
+                    fuzzy.fuzzy_filter(
+                        members, self.query, lambda item: f"{item.label} {item.detail}"
+                    )
+                )
+        return out
+
+    def entries(self) -> list[tuple[str | None, MenuItem | None]]:
+        """Draw order: a header entry before each visible group, then its items."""
+        out: list[tuple[str | None, MenuItem | None]] = []
+        live = {id(item) for item in self.filtered()}
+        for name, members in self.groups or ():
+            shown = [item for item in members if id(item) in live]
+            if not shown:
+                continue
+            if name:
+                out.append((name, None))
+            out.extend((None, item) for item in shown)
+        return out
 
     def current(self) -> MenuItem | None:
         visible = self.filtered()
@@ -202,18 +379,120 @@ class Menu:
         return self.move(1)
 
     def set_query(self, query: str) -> None:
+        """Filter, keeping the cursor on the same item while it survives."""
+        anchor = self.current()
         self.query = query
-        self.selected = 0
+        self._select(anchor)
 
-    def render(self, cols: int) -> list[str]:
+    # -- refreshing --------------------------------------------------------
+
+    def set_items(
+        self,
+        items: Sequence[MenuItem],
+        *,
+        groups: Sequence[tuple[str, Sequence[MenuItem]]] | None = None,
+    ) -> None:
+        """Swap the list, keeping the cursor on the item it was on.
+
+        With ``groups`` the sections are replaced wholesale. Without it, items
+        keep the section they were in (matched by key) and anything new lands
+        in the last one, so a streamed refresh does not reshuffle the menu.
+        """
+        anchor = self.current()
+        if groups is not None:
+            self.groups = [(name, list(members)) for name, members in groups]
+            self.items = [item for _name, members in self.groups for item in members]
+        elif len(self.groups or ()) <= 1:
+            title = self.groups[0][0] if self.groups else ""
+            self.items = list(items)
+            self.groups = [(title, self.items)]
+        else:
+            home = {
+                member.key(): name for name, members in self.groups or () for member in members
+            }
+            sections: dict[str, list[MenuItem]] = {name: [] for name, _ in self.groups or ()}
+            fallback = (self.groups or [("", [])])[-1][0]
+            for item in items:
+                sections.setdefault(home.get(item.key(), fallback), []).append(item)
+            self.items = list(items)
+            self.groups = [(name, sections.get(name, [])) for name, _ in self.groups or ()]
+        self._select(anchor)
+
+    def update(
+        self,
+        item_id: str | MenuItem,
+        label: str | None = None,
+        *,
+        detail: str | None = None,
+        badge: str | None = None,
+        hint: str | None = None,
+        metadata: str | None = None,
+    ) -> bool:
+        """Change one row in place; ``False`` when the key matches nothing."""
+        anchor = self.current()
+        item = self.find(item_id)
+        if item is None:
+            return False
+        if label is not None:
+            item.label = label
+        if detail is not None:
+            item.detail = detail
+        if badge is not None:
+            item.badge = badge
+        if hint is not None:
+            item.hint = hint
+        if metadata is not None:
+            item.metadata = metadata
+        self._select(anchor or item)
+        return True
+
+    # -- multi-select ------------------------------------------------------
+
+    def toggle(self, index: int | None = None) -> bool:
+        """Flip the chosen state of an item (``selected`` by default).
+
+        Returns whether it is chosen now; ``False`` when there is nothing to
+        choose. Only meaningful with ``multi=True``.
+        """
         visible = self.filtered()
         if not visible:
+            return False
+        position = self.selected if index is None else index
+        item = visible[max(0, min(position, len(visible) - 1))]
+        key = item.key()
+        if key in self.chosen_keys:
+            self.chosen_keys.remove(key)
+            return False
+        self.chosen_keys.append(key)
+        return True
+
+    def is_chosen(self, item: MenuItem) -> bool:
+        return item.key() in self.chosen_keys
+
+    def chosen_items(self) -> list[MenuItem]:
+        """The chosen items, in the order they were chosen (dropped ones gone)."""
+        by_key = {item.key(): item for item in self.items}
+        return [by_key[key] for key in self.chosen_keys if key in by_key]
+
+    def chosen(self) -> tuple[str, ...]:
+        """The chosen values (a label when an item has no value), in order."""
+        return tuple(item.value or item.label for item in self.chosen_items())
+
+    def clear_chosen(self) -> None:
+        self.chosen_keys.clear()
+
+    # -- painting ----------------------------------------------------------
+
+    def render(self, cols: int) -> list[str]:
+        entries = self.entries()
+        if not entries:
             return []
         noun = f"{self.noun} · {self.query}" if self.query else self.noun
-        return rows(
+        return list_rows(
             cols=cols,
-            items=visible,
-            selected=self.selected,
+            entries=entries,
+            selected=self.current(),
+            chosen=self.is_chosen if self.multi else None,
             noun=noun,
             type_hint=self.type_hint and not self.query,
             max_rows=self.max_rows,
