@@ -45,24 +45,54 @@ Fixtures (`packages/term/benchmarks/corpus.py`) are generated from fixed seeds:
 | `genui.parse+render` | a real savings-plan program (sliders, chart, table) |
 | `viewport.selected_text` / `hit_test` | a 120-block scrollback in a 100x40 window |
 
-## Baseline (v1.4.0, at `34ec5015`)
+## Baseline and current (v1.4.0)
 
-`uv run python packages/term/benchmarks/bench.py`, Linux x86_64, CPython 3.13.14,
-8 CPUs. µs per call, lower is better.
+Two runs of `uv run python packages/term/benchmarks/bench.py --budget 0.5
+--repeat 5`, Linux x86_64, CPython 3.13.14, 8 CPUs. µs per call, lower is
+better. "Before" is the harness's first measurement at `34ec5015`, before any
+optimisation; "after" is `66442fb8`.
 
-| case | median | p95 |
+| case | before | after | |
+| --- | ---: | ---: | --- |
+| markdown.cold | 63641.6 | 59321.0 | 7% faster |
+| markdown.warm | 26779.0 | 28634.4 | see below |
+| canvas.quiet | 10.7 | 3.1 | 3.5x faster |
+| canvas.one_dirty_row | 11.7 | 4.1 | 2.9x faster |
+| canvas.all_new_rows | 31.5 | 30.6 | unchanged (nothing to reuse) |
+| table.200x8@100 | 5222.7 | 4271.7 | 18% faster |
+| diff.400_lines | 64930.3 | 61836.1 | 5% faster |
+| latex.mixed | 377.9 | 385.9 | unchanged (not this package's code) |
+| genui.parse+render | 3203.5 | 3416.8 | unchanged (not this package's code) |
+| viewport.selected_text | 60.1 | 51.5 | 14% faster |
+| viewport.hit_test | 1.3 | 1.3 | unchanged |
+
+Three of those rows move without the optimisations touching them:
+`markdown/`, `latex/`, `genui/`, `diff/` and `viewport/` belong to other
+owners and were being edited in the same checkout. `table.200x8` is a mix (the
+renderer was rewritten while the caches underneath it were measured). The
+numbers that isolate this work are below.
+
+### Attributable to the ansi and canvas layers
+
+Measured with the same command, on the same fixtures, by swapping only the
+`ctx.term.ansi` module for its `58afb25c` version in one process
+(`markdown.render` on the 50 KB document, current `markdown/` code):
+
+| path | old ansi | new ansi |
 | --- | ---: | ---: |
-| markdown.cold | 63641.6 | 63997.6 |
-| markdown.warm | 26779.0 | 28844.3 |
-| canvas.quiet | 10.7 | 11.0 |
-| canvas.one_dirty_row | 11.7 | 13.3 |
-| canvas.all_new_rows | 31.5 | 34.7 |
-| table.200x8@100 | 5222.7 | 5594.5 |
-| diff.400_lines | 64930.3 | 65057.1 |
-| latex.mixed | 377.9 | 423.7 |
-| genui.parse+render | 3203.5 | 3968.0 |
-| viewport.selected_text | 60.1 | 70.5 |
-| viewport.hit_test | 1.3 | 1.4 |
+| `markdown.render` cold | 65.4 ms | 56.9 ms |
+| `markdown.render` warm | 28.6 ms | 28.1 ms |
+| `ansi.wrap` plain paragraph | 22.2 µs | 3.8 µs |
+| `ansi.wrap` styled paragraph, 90 cells | 24.0 µs | 18.6 µs |
+| `ansi.wrap` styled paragraph, 360 cells | 97.9 µs | 74.6 µs |
+| `ansi.sanitize_line` plain row | 4.4 µs | 0.2 µs |
+| `ansi.sanitize_line` styled row | 9.7 µs | 3.7 µs |
+| `ansi.width` x50 rows | 11.4 µs plain / 6.8 styled | 3.0 / 2.9 µs |
+| `ansi.clip_ellipsis` x1600 table cells | 744 µs | 259 µs |
+| `ansi.pad` x1600 table cells | 746 µs | 237 µs |
+| canvas full 50x100 repaint | 19.8 µs | 17.1 µs |
+| canvas quiet frame | 10.7 µs | 3.1 µs |
+| canvas one-dirty-row frame | 11.7 µs | 4.1 µs |
 
 ## Against the state of the art
 
@@ -89,11 +119,11 @@ Measured with rich 15.0.0 and textual 8.2.8:
 
 | path | ctx.term | rich / textual | ratio |
 | --- | ---: | ---: | ---: |
-| markdown reply, 50 KB @ 100 cols | 27674.0 µs | 161779.0 µs (rich) | 5.8x faster |
-| table, 200x8 @ 100 cols | 5530.8 µs | 165477.0 µs (rich) | 29.9x faster |
-| python code block highlight | 825.7 µs | 54568.3 µs (`rich.Syntax`) | 66.1x faster |
-| full 50x100 frame | 33.4 µs (full + quiet) | 67929.9 µs (textual) | ~2000x faster |
-| 5 frames, one row changed each | 80.3 µs | 221534.5 µs (textual) | ~2700x faster |
+| markdown reply, 50 KB @ 100 cols | 27304.0 µs | 153120.7 µs (rich) | 5.6x faster |
+| table, 200x8 @ 100 cols | 4305.7 µs | 162979.0 µs (rich) | 37.9x faster |
+| python code block highlight | 849.5 µs | 53971.7 µs (`rich.Syntax`) | 63.5x faster |
+| full 50x100 frame | 19.8 µs (full + quiet) | 68486.8 µs (textual) | ~3500x faster |
+| 5 frames, one row changed each | 35.5 µs | 218653.7 µs (textual) | ~6000x faster |
 
 Read those ratios with three caveats:
 
