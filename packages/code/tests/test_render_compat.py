@@ -11,7 +11,17 @@ from ctx.term.terminal import Terminal
 
 
 def _clean_env(monkeypatch):
-    for var in ("NO_COLOR", "TERM", "VX_THEME", "COLORFGBG", "VX_REDUCED_MOTION"):
+    # FORCE_COLOR/CLICOLOR_FORCE win over every other signal, so a shell that
+    # exports one would colour these tests green or red for the wrong reason.
+    for var in (
+        "NO_COLOR",
+        "TERM",
+        "VX_THEME",
+        "COLORFGBG",
+        "VX_REDUCED_MOTION",
+        "FORCE_COLOR",
+        "CLICOLOR_FORCE",
+    ):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -56,10 +66,24 @@ class TestColorFallback:
     def test_colors_enabled_reports_the_env(self, monkeypatch):
         _clean_env(monkeypatch)
         assert theme.color_enabled()
+        # no-color.org: an empty NO_COLOR is "unset", not "no colour".
         monkeypatch.setenv("NO_COLOR", "")
+        assert theme.color_enabled()
+        monkeypatch.setenv("NO_COLOR", "1")
         assert not theme.color_enabled()
         monkeypatch.delenv("NO_COLOR")
         monkeypatch.setenv("TERM", "DUMB")
+        assert not theme.color_enabled()
+
+    def test_force_color_wins_over_the_others(self, monkeypatch):
+        _clean_env(monkeypatch)
+        monkeypatch.setenv("NO_COLOR", "1")
+        monkeypatch.setenv("TERM", "dumb")
+        assert not theme.color_enabled()
+        monkeypatch.setenv("FORCE_COLOR", "1")
+        assert theme.color_enabled()
+        # ``0`` is the documented way to say "don't force it".
+        monkeypatch.setenv("FORCE_COLOR", "0")
         assert not theme.color_enabled()
 
 
