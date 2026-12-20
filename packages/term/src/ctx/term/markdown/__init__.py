@@ -7,10 +7,11 @@ two-column gutter and the ``│ `` command rail.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from functools import lru_cache
 from html import unescape as _unescape
 
-from ctx.term import ansi, cache
+from ctx.term import ansi, cache, table
 from ctx.term import theme as _theme
 from ctx.term.latex import DISPLAY_BREAK, preprocess_latex
 
@@ -417,43 +418,32 @@ def _table_alignments(sep_line: str, columns: int) -> list[str]:
     return aligns
 
 
-def _align_cell(text: str, width: int, align: str) -> str:
-    pad = max(0, width - ansi.width(text))
-    if align == "right":
-        return " " * pad + text
-    if align == "center":
-        left = pad // 2
-        return " " * left + text + " " * (pad - left)
-    return text + " " * pad
+def _cell_markup(cell: str) -> str:
+    """One table cell as a single styled line.
 
-
-def _styled_segments(cell: str) -> list[str]:
-    """One raw cell as styled lines: ``<br>`` splits, tabs expand in-cell.
-
-    Tabs are expanded here, relative to the cell, because the terminal's
-    own tab stops are row-absolute and would tear the column alignment.
-    Only spaces/tabs are stripped at the edges, so NBSP padding survives.
+    Tabs expand in-cell because the terminal's tab stops are row-absolute
+    and would tear the column alignment; only spaces/tabs are stripped at
+    the edges, so NBSP padding survives. A ``<br>`` reads as a space: a
+    cell is one row in a terminal table.
     """
-    segments = []
-    for part in cell.split(_BR_LINE):
-        part = part.strip(" \t")
-        segments.append(_inline(part.expandtabs(ansi.TAB_CELLS)))
-    return segments or [""]
+    text = cell.replace(_BR_LINE, " ").strip(" \t")
+    return _inline(text.expandtabs(ansi.TAB_CELLS))
 
 
 def _render_table(
-    rows: list[list[str]], sep_line: str | None, cols: int, *, streaming: bool = False
+    rows: list[Sequence[str]], sep_line: str | None, cols: int, *, streaming: bool = False
 ) -> list[str]:
-    """Render a markdown table with alignment and width-aware shrinking.
+    """Render a markdown table through :func:`ctx.term.table.render`.
 
-    Columns shrink to fit the terminal -- widest first -- and cell text
-    wraps onto continuation lines within its column, as in GitHub/VS Code
-    markdown previews, so no content is lost to ellipsis. Below minimum
-    column widths the separators tighten, and below even that cells
-    stack. While *streaming*, the row is split evenly across the columns
-    (the header only widens a column that needs more), so widths follow
-    the terminal width and column count and never jump as body rows
-    arrive.
+    Cells are styled inline first, so code spans, bold and links survive,
+    then measured and laid out by the table renderer: columns keep their
+    natural width, and a table wider than the pane shrinks every column in
+    proportion to its width with a ``…`` cut on any cell that no longer
+    fits. Alignment comes from the delimiter row's colons.
+
+    ``streaming`` is accepted for callers that re-render a half-arrived
+    reply. Widths still follow what has arrived -- the shrink keeps every
+    row inside ``cols`` at all times -- but nothing else changes.
     """
     if not rows:
         return []
@@ -470,100 +460,12 @@ def _render_table(
             r = [*r[: columns - 1], " | ".join(c.strip(" \t") for c in r[columns - 1 :])]
         normalized.append(list(r) + [""] * (columns - len(r)))
     aligns = _table_alignments(sep_line or "", columns)
-    # styled[row][column] is the list of <br>-separated styled segments.
-    styled = [[_styled_segments(c) for c in r] for r in normalized]
-    natural = [1] * columns
-    for r in styled:
-        for i, segments in enumerate(r):
-            natural[i] = max(natural[i], max((ansi.width(s) for s in segments), default=0))
-    sep_wide = f" {ansi.dim()}│{ansi.RESET} "
-    avail_wide = cols - ansi.width(sep_wide) * (columns - 1)
-    if streaming:
-        # Cap every column at an even share of the row, so widths follow
-        # the terminal width and column count and a long cell wraps
-        # instead of stretching the table past the edge. A column never
-        # grows past what its content needs, and a header wider than its
-        # share widens that column rather than being shredded.
-        share = max(1, avail_wide // columns)
-        header = [
-            max(1, max((ansi.width(s) for s in segments), default=0)) for segments in styled[0]
-        ]
-        weights = [min(n, max(share, h)) for h, n in zip(header, natural, strict=True)]
-    else:
-        weights = natural
-
-    def cell_lines(segments: list[str], width: int) -> list[str]:
-        lines: list[str] = []
-        for s in segments:
-            lines.extend(ansi.wrap_cached(s, width) or [""])
-        return lines or [""]
-
-    def emit(
-        index: int, lines_per_cell: list[list[str]], sep: str, widths: list[int]
-    ) -> list[str]:
-        height = max((len(lines) for lines in lines_per_cell), default=1)
-        made: list[str] = []
-        for line_no in range(height):
-            parts = []
-            for i, lines in enumerate(lines_per_cell):
-                text = lines[line_no] if line_no < len(lines) else ""
-                cell = _align_cell(text, widths[i], aligns[i] if i < len(aligns) else "left")
-                if index == 0:
-                    cell = f"{ansi.BOLD}{cell}{ansi.DIM_OFF}"
-                parts.append(cell)
-            made.append(sep.join(parts))
-        return made
-
-    sep_wide = f" {ansi.dim()}│{ansi.RESET} "
-    avail_wide = cols - ansi.width(sep_wide) * (columns - 1)
-    widths = ansi.fit_widths(weights, avail_wide, minimum=3)
-    out: list[str] = []
-    if widths is not None:
-        for index, r in enumerate(styled):
-            lines = [cell_lines(segments, widths[i]) for i, segments in enumerate(r)]
-            out.extend(emit(index, lines, sep_wide, widths))
-            if index == 0:
-                rule = f"{ansi.dim()}─┼─{ansi.RESET}".join(ansi.repeat("─", w) for w in widths)
-                out.append(rule)
-        return out
-
-    # Below minimum column widths: tighten the separator first, and
-    # stack cells when not even 1-cell columns fit side by side.
-    sep_tight = f"{ansi.dim()}│{ansi.RESET}"
-    tight = False
-    if avail_wide >= columns:
-        sep, avail = sep_wide, avail_wide
-        wrap_widths = ansi.fit_widths(weights, avail, minimum=1)
-    else:
-        avail = cols - (columns - 1)
-        sep, tight = sep_tight, True
-        wrap_widths = ansi.fit_widths(weights, avail, minimum=1) if avail >= columns else None
-    if wrap_widths is not None:
-        joiner = "┼" if tight else "─┼─"
-        for index, r in enumerate(styled):
-            lines = [cell_lines(segments, wrap_widths[i]) for i, segments in enumerate(r)]
-            out.extend(emit(index, lines, sep, wrap_widths))
-            if index == 0:
-                rule = f"{ansi.dim()}{joiner}{ansi.RESET}".join(
-                    ansi.repeat("─", w) for w in wrap_widths
-                )
-                out.append(rule)
-        return out
-
-    rule = f"{ansi.dim()}{ansi.repeat('─', cols)}{ansi.RESET}"
-    for index, r in enumerate(styled):
-        for i, segments in enumerate(r):
-            for text in cell_lines(segments, cols):
-                cell = _align_cell(text, cols, aligns[i] if i < len(aligns) else "left")
-                if index == 0:
-                    cell = f"{ansi.BOLD}{cell}{ansi.DIM_OFF}"
-                out.append(cell)
-        if index < len(styled) - 1:
-            out.append(rule)
-    return out
+    cells = [[_cell_markup(c) for c in r] for r in normalized]
+    return table.render(cells, cols, headers=True, align=aligns)
 
 
-def _split_row(line: str) -> list[str]:
+@lru_cache(maxsize=8192)
+def _split_row(line: str) -> tuple[str, ...]:
     """Split a table row on separator pipes only.
 
     A pipe escaped as ``\\|`` or inside an inline code span, link or
@@ -571,6 +473,10 @@ def _split_row(line: str) -> list[str]:
     not a separator: ``_inline`` later unescapes ``\\|`` to ``|`` and
     styles the span. Construct recognition mirrors ``_inline_impl``,
     so splitting and rendering agree on what belongs to a cell.
+
+    A row is split several times per render -- to count its cells, to
+    find the delimiter row, then to lay it out -- so the result is
+    memoized; it is a tuple because every caller reads it.
     """
     body = line.strip()
     if "http" not in body and not any(c in body for c in "`\\[*_~<"):
@@ -578,7 +484,7 @@ def _split_row(line: str) -> list[str]:
             body = body[1:]
         if body.endswith("|"):
             body = body[:-1]
-        return body.split("|")
+        return tuple(body.split("|"))
     brackets = _bracket_matches(body) if "[" in body else {}
     dead_emphasis: set[str] = set()
     cells: list[str] = []
@@ -646,7 +552,7 @@ def _split_row(line: str) -> list[str]:
         cells.pop(0)
     if trailing_separator and cells and not cells[-1]:
         cells.pop()
-    return cells or [""]
+    return tuple(cells) if cells else ("",)
 
 
 def _html_breaks(line: str) -> str:

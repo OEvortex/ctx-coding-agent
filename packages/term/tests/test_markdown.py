@@ -229,12 +229,15 @@ class TestTable:
         assert "a∣b" in rows[-1]
         assert rows[-1].count("│") == 1
 
-    def test_br_in_cell_renders_two_lines(self):
+    def test_br_in_cell_reads_as_a_space(self):
+        # A cell is one row in a terminal table: the hard break inside it
+        # separates the words instead of splitting the row, and no sentinel
+        # leaks into the output.
         rows = markdown.render("| A | B |\n|---|---|\n| x<br>y | 2 |", 80)
         assert all("\x00" not in r for r in rows)
         plain = [ansi.strip_ansi(r) for r in rows]
-        assert len(plain) == 4
-        assert plain[2].startswith("x") and plain[3].startswith("y")
+        assert len(plain) == 3
+        assert plain[2].startswith("x y")
 
     def test_code_span_escaped_pipe_shows_pipe(self):
         rows = plain_rows("| A | B |\n|---|---|\n| `a\\|b` | 2 |")
@@ -246,7 +249,7 @@ class TestTable:
         assert "bold &" in rows[-1]
         assert "<b>" not in rows[-1]
 
-    def test_wide_table_wraps_instead_of_clipping(self):
+    def test_wide_table_shrinks_every_column_and_fits(self):
         md = (
             "| Layer | Module | Capabilities |\n"
             "|---|---|---|\n"
@@ -255,38 +258,82 @@ class TestTable:
             "| Menu/Picker | `menu.py` | three-col: label \\| description \\| "
             "metadata@right; scrollable |"
         )
-        rows = plain_rows(md, cols=80)
-        text = "\n".join(rows)
-        assert "…" not in text
-        assert all(len(r) <= 80 for r in rows)
-        # Wrapped-off tails survive on continuation lines.
-        assert "support" in text
-        assert "scrollable" in text
-        assert any("support" in r and r.count("│") == 2 for r in rows)
+        rows = markdown.render(md, 80)
+        assert all(ansi.width(r) == 80 for r in rows)
+        plain = [ansi.strip_ansi(r) for r in rows]
+        # Every row keeps all three columns inside the pane, the third one
+        # paying for the excess with a `…` cut rather than overflowing.
+        assert all(r.count("│") == 2 for r in (plain[0], plain[2], plain[3]))
+        assert plain[2].startswith("Input      │terminal.…│Raw mode, alternate screen")
+        assert plain[2].endswith("…")
 
-    def test_long_word_wraps_not_clipped(self):
+    def test_wider_than_the_pane_never_exceeds_cols(self):
+        md = "| " + " | ".join(f"col{index}" for index in range(12)) + " |\n"
+        md += "|" + "---|" * 12 + "\n"
+        md += "| " + " | ".join("x" * 30 for _ in range(12)) + " |"
+        for cols in (20, 33, 45, 80):
+            rows = markdown.render(md, cols)
+            assert rows, cols
+            assert all(ansi.width(r) <= cols for r in rows), cols
+
+    def test_long_word_is_cut_with_ellipsis(self):
         rows = plain_rows("| A | B |\n|---|---|\n| abcdefghijklmnop | x |", cols=10)
         text = "\n".join(rows)
-        assert "…" not in text
-        assert "mnop" in text
+        assert "abcdefg…" in text
+        assert all(len(r) <= 10 for r in rows)
 
-    def test_narrow_table_wraps_and_fits(self):
+    def test_narrow_table_shrinks_in_proportion(self):
         rows = markdown.render(
             "| Aaaa | Bbbb | Cccc | Dddd |\n|---|---|---|---|\n| 1111 | 2222 | 3333 | 4444 |", 12
         )
         assert all(ansi.width(r) <= 12 for r in rows)
-        text = "\n".join(ansi.strip_ansi(r) for r in rows)
-        assert "11" in text and "444" in text
+        plain = [ansi.strip_ansi(r) for r in rows]
+        assert all(r.count("│") == 3 for r in (plain[0], plain[2]))
+        assert plain[2] == "11…│2…│3…│4…"
 
-    def test_tiny_width_single_column_wraps(self):
+    def test_tiny_width_clips_to_the_ellipsis(self):
         rows = markdown.render("| Abcdef |\n|---|\n| 123456 |", 2)
         assert all(ansi.width(r) <= 2 for r in rows)
-        assert "56" in "\n".join(ansi.strip_ansi(r) for r in rows)
+        assert [ansi.strip_ansi(r) for r in rows] == ["A…", "──", "1…"]
 
     def test_tab_in_cell_expands_and_aligns(self):
         rows = plain_rows("| A | B |\n|---|---|\n| x\ty | 2 |", cols=80)
         assert all("\t" not in r for r in rows)
         assert rows[1].index("┼") == rows[2].index("│")
+
+    def test_alignment_comes_from_the_delimiter_row(self):
+        md = "| L | C | R |\n|:---|:---:|---:|\n| a | b | c |\n| longer cell | mid | 42 |"
+        rows = plain_rows(md, cols=40)
+        assert rows[0] == "L          │ C │ R"
+        assert rows[2] == "a          │ b │ c"
+        assert rows[3] == "longer cell│mid│42"
+
+    def test_cjk_cells_align_on_cell_width(self):
+        rows = plain_rows("| 名称 | 值 |\n|---|---|\n| 终端 | 渲染 |", cols=40)
+        # Each CJK glyph takes two cells, so the separator lands at the same
+        # display column on every row even though the character counts differ.
+        assert rows[0].index("│") == rows[2].index("│")
+        assert rows[0] == "名称│值  "
+        assert rows[2] == "终端│渲染"
+
+    def test_inline_code_and_bold_survive_in_cells(self):
+        rows = markdown.render("| A | B |\n|---|---|\n| `code` | **bold** |", 40)
+        body = rows[2]
+        assert "\x1b[1m" in body
+        assert "bold" in ansi.strip_ansi(body)
+        # The inline-code slot paints `code`; the table never re-styles it.
+        assert markdown._inline("`code`") in body
+
+    def test_ragged_rows_pad_and_merge(self):
+        rows = plain_rows("| A | B |\n|---|---|\n| only one |\n| 1 | 2 | 3 |")
+        assert rows[2] == "only one│     "
+        assert rows[3] == "1       │2 | 3"
+
+    def test_empty_header_cell_keeps_its_column(self):
+        rows = plain_rows("|  | B |\n|---|---|\n| 1 | 2 |")
+        assert rows[0] == " │B"
+        assert rows[1] == "─┼─"
+        assert rows[2] == "1│2"
 
     def test_nbsp_padding_survives_strip(self):
         rows = plain_rows("| A | B |\n|---|---|\n| \u00a0x\u00a0 | 2 |")
@@ -308,13 +355,13 @@ class TestTable:
         rows = plain_rows("- item:\n  | A | B |\n  |---|---|\n  | 1 | 2 |")
         assert rows[1].startswith("  A")
 
-    def test_streaming_widths_split_row_evenly(self):
+    def test_streaming_keeps_rows_inside_cols(self):
         md = "| A | B |\n|---|---|\n| loooooooooong | 2 |"
         rows = [ansi.strip_ansi(r) for r in markdown.render(md, 80, streaming=True)]
-        # Streaming splits the row evenly across the columns, so the wide
-        # body cell fits without wrapping and the narrow one stays narrow.
-        assert all(len(r) == 17 for r in rows)
-        assert "loooooooooong" in rows[2]
+        # Natural widths while streaming: the wide body cell keeps its
+        # content and the narrow one stays narrow.
+        assert rows[2] == "loooooooooong│2"
+        assert all(ansi.width(r) == ansi.width(rows[0]) for r in rows)
 
     def test_streaming_widths_follow_terminal_width(self):
         md = (
