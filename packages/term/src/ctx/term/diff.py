@@ -2,10 +2,11 @@
 
 The library half of what ``ctx.code.tui.blocks.diff`` grew by hand: two texts
 (or a unified patch) become rows with a line-number gutter, ``-``/``+``
-markers, ``↪`` continuation rows for wrapped lines and folded runs. The diff
-itself comes from stdlib :mod:`difflib`; every row is cell-accurate through
-:mod:`ctx.term.ansi`, so a CJK glyph or an emoji never splits and no row is
-wider than the ``cols`` it was given.
+markers, ``↪`` continuation rows for wrapped lines and folded runs. The
+alignment is this module's own (see :func:`_diff_lines`) and reproduces the
+shape stdlib :mod:`difflib` picked for the same two files; every row is
+cell-accurate through :mod:`ctx.term.ansi`, so a CJK glyph or an emoji never
+splits and no row is wider than the ``cols`` it was given.
 
 Three styles, chosen with ``style=``:
 
@@ -22,9 +23,9 @@ palette slots for a host's own.
 
 from __future__ import annotations
 
-import difflib
 import os
 import re
+from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -41,7 +42,7 @@ __all__ = [
     "render_rows",
 ]
 
-#: The shapes ``style=`` accepts: three that paint the text through difflib,
+#: The shapes ``style=`` accepts: three that lay the rows out on their own,
 #: and two variants of ``unified`` that mark a row with a tint or a bar.
 STYLES: tuple[str, ...] = ("unified", "card", "split", "soft", "bar")
 
@@ -222,6 +223,13 @@ def render_rows(
 
 # -- diff computation --------------------------------------------------------
 
+#: Candidate row pairs the bounded search may visit before it gives up and
+#: paints what it never searched as one whole-block replace. A 2 000-row file
+#: of repeated blank lines costs ~2 M of these, so this is a second of work;
+#: the same file twice as tall would cost four times that, and a diff that
+#: degrades is better than a frame that never lands.
+_MAX_COST = 4_000_000
+
 
 def _lines(text: str) -> list[str]:
     """The text's lines, without their terminators and without a phantom last one."""
@@ -239,21 +247,234 @@ def _diff_rows(old: str, new: str) -> list[_Row]:
     # strips (trailing spaces, a tab's cells) is not a difference on screen.
     before = [_clean(line) for line in _lines(old)]
     after = [_clean(line) for line in _lines(new)]
-    # autojunk drops a common line from the index once it repeats in more than
-    # 1% of a 200+ line file, which turns a file of repeated ``}`` into a
-    # whole-file replace; a diff wants every line weighed.
-    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
     rows: list[_Row] = []
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            for offset in range(i2 - i1):
-                rows.append(_Row(" ", i1 + offset + 1, j1 + offset + 1, before[i1 + offset]))
-            continue
-        for offset in range(i2 - i1):
-            rows.append(_Row("-", i1 + offset + 1, 0, before[i1 + offset]))
-        for offset in range(j2 - j1):
-            rows.append(_Row("+", 0, j1 + offset + 1, after[j1 + offset]))
+    for op, old_number, new_number in _diff_lines(before, after):
+        left, right = old_number or 0, new_number or 0
+        rows.append(_Row(op, left, right, after[right - 1] if right else before[left - 1]))
     return rows
+
+
+def _diff_lines(
+    old_lines: Sequence[str], new_lines: Sequence[str], *, max_cost: int = _MAX_COST
+) -> list[tuple[str, int | None, int | None]]:
+    """``(op, old_number, new_number)`` for every row of the line-to-line diff.
+
+    ``op`` is ``" "``, ``"-"`` or ``"+"``; numbers are 1-based and the side a
+    row is absent from is ``None``. The alignment itself is
+    :func:`_matching_blocks`; this only turns blocks into rows.
+    """
+    rows: list[tuple[str, int | None, int | None]] = []
+    old_from = new_from = 0
+    for i, j, size in _matching_blocks(list(old_lines), list(new_lines), max_cost):
+        rows += [("-", number, None) for number in range(old_from + 1, i + 1)]
+        rows += [("+", None, number) for number in range(new_from + 1, j + 1)]
+        rows += [(" ", i + offset + 1, j + offset + 1) for offset in range(size)]
+        old_from, new_from = i + size, j + size
+    rows += [("-", number, None) for number in range(old_from + 1, len(old_lines) + 1)]
+    rows += [("+", None, number) for number in range(new_from + 1, len(new_lines) + 1)]
+    return rows
+
+
+def _matching_blocks(old: list[str], new: list[str], max_cost: int) -> list[tuple[int, int, int]]:
+    """``(old_index, new_index, length)`` runs the two files share, in order.
+
+    Three layers, each cheap first: the head and tail no alignment can
+    reshuffle are trimmed off, a pair whose alignment has only one possible
+    answer is read off in a single pass, and only a genuinely ambiguous pair
+    reaches the bounded search.
+    """
+    old_len, new_len = len(old), len(new)
+    if not old_len or not new_len:
+        return []
+    if old == new:
+        return [(0, 0, old_len)]
+    prefix, suffix = _common_ends(old, new)
+    head = old[prefix : old_len - suffix]
+    tail = new[prefix : new_len - suffix]
+    middle = _unique_blocks(head, tail)
+    if middle is None:
+        middle = _search_blocks(head, tail, max_cost)
+    blocks: list[tuple[int, int, int]] = []
+    if prefix:
+        blocks.append((0, 0, prefix))
+    blocks.extend((i + prefix, j + prefix, size) for i, j, size in middle)
+    if suffix:
+        blocks.append((old_len - suffix, new_len - suffix, suffix))
+    return blocks
+
+
+def _common_ends(old: list[str], new: list[str]) -> tuple[int, int]:
+    """Rows at each end that can be matched in place whatever the rest does.
+
+    A row whose value occurs nowhere else in either file has one place it can
+    be matched from, so trimming it cannot move an alignment. A value that
+    does occur again is left in, because then it can: matching the second
+    occurrence is a different, equally short script.
+    """
+    limit = min(len(old), len(new))
+    prefix = 0
+    while prefix < limit and old[prefix] == new[prefix]:
+        prefix += 1
+    if prefix:
+        rest = set(old[prefix:])
+        rest.update(new[prefix:])
+        if any(line in rest for line in old[:prefix]):
+            prefix = 0
+    suffix = 0
+    while suffix < limit - prefix and old[len(old) - 1 - suffix] == new[len(new) - 1 - suffix]:
+        suffix += 1
+    if suffix:
+        head = set(old[: len(old) - suffix])
+        head.update(new[: len(new) - suffix])
+        if any(line in head for line in old[len(old) - suffix :]):
+            suffix = 0
+    return prefix, suffix
+
+
+def _unique_blocks(a: list[str], b: list[str]) -> list[tuple[int, int, int]] | None:
+    """The blocks when only one alignment is possible, ``None`` when not.
+
+    Every value occurs at most once on each side and the shared values keep
+    their order, so the longest common subsequence is the whole intersection:
+    there is no pair of equally valid scripts for a tie-break to choose
+    between, and the alignment is read off in one pass. Two files with no
+    value in common come back as an empty block list.
+    """
+    if not a or not b:
+        return []
+    where: dict[str, int] = {}
+    for j, line in enumerate(b):
+        where[line] = -1 if line in where else j
+    pairs: list[tuple[int, int]] = []
+    seen: set[str] = set()
+    last = -1
+    shared = False
+    for i, line in enumerate(a):
+        if line in seen:
+            return None
+        seen.add(line)
+        j = where.get(line)
+        if j is None:
+            continue
+        shared = True
+        if j < 0 or j <= last:
+            return None
+        last = j
+        pairs.append((i, j))
+    if not shared:
+        # Nothing in one file is anywhere in the other: no alignment to weigh.
+        return []
+    blocks: list[tuple[int, int, int]] = []
+    for i, j in pairs:
+        if blocks and blocks[-1][0] + blocks[-1][2] == i and blocks[-1][1] + blocks[-1][2] == j:
+            blocks[-1] = (blocks[-1][0], blocks[-1][1], blocks[-1][2] + 1)
+            continue
+        blocks.append((i, j, 1))
+    return blocks
+
+
+class _SearchExhaustedError(Exception):
+    """The bounded search visited its whole budget of candidate pairs."""
+
+    def __init__(self, left: int) -> None:
+        super().__init__(left)
+        self.left = left
+
+
+def _search_blocks(a: list[str], b: list[str], max_cost: int) -> list[tuple[int, int, int]]:
+    """Matching blocks from the bounded search, at most ``max_cost`` pairs deep.
+
+    The recursion is the one :mod:`difflib` uses -- the leftmost longest
+    common run, then the two sides of it in turn -- because that is the
+    alignment this module has always painted, and the shapes it picks on
+    repeated lines are part of the output. The scan itself runs over the
+    positions of each line with the running match lengths in flat arrays
+    instead of a dict per row, which is where the old time went.
+
+    A search that runs out of budget keeps the runs it has already proved and
+    leaves the rest of the text to be painted as a replace: a coarse diff
+    beats quadratic work in a frame.
+    """
+    index: dict[str, list[int]] = {}
+    for j, line in enumerate(b):
+        index.setdefault(line, []).append(j)
+    # A row of ``a`` is scanned once per range it falls in, so its places in
+    # ``b`` are looked up once here rather than again on every pass.
+    places = [index.get(line) for line in a]
+    if not any(places):
+        return []
+    blocks: list[tuple[int, int, int]] = []
+    budget = max_cost
+    pending = [(0, len(a), 0, len(b))]
+    try:
+        while pending:
+            alo, ahi, blo, bhi = pending.pop()
+            i, j, size, budget = _longest_match(places, len(b), alo, ahi, blo, bhi, budget)
+            if not size:
+                continue
+            blocks.append((i, j, size))
+            pending.append((alo, i, blo, j))
+            pending.append((i + size, ahi, j + size, bhi))
+    except _SearchExhaustedError:
+        # Out of budget: keep the runs already proved rather than claim a
+        # diff nobody verified. The ranges never covered paint as a replace.
+        pass
+    blocks.sort()
+    merged: list[tuple[int, int, int]] = []
+    for i, j, size in blocks:
+        if merged and merged[-1][0] + merged[-1][2] == i and merged[-1][1] + merged[-1][2] == j:
+            merged[-1] = (merged[-1][0], merged[-1][1], merged[-1][2] + size)
+            continue
+        merged.append((i, j, size))
+    return merged
+
+
+def _longest_match(
+    places: list[list[int] | None], total: int, alo: int, ahi: int, blo: int, bhi: int, budget: int
+) -> tuple[int, int, int, int]:
+    """The longest run of equal rows in one range, leftmost in ``a`` then ``b``.
+
+    ``lengths[p]`` is the run ending at the row pair ``(i, p - 1 + blo)``. Two
+    buffers take turns, so a value only ever travels one row, and ``stamps[p]``
+    says which row wrote it: an entry left over from two rows back reads as no
+    match, which is what difflib's dict rebuilding bought.
+    """
+    best_i, best_j, best = alo, blo, 0
+    whole = not blo and bhi == total
+    shift = 1 - blo
+    width = bhi - blo + 1
+    lengths = [0] * width
+    stamps = [0] * width
+    fresh: list[int] = [0] * width
+    marks: list[int] = [0] * width
+    row = 0
+    for i in range(alo, ahi):
+        row += 1
+        positions = places[i]
+        if not positions:
+            budget -= 1
+            if budget <= 0:
+                raise _SearchExhaustedError(budget)
+            continue
+        budget -= 1 + len(positions)
+        if budget <= 0:
+            raise _SearchExhaustedError(budget)
+        if whole:
+            window = positions
+        else:
+            low = bisect_left(positions, blo)
+            window = positions[low : bisect_left(positions, bhi, low)]
+        previous = row - 1
+        for j in window:
+            slot = j + shift
+            size = lengths[slot - 1] + 1 if stamps[slot - 1] == previous else 1
+            fresh[slot] = size
+            marks[slot] = row
+            if size > best:
+                best_i, best_j, best = i - size + 1, j - size + 1, size
+        lengths, fresh = fresh, lengths
+        stamps, marks = marks, stamps
+    return best_i, best_j, best, budget
 
 
 def _hunks(rows: Sequence[_Row], context: int) -> tuple[list[_Hunk], int]:
