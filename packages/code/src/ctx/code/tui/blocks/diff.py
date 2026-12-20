@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
-from typing import Any
 
 from ctx.code.tui.blocks.base import Block
-from ctx.code.tui.blocks.tools import _display_path
-from ctx.term import ansi
-from ctx.term import theme as _theme
+from ctx.term import diff as _diff
 
 DIFF_STYLES: tuple[str, ...] = ("minimal", "soft", "bar", "card", "split")
 DIFF_STYLE_LABELS: dict[str, str] = {
@@ -19,10 +15,16 @@ DIFF_STYLE_LABELS: dict[str, str] = {
     "card": "Rounded boxed card per file",
     "split": "Side-by-side two-column diff",
 }
+#: This block's names for the library's shapes: ``minimal`` is the one-column
+#: shape the transcript has always painted.
+_LIBRARY_STYLES: dict[str, str] = {
+    "minimal": "unified",
+    "soft": "soft",
+    "bar": "bar",
+    "card": "card",
+    "split": "split",
+}
 _diff_style: str = "minimal"
-
-_BG_DEL_SOFT = "\x1b[48;2;58;24;28m"
-_BG_ADD_SOFT = "\x1b[48;2;22;52;32m"
 
 
 def diff_style() -> str:
@@ -41,11 +43,8 @@ def set_diff_style(style: str) -> str:
     return _diff_style
 
 
-def _header_rule(path: str, width: int, t: Any) -> str:
-    prefix = f"  {t.dim_style}── ± {ansi.RESET}{ansi.BOLD}{_display_path(path)}{ansi.RESET}"
-    vis = ansi.width(prefix)
-    fill = max(0, width - vis - 1)
-    return ansi.clip_ellipsis(f"{prefix} {t.dim_style}{'─' * fill}{ansi.RESET}", width)
+#: The cursor on a half-written row of a diff whose patch is still arriving.
+STREAMING_CARET = "\u258f"
 
 
 @dataclass
@@ -70,28 +69,9 @@ class DiffOutput(Block):
         if not self.lines:
             return []
         lines = self._with_caret() if self.streaming else self.lines
-        t = _theme.current()
-        style = diff_style()
-        out: list[str] = []
-        if style == "card":
-            return self._card(lines, width, t)
-        if style == "split":
-            if self.path:
-                out.append(_header_rule(self.path, width, t))
-            return [*out, *self._split(lines, width, t)]
-
-        if self.path:
-            if style == "minimal":
-                label = _display_path(self.path)
-                out.append(
-                    ansi.clip_ellipsis(
-                        f"  {t.dim_style}± {ansi.RESET}{ansi.BOLD}{label}{ansi.RESET}", width
-                    )
-                )
-            else:
-                out.append(_header_rule(self.path, width, t))
-        out.extend(self._unified(lines, width, t, style))
-        return out
+        return _diff.render_rows(
+            lines, width, path=self.path or None, style=_LIBRARY_STYLES[diff_style()]
+        )
 
     def _with_caret(self) -> list[tuple[str, str, str]]:
         """The rows so far, with a caret on the line the stream is still writing.
@@ -104,200 +84,3 @@ class DiffOutput(Block):
             return self.lines
         op, ln, text = self.lines[-1]
         return [*self.lines[:-1], (op, ln, text + STREAMING_CARET)]
-
-    def _unified(
-        self, lines: list[tuple[str, str, str]], width: int, t: Any, style: str = "minimal"
-    ) -> list[str]:
-        """Render unified diff rows in minimal, soft, or bar style."""
-        gw = _number_width(lines)
-        # Gutter is gw + 7 ("  " + num + " │ " + sign + " "), or gw + 8 for bar.
-        gutter_pad = 8 if style == "bar" else 7
-        cw = max(width - (gw + gutter_pad), 8)
-        out: list[str] = []
-        for op, ln, text in lines:
-            if op == "~":
-                out.append(_unchanged_row(ln, gw, t, style))
-                continue
-            mark, fg, bg = _diff_look(op, t, style)
-            for index, chunk in enumerate(_code_chunks(_escape_text(text), cw)):
-                num = ln.rjust(gw) if index == 0 else " " * gw
-                sign = mark if index == 0 else f"{t.dim_style}↪{ansi.RESET}"
-                if style == "minimal":
-                    # ``  206 │+ text``: the historical shape, and the one the
-                    # stream-patch test pins.
-                    gutter = f"{t.dim_style}  {num} │{ansi.RESET}{sign} "
-                elif style == "bar":
-                    bar = (
-                        f"{t.diff_removed_marker_style}▎{ansi.RESET}"
-                        if op == "-"
-                        else f"{t.diff_added_marker_style}▎{ansi.RESET}"
-                        if op == "+"
-                        else " "
-                    )
-                    gutter = f"{t.dim_style}  {num} │{ansi.RESET}{bar}{sign} "
-                else:  # soft
-                    gutter = f"{t.dim_style}  {num} │{ansi.RESET} {sign} "
-
-                if style == "soft" and bg:
-                    pad = " " * max(0, cw - ansi.width(chunk))
-                    out.append(f"{gutter}{bg}{fg}{chunk}{pad}{ansi.RESET}")
-                else:
-                    out.append(f"{gutter}{fg}{chunk}{ansi.RESET}")
-        return out
-
-    def _card(self, lines: list[tuple[str, str, str]], width: int, t: Any) -> list[str]:
-        """Render diff inside a rounded box per file."""
-        out: list[str] = []
-        inner_w = max(20, width - 4)
-        if self.path:
-            header_txt = f" ± {_display_path(self.path)} "
-            fill = max(0, inner_w - ansi.width(header_txt) - 1)
-            rule = f"{t.dim_style}{'─' * fill}╮{ansi.RESET}"
-            out.append(
-                ansi.clip_ellipsis(
-                    f"  {t.dim_style}╭─{ansi.RESET}{ansi.BOLD}{header_txt}{ansi.RESET}{rule}",
-                    width,
-                )
-            )
-        else:
-            out.append(f"  {t.dim_style}╭{'─' * inner_w}╮{ansi.RESET}")
-
-        gw = _number_width(lines)
-        cw = max(inner_w - (gw + 6), 8)
-        for op, ln, text in lines:
-            if op == "~":
-                count = int(ln) if ln.isdigit() else 0
-                noun = "line" if count == 1 else "lines"
-                msg = f" {'·' * min(3, gw)} │ {count} {noun} unchanged"
-                pad = " " * max(0, inner_w - ansi.width(msg))
-                out.append(f"  {t.dim_style}│{msg}{pad}│{ansi.RESET}")
-                continue
-            mark, fg, bg = _diff_look(op, t, "soft")
-            for index, chunk in enumerate(_code_chunks(_escape_text(text), cw)):
-                num = ln.rjust(gw) if index == 0 else " " * gw
-                sign = mark if index == 0 else f"{t.dim_style}↪{ansi.RESET}"
-                pad = " " * max(0, cw - ansi.width(chunk))
-                body = (
-                    f"{bg}{fg}{chunk}{pad}{ansi.RESET}" if bg else f"{fg}{chunk}{pad}{ansi.RESET}"
-                )
-                lead = f"  {t.dim_style}│{ansi.RESET} {t.dim_style}{num} │{ansi.RESET}"
-                out.append(f"{lead} {sign} {body} {t.dim_style}│{ansi.RESET}")
-        out.append(f"  {t.dim_style}╰{'─' * inner_w}╯{ansi.RESET}")
-        return out
-
-    def _split(self, lines: list[tuple[str, str, str]], width: int, t: Any) -> list[str]:
-        """Render diff as a two-column side-by-side view."""
-        out: list[str] = []
-        col_w = max(20, (width - 5) // 2)
-        gw = _number_width(lines)
-        i = 0
-        while i < len(lines):
-            op, ln, text = lines[i]
-            if op == "~":
-                count = int(ln) if ln.isdigit() else 0
-                noun = "line" if count == 1 else "lines"
-                msg = f"··· {count} {noun} unchanged"
-                out.append(f"  {t.dim_style}{msg.center(max(1, width - 2))}{ansi.RESET}")
-                i += 1
-                continue
-            if op == " ":
-                clean = _escape_text(text)
-                txt = ansi.clip(clean, max(1, col_w - gw - 1))
-                pad = " " * max(0, col_w - gw - 1 - ansi.width(txt))
-                cell = f"{t.dim_style}{ln.rjust(gw)} {ansi.RESET}{t.diff_ctx_style}{txt}{pad}"
-                row = f"  {cell}{ansi.RESET} {t.dim_style}│{ansi.RESET} {cell}{ansi.RESET}"
-                out.append(row)
-                i += 1
-                continue
-            dels: list[tuple[str, str]] = []
-            adds: list[tuple[str, str]] = []
-            while i < len(lines) and lines[i][0] == "-":
-                dels.append((lines[i][1], _escape_text(lines[i][2])))
-                i += 1
-            while i < len(lines) and lines[i][0] == "+":
-                adds.append((lines[i][1], _escape_text(lines[i][2])))
-                i += 1
-            code_w = max(1, col_w - gw - 3)
-            for r in range(max(len(dels), len(adds))):
-                if r < len(dels):
-                    dl, dt = dels[r]
-                    txt = ansi.clip(dt, code_w)
-                    pad = " " * max(0, code_w - ansi.width(txt))
-                    prefix = f"{t.dim_style}{dl.rjust(gw)} {ansi.RESET}{_BG_DEL_SOFT}"
-                    left = f"{prefix}{t.diff_removed_style}- {txt}{pad}{ansi.RESET}"
-                else:
-                    left = " " * col_w
-                if r < len(adds):
-                    al, at = adds[r]
-                    txt = ansi.clip(at, code_w)
-                    pad = " " * max(0, code_w - ansi.width(txt))
-                    prefix = f"{t.dim_style}{al.rjust(gw)} {ansi.RESET}{_BG_ADD_SOFT}"
-                    right = f"{prefix}{t.diff_added_style}+ {txt}{pad}{ansi.RESET}"
-                else:
-                    right = " " * col_w
-                out.append(f"  {left} {t.dim_style}│{ansi.RESET} {right}")
-        return out
-
-
-#: The cursor on a half-written row of a diff whose patch is still arriving.
-STREAMING_CARET = "\u258f"
-
-
-def _number_width(lines: list[tuple[str, str, str]]) -> int:
-    return max((len(ln) for _op, ln, _text in lines if ln), default=1)
-
-
-def _diff_look(op: str, t: Any, style: str = "minimal") -> tuple[str, str, str]:
-    """The sign, text style and background for one diff line."""
-    if op == "+":
-        bg = _BG_ADD_SOFT if style == "soft" else ""
-        return f"{t.diff_added_marker_style}+{ansi.RESET}", t.diff_added_style, bg
-    if op == "-":
-        bg = _BG_DEL_SOFT if style == "soft" else ""
-        return f"{t.diff_removed_marker_style}-{ansi.RESET}", t.diff_removed_style, bg
-    return " ", t.diff_ctx_style, ""
-
-
-def _unchanged_row(count: str, gw: int, t: Any, style: str = "minimal") -> str:
-    """The elision row for a run of unchanged lines above, between or below."""
-    lines = int(count) if count.isdigit() else 0
-    noun = "line" if lines == 1 else "lines"
-    if style == "minimal":
-        return f"{t.dim_style}  {' ' * gw}   ··· {lines} {noun} unchanged{ansi.RESET}"
-    dots = "·" * min(3, gw)
-    return f"{t.dim_style}  {dots.rjust(gw)} │ {lines} {noun} unchanged{ansi.RESET}"
-
-
-def _code_chunks(text: str, cw: int) -> list[str]:
-    """Wrap code at ``cw``, hanging continuation rows under its own indent.
-
-    Every row it returns fits in ``cw`` cells: an indent that ate the whole
-    column, or a floor on the wrap width, would push the row past the terminal
-    and wrap the frame itself.
-    """
-    body = text.lstrip(" ")
-    indent = min(len(text) - len(body), max(cw // 2, 0), max(cw - 1, 0))
-    if not body:
-        return [""]
-    budget = max(cw - indent, 1)
-    chunks: list[str] = []
-    for chunk in ansi.wrap(body, budget):
-        # wrap() never splits a word that starts the row, so a long identifier
-        # can still come back wider than the column; a diff row may not be.
-        chunks.extend(ansi.hard_wrap(chunk, budget) if ansi.width(chunk) > budget else [chunk])
-    hang = " " * indent
-    return [hang + chunks[0], *(hang + chunk for chunk in chunks[1:])]
-
-
-#: C0 and C1 controls except tab: file content is painted to the terminal here.
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
-
-
-def _escape_text(text: str) -> str:
-    """Strip control characters and trailing whitespace from diff text.
-
-    A diff is the one transcript row that paints a file's own bytes, so a file
-    containing ``ESC[2J`` or an OSC title would otherwise clear the screen or
-    spoof it -- and every width measurement counts those bytes as zero cells.
-    """
-    return _CONTROL_RE.sub("", text).rstrip()

@@ -641,7 +641,10 @@ class TestNewComponents:
   Heatmap(["r1", "r2"], ["c1", "c2"], [[1, 5], [3, 9]])
 ])"""
         text = plain(genui.render(src, 60))
-        assert "-b" in text and "+c" in text
+        # The diff comes from ctx.term.diff: a ruled-ish label row, then the
+        # gutter's own marker column rather than difflib's raw "-b" line.
+        assert "± old → new" in text
+        assert "│- b" in text and "│+ c" in text and "│  a" in text
         assert "ok" in text and "bad" in text
         assert "\u2514\u2500 README.md" in text
         assert "r1" in text and "c2" in text

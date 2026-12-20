@@ -8,9 +8,8 @@ key or mouse event."""
 from __future__ import annotations
 
 import contextlib
-import difflib
 
-from ctx.term import ansi, markdown
+from ctx.term import ansi, diff, markdown
 from ctx.term import theme as _theme
 
 from .charts import _value_text, render_chart, render_heatmap, render_table
@@ -30,6 +29,9 @@ from .values import (
     _unwrap,
 )
 from .widgets import _Ctx, _Focusable
+
+#: Rows a ``Diff`` component paints before it says how much it left out.
+_DIFF_ROWS = 200
 
 
 class _Renderer(_Widgets):
@@ -727,31 +729,17 @@ class _Renderer(_Widgets):
             new_label = _plain(_arg(args, 3))
             if old_text == new_text:
                 return [f"{theme.dim_style}(no changes){ansi.RESET}"]
-            diff_lines = list(
-                difflib.unified_diff(
-                    old_text.splitlines(),
-                    new_text.splitlines(),
-                    fromfile=old_label,
-                    tofile=new_label,
-                    lineterm="",
-                    n=2,
-                )
-            )
-            rows = []
-            for line in diff_lines[:200]:
-                if line.startswith(("+++", "---", "@@")):
-                    style = theme.dim_style
-                elif line.startswith("+"):
-                    style = theme.green_style
-                elif line.startswith("-"):
-                    style = theme.red_style
-                else:
-                    style = theme.dim_style
-                rows.append(ansi.clip(f"{style}{line}{ansi.RESET}", width))
-            if len(diff_lines) > 200:
-                rows.append(
-                    f"{theme.dim_style}\u2026 {len(diff_lines) - 200} more diff lines{ansi.RESET}"
-                )
+            # A program's diff is the same shape the transcript paints, so it
+            # comes from the one renderer: two rows of context, the theme's
+            # diff slots, wrapped inside the column.
+            label = f"{old_label} → {new_label}" if old_label or new_label else None
+            rows = diff.render(old_text, new_text, width, path=label, context=2)
+            if len(rows) > _DIFF_ROWS:
+                left_out = len(rows) - _DIFF_ROWS
+                rows = [
+                    *rows[:_DIFF_ROWS],
+                    f"{theme.dim_style}\u2026 {left_out} more diff lines{ansi.RESET}",
+                ]
             return rows
         if name == "Log":
             lines_raw = _kids_of(_arg(args, 0))

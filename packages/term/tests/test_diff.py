@@ -122,11 +122,6 @@ def without_ranges(rows: list[str]) -> list[str]:
     return [row for row in rows if "@@" not in ansi.strip_ansi(row)]
 
 
-def squeeze(rows: list[str]) -> list[str]:
-    """Rows with runs of padding collapsed, for shapes that differ by one cell."""
-    return [re.sub(r" {2,}", " ", ansi.strip_ansi(row)).rstrip() for row in rows]
-
-
 class TestUnifiedGolden:
     def test_pure_addition(self):
         assert plain(diff.render("one\ntwo\n", "one\ntwo\nthree\n", 40)) == [
@@ -175,7 +170,12 @@ class TestUnifiedGolden:
 
 
 class TestUnifiedParity:
-    """``blocks/diff.py`` is the oracle for the unified shape."""
+    """``blocks/diff.py`` is the oracle for the unified shape.
+
+    The block renders through this module since the consumer adopted it, so
+    these rows also pin that adapter's style mapping: a rename of a style or
+    a dropped option shows up as a diff here.
+    """
 
     @pytest.mark.parametrize(
         ("old", "new", "cols"),
@@ -224,14 +224,14 @@ class TestCardGolden:
         assert rows[0] == "  ╭────────────────────────────────────╮"
         assert rows[-1] == "  ╰────────────────────────────────────╯"
 
-    def test_card_body_matches_the_oracle_but_fits_its_box(self):
-        # The oracle paints its rows one cell wider than its own border; the
-        # library keeps every row inside the box it drew.
+    def test_card_body_matches_the_oracle_and_fits_its_box(self):
+        # The oracle used to paint its rows one cell wider than its own border
+        # (41 cells at cols=40) and this test had to state that; it now renders
+        # through this module, so the two agree and both stay inside the box.
         mine = diff.render(LONG_OLD, LONG_NEW, 60, style="card")
         theirs = oracle_rows(LONG_OLD, LONG_NEW, 60, style="card")
-        assert squeeze(mine) == squeeze(theirs)
+        assert mine == theirs
         assert max(ansi.width(row) for row in mine) <= 60
-        assert max(ansi.width(row) for row in theirs) > 60
 
     def test_card_tints_the_changed_rows(self):
         rows = diff.render("a\n", "b\n", 40, style="card")
