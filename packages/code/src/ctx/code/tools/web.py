@@ -1,9 +1,9 @@
 """Web tool for vx: one tool, two modes — search the web or fetch a URL.
 
 ``mode="search"`` (default) asks Exa's keyless MCP endpoint; ``mode="fetch"``
-reads a URL through Jina Reader's markdown view. Both jobs share one schema
-because the model asks for them with one intent ("look this up" vs "read this
-page") and one schema costs less context than two.
+reads a URL through Parallel's MCP ``web_fetch`` tool. Both jobs share one
+schema because the model asks for them with one intent ("look this up" vs
+"read this page") and one schema costs less context than two.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ MAX_RESULTS = 10
 _TIMEOUT = 25
 
 _EXA_URL = "https://mcp.exa.ai/mcp"
-_JINA_URL = "https://r.jina.ai/"
+_PARALLEL_URL = "https://mcp.parallel.ai/mcp"
 
 #: A browser UA: both endpoints answer a bare client with a bot page.
 _USER_AGENT = (
@@ -151,12 +151,107 @@ def _exa_text(data: dict) -> str | None:
 
 # -- fetch -------------------------------------------------------------------
 
+_MCP_HEADERS = {
+    "User-Agent": _USER_AGENT,
+    "Accept": "application/json, text/event-stream",
+    "Content-Type": "application/json",
+}
+
+#: MCP session for the Parallel endpoint, reused across fetches so the
+#: initialize handshake is paid once per process.
+_parallel_session: str | None = None
+
+
+def _parallel_session_id() -> str:
+    global _parallel_session
+    if _parallel_session is None:
+        init = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "ctx-web", "version": "0"},
+            },
+        }
+        request = urllib.request.Request(
+            _PARALLEL_URL, data=json.dumps(init).encode(), headers=_MCP_HEADERS
+        )
+        with urllib.request.urlopen(request, timeout=_TIMEOUT) as response:
+            _parallel_session = response.headers.get("mcp-session-id")
+        _parallel_post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    return _parallel_session
+
+
+def _parallel_post(payload: dict) -> str:
+    headers = dict(_MCP_HEADERS)
+    if _parallel_session:
+        headers["Mcp-Session-Id"] = _parallel_session
+    request = urllib.request.Request(
+        _PARALLEL_URL, data=json.dumps(payload).encode(), headers=headers
+    )
+    with urllib.request.urlopen(request, timeout=_TIMEOUT) as response:
+        return response.read().decode("utf-8", errors="replace")
+
+
+def _parallel_rpc_result(body: str) -> dict:
+    """The ``result`` of an MCP reply, from SSE frames or a plain JSON body."""
+    candidates = [line[6:] for line in body.splitlines() if line.startswith("data: ")]
+    candidates.append(body)
+    for chunk in candidates:
+        try:
+            data = json.loads(chunk)
+        except json.JSONDecodeError:
+            continue
+        result = data.get("result")
+        if isinstance(result, dict):
+            return result
+    return {}
+
+
+def _parallel_content_text(result: dict) -> str:
+    parts = [c.get("text", "") for c in result.get("content") or [] if isinstance(c, dict)]
+    return "\n".join(p for p in parts if p)
+
+
+def _parallel_fetch_markdown(text: str, url: str) -> str:
+    """Turn the ``web_fetch`` JSON envelope into markdown, keeping only content.
+
+    Drops ids, usage and warnings; each successful page becomes its title,
+    URL and excerpts (or full content when it was requested). Errors are
+    folded in so the caller can see why a URL produced nothing.
+    """
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return text.strip()
+    if not isinstance(data, dict):
+        return text.strip()
+
+    blocks: list[str] = []
+    for item in data.get("results") or []:
+        excerpts = [e for e in item.get("excerpts") or [] if e]
+        body = item.get("full_content") or "\n\n".join(excerpts)
+        if not body:
+            continue
+        title = (item.get("title") or item.get("url") or url).strip()
+        blocks.append(f"# {title}\n{item.get('url') or url}\n\n{body}")
+    for item in data.get("errors") or []:
+        if isinstance(item, dict):
+            status = item.get("http_status_code")
+            blocks.append(
+                f"# Fetch error\n{item.get('url') or url}\n\n"
+                f"{item.get('error_type') or 'error'}" + (f" (HTTP {status})" if status else "")
+            )
+    return "\n\n---\n\n".join(blocks).strip()
+
 
 def _fetch(url: str) -> ToolResult:
     if not url.startswith(("http://", "https://")):
         return _error("mode='fetch' requires an http(s) URL")
 
-    text, error = _fetch_jina(url)
+    text, error = _fetch_parallel(url)
     if text is None:
         return _error(error or f"Fetch failed: {url}")
 
@@ -165,19 +260,31 @@ def _fetch(url: str) -> ToolResult:
     return ToolResult(success=True, result=text, ui_summary=f"[dim]fetch: {url[:70]}[/dim]")
 
 
-def _fetch_jina(url: str) -> tuple[str | None, str | None]:
-    """Jina Reader renders a page as markdown, which reads far better than HTML."""
+def _fetch_parallel(url: str) -> tuple[str | None, str | None]:
+    """Read a URL through Parallel's keyless MCP ``web_fetch`` tool."""
     try:
-        status, body = _http(f"{_JINA_URL}{url}", headers={"Accept": "text/plain"})
+        _parallel_session_id()
+        body = _parallel_post(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "web_fetch", "arguments": {"urls": [url]}},
+            }
+        )
     except Exception as exc:  # noqa: BLE001
-        return None, f"Fetch failed: {exc}"
-    if status != 200:
-        return None, f"Fetch failed: Jina Reader HTTP {status}"
-    marker = body.find("Markdown Content:")
-    text = (body[marker + len("Markdown Content:") :] if marker != -1 else body).strip()
-    if not text or text[:200].lower().lstrip().startswith(("<!doctype", "<html")):
+        return None, f"Parallel fetch failed: {exc}"
+
+    result = _parallel_rpc_result(body)
+    text = _parallel_content_text(result)
+    if result.get("isError"):
+        return None, f"Parallel fetch failed: {text or 'unknown error'}"
+    if not text:
         return None, "Fetch returned no readable content"
-    return text, None
+    parsed = _parallel_fetch_markdown(text, url)
+    if not parsed:
+        return None, "Fetch returned no readable content"
+    return parsed, None
 
 
 __all__ = ["WebParams", "WebTool"]

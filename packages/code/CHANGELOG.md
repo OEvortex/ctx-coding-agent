@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **The `web` tool fetches through Parallel instead of Jina Reader** —
+  `mode="fetch"` now calls Parallel's keyless MCP `web_fetch` tool over one
+  reused MCP session and returns only content: title, URL and excerpts per page
+  (or the full page when asked), with ids, usage and warnings stripped and
+  per-URL errors reported as a fetch-error block with the HTTP status. HTTP/HTTPS
+  validation and the `MAX_FETCH_CHARS` cap are unchanged.
+
 ### Changed
 - **`VX_CORE` now has a 15k-token budget to spend (about 55k chars) and uses
   it** — added blocks for planning, investigating, verifying, working with the

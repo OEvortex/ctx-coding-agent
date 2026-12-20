@@ -1,5 +1,7 @@
 """Web tool: result parsing and fetch validation (HTTP mocked)."""
 
+import json
+
 import pytest
 from ctx.code.tools import web
 from ctx.code.tools.web import WebParams, WebTool, _exa_text, _fetch
@@ -21,26 +23,42 @@ class TestFetch:
         assert not result.success
         assert "http" in (result.result or "")
 
-    def test_jina_markdown_extraction(self, monkeypatch):
+    def test_parallel_markdown_extraction(self, monkeypatch):
+        payload = json.dumps(
+            {
+                "extract_id": "extract_1",
+                "results": [
+                    {
+                        "url": "https://example.com",
+                        "title": "Example",
+                        "excerpts": ["# Hello", "body"],
+                    }
+                ],
+                "errors": [],
+                "session_id": "session_1",
+            }
+        )
         monkeypatch.setattr(
-            web, "_http", lambda *a, **k: (200, "Title\nMarkdown Content:\n# Hello\nbody")
+            web, "_fetch_parallel", lambda url: (web._parallel_fetch_markdown(payload, url), None)
         )
         result = _fetch("https://example.com")
         assert result.success
+        assert "# Example" in (result.result or "")
         assert "# Hello" in (result.result or "")
-        assert "Markdown Content:" not in (result.result or "")
+        assert "extract_1" not in (result.result or "")
+        assert "session_1" not in (result.result or "")
 
-    def test_jina_http_error(self, monkeypatch):
-        monkeypatch.setattr(web, "_http", lambda *a, **k: (503, "down"))
+    def test_parallel_error(self, monkeypatch):
+        monkeypatch.setattr(
+            web, "_fetch_parallel", lambda url: (None, "Parallel fetch failed: boom")
+        )
         result = _fetch("https://example.com")
         assert not result.success
-        assert "503" in (result.result or "")
+        assert "boom" in (result.result or "")
 
     def test_fetch_truncates_long_page(self, monkeypatch):
         monkeypatch.setattr(
-            web,
-            "_http",
-            lambda *a, **k: (200, "Markdown Content:\n" + "x" * (web.MAX_FETCH_CHARS + 10)),
+            web, "_fetch_parallel", lambda url: ("x" * (web.MAX_FETCH_CHARS + 10), None)
         )
         result = _fetch("https://example.com")
         assert result.success
@@ -61,6 +79,6 @@ class TestExecute:
             seen["url"] = url
             return web.ToolResult(success=True, result="ok")
 
-        monkeypatch.setattr(web, "_fetch_jina", lambda url: ("text", None))
+        monkeypatch.setattr(web, "_fetch_parallel", lambda url: ("text", None))
         result = await WebTool().execute(WebParams(query="https://x.com", mode="fetch"))
         assert result.success
