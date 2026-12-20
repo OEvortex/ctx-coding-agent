@@ -45,6 +45,70 @@ def tag() -> str:
     return _t().tag_style
 
 
+# -- colours ----------------------------------------------------------------
+
+
+def _rgb(color: str) -> tuple[int, int, int] | None:
+    value = str(color).strip().lstrip("#")
+    if len(value) == 3:
+        value = "".join(ch * 2 for ch in value)
+    if len(value) != 6:
+        return None
+    try:
+        return int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16)
+    except ValueError:
+        return None
+
+
+def _xterm256(red: int, green: int, blue: int) -> int:
+    """The nearest xterm-256 palette index: the 6x6x6 cube or the grey ramp."""
+    levels = (0, 95, 135, 175, 215, 255)
+
+    def level(value: int) -> int:
+        return min(range(6), key=lambda i: abs(levels[i] - value))
+
+    r, g, b = level(red), level(green), level(blue)
+    cube_error = (levels[r] - red) ** 2 + (levels[g] - green) ** 2 + (levels[b] - blue) ** 2
+    grey = min(range(24), key=lambda i: abs(8 + 10 * i - (red + green + blue) / 3))
+    grey_value = 8 + 10 * grey
+    grey_error = (grey_value - red) ** 2 + (grey_value - green) ** 2 + (grey_value - blue) ** 2
+    return 16 + 36 * r + 6 * g + b if cube_error <= grey_error else 232 + grey
+
+
+def truecolor() -> bool:
+    """Whether the terminal takes 24-bit colour (``COLORTERM`` or a *direct* TERM)."""
+    environ = os.environ
+    if environ.get("COLORTERM", "").strip().lower() in ("truecolor", "24bit"):
+        return True
+    return "direct" in environ.get("TERM", "").lower()
+
+
+def fg(color: str, *, bold: bool = False) -> str:
+    """A foreground SGR from ``#rrggbb`` (or ``rgb``), truecolor when available.
+
+    Falls back to the nearest xterm-256 index, which every terminal from the
+    last decade understands. An unparseable colour yields ``""`` (or a bare
+    bold) so a caller can concatenate the result unconditionally.
+    """
+    rgb = _rgb(color)
+    if rgb is None:
+        return BOLD if bold else ""
+    prefix = "\x1b[1;" if bold else "\x1b["
+    if truecolor():
+        return f"{prefix}38;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
+    return f"{prefix}38;5;{_xterm256(*rgb)}m"
+
+
+def bg(color: str) -> str:
+    """A background SGR from ``#rrggbb`` (or ``rgb``), truecolor when available."""
+    rgb = _rgb(color)
+    if rgb is None:
+        return ""
+    if truecolor():
+        return f"\x1b[48;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
+    return f"\x1b[48;5;{_xterm256(*rgb)}m"
+
+
 # -- widths ------------------------------------------------------------------
 
 
@@ -704,7 +768,7 @@ def hard_wrap_cached(text: str, limit: int) -> tuple[str, ...]:
 
 # -- ctx rich markup ---------------------------------------------------------
 
-_TAG_RE = re.compile(r"\[(/?)([A-Za-z_][A-Za-z0-9_#-]*)\]")
+_TAG_RE = re.compile(r"\[(/?)(#[0-9A-Fa-f]{6}|[A-Za-z_][A-Za-z0-9_#-]*)\]")
 
 _COLORS = {
     "black": 30,
@@ -732,19 +796,16 @@ _ATTRS = {"bold": 1, "dim": 2, "italic": 3, "underline": 4, "blink": 5, "reverse
 
 def _sgr_for_tag(name: str) -> str | None:
     # vx's palette is monochrome: named colors from ctx markup collapse onto
-    # the theme's muted slots so tool output keeps vx's look.
+    # the theme's muted slots so tool output keeps vx's look. An explicit hex
+    # is the caller saying they want that colour, so it stays.
     if name == "term-code":
-        return _t().inline_code_open.strip("\x1b[m").replace("38;5;", "38;5;")
+        return _t().inline_code_open.strip("\x1b[m")
     if name in _ATTRS:
         return str(_ATTRS[name])
     if name in _COLORS:
         return _t().dim_style.strip("\x1b[m")
-    if name.startswith("#") and len(name) == 7:
-        try:
-            r, g, b = int(name[1:3], 16), int(name[3:5], 16), int(name[5:7], 16)
-        except ValueError:
-            return None
-        return f"38;2;{r};{g};{b}"
+    if name.startswith("#"):
+        return fg(name).strip("\x1b[m") or None
     return None
 
 
@@ -758,12 +819,14 @@ def markup_to_ansi(text: str) -> str:
     pos = 0
 
     def combined() -> list[str]:
-        codes: list[str] = []
+        # Whole parameter groups are deduped, never single codes: ``38;2;255;0;0``
+        # legitimately repeats a component and dropping it shifts the colour.
+        groups: list[list[str]] = []
         for _, sgr in active:
-            for code in sgr.split(";"):
-                if code and code not in codes:
-                    codes.append(code)
-        return codes
+            group = [code for code in sgr.split(";") if code]
+            if group and group not in groups:
+                groups.append(group)
+        return [code for group in groups for code in group]
 
     for m in _TAG_RE.finditer(text):
         if m.start() > pos:

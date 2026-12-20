@@ -135,6 +135,44 @@ class TestClip:
         assert out.count("👨") == 1
 
 
+class TestColours:
+    def test_truecolor_needs_a_promise(self, monkeypatch):
+        monkeypatch.delenv("COLORTERM", raising=False)
+        monkeypatch.setenv("TERM", "xterm-256color")
+        assert ansi.truecolor() is False
+        monkeypatch.setenv("COLORTERM", "truecolor")
+        assert ansi.truecolor() is True
+        monkeypatch.delenv("COLORTERM")
+        monkeypatch.setenv("TERM", "xterm-direct")
+        assert ansi.truecolor() is True
+
+    def test_fg_truecolor(self, monkeypatch):
+        monkeypatch.setenv("COLORTERM", "24bit")
+        assert ansi.fg("#ff0000") == "\x1b[38;2;255;0;0m"
+        assert ansi.fg("00ff00", bold=True) == "\x1b[1;38;2;0;255;0m"
+        assert ansi.fg("#f00") == "\x1b[38;2;255;0;0m"
+
+    def test_fg_falls_back_to_the_nearest_xterm_256(self, monkeypatch):
+        monkeypatch.delenv("COLORTERM", raising=False)
+        monkeypatch.setenv("TERM", "xterm-256color")
+        assert ansi.fg("#ff0000") == "\x1b[38;5;196m"
+        assert ansi.fg("#000000") == "\x1b[38;5;16m"
+        assert ansi.fg("#808080").startswith("\x1b[38;5;2")
+
+    def test_bg_truecolor_and_fallback(self, monkeypatch):
+        monkeypatch.setenv("COLORTERM", "truecolor")
+        assert ansi.bg("#0000ff") == "\x1b[48;2;0;0;255m"
+        monkeypatch.delenv("COLORTERM")
+        monkeypatch.setenv("TERM", "xterm-256color")
+        assert ansi.bg("#0000ff") == "\x1b[48;5;21m"
+
+    def test_an_unparseable_colour_is_empty(self, monkeypatch):
+        monkeypatch.setenv("COLORTERM", "truecolor")
+        assert ansi.fg("not-a-colour") == ""
+        assert ansi.bg("#12345") == ""
+        assert ansi.fg("#12345", bold=True) == ansi.BOLD
+
+
 class TestFitWidths:
     def test_fits_without_shrinking(self):
         assert ansi.fit_widths([4, 6], 20) == [4, 6]
@@ -245,11 +283,14 @@ class TestMarkupToAnsi:
         # Bold has to be turned off somehow, so red is reset and re-applied.
         assert out[out.index("b") + 1 :].startswith(ansi.RESET + ANSI_RED)
 
-    def test_hex_color_tag_is_literal(self):
-        # _TAG_RE requires names to start with a letter, so [#rrggbb] never
-        # parses and the hex branch in _sgr_for_tag is unreachable today.
+    def test_hex_tag_is_a_256_colour_by_default(self, colour):
         out = ansi.markup_to_ansi("[#ff0000]red[/#ff0000]")
-        assert out == "[#ff0000]red[/#ff0000]"
+        assert out == "\x1b[38;5;196mred\x1b[0m"
+
+    def test_hex_tag_is_truecolor_when_the_terminal_takes_it(self, colour, monkeypatch):
+        monkeypatch.setenv("COLORTERM", "truecolor")
+        out = ansi.markup_to_ansi("[#ff0000]red[/#ff0000]")
+        assert out == "\x1b[38;2;255;0;0mred\x1b[0m"
 
 
 class TestHighlightMatches:
