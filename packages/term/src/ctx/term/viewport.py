@@ -15,11 +15,12 @@ here imports the agent, the CLI, or an application's config.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from ctx.term import ansi, cache
+from ctx.term import theme as _theme
 
 #: An SGR/CSI sequence or an OSC string, for walking a row by cells.
 _ESCAPE_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
@@ -180,43 +181,132 @@ def _cells_text(plain: str, low: int, high: int) -> str:
     return "".join(parts)
 
 
-def _reverse_cells(text: str, low: int, high: int) -> str:
-    """Reverse-video the glyphs of a styled row whose start cell is in range.
+#: Every style a row heading can carry: the overlay reads these off the SGR it
+#: copies through, so it knows what is already lit on a cell.
+_ATTR_ON = {1: "bold", 4: "underline", 7: "reverse"}
+_ATTR_OFF = {22: ("bold",), 24: ("underline",), 27: ("reverse",)}
 
-    ``7``/``27`` toggle only reverse video, so the row keeps its own colours
-    on both sides, and escapes are copied through untouched -- the row still
-    measures exactly what it did before.
+#: The selection stack: reverse video, and bold+underline on a cell that is
+#: already reversed (a search hit, a diff row, a title bar).
+SELECTION_STYLES: tuple[tuple[str, str], ...] = (
+    (ansi.REVERSE, ansi.REVERSE_OFF),
+    (ansi.BOLD + ansi.UNDERLINE, ansi.DIM_OFF + ansi.UNDERLINE_OFF),
+)
+#: With colour off the selection falls back to underline, which every terminal
+#: still draws (``NO_COLOR`` suppresses colour, not attributes).
+SELECTION_PLAIN: tuple[tuple[str, str], ...] = ((ansi.UNDERLINE, ansi.UNDERLINE_OFF),)
+#: The match stack, layered under a selection: reverse, then underline when the
+#: cell is already reversed.
+MATCH_STYLES: tuple[tuple[str, str], ...] = (
+    (ansi.REVERSE, ansi.REVERSE_OFF),
+    (ansi.UNDERLINE, ansi.UNDERLINE_OFF),
+)
+#: With colour off a match is bold, so it still reads inside an underlined
+#: selection.
+MATCH_PLAIN: tuple[tuple[str, str], ...] = ((ansi.BOLD, ansi.DIM_OFF),)
+
+
+def _sgr_attrs(sequence: str) -> set[str]:
+    """The style attributes an SGR sequence turns on (colours ignored)."""
+    if not sequence.startswith("\x1b[") or not sequence.endswith("m"):
+        return set()
+    attrs: set[str] = set()
+    for part in sequence[2:-1].replace(":", ";").split(";"):
+        if part.isdigit() and int(part) in _ATTR_ON:
+            attrs.add(_ATTR_ON[int(part)])
+    return attrs
+
+
+def _apply_sgr(active: set[str], sequence: str) -> None:
+    """Fold one SGR sequence into the set of attributes lit on the next cell."""
+    if not sequence.startswith("\x1b[") or not sequence.endswith("m"):
+        return
+    codes = sequence[2:-1].replace(":", ";").split(";")
+    for part in codes:
+        if part and not part.isdigit():
+            continue
+        code = int(part or 0)
+        if code == 0:
+            active.clear()
+        elif code in _ATTR_ON:
+            active.add(_ATTR_ON[code])
+        elif code in _ATTR_OFF:
+            active.difference_update(_ATTR_OFF[code])
+
+
+def _pick(styles: Sequence[tuple[str, str]], active: set[str]) -> tuple[str, str]:
+    """The first style whose attributes are not all lit here, else the last."""
+    for on, off in styles:
+        if not _sgr_attrs(on) <= active:
+            return on, off
+    return styles[-1]
+
+
+def _overlay(
+    text: str, spans: Sequence[tuple[int, int]], styles: Sequence[tuple[str, str]]
+) -> str:
+    """Lay ``styles`` over the glyphs of a styled row whose start cell is in a span.
+
+    A glyph is covered when its first cell falls in ``[low, high)``, so a wide
+    character is either in or out and the row never changes width. Styles are
+    tried in order and the first one whose attributes are not already lit on
+    that cell wins, which is what lets two highlights compose: a selection laid
+    over a search hit goes bold+underline because the hit already reversed the
+    cell, and a hit laid over a selection still shows because reverse is
+    already on and underline is not. Escapes are copied through untouched.
     """
-    plain = ansi.strip_ansi(text)
-    if high <= low or not plain:
+    if not spans or not styles:
         return text
-    selected = bytearray(len(plain))
+    plain = ansi.strip_ansi(text)
+    if not plain:
+        return text
+    covered = bytearray(len(plain))
     touched = False
-    for start, end, cell, _cells in _glyph_spans(plain):
-        if low <= cell < high:
-            selected[start:end] = b"\x01" * (end - start)
-            touched = True
+    for low, high in spans:
+        if high <= low:
+            continue
+        for start, end, cell, _cells in _glyph_spans(plain):
+            if low <= cell < high:
+                covered[start:end] = b"\x01" * (end - start)
+                touched = True
     if not touched:
         return text
     out: list[str] = []
+    base: set[str] = set()
+    layer: tuple[str, str] | None = None
+    picked_at: set[str] = set()
     index = plain_index = 0
-    on = False
     while index < len(text):
         if text[index] == "\x1b":
             match = _ESCAPE_RE.match(text, index)
             if match:
-                out.append(match.group(0))
+                sequence = match.group(0)
+                out.append(sequence)
+                _apply_sgr(base, sequence)
                 index = match.end()
                 continue
-        want = bool(selected[plain_index]) if plain_index < len(selected) else False
-        if want != on:
-            out.append(ansi.REVERSE if want else ansi.REVERSE_OFF)
-            on = want
+        want = bool(covered[plain_index]) if plain_index < len(covered) else False
+        if want:
+            if layer is None or base != picked_at:
+                # Chosen once per run of equally-lit cells, from what the row
+                # itself lit: re-picking per glyph would flip between the
+                # stack's styles, and ignoring the row's own SGR would hide the
+                # layer inside text that is already reversed.
+                choice = _pick(styles, base)
+                picked_at = set(base)
+                if choice != layer:
+                    if layer is not None:
+                        out.append(layer[1])
+                    out.append(choice[0])
+                    layer = choice
+        elif layer is not None:
+            out.append(layer[1])
+            layer = None
         out.append(text[index])
         index += 1
         plain_index += 1
-    if on:
-        out.append(ansi.REVERSE_OFF)
+    if layer is not None:
+        out.append(layer[1])
     return "".join(out)
 
 
@@ -231,10 +321,15 @@ class Selection:
     ``selected_text()`` is empty until the corner is dragged away.
     """
 
-    def __init__(self, owner: Viewport) -> None:
+    def __init__(
+        self, owner: Viewport, *, styles: Sequence[tuple[str, str]] | None = None
+    ) -> None:
         self._owner = owner
         self._anchor: tuple[int, int] | None = None
         self._cursor: tuple[int, int] | None = None
+        #: ``(on, off)`` SGR pairs tried in order, first not-already-lit wins.
+        #: ``None`` picks the defaults for the terminal's colour mode.
+        self.styles = styles
 
     def __repr__(self) -> str:
         return f"Selection(anchor={self._anchor!r}, cursor={self._cursor!r})"
@@ -335,12 +430,17 @@ class Selection:
         return "".join(pieces).rstrip()
 
     def highlight(self, rows: list[str]) -> list[str]:
-        """Overlay the selection in reverse video on rows about to be painted.
+        """Overlay the selection on rows about to be painted.
 
         Accepts the visible rows from :meth:`Viewport.visible` or the whole
         transcript from :meth:`Viewport.lines`; the selection is mapped in
         transcript coordinates either way, so a window that scrolled since
         the drag still highlights the text that was selected.
+
+        The overlay is a style stack, not a single escape: reverse video where
+        the cell is plain, bold+underline where it is already reversed, so a
+        search hit or a reversed row keeps its highlight and the selection
+        still shows at the edge. ``styles`` overrides the stack.
         """
         span = self.span
         if span is None or not self.active:
@@ -352,19 +452,22 @@ class Selection:
             where = owner._window
         else:
             return rows
+        styles = self.styles
+        if styles is None:
+            styles = SELECTION_STYLES if _theme.color_enabled() else SELECTION_PLAIN
         (start_row, start_col), (end_row, end_col) = span
         out = list(rows)
         for screen, doc in enumerate(where):
             if doc is None or doc < start_row or doc > end_row:
                 continue
+            width = ansi.width(rows[screen])
             low = start_col if doc == start_row else 0
-            high = end_col if doc == end_row else ansi.width(rows[screen]) + 1
-            if low <= 0 and high > ansi.width(rows[screen]):
-                # The whole row is selected, which is all but the two edge
-                # rows: no cell walk is needed to reverse it.
-                out[screen] = f"{ansi.REVERSE}{rows[screen]}{ansi.REVERSE_OFF}"
+            high = end_col if doc == end_row else width + 1
+            if low <= 0 and high > width and "\x1b[" not in rows[screen]:
+                # The whole row is selected on plain text: no cell walk needed.
+                out[screen] = f"{styles[0][0]}{rows[screen]}{styles[0][1]}"
             else:
-                out[screen] = _reverse_cells(rows[screen], low, high)
+                out[screen] = _overlay(rows[screen], [(low, high)], styles)
         return out
 
 
@@ -487,6 +590,10 @@ class Viewport:
         self._window_size: tuple[int, int] | None = None
         #: The text selection, in transcript coordinates.
         self.selection = Selection(self)
+        #: ``(on, off)`` SGR pairs for search hits; ``None`` uses the defaults
+        #: for the terminal's colour mode (reverse, or underline on a reversed
+        #: cell; bold with colour off).
+        self.match_styles: Sequence[tuple[str, str]] | None = None
         #: Which block and local row each full-transcript row belongs to.
         self._row_blocks: list[tuple[Block | None, int]] = []
 
@@ -735,7 +842,13 @@ class Viewport:
         return match
 
     def highlight(self, rows: list[str]) -> list[str]:
-        """Reverse-video the matches currently on screen."""
+        """Mark the search matches currently on screen.
+
+        Reverse video where the cell is plain, underline where it is already
+        reversed (a selection, a reversed row), so a hit stays visible either
+        way. ``match_styles`` overrides the stack; it is also what
+        :meth:`highlights` composes with the selection.
+        """
         if not self.search_matches or len(self._window) != len(rows):
             return rows
         where = {full: vis for vis, full in enumerate(self._window) if full is not None}
@@ -743,11 +856,30 @@ class Viewport:
         for row_index, start, end in self.search_matches:
             visible_index = where.get(row_index)
             if visible_index is not None:
-                spans.setdefault(visible_index, []).append((start, end))
+                # The match is stored in character offsets (a plain-text
+                # search); the overlay works in cells, which differ once a
+                # wide glyph is in front of it.
+                plain = ansi.strip_ansi(rows[visible_index])
+                spans.setdefault(visible_index, []).append(
+                    (ansi.width(plain[:start]), ansi.width(plain[:end]))
+                )
+        styles = self.match_styles
+        if styles is None:
+            styles = MATCH_STYLES if _theme.color_enabled() else MATCH_PLAIN
         return [
-            ansi.mark_matches(row, spans[index]) if index in spans else row
+            _overlay(row, spans[index], styles) if index in spans else row
             for index, row in enumerate(rows)
         ]
+
+    def highlights(self, rows: list[str]) -> list[str]:
+        """Search hits and then the selection, so both stay visible.
+
+        The order matters: the match layer paints first and the selection
+        reads what is already lit, so a hit inside the selection keeps its
+        reverse and the selection adds underline over it. Rows are the ones
+        :meth:`visible` returned.
+        """
+        return self.selection.highlight(self.highlight(rows))
 
     # -- window ------------------------------------------------------------
 

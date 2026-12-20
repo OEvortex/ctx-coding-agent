@@ -297,3 +297,99 @@ class TestHighlight:
         vp = view(["aaa"])
         rows = vp.visible(40, 6)
         assert vp.selection.highlight(rows) == rows
+
+
+def searched(lines: list[str], query: str, *, width: int = 40, height: int = 10) -> Viewport:
+    vp = Viewport()
+    vp.add(RowBlock(lines))
+    vp.visible(width, height)
+    vp.set_search(query, width)
+    vp.visible(width, height)
+    return vp
+
+
+class TestHighlightComposition:
+    """Selection and search hit share a row: both must stay visible."""
+
+    def test_selection_over_a_search_hit(self):
+        vp = searched(["the quick brown fox"], "quick")
+        vp.selection.begin(0, 2)
+        vp.selection.extend_to(0, 12)
+        out = vp.highlights(vp.visible(40, 10))
+        assert out[0] == (
+            "th\x1b[7me \x1b[7m\x1b[27m\x1b[1m\x1b[4mquick"
+            "\x1b[27m\x1b[22m\x1b[24m\x1b[7m br\x1b[27mown fox"
+        )
+
+    def test_search_hit_inside_a_selection(self):
+        vp = searched(["the quick brown fox"], "quick")
+        vp.selection.begin(0, 4)
+        vp.selection.extend_to(0, 9)
+        out = vp.highlights(vp.visible(40, 10))
+        assert ansi.REVERSE in out[0]
+        assert "\x1b[1m\x1b[4m" in out[0]
+        assert ansi.strip_ansi(out[0]) == "the quick brown fox"
+
+    def test_composition_keeps_the_row_width(self):
+        rows = ["\x1b[32mgreen 宽字\x1b[0m a long row here"]
+        vp = searched(rows, "row")
+        vp.selection.begin(0, 3)
+        vp.selection.extend_to(0, 14)
+        shown = vp.visible(40, 10)
+        out = vp.highlights(shown)
+        assert ansi.width(out[0]) == ansi.width(shown[0]) == ansi.width(rows[0])
+
+    def test_selection_on_a_wide_glyph_edge(self):
+        vp = searched(["你好世界你好"], "世界")
+        vp.selection.begin(0, 1)
+        vp.selection.extend_to(0, 5)
+        out = vp.highlights(vp.visible(40, 10))
+        assert ansi.strip_ansi(out[0]) == "你好世界你好"
+        assert ansi.width(out[0]) == ansi.width("你好世界你好")
+        # 好 is selected only (reverse), 世 is both (bold+underline inside the
+        # reverse the hit laid down), 界 is the hit outside the selection.
+        assert out[0].startswith("你" + ansi.REVERSE + "好")
+        assert "\x1b[1m\x1b[4m世" in out[0]
+
+    def test_a_row_already_in_reverse(self):
+        vp = Viewport()
+        vp.add(RowBlock(["\x1b[7mreversed row here\x1b[0m"]))
+        vp.visible(40, 6)
+        vp.selection.begin(0, 0)
+        vp.selection.extend_to(0, 6)
+        out = vp.selection.highlight(vp.visible(40, 6))
+        assert "\x1b[1m\x1b[4m" in out[0]
+        assert out[0].startswith(ansi.REVERSE)
+        assert ansi.strip_ansi(out[0]) == "reversed row here"
+
+    def test_no_colour_falls_back_to_visible_attributes(self, monkeypatch):
+        monkeypatch.setenv("NO_COLOR", "1")
+        vp = searched(["the quick brown fox"], "quick")
+        vp.selection.begin(0, 2)
+        vp.selection.extend_to(0, 12)
+        out = vp.highlights(vp.visible(40, 10))
+        assert ansi.UNDERLINE in out[0]
+        assert ansi.BOLD in out[0]
+        assert ansi.strip_ansi(out[0]) == "the quick brown fox"
+        assert ansi.width(out[0]) == ansi.width("the quick brown fox")
+
+    def test_styles_can_be_overridden(self):
+        vp = searched(["the quick brown fox"], "quick")
+        vp.selection.styles = ((ansi.UNDERLINE, ansi.UNDERLINE_OFF),)
+        vp.selection.begin(0, 2)
+        vp.selection.extend_to(0, 12)
+        out = vp.selection.highlight(vp.visible(40, 10))
+        assert ansi.REVERSE not in out[0]
+        assert ansi.UNDERLINE in out[0]
+
+    def test_match_styles_can_be_overridden(self):
+        vp = searched(["the quick brown fox"], "quick")
+        vp.match_styles = ((ansi.UNDERLINE, ansi.UNDERLINE_OFF),)
+        out = vp.highlight(vp.visible(40, 10))
+        assert ansi.REVERSE not in out[0]
+        assert out[0] == "the \x1b[4mquick\x1b[24m brown fox"
+
+    def test_plain_text_is_unchanged_without_a_selection(self):
+        vp = searched(["the quick brown fox"], "")
+        rows = vp.visible(40, 10)
+        assert vp.highlights(rows) == rows
