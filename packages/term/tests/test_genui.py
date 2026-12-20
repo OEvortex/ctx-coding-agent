@@ -421,6 +421,99 @@ cut = Text(@Join(@Truncate(["abcdef", "ghijkl"], 3, ".."), "|"))"""
         assert genui_functions._FUNCTIONS["Plural"]([[1, 2], "year"]) is None
 
 
+class TestDateFamily:
+    """A datetime keeps its clock through every date builtin."""
+
+    @staticmethod
+    def call(name, *args):
+        return genui_functions._FUNCTIONS[name](list(args))
+
+    def test_format_date_paints_the_time_of_a_datetime(self):
+        # The reported defect: the date half was parsed first, so the clock
+        # was fabricated as midnight for every ISO timestamp.
+        src = """root = Col([a, b, c, d])
+a = Text(@FormatDate("2026-12-20T15:56:20", "time"))
+b = Text(@FormatDate("2026-12-20T15:56:20", "datetime"))
+c = Text(@FormatDate("2026-12-20T15:56:20", "iso"))
+d = Text(@FormatDate("2026-12-20T15:56:20", "date"))"""
+        rows = [row for row in plain(genui.render(src, 40)).splitlines() if row]
+        assert rows == ["3:56 PM", "Dec 20, 2026 3:56 PM", "2026-12-20T15:56:20", "Dec 20, 2026"]
+
+    def test_a_bare_date_is_midnight(self):
+        src = """root = Col([a, b, c, d])
+a = Text(@FormatDate("2026-12-20", "time"))
+b = Text(@FormatDate("2026-12-20", "datetime"))
+c = Text(@FormatDate("2026-12-20", "iso"))
+d = Text(@FormatDate("2026-12-20", "date"))"""
+        text = plain(genui.render(src, 40))
+        rows = [row for row in text.splitlines() if row]
+        assert rows == ["12:00 AM", "Dec 20, 2026 12:00 AM", "2026-12-20", "Dec 20, 2026"]
+
+    def test_offset_and_z_and_space_separators_keep_the_wall_clock(self):
+        # The clock is the one written in the string; no conversion to local
+        # time, and no conversion to UTC for ``Z``.
+        assert self.call("FormatDate", "2026-12-20T15:56:20+05:30", "time") == "3:56 PM"
+        assert self.call("FormatDate", "2026-12-20T15:56:20-08:00", "time") == "3:56 PM"
+        assert self.call("FormatDate", "2026-12-20T15:56:20Z", "time") == "3:56 PM"
+        assert self.call("FormatDate", "2026-12-20 15:56:20", "time") == "3:56 PM"
+
+    def test_now_paints_the_current_clock(self):
+        from datetime import datetime
+
+        before = datetime.now()
+        rows = genui.render('root = Text(@FormatDate(@Now(), "time"))', 40)
+        after = datetime.now()
+        painted = plain(rows)
+        asked = {
+            f"{(m.hour % 12) or 12}:{m.minute:02d} {m.strftime('%p')}" for m in (before, after)
+        }
+        assert painted in asked, painted
+
+    def test_epoch_seconds_keep_their_clock(self):
+        from datetime import datetime
+
+        # 2026-12-20 15:56:20 in local time, whatever the machine's zone is.
+        epoch = datetime(2026, 12, 20, 15, 56, 20).timestamp()
+        assert self.call("FormatDate", epoch, "time") == "3:56 PM"
+
+    def test_malformed_and_date_only_forms_are_null_not_a_crash(self):
+        assert self.call("FormatDate", "2026", "date") is None
+        assert self.call("FormatDate", "2026-02-30", "iso") is None
+        assert self.call("FormatDate", "nope", "time") is None
+        assert self.call("FormatDate", "2026-13-01T00:00:00", "iso") is None
+        assert self.call("AddDays", "nope", 1) is None
+        assert self.call("AddMonths", "2026", 1) is None
+        assert self.call("Weekday", "2026", "long") is None
+        assert self.call("StartOf", "2026-02-30", "month") is None
+
+    def test_parse_keeps_the_type_of_what_it_read(self):
+        from datetime import date, datetime
+
+        from ctx.term.genui.values import _parse_date
+
+        assert _parse_date("2026-12-20") == date(2026, 12, 20)
+        assert type(_parse_date("2026-12-20")) is date
+        assert _parse_date("2026-12-20T15:56:20") == datetime(2026, 12, 20, 15, 56, 20)
+        assert type(_parse_date("2026-12-20T15:56:20")) is datetime
+        assert _parse_date("2026-12-20T15:56:20Z") == datetime(2026, 12, 20, 15, 56, 20)
+        assert _parse_date("2026-12-20 15:56:20") == datetime(2026, 12, 20, 15, 56, 20)
+        assert _parse_date("2026-12-20T15:56:20+05:30") == datetime(2026, 12, 20, 15, 56, 20)
+        assert _parse_date("2026-12-20T15:56") == datetime(2026, 12, 20, 15, 56)
+        assert _parse_date("2026") is None
+        assert _parse_date("") is None
+        assert _parse_date(None) is None
+
+    def test_calendar_functions_read_the_date_half(self):
+        # These answer about days and periods, so the clock plays no part.
+        assert self.call("Weekday", "2026-12-20T23:59", "short") == "Sun"
+        assert self.call("Weekday", "2026-12-20T00:01", "number") == 7
+        assert self.call("DaysBetween", "2026-12-20T23:00", "2026-12-21T01:00") == 1
+        assert self.call("MonthsBetween", "2026-01-31T23:00", "2026-02-01T01:00") == 1
+        assert self.call("RelativeDate", "2026-12-21T15:56", "2026-12-20T08:00") == "tomorrow"
+        assert self.call("StartOf", "2026-12-20T15:56", "month") == "2026-12-01"
+        assert self.call("StartOf", "2026-12-20T15:56", "year") == "2026-01-01"
+
+
 class TestMouse:
     def test_parse_mouse_event(self):
         assert genui.parse_mouse_event("mouse:wheelup:10:5") == ("wheelup", 4, 9)

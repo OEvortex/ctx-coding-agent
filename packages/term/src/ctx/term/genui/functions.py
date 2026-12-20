@@ -219,7 +219,7 @@ def _fn_format_date(args: list) -> str | None:
     style = _str(args[1]) if len(args) > 1 and args[1] else "date"
     day = parsed.date() if isinstance(parsed, datetime) else parsed
     if style == "iso":
-        return day.isoformat()
+        return parsed.isoformat()
     if style == "weekday":
         return day.strftime("%a")
     if style == "month":

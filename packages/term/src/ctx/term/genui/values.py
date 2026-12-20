@@ -139,17 +139,28 @@ def _binding_name(value: object) -> str | None:
 
 
 def _parse_date(value: object) -> date | datetime | None:
+    """A datetime when the text carries a clock, a date when it does not.
+
+    The clock is the wall clock written in the text: a trailing offset or ``Z``
+    is read and dropped, never used to shift the hours."""
     value = _unwrap(value)
     if _is_number(value):
         return datetime.fromtimestamp(value)
     if not isinstance(value, str):
         return None
+    text = value.strip().replace("Z", "+00:00")
+    if "T" in text or " " in text:
+        for candidate in (text, text[:19]):
+            try:
+                return datetime.fromisoformat(candidate).replace(tzinfo=None)
+            except ValueError:
+                pass
     try:
-        return date.fromisoformat(value[:10])
+        return date.fromisoformat(text)
     except ValueError:
         pass
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=None)
+        return date.fromisoformat(text[:10])
     except ValueError:
         return None
 
