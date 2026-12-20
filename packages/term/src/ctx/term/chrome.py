@@ -12,6 +12,7 @@ row clipped here never wraps a lone wide glyph onto the next line.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 from ctx.term import ansi
@@ -235,3 +236,38 @@ def _top_rule(
         f"{ansi.repeat(across, fill)}{ansi.RESET}{t.dim_style}{note}{ansi.RESET}"
         f"{t.divider_style}{across}"
     )
+
+
+#: The spinner's frames: a braille wheel, the set the agent transcript uses.
+SPINNER: tuple[str, ...] = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+
+
+def progress(fraction: float, cols: int, *, filled: str = "█", empty: str = "░") -> str:
+    """A meter exactly ``cols`` cells wide: ``████░░░░░░``.
+
+    ``fraction`` is out of one and clamps to ``0..1``; a NaN reads as empty
+    rather than painting a broken row. The two glyphs may be
+    anything -- a wide glyph still yields exactly ``cols`` cells, because the
+    bar is laid out with :func:`ctx.term.ansi.repeat`.
+    """
+    width = max(0, int(cols))
+    if width == 0:
+        return ""
+    ratio = 0.0 if math.isnan(fraction) else min(1.0, max(0.0, float(fraction)))
+    lit = int(ratio * width + 0.5)
+    return ansi.repeat(filled, lit) + ansi.repeat(empty, width - lit)
+
+
+def spinner(frame: int, *, reduced: bool | None = None) -> str:
+    """One cell of the spinner wheel for ``frame``.
+
+    Frames advance by one per call (the host owns the clock). ``reduced``
+    holds the first frame still -- a spinner is information, not decoration,
+    and a frozen one still says "in flight". ``None`` asks
+    :func:`ctx.term.theme.reduced_motion`, so a host that honours
+    ``VX_REDUCED_MOTION`` can pass nothing.
+    """
+    still = _theme.reduced_motion() if reduced is None else reduced
+    if still:
+        return SPINNER[0]
+    return SPINNER[int(frame) % len(SPINNER)]

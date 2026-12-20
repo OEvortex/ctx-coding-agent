@@ -223,3 +223,48 @@ class TestCard:
         for cols in (1, 2, 8, 12, 40):
             rows = chrome.card(["a long body row that keeps going"], cols, title="中" * 6)
             assert all(ansi.width(row) == cols for row in rows)
+
+
+class TestProgress:
+    @pytest.mark.parametrize("cols", [0, 1, 2, 7, 10, 40])
+    def test_the_bar_is_exactly_cols_cells(self, cols):
+        assert ansi.width(chrome.progress(0.42, cols)) == cols
+
+    def test_it_fills_and_empties_from_the_fraction(self):
+        assert chrome.progress(0.5, 10) == "█████░░░░░"
+        assert chrome.progress(0, 10) == "░" * 10
+        assert chrome.progress(1, 10) == "█" * 10
+
+    def test_it_clamps_outside_zero_to_one(self):
+        assert chrome.progress(-2, 4) == "░░░░"
+        assert chrome.progress(3, 4) == "████"
+
+    def test_a_non_finite_fraction_reads_empty(self):
+        assert chrome.progress(float("nan"), 4) == "░░░░"
+        assert chrome.progress(float("inf"), 4) == "████"
+
+    def test_the_glyphs_can_be_swapped(self):
+        assert chrome.progress(0.5, 4, filled="#", empty="-") == "##--"
+
+    def test_a_wide_glyph_still_yields_cols_cells(self):
+        assert ansi.width(chrome.progress(0.5, 5, filled="国", empty="·")) == 5
+
+
+class TestSpinner:
+    def test_it_walks_the_frame_set_and_wraps(self):
+        frames = [chrome.spinner(index) for index in range(len(chrome.SPINNER))]
+        assert len(set(frames)) == len(chrome.SPINNER)
+        assert chrome.spinner(len(chrome.SPINNER)) == frames[0]
+        assert chrome.spinner(-1) == chrome.SPINNER[-1]
+
+    def test_a_single_cell_always(self):
+        assert all(ansi.width(chrome.spinner(index)) == 1 for index in range(30))
+
+    def test_reduced_motion_holds_the_first_frame(self):
+        assert chrome.spinner(7, reduced=True) == chrome.SPINNER[0]
+
+    def test_the_flag_falls_back_to_the_theme(self, monkeypatch):
+        monkeypatch.setenv("VX_REDUCED_MOTION", "1")
+        assert chrome.spinner(7) == chrome.SPINNER[0]
+        monkeypatch.delenv("VX_REDUCED_MOTION")
+        assert chrome.spinner(7) == chrome.SPINNER[7]
