@@ -180,13 +180,18 @@ def ambiguous() -> bool:
 
 @lru_cache(maxsize=4096)
 def char_width(ch: str) -> int:
-    """Cells one character takes: 0 (combining), 1, or 2 (wide)."""
+    """Cells one character takes: 0 (combining, control), 1, or 2 (wide)."""
     code = ord(ch)
+    if code != 0x09 and (code < 0x20 or 0x7F <= code <= 0x9F):
+        # C0/C1 controls draw nothing. Counting a BEL or CR as a cell made a
+        # row measure one cell wider than the terminal paints it, so ``pad``
+        # under-filled and every later column drifted. A tab is the exception:
+        # width() and friends expand it as a tab stop.
+        return 0
     if code < 0xA1:
-        # ASCII and its controls are always one cell, so plain rows skip the
-        # table lookups below. The middle dot and multiplication sign live just
-        # above that line and are ambiguous-width, which is why the fast path
-        # cannot reach 0x0300.
+        # ASCII, and the tab, so plain rows skip the table lookups below. The
+        # middle dot and multiplication sign live just above that line and are
+        # ambiguous-width, which is why the fast path cannot reach 0x0300.
         return 1
     if code in _ZERO_WIDTH or _VS15 <= code <= _VS16 or 0x1F3FB <= code <= 0x1F3FF:
         # Skin-tone modifiers ride on the previous glyph's cells.
@@ -206,7 +211,7 @@ def char_width(ch: str) -> int:
 
 def width(text: str) -> int:
     """Visible cells of ``text`` ignoring SGR/OSC sequences."""
-    if text.isascii() and "\t" not in text and "\x1b" not in text:
+    if text.isascii() and text.isprintable() and "\t" not in text and "\x1b" not in text:
         # The overwhelmingly common row: no escapes, one cell per character.
         return len(text)
     return _width_cached(text)
@@ -215,7 +220,7 @@ def width(text: str) -> int:
 @lru_cache(maxsize=4096)
 def _width_cached(text: str) -> int:
     plain = text if "\x1b" not in text else strip_ansi(text)
-    if plain.isascii() and "\t" not in plain:
+    if plain.isascii() and plain.isprintable() and "\t" not in plain:
         return len(plain)
     total = 0
     previous = 1
@@ -266,7 +271,7 @@ def clip(text: str, limit: int) -> str:
     """
     if limit <= 0:
         return ""
-    if "\x1b" not in text and "\t" not in text and text.isascii():
+    if "\x1b" not in text and "\t" not in text and text.isascii() and text.isprintable():
         return text if len(text) <= limit else text[:limit]
     if width(text) <= limit:
         # A row that already fits -- the common case when painting -- costs one

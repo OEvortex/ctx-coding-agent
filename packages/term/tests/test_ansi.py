@@ -30,6 +30,16 @@ class TestStripAndWidth:
         assert ansi.width("👍🏽") == 2
         assert ansi.width("1️⃣") == 2
 
+    def test_control_chars_take_no_cell(self):
+        for ch in ("\x00", "\x07", "\r", "\x1b", "\x7f", "\x9b"):
+            assert ansi.char_width(ch) == 0, repr(ch)
+        assert ansi.width("a\x07b") == 2
+        assert ansi.width("a\rb") == 2
+        assert ansi.width("a\x00b") == 2
+
+    def test_a_control_char_does_not_drift_a_padded_row(self):
+        assert ansi.pad("a\x07b", 4) == "a\x07b  "
+
 
 class TestSanitizeText:
     """Untrusted text loses its control bytes before it reaches a terminal."""
