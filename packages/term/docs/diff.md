@@ -1,8 +1,15 @@
 # diff: unified, card and split rows
 
 Source: `diff.py` in `packages/term/src/ctx/term/`. Two texts (or a unified
-patch) in, rows out. Stdlib `difflib` for the diff, `ctx.term.ansi` for every
-cell measurement, `ctx.term.theme` for the colours.
+patch) in, rows out. The line diff is this module's own, and it paints the rows
+`difflib` would have picked for the same two files: rows no alignment can
+reshuffle are trimmed off each end, a pair of inputs whose alignment has only
+one possible answer is read off in a single pass, and only a genuinely ambiguous
+repeat reaches a leftmost-longest search -- `difflib`'s own recursion, because
+that is the shape this module has always painted -- under a cap of candidate
+pairs, past which it keeps the runs it has proved and the rest of the text
+paints as one replace. `ctx.term.ansi` measures every cell, `ctx.term.theme`
+colours.
 
 ```python
 from ctx.term import diff
@@ -23,9 +30,11 @@ unchanged rows show either side of a change; the rest fold into a
 
 ## The styles
 
-`unified`, `card` and `split` paint the text through `difflib`; `soft` and
-`bar` are two variants of `unified` that also mark each changed row, for a host
-whose `/diff` command offers more than one look.
+All five styles share that one line diff and differ only in the frame painted
+around it: `unified`, `card` and `split` are the same rows arranged three ways
+-- one column, one box per file, and old beside new -- while `soft` and `bar`
+are two variants of `unified` that also mark each changed row, for a host whose
+`/diff` command offers more than one look.
 
 ### `unified` — one column
 
