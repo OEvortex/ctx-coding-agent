@@ -331,6 +331,31 @@ dropped. A soft-wrapped **code** line whose continuation starts with a short
 token can therefore be taken for a newline -- the honest limit of inferring
 wrap from geometry.
 
+#### A selection with no viewport — `Selection.for_rows(rows, *, styles=None)`
+
+A pane painted from its own rows -- a markdown reply, a diff, a table -- has no
+viewport under it, so there is no window to settle a point through: what is
+painted on row `n` is row `n`. `Selection.for_rows` builds the same object over
+that list, and `begin`/`extend_to` take the row and cell the click landed on.
+
+```python
+rows = ["the quick brown fox", "jumps over the lazy dog"]
+sel = Selection.for_rows(rows)
+sel.begin(0, 4)         # True
+sel.extend_to(1, 9)     # True
+sel.selected_text()     # 'quick brown fox\njumps ove'
+sel.span                # ((0, 4), (1, 9))
+sel.highlight(rows)     # the same rows with the selection lit
+```
+
+The highlight keeps the rows at their input width, and the fallback is the same
+one a viewport selection uses: reverse video on a colour terminal, underline
+under `NO_COLOR` (`'the \x1b[4mquick brown fox\x1b[24m'`). `begin` past the last
+row is `False` -- nothing is there -- and the list is read live, so a pane that
+reuses one list (`rows[:] = new`) keeps its selection across frames. Rows carry
+no wrap flag, so **every** boundary copies as a newline: the one thing a
+viewport selection can do that this cannot is tell a soft wrap from a new row.
+
 Selection and search highlights **compose**. Both paint through a style stack
 rather than one escape: the layer reads which attributes the row already has
 lit at that cell and picks the first stack entry that adds something new.

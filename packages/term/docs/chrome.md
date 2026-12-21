@@ -133,6 +133,30 @@ moves the selection. `flatten()` returns `(label, depth, is_last)` for the
 visible nodes only; `index_at(row)` maps a painted row back to its node, and
 `None` off the end.
 
+One node reads on its own too, hidden or not, so a host can preview the selected
+node's children without expanding it:
+
+```python
+tree = chrome.Tree([("src", [("ctx", [("term", [])]), "main.py"]), "README.md"])
+tree.node(1)
+# TreeItem(index=1, label='ctx', depth=1, expanded=True,
+#          is_last=False, parent=0, children=(2,))
+tree.children(1)      # [2]
+tree.has_children(1)  # True
+tree.has_children(2)  # False
+```
+
+`node(index)` returns a `TreeItem` **snapshot** -- `index`, `label`, `depth`,
+`expanded`, `is_last`, `parent`, `children`. Hold one across a `toggle` and it
+keeps the fold state it was read with, while `tree.is_expanded(index)` answers
+the live one. `children` and `has_children` see through a closed branch: after
+`tree.toggle(1)` closes `ctx`, `children(1)` still answers `[2]` and only the
+visible rows change:
+
+```text
+tree.flatten()   # [('src', 0, False), ('ctx', 1, False), ('main.py', 1, True), ('README.md', 0, True)]
+```
+
 `rows` paints the visible tree with box-drawing guides. A leaf has a two-cell
 blank where a fold marker would sit, so labels in a column line up:
 
