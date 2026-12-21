@@ -623,6 +623,25 @@ def test_eof_on_pty_hangup_via_eio():
         os.close(slave)
 
 
+class TestAmbiguousProbe:
+    """The width probe asks only a terminal that can answer a cursor report."""
+
+    def test_a_dumb_terminal_is_never_asked(self, monkeypatch):
+        # TERM=dumb has no escape parser, so the report would be echoed as the
+        # two literal strings: write nothing and let the caller assume 1 cell.
+        monkeypatch.setenv("TERM", "dumb")
+        with _fake_tty() as (term, out):
+            term._running = True
+            assert term.probe_ambiguous(timeout=0.05) == (None, b"")
+            assert out.getvalue() == ""
+
+    def test_a_terminal_that_is_not_running_is_never_asked(self, monkeypatch):
+        monkeypatch.setenv("TERM", "xterm-256color")
+        with _fake_tty() as (term, out):
+            assert term.probe_ambiguous(timeout=0.05) == (None, b"")
+            assert out.getvalue() == ""
+
+
 class TestKeyboardProtocol:
     """The kitty keyboard protocol: opt-in, detected, pushed and popped."""
 
