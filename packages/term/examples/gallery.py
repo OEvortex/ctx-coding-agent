@@ -17,7 +17,11 @@ chrome pane floats a card over a body with ``layout.overlay`` and
 
     uv run python packages/term/examples/gallery.py
     uv run python packages/term/examples/gallery.py --cols 100 --rows 30
-    uv run python packages/term/examples/gallery.py --capture            # 3 plain frames
+    uv run python packages/term/examples/gallery.py --capture            # 10 plain frames
+
+At the default 100 columns the tab strip is windowed -- eight labels plus a
+``+2`` for the rest -- and every pane is still one key away; ``--cols 120``
+fits all ten.
 
 Keys: ``1``..``9`` and ``0`` for the tenth pane (or ``n``/``p``) switch panes,
 arrows and PgUp/PgDn scroll one; in *files* the arrows move the tree cursor and
