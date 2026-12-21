@@ -41,6 +41,7 @@ Fixtures (`packages/term/benchmarks/corpus.py`) are generated from fixed seeds:
 | `canvas.all_new_rows` | every row new (a fully streamed reply) |
 | `table.200x8@100` | a 200-row, 8-column tool listing squeezed into 100 cells |
 | `diff.400_lines` | a 400-line change with surrounding context |
+| `diff.5000_lines` | the same shape five times longer: 5 000 rows, 2 500 of them changed |
 | `latex.mixed` | inline and display math, a matrix, a cases block, a radical |
 | `genui.parse+render` | a real savings-plan program (sliders, chart, table) |
 | `viewport.selected_text` / `hit_test` | a 120-block scrollback in a 100x40 window |
@@ -50,9 +51,7 @@ Fixtures (`packages/term/benchmarks/corpus.py`) are generated from fixed seeds:
 `uv run python packages/term/benchmarks/bench.py --repeat 5` (median of five
 whole-suite medians), Linux x86_64, CPython 3.13.14, 8 CPUs. µs per call,
 lower is better. "Before" is the harness's first measurement at `34ec5015`,
-before any optimisation; "now" is `8d806d0f` plus the uncommitted work of the
-threads running in the same checkout, which is why the diff row below is not a
-number you can plan against yet.
+before any optimisation; "now" is the branch with its v1.4.0 work in place.
 
 | case | before | now | |
 | --- | ---: | ---: | --- |
@@ -62,25 +61,25 @@ number you can plan against yet.
 | canvas.one_dirty_row | 11.7 | 4.1 | 2.9x faster |
 | canvas.all_new_rows | 31.5 | 30.7 | unchanged (nothing to reuse) |
 | table.200x8@100 | 5222.7 | 4153.2 | 20% faster |
-| diff.400_lines | 64930.3 | 6611.5 | **pending**: measured against a moving file (see below) |
+| diff.400_lines | 64930.3 | 5294.5 | 12.3x faster |
+| diff.5000_lines | 2133280 | 39513.5 | 54x faster |
 | latex.mixed | 377.9 | 3.2 | 650x faster, a memo hit (the first call is ~650 µs) |
 | genui.parse+render | 3203.5 | 3470.7 | unchanged (noise, and not this package's code) |
 | viewport.selected_text | 60.1 | 45.7 | 24% faster |
 | viewport.hit_test | 1.3 | 1.3 | unchanged |
 
-Two caveats on that table. The checkout was shared while it was measured —
-two sibling threads were running their own suites on the same 8 cores, load
-average ≈ 4.5 — so the p95 column ran 1.1–1.4x the median even though the
-five medians agreed to within ~4%. And `markdown/`, `latex/`, `genui/`,
-`diff/` and `viewport/` belong to other owners who were editing the same
-tree; only `canvas`, `table` and the `ansi` layer under both are attributable
-to the v1.4.0 optimisation pass.
-
-The diff row is the one to re-measure before quoting: a large improvement was
-sitting uncommitted in `diff.py` when this page was written, so 6611.5 µs is
-what that file did at that moment, not what the renderer on the branch costs.
-The 61114.2 µs this page carried before predates that work; both numbers are
-real, neither is final.
+Three caveats on that table. The checkout was shared while most of it was
+measured — two sibling threads were running their own suites on the same 8
+cores, load average ≈ 4.5 — so the p95 column ran 1.1–1.4x the median even
+though the five medians agreed to within ~4%. `markdown/`, `latex/`, `genui/`
+and `viewport/` belong to other owners who were editing the same tree; only
+`canvas`, `table`, `diff` and the `ansi` layer under them are attributable to
+the v1.4.0 optimisation pass. And the two diff rows come from a later sweep of
+the same machine and harness (`--suite diff --repeat 5`) rather than from that
+first whole-suite run: their "before" for 400 lines is the first sweep's
+64 930.3 µs at `34ec5015`, while the 5 000-line case did not exist at
+`34ec5015` and its 2 133 280 µs is the `difflib`-based `diff.py` measured just
+before the change landed.
 
 ### The `TERM=dumb` path
 
