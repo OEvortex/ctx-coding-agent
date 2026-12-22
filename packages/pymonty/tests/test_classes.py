@@ -925,3 +925,39 @@ class Unhashable:
         "Node(child=Node(child=...))",
         True,
     )
+
+
+def test_a_cyclic_dataclass_still_compares_with_itself(monty_run: RunMonty):
+    """``dataclass__repr_eq``: identity answers a cycle, distinct cycles still recurse.
+
+    3.14 generates direct field comparisons, so the identity guard sits on the instances — two
+    distinct instances sharing a field object still run that field's ``__eq__``.
+    """
+    code = """
+from dataclasses import dataclass
+
+@dataclass
+class Classy:
+    __class__: object
+    def __init__(self) -> None:
+        pass
+
+@dataclass
+class Node:
+    x: object = None
+
+@dataclass
+class IdentityField:
+    value: object
+
+class NeverEqual:
+    def __eq__(self, other):
+        return False
+
+shared = NeverEqual()
+cyc = Node(None)
+cyc.x = cyc
+left = IdentityField(shared) == IdentityField(shared)
+(Classy() == Classy(), cyc == cyc, left)
+"""
+    assert monty_run(code) == (True, True, False)

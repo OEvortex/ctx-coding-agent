@@ -548,6 +548,11 @@ def _make_eq(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
             return NotImplemented
         if not isinstance(other, SandboxInstance) or other.cls is not cls:
             return NotImplemented
+        # An instance compared with itself is equal without reading a field: that is what
+        # resolves a cyclic dataclass against itself instead of recursing, and it leaves two
+        # distinct instances sharing a field object to that field's own `__eq__`.
+        if instance is other:
+            return True
         for item in fields:
             # Read through the attribute protocol: a field the constructor never set raises.
             left = interp.getattr(instance, item.name)
