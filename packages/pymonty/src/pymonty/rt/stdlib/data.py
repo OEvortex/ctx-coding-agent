@@ -2835,40 +2835,6 @@ def _pbkdf2_bytes(value: Any) -> bytes:
     raise TypeError(f"a bytes-like object is required, not '{_type_of(value)}'")
 
 
-#: The sandbox class per hash type, set up by `build_hashlib`.
-_HASHLIB_CLASSES: dict[str, Any] = {}
-
-
-def _hashlib_file_digest(interp: Any, args: tuple[Any, ...]) -> Any:
-    """`file_digest(fileobj, digest, /)`, reading through the sandbox object's own `read`."""
-    if len(args) != 2:
-        raise TypeError(f"file_digest() takes 2 positional arguments but {len(args)} given")
-    fileobj, digest = args
-    if isinstance(digest, str):
-        canonical = _hash_canonical(digest)
-        if canonical is None:
-            raise ValueError(f"unsupported hash algorithm {digest}")
-        if canonical.startswith("blake2"):
-            classes = _HASHLIB_CLASSES
-            hasher = _blake2_construct(interp, canonical, classes[canonical], (), {})
-        else:
-            spec = _HASH_ALGORITHMS[canonical]
-            hasher = SandboxInstance(_HASHLIB_CLASSES[spec[2]])
-            hasher.attrs["_hash"] = _HashState(canonical, spec[1](), spec[2], spec[3], "HASH")
-    elif callable(digest):
-        hasher = interp.call(digest, (), {}, None)
-    else:
-        raise TypeError(f"digest must be a hash name or constructor, not {_type_of(digest)}")
-    update = _hash_update
-    read = interp.getattr(fileobj, "read")
-    while True:
-        chunk = interp.call(read, (2**18,), {}, None)
-        if not chunk:
-            break
-        update(hasher, chunk)
-    return hasher
-
-
 def build_hashlib(interp: Any) -> SandboxModule:
     hash_class = SandboxClass(
         "_hashlib.HASH", "_hashlib.HASH", (), _hash_hooks(False, "_hashlib.HASH"), interp
@@ -2888,7 +2854,6 @@ def build_hashlib(interp: Any) -> SandboxModule:
         "blake2b": blake2b_class,
         "blake2s": blake2s_class,
     }
-    _HASHLIB_CLASSES.update(classes)
     attrs: dict[str, Any] = {}
     for name, spec in _HASH_ALGORITHMS.items():
         cls = xof_class if spec[3] else hash_class
@@ -2898,9 +2863,6 @@ def build_hashlib(interp: Any) -> SandboxModule:
     attrs["new"] = fn("new", lambda *args, **kwargs: _hashlib_new(interp, classes, args, kwargs))
     attrs["pbkdf2_hmac"] = fn(
         "pbkdf2_hmac", lambda *args, **kwargs: _hashlib_pbkdf2_hmac(interp, args, kwargs)
-    )
-    attrs["file_digest"] = fn(
-        "file_digest", lambda *args, **kwargs: _hashlib_file_digest(interp, args)
     )
     names = frozenset(_HASH_ALGORITHMS) | {"blake2b", "blake2s"}
     attrs["algorithms_guaranteed"] = set(names)

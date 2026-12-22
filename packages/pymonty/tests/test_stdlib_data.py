@@ -206,9 +206,11 @@ def test_hashlib_algorithms_available_has_no_extras(monty_run: RunMonty) -> None
     )
 
 
-def test_hashlib_scrypt_is_absent(monty_run: RunMonty) -> None:
-    with pytest.raises(MontyRuntimeError):
-        monty_run("import hashlib\nhashlib.scrypt")
+def test_hashlib_file_digest_and_scrypt_are_absent(monty_run: RunMonty) -> None:
+    """The reference implements neither, so neither is surface here."""
+    for name in ("file_digest", "scrypt"):
+        with pytest.raises(MontyRuntimeError):
+            monty_run(f"import hashlib\nhashlib.{name}")
 
 
 def test_hashlib_new_rejects_openssl_only_names(monty_run: RunMonty) -> None:
@@ -455,20 +457,4 @@ def test_pbkdf2_hmac_errors(monty_run: RunMonty) -> None:
         "    hashlib.pbkdf2_hmac('sha256', b'pw', b'salt')\n"
         "except TypeError as exc:\n"
         "    assert str(exc) == \"pbkdf2_hmac() missing required argument 'iterations' (pos 4)\"\n"
-    )
-
-
-def test_file_digest_reads_a_sandbox_object(monty_run: RunMonty) -> None:
-    """`file_digest()` here reads through the sandbox object's own `read`, never a host file."""
-    assert (
-        monty_run(
-            "import hashlib\n"
-            "class Source:\n"
-            "    def __init__(self, chunks):\n"
-            "        self.chunks = list(chunks)\n"
-            "    def read(self, size):\n"
-            "        return self.chunks.pop(0) if self.chunks else b''\n"
-            "hashlib.file_digest(Source([b'abc', b'xyz']), 'sha256').hexdigest()"
-        )
-        == "f312795e322c87461a6f3c49e09897c59ca0d5a36245d2a00f08cbc66eee976d"
     )
