@@ -11,6 +11,8 @@ are accepted and ignored.
 
 from __future__ import annotations
 
+import contextlib
+import sys
 from typing import Any
 
 from pymonty.convert import export_value, import_external_table, import_inputs
@@ -85,6 +87,32 @@ class Monty:
         return MontySession(script_name=script_name, limits=LimitConfig.from_mapping(limits))
 
 
+#: Host Python frames a nested sandbox call costs, measured against the walker (see tests).
+_HOST_FRAMES_PER_CALL = 14
+
+#: A ceiling past this risks the host's own C stack, so the sandbox ceiling stays authoritative.
+_HOST_LIMIT_CAP = 20_000
+
+
+@contextlib.contextmanager
+def _sandbox_stack(ceiling: int) -> Any:
+    """Give the host enough stack to carry the sandbox's own recursion ceiling.
+
+    A snippet's ``RecursionError`` must come from the sandbox ceiling, not from the host running
+    out of stack a fifth of the way there, so the host limit is raised for the duration of a feed
+    and restored afterwards.
+    """
+    wanted = min(_HOST_LIMIT_CAP, ceiling * _HOST_FRAMES_PER_CALL + 400)
+    previous = sys.getrecursionlimit()
+    if wanted > previous:
+        sys.setrecursionlimit(wanted)
+    try:
+        yield
+    finally:
+        if wanted > previous:
+            sys.setrecursionlimit(previous)
+
+
 class MontySession:
     """One sandbox: globals persist across ``feed_run`` calls, like a REPL."""
 
@@ -152,7 +180,8 @@ class MontySession:
         program = parse(code, self.script_name)
         interp = self._interpreter(make_sink(print_callback), externals)
         interp.program = program
-        interp.max_depth = self.limits.max_recursion_depth
+        # ``sys.setrecursionlimit`` lowers the ceiling for the session, not for a single feed.
+        interp.max_depth = min(interp.max_depth, self.limits.max_recursion_depth)
         interp.suspensions_allowed = suspension_limit(self)
         interp.suspension_count = self._state.suspension_count
         frame = self._module_frame(program, interp)
@@ -160,7 +189,8 @@ class MontySession:
         attach_journal(self, record)
         self._used = True
         try:
-            value = interp.run_module(frame)
+            with _sandbox_stack(interp.max_depth):
+                value = interp.run_module(frame)
         except MontyRuntimeError:
             end_run(self, None)
             raise

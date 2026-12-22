@@ -665,7 +665,7 @@ def feed_start(session: Any, code: str, **kwargs: Any) -> Any:
     program = parse(code, session.script_name)
     interp = session._interpreter(make_sink(kwargs.get("print_callback")), externals)
     interp.program = program
-    interp.max_depth = session.limits.max_recursion_depth
+    interp.max_depth = min(interp.max_depth, session.limits.max_recursion_depth)
     interp.suspensions_allowed = suspension_limit(session)
     interp.suspension_count = state.suspension_count
     frame = session._module_frame(program, interp)
@@ -819,7 +819,7 @@ def _restore(session: Any, payload: dict[str, Any], stop: dict[str, Any] | None)
         program = parse(record["code"], session.script_name)
         interp = session._interpreter(_silent_sink(), {})
         interp.program = program
-        interp.max_depth = session.limits.max_recursion_depth
+        interp.max_depth = min(interp.max_depth, session.limits.max_recursion_depth)
         interp.suspensions_allowed = suspension_limit(session)
         interp.suspension_count = state.suspension_count
         frame = session._module_frame(program, interp)
