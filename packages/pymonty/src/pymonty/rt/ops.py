@@ -130,6 +130,58 @@ def _is_int(value: Any) -> bool:
 _ITEM_BYTES = {list: 8, tuple: 8}
 
 
+AUG_OPS = {
+    "Add": (operator.iadd, "__iadd__"),
+    "Sub": (operator.isub, "__isub__"),
+    "Mult": (operator.imul, "__imul__"),
+    "MatMult": (operator.imatmul, "__imatmul__"),
+    "Div": (operator.itruediv, "__itruediv__"),
+    "Mod": (operator.imod, "__imod__"),
+    "Pow": (operator.ipow, "__ipow__"),
+    "LShift": (operator.ilshift, "__ilshift__"),
+    "RShift": (operator.irshift, "__irshift__"),
+    "BitOr": (operator.ior, "__ior__"),
+    "BitXor": (operator.ixor, "__ixor__"),
+    "BitAnd": (operator.iand, "__iand__"),
+    "FloorDiv": (operator.ifloordiv, "__ifloordiv__"),
+}
+
+
+#: The host containers whose augmented assignment Monty answers with the binary operation.
+_AUGASSIGN_BINARY = (bytearray, bytes, dict, frozenset, list, set, str, tuple)
+
+
+def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
+    """``left <op>= right``: the in-place dunder first, then the binary operation."""
+    host, dunder = AUG_OPS[op]
+    if _is_instance(interp, left):
+        # classes.md: a class a snippet defines never sees an in-place dunder — `x += y` is
+        # `x = x + y`. A native type still mutates in place, as the host operator does.
+        return binop(interp, op, left, right)
+    preflight(interp, op, left, right)
+    inplace = getattr(type(left), dunder, None)
+    if isinstance(left, _AUGASSIGN_BINARY):
+        # classes.md: the builtin containers keep the binary answer, so `alias = data;
+        # data += [2]` leaves `alias` alone. A module type's own `__iadd__` still mutates.
+        inplace = None
+        host = BINARY_OPS[op][0]
+    if inplace is not None:
+        try:
+            result = inplace(left, right)
+        except MontyExit:
+            raise
+        except Exception as exc:
+            raise interp.fail(exc) from None
+        if result is not NotImplemented:
+            return result
+    try:
+        return host(left, right)
+    except MontyExit:
+        raise
+    except Exception as exc:
+        raise interp.fail(exc) from None
+
+
 def binop(interp: Any, op: str, left: Any, right: Any) -> Any:
     """``left <op> right``."""
     host, forward, reflected = BINARY_OPS[op]

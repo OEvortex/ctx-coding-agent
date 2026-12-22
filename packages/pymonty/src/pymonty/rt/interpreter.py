@@ -82,7 +82,6 @@ _DUMPER = frozenset(
         "__mro_entries__",
         "__prepare__",
         "__objclass__",
-        "__wrapped__",
         "__annotations__",
         "__text_signature__",
     }
@@ -111,6 +110,7 @@ _ALLOWED_DUNDERS = frozenset(
         "__gt__",
         "__ge__",
         "__format__",
+        "__missing__",
         "__bool__",
         "__cause__",
         "__context__",
@@ -387,7 +387,7 @@ class Interpreter:
     def exec_AugAssign(self, node: Node, frame: Frame) -> None:
         target = node["target"]
         current = self.eval(target, frame)
-        value = ops.binop(self, node["op"], current, self.eval(node["value"], frame))
+        value = ops.augassign(self, node["op"], current, self.eval(node["value"], frame))
         self.assign(target, value, frame)
 
     def exec_AnnAssign(self, node: Node, frame: Frame) -> None:
@@ -1820,15 +1820,29 @@ class Interpreter:
                 )
             )
         cls = type(obj)
-        if cls in self.readonly_types or (
-            getattr(cls, "__slots__", None) is not None and not hasattr(obj, "__dict__")
-        ):
+        if cls in self.readonly_types:
             raise MontyExit(EXCEPTION_CLASSES["AttributeError"]("readonly attribute"))
-        raise MontyExit(
-            EXCEPTION_CLASSES["AttributeError"](
-                f"'{self.type_name(obj)}' object has no attribute '{name}'"
-            )
+        attribute = cls.__dict__.get(
+            name,
+            *[base.__dict__[name] for base in cls.__mro__[1:] if name in base.__dict__] or [None],
         )
+        if isinstance(attribute, property) and attribute.fset is None:
+            raise MontyExit(
+                EXCEPTION_CLASSES["AttributeError"](
+                    f"attribute '{name}' of '{self.type_name(obj)}' objects is not writable"
+                )
+            )
+        try:
+            object.__setattr__(obj, name, value)
+        except AttributeError:
+            raise MontyExit(
+                EXCEPTION_CLASSES["AttributeError"](
+                    f"'{self.type_name(obj)}' object has no attribute '{name}' "
+                    "and no __dict__ for setting new attributes"
+                )
+            ) from None
+        except Exception as exc:
+            raise MontyExit(exc) from None
 
     def mark_readonly(self, cls: type) -> None:
         """Record a module type whose attributes CPython refuses to let a snippet write."""
