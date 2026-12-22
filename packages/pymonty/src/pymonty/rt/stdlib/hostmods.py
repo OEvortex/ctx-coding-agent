@@ -1142,7 +1142,7 @@ def build_asyncio(interp: Any) -> SandboxModule:
         "FIRST_COMPLETED": 1,
         "FIRST_EXCEPTION": 2,
         "ALL_COMPLETED": 3,
-        "Task": klass(interp, "Task", _Task),
+        "Task": klass(interp, "Task", _Task, display="_asyncio.Task"),
         "InvalidStateError": klass(interp, "InvalidStateError", _InvalidStateError),
     }
     for name in ("run", "create_task", "gather", "wait", "sleep"):

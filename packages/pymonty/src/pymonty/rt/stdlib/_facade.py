@@ -40,9 +40,13 @@ def fn(name: str, func: Any) -> NativeFunction:
     return ModuleFunction(name, func)
 
 
-def klass(interp: Any, name: str, cls: type) -> NativeClass:
-    """Wrap a host type, registering it so ``type()`` reports the Monty name."""
-    wrapper = NativeClass(name, cls)
+def klass(interp: Any, name: str, cls: type, display: str | None = None) -> NativeClass:
+    """Wrap a host type, registering it so ``type()`` reports the Monty name.
+
+    ``display`` is the qualified spelling ``repr(type(x))`` uses; a module's builder settles it
+    when the type reports itself under a name CPython would not derive (``_asyncio.Task``).
+    """
+    wrapper = NativeClass(name, cls, display)
     interp.native_classes.setdefault(cls, wrapper)
     return wrapper
 
@@ -75,9 +79,16 @@ def expose_public(interp: Any, host: Any, *, skip: tuple[str, ...] = ()) -> dict
 
 def module(name: str, attrs: dict[str, Any]) -> SandboxModule:
     """Assemble a module, giving every type it exports the qualified name CPython would show."""
-    for attribute in attrs.values():
-        if isinstance(attribute, NativeClass) and attribute.display is None:
-            attribute.display = qualified_name(attribute.cls, name, attribute.name)
+    for key, attribute in attrs.items():
+        if not isinstance(attribute, NativeClass) or attribute.display is not None:
+            continue
+        # A type exported under a different name than it answers to is deliberately named: the
+        # reference has pathlib.Path report itself as PosixPath, so qualification must not undo it.
+        attribute.display = (
+            attribute.name
+            if key != attribute.name
+            else qualified_name(attribute.cls, name, attribute.name)
+        )
     return SandboxModule(name, attrs)
 
 

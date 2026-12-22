@@ -567,7 +567,8 @@ def test_asyncio_constants_and_exception(monty_run: RunMonty) -> None:
         )
         == "caught"
     )
-    assert repr(monty_run("import asyncio\nasyncio.Task")) == "<class 'Task'>"
+    assert repr(monty_run("import asyncio\nasyncio.Task")) == "<class '_asyncio.Task'>"
+    assert monty_run("import asyncio\nasyncio.Task.__name__") == "Task"
     for name in ("wait_for", "shield", "get_event_loop", "current_task", "Queue", "Lock"):
         with pytest.raises(MontyRuntimeError) as exc_info:
             monty_run(f"import asyncio\nasyncio.{name}")
