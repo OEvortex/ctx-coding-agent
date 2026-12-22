@@ -2653,8 +2653,6 @@ def build_collections(interp: Any) -> SandboxModule:
 
 
 def _namedtuple(interp: Any) -> Any:
-    del interp
-
     def namedtuple_(
         typename: Any,
         field_names: Any,
@@ -2663,8 +2661,9 @@ def _namedtuple(interp: Any) -> Any:
         defaults: Any = None,
         module: Any = None,
     ) -> Any:
-        names = _field_names(typename, field_names, rename)
-        cls = _namedtuple_class(typename, names, defaults)
+        name = interp.str_value(typename)
+        names = _field_names(interp, name, field_names, rename)
+        cls = _namedtuple_class(name, names, defaults)
         # `module=` is stored unvalidated; a missing one names the calling module.
         if module is not None:
             cls.__module__ = module
@@ -2673,17 +2672,19 @@ def _namedtuple(interp: Any) -> Any:
     return namedtuple_
 
 
-def _field_names(typename: Any, field_names: Any, rename: bool) -> tuple[str, ...]:
-    if not isinstance(typename, str) or not typename.isidentifier():
+def _field_names(interp: Any, typename: str, field_names: Any, rename: bool) -> tuple[str, ...]:
+    if not typename.isidentifier():
         raise _error(
-            "TypeError", f"Type names and field names must be valid identifiers: {typename!r}"
+            "ValueError", f"Type names and field names must be valid identifiers: {typename!r}"
         )
+    if keyword.iskeyword(typename):
+        raise _error("ValueError", f"Type names and field names cannot be a keyword: {typename!r}")
     if isinstance(field_names, str):
         # Only a string of names can be blank; an empty list is a valid zero-field tuple.
         field_names = field_names.replace(",", " ").split()
         if not field_names:
             raise _error("ValueError", f"Type names and field names cannot be empty: {typename!r}")
-    names = [str(name) for name in field_names]
+    names = [interp.str_value(name) for name in field_names]
     for name in names:
         if not name.isidentifier():
             raise _error(
@@ -2740,11 +2741,17 @@ def _namedtuple_class(typename: str, fields: tuple[str, ...], defaults: Any) -> 
     def replace(self: Any, **kwds: Any) -> Any:
         result = self._make(list(map(kwds.pop, fields, tuple(self))))
         if kwds:
-            raise _error("ValueError", f"Got unexpected field names: {list(kwds)!r}")
+            raise _error("TypeError", f"Got unexpected field names: {list(kwds)!r}")
         return result
 
     def make(cls: Any, iterable: Any) -> Any:
-        return cls(*iterable)
+        values = tuple(iterable)
+        if len(values) != len(fields):
+            raise _error("TypeError", f"Expected {len(fields)} arguments, got {len(values)}")
+        return cls(*values)
+
+    def newargs(self: Any) -> tuple[Any, ...]:
+        return tuple(self)
 
     def repr_(self: Any) -> str:
         values = [f"{name}={value!r}" for name, value in zip(fields, tuple(self), strict=True)]
@@ -2756,6 +2763,7 @@ def _namedtuple_class(typename: str, fields: tuple[str, ...], defaults: Any) -> 
     namespace["_replace"] = replace
     namespace["_make"] = classmethod(make)
     namespace["__repr__"] = repr_
+    namespace["__getnewargs__"] = newargs
     namespace["__match_args__"] = fields
     return _MontyType(typename, (tuple,), namespace)
 
