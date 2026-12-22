@@ -72,19 +72,43 @@ class Monty:
         timezone: Any = None,
     ) -> MontySession:
         del import_prelude, print_flush_interval
-        if type_check:
-            from pymonty.errors import MontyTypingError
-
-            raise MontyTypingError("type checking is implemented in phase P4")
-        if type_check_stubs is not None or type_check_format is not None or type_check_color:
+        extra = type_check_stubs is not None or type_check_format is not None or type_check_color
+        if extra and not type_check:
+            raise TypeError("type_check_* options require type_check=True")
+        if not type_check and type_check_format is not None:
             raise TypeError("type_check_* options require type_check=True")
         zone = _checkout_timezone(timezone, os_policy)
         if external_modules is not None:
             raise NotImplementedError("external_modules is part of phase P3 (host modules)")
         del assert_message_annotations
-        return MontySession(
+        session = MontySession(
             script_name=script_name, limits=LimitConfig.from_mapping(limits), timezone=zone
         )
+        if type_check:
+            session.type_checker = _make_checker(script_name, type_check_format, type_check_color)
+            session.type_check_stubs = type_check_stubs
+        return session
+
+
+def _checkout_format(value: Any) -> str:
+    """Validate ``type_check_format`` the way the reference's worker does."""
+    from pymonty.checking import FORMATS
+
+    if value is None:
+        return "full"
+    if not isinstance(value, str):
+        raise TypeError("type_check_format must be a str")
+    if value not in FORMATS:
+        raise ValueError(
+            f"unknown type check format {value!r}, expected one of: {', '.join(FORMATS)}"
+        )
+    return value
+
+
+def _make_checker(script_name: str, format: Any, color: Any) -> Any:
+    from pymonty.checking import TypeChecker
+
+    return TypeChecker(script_name, format=_checkout_format(format), color=bool(color))
 
 
 #: The ``os_policy`` keys this port honours; the rest still belong to phase P3.
@@ -159,6 +183,9 @@ class MontySession:
         self._sink: Any = None
         self._used = False
         self._state = SessionState(script_name)
+        # ``checkout(type_check=True)`` installs a checker; every other session has none.
+        self.type_checker: Any = None
+        self.type_check_stubs: Any = None
 
     def __enter__(self) -> MontySession:
         return self
@@ -196,7 +223,6 @@ class MontySession:
         skip_type_check: bool = False,
     ) -> Any:
         """Run one snippet and return its final value."""
-        del skip_type_check
         from pymonty.snapshots import (
             attach_journal,
             begin_run,
@@ -206,6 +232,8 @@ class MontySession:
         )
 
         ensure_idle(self)
+        if self.type_checker is not None and not skip_type_check:
+            self._type_check(code)
         if os is not None:
             raise NotImplementedError("os= (the host clock and sleep handler) arrives in phase P3")
         filesystem = self._filesystem(mount, cwd)
@@ -242,7 +270,27 @@ class MontySession:
             if mounted:
                 interp.fs = session_fs
         end_run(self, None)
+        if self.type_checker is not None:
+            self.type_checker.remember(code)
         return export_value(value)
+
+    def _type_check(self, code: str) -> None:
+        """Refuse a snippet the check pass rejects, before any of it runs."""
+        from pymonty.checking import render
+        from pymonty.errors import MontyTypingError
+
+        checker = self.type_checker
+        diagnostics = checker.check(
+            code, script_name=self.script_name, stubs=self.type_check_stubs
+        )
+        if not diagnostics:
+            return
+        # Diagnostics are reported against this snippet alone, whatever context was checked
+        # with it (the reference adjusts its offsets back for the same reason).
+        rendered = render(diagnostics, code, self.script_name, checker.format)
+        if checker.color:
+            rendered = _colourize(rendered)
+        raise MontyTypingError(rendered)
 
     def feed_start(self, code: str, **kwargs: Any) -> Any:
         """Run one snippet until it suspends on the host, then return that suspension."""
@@ -308,6 +356,34 @@ class MontySession:
         from pymonty.rt.frame import Frame
 
         return Frame("<module>", program.scope, self._globals, self._globals, None, interp)
+
+
+_COLOURS = {"error": "\x1b[1;31m", "warning": "\x1b[1;33m", "info": "\x1b[1;34m"}
+_DIM = "\x1b[2m"
+_RESET = "\x1b[0m"
+
+
+def _colourize(rendered: str) -> str:
+    """``type_check_color=True``: ty colours the severity, the location and the underlines."""
+    out = []
+    for line in rendered.splitlines(keepends=True):
+        body = line.rstrip("\n")
+        newline = "\n" if line.endswith("\n") else ""
+        out.append(f"{_colourize_line(body)}{newline}")
+    return "".join(out)
+
+
+def _colourize_line(body: str) -> str:
+    for severity, colour in _COLOURS.items():
+        token = f"{severity}["
+        if token in body:
+            head, _, tail = body.partition(token)
+            prefix = f"{_DIM}{head}{_RESET}" if head else ""
+            return f"{prefix}{colour}{token}{_RESET}{tail}"
+    content = body.split(" | ", 1)[-1]
+    if content and set(content.strip()) <= set("^-| "):
+        return f"{_COLOURS['error']}{body}{_RESET}"
+    return body
 
 
 def _runtime_error(exc: BaseException) -> MontyError:
