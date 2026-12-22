@@ -503,3 +503,16 @@ def test_open_without_a_mount_is_denied(monty_run: RunMonty) -> None:
         monty_run("open('x.txt')")
     assert exc_info.value.exc_type == "PermissionError"
     assert "[Errno 13] Permission denied" in str(exc_info.value)
+
+
+def test_builtin_method_type_is_one_object(monty_run: RunMonty) -> None:
+    """A host C function and a bound C method are one type, as ``types.BuiltinMethodType`` is."""
+    code = """
+import types
+(
+    types.BuiltinMethodType is type(len),
+    types.BuiltinMethodType is type([].append),
+    type(len).__name__,
+)
+"""
+    assert monty_run(code) == (True, True, "builtin_function_or_method")

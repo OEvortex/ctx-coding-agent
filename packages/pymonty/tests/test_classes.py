@@ -405,6 +405,82 @@ lookup = {Point(1, 2): 'found'}
     assert monty_run(code) == (True, True, "found", True, True)
 
 
+def test_dataclass_reads_fields_by_attribute(monty_run: RunMonty):
+    """A ``__class__`` field reprs the class object; an unset field raises."""
+    code = """
+from dataclasses import dataclass
+@dataclass
+class Classy:
+    __class__: object
+    def __init__(self) -> None:
+        pass
+@dataclass
+class Partial:
+    a: int
+    b: int
+    def __init__(self, a: int) -> None:
+        self.a = a
+try:
+    repr(Partial(1))
+except AttributeError as exc:
+    missing = str(exc)
+repr(Classy()), missing
+"""
+    assert monty_run(code) == (
+        "Classy(__class__=<class 'Classy'>)",
+        "'Partial' object has no attribute 'b'",
+    )
+
+
+def test_dataclass_hash_follows_the_body(monty_run: RunMonty):
+    """A body ``__eq__`` lets the generated hash win; a lone ``__hash__ = None`` survives."""
+    code = """
+from dataclasses import dataclass
+@dataclass(frozen=True)
+class BodyEq:
+    x: int
+    def __eq__(self, other):
+        return True
+@dataclass(frozen=True)
+class BodyEqNoneHash:
+    x: int
+    def __eq__(self, other):
+        return True
+    __hash__ = None
+@dataclass(frozen=True)
+class NoneHash:
+    x: int
+    __hash__ = None
+try:
+    hash(NoneHash(1))
+except TypeError as exc:
+    lone = str(exc)
+(hash(BodyEq(1)) == hash((1,)), hash(BodyEqNoneHash(1)) == hash((1,)), lone)
+"""
+    assert monty_run(code) == (True, True, "unhashable type: 'NoneHash'")
+
+
+def test_dataclass_params_and_decorator_wrapper(monty_run: RunMonty):
+    """``__dataclass_params__`` names its type, and the returned wrapper takes ``cls``."""
+    code = """
+from dataclasses import dataclass
+@dataclass(frozen=True)
+class ByKeyword:
+    x: int
+frozen = dataclass(frozen=True)
+try:
+    frozen()
+except TypeError as exc:
+    missing = str(exc)
+(type(ByKeyword.__dataclass_params__).__name__, frozen(cls=ByKeyword) is ByKeyword, missing)
+"""
+    assert monty_run(code) == (
+        "_DataclassParams",
+        True,
+        "dataclass.<locals>.wrap() missing 1 required positional argument: 'cls'",
+    )
+
+
 def test_unbound_super_has_no_receiver(monty_run: RunMonty):
     """``super(cls)`` searches nothing, as CPython's unbound proxy does."""
     code = """
@@ -798,4 +874,70 @@ plain.__bool__ = lambda: False
             "class Plain:\n    pass\nplain = Plain()\nplain.__len__ = lambda: 0\nbool(plain)"
         )
         is True
+    )
+
+
+def test_special_method_descriptor_attribute_error_reaches_the_snippet(monty_run: RunMonty):
+    """A ``__get__`` that raises ``AttributeError`` reaches the snippet's own handler."""
+    code = """
+class MissingMethod:
+    def __get__(self, obj, owner):
+        raise AttributeError('lookup failed')
+
+
+class MissingLength:
+    __len__ = MissingMethod()
+
+
+class MissingBoth(MissingLength):
+    __bool__ = MissingMethod()
+
+
+def message(operation, value):
+    try:
+        operation(value)
+    except AttributeError as exc:
+        return str(exc)
+    return None
+
+
+(bool(MissingBoth()), message(bool, MissingLength()), message(len, MissingBoth()))
+"""
+    assert monty_run(code) == (True, "lookup failed", "lookup failed")
+
+
+def test_dataclass_repr_elides_cycles_and_keeps_a_declared_hash(monty_run: RunMonty):
+    """A cycle reprs with ``...``, and a body-declared ``__hash__`` survives the decorator."""
+    code = """
+from dataclasses import dataclass
+
+
+@dataclass
+class Node:
+    child: object = None
+
+
+direct = Node()
+direct.child = direct
+through_list = Node()
+through_list.child = [through_list]
+nested = Node()
+nested.child = Node()
+nested.child.child = nested
+
+
+@dataclass(frozen=True)
+class Unhashable:
+    x: int = 1
+
+    __hash__ = None
+
+
+(repr(direct), repr(through_list), repr(nested), Unhashable.__hash__ is None)
+"""
+    assert monty_run(code) == (
+        "Node(child=...)",
+        "Node(child=[...])",
+        "Node(child=Node(child=...))",
+        True,
     )

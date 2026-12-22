@@ -122,6 +122,41 @@ def test_generic_alias_of_a_builtin(monty_run: RunMonty) -> None:
     assert monty_run("l = []\nl.append(l)\nrepr(list[l])") == "list[[[[...]]]]"
 
 
+def test_one_wrapper_per_host_type(monty_run: RunMonty) -> None:
+    """``type(list[int])``/``type(int | str)`` are single type objects (VTX-93).
+
+    ``types__module.py`` asserts ``types.GenericAlias is type(list[int])`` and
+    ``types.UnionType is type(int | str)``, so the engine publishes one wrapper per host type and
+    ``build_types`` binds it rather than wrapping a host class of its own. The names and reprs are
+    what that module exports, and ``typing__union.py`` pins them: a union type is ``Union`` under
+    ``typing.Union``'s qualified name, as CPython 3.14 reports it.
+    """
+    assert monty_run("type(list[int]).__name__") == "GenericAlias"
+    assert monty_run("repr(type(list[int]))") == "<class 'types.GenericAlias'>"
+    assert monty_run("import typing\ntype(typing.List[int]) is type(list[int])") is True
+    assert monty_run("type(int | str).__name__") == "Union"
+    assert monty_run("repr(type(int | str))") == "<class 'typing.Union'>"
+    assert monty_run("(int | str).__origin__ is type(int | str)") is True
+    assert monty_run("import typing\ntype(int | str) is typing.Union") is True
+
+
+def test_the_type_objects_are_shared_across_sessions(pool: Monty) -> None:
+    """A pooled session sees the same wrapper, so identity never depends on checkout order."""
+    with pool.checkout() as first, pool.checkout() as second:
+        for session in (first, second):
+            session.feed_run("import typing\nu = int | str")
+        assert first.feed_run("type(u)") is second.feed_run("type(u)")
+        assert first.feed_run("u.__origin__ is type(u)") is True
+        assert second.feed_run("u.__origin__ is type(u)") is True
+        assert first.feed_run("typing.Union") is second.feed_run("typing.Union")
+
+
+def test_a_generic_alias_as_a_class_attribute(monty_run: RunMonty) -> None:
+    """The class-body descriptor probe reads no ``__set_name__`` off a typing alias."""
+    code = "class A:\n    Other = list[str]\nA.Other"
+    assert str(monty_run(code)) == "list[str]"
+
+
 # -- annotations and get_type_hints -----------------------------------------
 
 

@@ -311,7 +311,7 @@ def unresolved_name(interp: Any, name: str) -> Any:
         host = lookup[name]
         if callable(host):
             return None
-        value = import_lookup_value(host)
+        value = import_lookup_value(host, _host_objects(interp))
         _bind_lookup_value(interp, name, value)
         return value
     if getattr(interp, "park_on_host", None) is None:
@@ -344,7 +344,12 @@ def deferred_name(interp: Any, marker: DeferredName, node: Any, frame: Any) -> A
             EXCEPTION_CLASSES["NameError"](undefined_name(marker.name)), [frame.entry()]
         )
     # A lookup value the sandbox cannot model is the host's own mistake, so it fails host-side.
-    value = host_result(answer.value)
+    from pymonty.rt.externals import import_lookup_value
+
+    awaitable = _crossing_awaitable(answer.value)
+    if awaitable is not None:
+        return awaitable
+    value = import_lookup_value(answer.value, _host_objects(interp))
     _bind_lookup_value(interp, marker.name, value)
     return value
 
@@ -365,7 +370,7 @@ def deferred_call(
         )
     from pymonty.rt.externals import export_arguments
 
-    wire_args, wire_kwargs = export_arguments(args, kwargs)
+    wire_args, wire_kwargs = export_arguments(args, kwargs, _host_objects(interp))
     request = ParkRequest(
         EXTERNAL,
         function_name=marker.name,
@@ -386,11 +391,11 @@ def external_result(
     """
     from pymonty.rt.externals import export_arguments
 
-    wire_args, wire_kwargs = export_arguments(args, kwargs)
+    wire_args, wire_kwargs = export_arguments(args, kwargs, _host_objects(interp))
     driver = getattr(interp, "park_on_host", None)
     if driver is None:
         _count_suspension(interp)
-        result = _call_host(func, wire_args, wire_kwargs)
+        result = _call_host(interp, func, wire_args, wire_kwargs)
         _journal_run_call(interp, name, wire_args, wire_kwargs, result)
         return result
     frame = interp.current_frame
@@ -403,7 +408,7 @@ def external_result(
     return _answer_call(interp, driver.park_call(request), frame, name)
 
 
-def _call_host(func: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+def _call_host(interp: Any, func: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     """Make one host call and return its result as a sandbox value.
 
     A host exception arrives as the sandbox class it maps to, and a result the sandbox cannot
@@ -421,7 +426,7 @@ def _call_host(func: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     if awaitable is not None:
         return awaitable
     try:
-        return import_result(value)
+        return import_result(value, _host_objects(interp))
     except (TypeError, ValueError) as exc:
         raise MontyExit(sandbox_exception(exc)) from None
 
@@ -435,6 +440,13 @@ def _crossing_awaitable(value: Any) -> Any:
     from pymonty.rt.stdlib.aio import host_future
 
     return host_future(value)
+
+
+def _host_objects(interp: Any) -> Any:
+    """The session's host-object table, which is what makes a wrapped instance cross."""
+    from pymonty.rt.hostobjects import store_for
+
+    return store_for(interp)
 
 
 def _answer_call(interp: Any, answer: Any, frame: Any, name: str) -> Any:
@@ -455,7 +467,7 @@ def _answer_call(interp: Any, answer: Any, frame: Any, name: str) -> Any:
     if awaitable is not None:
         return awaitable
     try:
-        return import_result(answer.value)
+        return import_result(answer.value, _host_objects(interp))
     except (TypeError, ValueError) as exc:
         raise MontyExit(sandbox_exception(exc), entries) from None
 

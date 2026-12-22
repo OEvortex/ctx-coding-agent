@@ -383,8 +383,6 @@ def test_io_open_is_denied_by_default(monty_run: RunMonty, call: str) -> None:
 OS_MOUNT_CALLS = [
     "os.chdir('x')",
     "os.listdir('.')",
-    # The scan happens at the call, but the reference holds its error for the first step.
-    "list(os.walk('.'))",
     "os.stat('x')",
     "os.mkdir('x')",
     "os.makedirs('x')",
@@ -439,6 +437,12 @@ def test_os_fspath_is_pure(monty_run: RunMonty) -> None:
     assert "expected str, bytes or os.PathLike object" in str(exc_info.value)
 
 
+def test_user_fspath_is_callable_directly(monty_run: RunMonty) -> None:
+    """A snippet may call ``obj.__fspath__()`` itself, not only through ``os.fspath``."""
+    code = "class P:\n    def __fspath__(self):\n        return 'x'\nP().__fspath__()"
+    assert monty_run(code) == "x"
+
+
 def test_os_fspath_accepts_a_sandbox_path(monty_run: RunMonty) -> None:
     """``os.fspath(Path('/x/y'))`` answers the spelling (``reff/.../os__functions.py``).
 
@@ -461,6 +465,18 @@ def test_os_filesystem_calls_are_denied_by_default(monty_run: RunMonty, call: st
         monty_run(f"import os\n{call}")
     assert exc_info.value.exc_type == "PermissionError"
     assert "[Errno 13] Permission denied" in str(exc_info.value)
+
+
+def test_scan_based_walks_and_globs_answer_nothing_without_a_mount(monty_run: RunMonty) -> None:
+    """A scan's denial is the walk's `onerror` error and the glob's empty answer, as in CPython."""
+    assert monty_run("import os\nlist(os.walk('.'))") == []
+    assert monty_run("import pathlib\nlist(pathlib.Path('.').glob('*'))") == []
+    assert monty_run(
+        "import pathlib\n"
+        "seen = []\n"
+        "list(pathlib.Path('.').walk(on_error=seen.append))\n"
+        "[type(error).__name__ for error in seen]"
+    ) == ["PermissionError"]
 
 
 @pytest.mark.parametrize(

@@ -427,3 +427,71 @@ def test_modules_are_cached_per_session(monty_run: RunMonty) -> None:
         )
         is True
     )
+
+
+def test_dataclasses_module_surface(monty_run: RunMonty) -> None:
+    """``is_dataclass``, ``__dataclass_fields__`` and the ``Field`` objects a snippet reads."""
+    code = """
+from dataclasses import MISSING, Field, dataclass, field, is_dataclass
+
+
+@dataclass
+class Point:
+    x: int
+    y: str = 'hi'
+
+
+class Plain:
+    pass
+
+
+item = Point.__dataclass_fields__['y']
+(
+    is_dataclass(Point),
+    is_dataclass(Point(1)),
+    is_dataclass(Plain),
+    is_dataclass(5),
+    list(Point.__dataclass_fields__),
+    type(item).__name__,
+    item.name,
+    item.type is str,
+    item.default,
+    item.default_factory is MISSING,
+    item.init,
+    item.kw_only,
+    MISSING is MISSING,
+)
+"""
+    assert monty_run(code) == (
+        True,
+        True,
+        False,
+        False,
+        ["x", "y"],
+        "Field",
+        "y",
+        True,
+        "hi",
+        True,
+        True,
+        False,
+        True,
+    )
+
+
+def test_dataclass_refuses_unsupported_options(monty_run: RunMonty) -> None:
+    """Every option and ``field()`` argument outside ``eq``/``frozen`` names itself."""
+    for code, message in (
+        (
+            "from dataclasses import dataclass\n@dataclass(order=True)\nclass C:\n    pass\n",
+            "dataclass() does not yet support the order option",
+        ),
+        (
+            "from dataclasses import field\nfield(init=False)",
+            "field() does not yet support the init argument",
+        ),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            monty_run(code)
+        assert exc_info.value.exc_type == "NotImplementedError"
+        assert str(exc_info.value) == f"NotImplementedError: {message}"

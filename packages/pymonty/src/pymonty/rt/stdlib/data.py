@@ -2976,8 +2976,8 @@ def _base64_a85encode(interp: Any) -> Any:
         else:
             # The missing argument is the absent one: let the host decoder word it.
             return _binascii_raise(base64.a85encode, *args, **kwargs)
-        if isinstance(data, str):
-            raise TypeError("a bytes-like object is required, not 'str'")
+        # The input is exported before any flag is read, as the reference does.
+        data = _buffer_argument(interp, data)
 
         def read_flags() -> tuple[bool, int, bool, bool]:
             fold = _codec_truth(interp, kwargs.get("foldspaces", False))
@@ -3009,17 +3009,18 @@ def _base64_a85decode(interp: Any) -> Any:
         else:
             raise TypeError("a85decode() missing 1 required positional argument: 'b'")
         data = _codec_bytes(interp, data, "bytes, buffer or ASCII string")
-        ignorechars = kwargs.get("ignorechars")
-        if isinstance(ignorechars, str) or (
-            "ignorechars" in kwargs and not isinstance(ignorechars, bytes | bytearray)
-        ):
-            raise TypeError(f"a bytes-like object is required, not '{_type_of(ignorechars)}'")
 
         def read_flags() -> tuple[bool, bool]:
             fold = _codec_truth(interp, kwargs.get("foldspaces", False))
             return fold, _codec_truth(interp, kwargs.get("adobe", False))
 
         fold, adobe = _with_buffer_exports((data,), read_flags)
+        # `ignorechars` is converted only after both flags have been read.
+        ignorechars = kwargs.get("ignorechars")
+        if isinstance(ignorechars, str) or (
+            "ignorechars" in kwargs and not isinstance(ignorechars, bytes | bytearray)
+        ):
+            raise TypeError(f"a bytes-like object is required, not '{_type_of(ignorechars)}'")
         return _a85_decode(_a85_body(data, adobe), fold, ignorechars)
 
     return call

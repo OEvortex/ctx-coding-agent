@@ -13,6 +13,7 @@ Monty's ``Error::TypeError`` text is what a model most often sees.
 from __future__ import annotations
 
 import builtins as _host_builtins
+from types import BuiltinMethodType, MethodType, MethodWrapperType
 from typing import Any
 
 from pymonty.rt.classes import (
@@ -111,7 +112,7 @@ def make_builtins(interp: Any) -> dict[str, Any]:
     builtins["iter"] = NativeFunction("iter", _iter(interp))
     builtins["next"] = NativeFunction("next", _next(interp))
     builtins["format"] = NativeFunction("format", _format(interp))
-    builtins["locals"] = NativeFunction("locals", _locals(interp))
+    builtins["locals"] = NativeFunction("locals", _locals(interp), no_receiver=True)
     builtins["eval"] = NativeFunction("eval", _eval_exec(interp, "eval"))
     builtins["exec"] = NativeFunction("exec", _eval_exec(interp, "exec"))
     builtins["ascii"] = NativeFunction("ascii", _ascii(interp))
@@ -366,6 +367,10 @@ def _type_of(interp: Any, value: Any) -> Any:
         return _BUILTIN_FUNCTION_TYPE
     if isinstance(value, SandboxGenerator):
         return _GENERATOR_TYPE
+    if isinstance(value, MethodType | BuiltinMethodType | MethodWrapperType):
+        # A host C function and a bound C method are one type in CPython:
+        # ``types.BuiltinMethodType is type([].append)``.
+        return _BUILTIN_FUNCTION_TYPE
     return interp.native_classes.get(type(value), type(value))
 
 
@@ -621,8 +626,23 @@ def _hash(interp: Any) -> Any:
     return hash_
 
 
+_NO_ITER_ARGUMENT = object()
+
+
 def _iter(interp: Any) -> Any:
-    def iter_(value: Any, *sentinel: Any) -> Any:
+    def iter_(value: Any = _NO_ITER_ARGUMENT, *sentinel: Any, **kwargs: Any) -> Any:
+        if kwargs:
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("iter() takes no keyword arguments"))
+        if value is _NO_ITER_ARGUMENT:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("iter expected at least 1 argument, got 0")
+            )
+        if len(sentinel) > 1:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"iter expected at most 2 arguments, got {len(sentinel) + 1}"
+                )
+            )
         if sentinel:
             return _CallUntil(interp, value, sentinel[0])
         return interp.iterate(value)
@@ -636,6 +656,8 @@ class _CallUntil:
     __slots__ = ("callable", "done", "interp", "sentinel")
 
     def __init__(self, interp: Any, callable_: Any, sentinel: Any) -> None:
+        if not _is_callable_arg(interp, callable_):
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("iter(v, w): v must be callable"))
         self.interp = interp
         self.callable = callable_
         self.sentinel = sentinel
@@ -649,11 +671,32 @@ class _CallUntil:
             raise StopIteration
         from pymonty.rt.ops import compare
 
-        value = self.interp.call(self.callable, (), {}, None)
-        if compare(self.interp, "Eq", value, self.sentinel):
+        try:
+            value = self.interp.call(self.callable, (), {}, None)
+        except MontyExit as exc:
+            # A ``StopIteration`` from the callable ends this step and leaves the iterator
+            # stopped, as CPython's does.
+            if isinstance(exc.value, StopIteration):
+                self.done = True
+                raise StopIteration(getattr(exc.value, "value", None)) from None
+            raise
+        # CPython tests identity first, then ``sentinel == value`` (the sentinel is the left
+        # operand, so a reflective ``__eq__`` is what answers).
+        if value is self.sentinel or compare(self.interp, "Eq", self.sentinel, value):
             self.done = True
             raise StopIteration
         return value
+
+
+def _is_callable_arg(interp: Any, value: Any) -> bool:
+    from pymonty.rt.classes import SandboxClass, SandboxInstance
+
+    if isinstance(value, SandboxInstance):
+        return value.cls.lookup("__call__")[0]
+    return isinstance(value, SandboxClass) or callable(value)
+
+
+CALLABLE_ITERATOR_TYPE = NativeClass("callable_iterator", _CallUntil)
 
 
 def _next(interp: Any) -> Any:

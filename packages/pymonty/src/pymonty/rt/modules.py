@@ -14,9 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pymonty.rt.classes import NativeFunction
-from pymonty.rt.dataclass import field_marker, make_dataclass_decorator
-from pymonty.rt.exceptions import EXCEPTION_CLASSES, FrozenInstanceError, MontyExit
+from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 from pymonty.rt.stdlib import ALIASES, BLOCKED, BUILDERS, UNSUPPORTED
 from pymonty.rt.stdlib._facade import SandboxModule
 
@@ -24,14 +22,9 @@ __all__ = ["SandboxModule", "available", "build_dataclasses", "import_from", "im
 
 
 def build_dataclasses(interp: Any) -> SandboxModule:
-    return SandboxModule(
-        "dataclasses",
-        {
-            "dataclass": NativeFunction("dataclass", make_dataclass_decorator(interp)),
-            "field": NativeFunction("field", field_marker),
-            "FrozenInstanceError": FrozenInstanceError,
-        },
-    )
+    from pymonty.rt.dataclass import build_module
+
+    return build_module(interp, SandboxModule)
 
 
 _REGISTRY: dict[str, Any] = {**BUILDERS, "dataclasses": build_dataclasses}
