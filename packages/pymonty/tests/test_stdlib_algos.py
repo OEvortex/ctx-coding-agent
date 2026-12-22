@@ -1324,6 +1324,71 @@ assert copied[0] is not items
     )
 
 
+def test_copy_super_proxy_is_shallow_shared(monty_run: RunMonty) -> None:
+    run(
+        monty_run,
+        """
+import copy
+
+
+class Base:
+    def get(self):
+        return self.items
+
+
+class Child(Base):
+    def __init__(self):
+        self.items = [1]
+
+
+receiver = Child()
+proxy = super(Child, receiver)
+# the reference marks `super` ShallowShared, so a shallow copy hands the proxy back
+assert copy.copy(proxy) is proxy
+copied = copy.deepcopy(proxy)
+assert type(copied) is super
+assert copied is not proxy
+assert copied.__thisclass__ is Child
+assert copied.__self_class__ is Child
+assert copied.__self__ is not receiver
+assert copied.get() is not receiver.items
+assert copied.get() == [1]
+for other in (super(Child), super(Child, Child)):
+    assert copy.copy(other) is other
+    other_copy = copy.deepcopy(other)
+    assert other_copy is not other
+    assert other_copy.__thisclass__ is Child
+    assert other_copy.__self__ is other.__self__
+# a receiver pointing back at its proxy gives that inner rebuild a copy of its own
+receiver.proxy = proxy
+memo = {}
+first, again = copy.deepcopy([proxy, proxy], memo)
+assert first is again
+assert memo[id(proxy)] is first
+assert first.__self__.proxy is not first
+assert first.__self__.proxy.__self__ is first.__self__
+""",
+    )
+
+
+def test_copy_refuses_a_value_that_cannot_be_pickled(monty_run: RunMonty) -> None:
+    run(
+        monty_run,
+        """
+import copy
+import decimal
+
+flags = decimal.Context().flags
+for copier in (copy.copy, copy.deepcopy):
+    try:
+        copier(flags)
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == "cannot pickle 'SignalDict' object", str(exc)
+""",
+    )
+
+
 def test_copy_spends_the_recursion_budget(monty_run: RunMonty) -> None:
     run(
         monty_run,

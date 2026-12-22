@@ -3299,14 +3299,22 @@ def _copy(interp: Any) -> Any:
         copied = _copy_hook(interp, value, "__copy__")
         if copied is not _NO_HOOK:
             return copied
+        if isinstance(value, SuperProxy):
+            # A `__copy__` reached along the proxy's MRO wins; otherwise the reference marks
+            # `super` `Copyability::ShallowShared`, so the copy is the proxy itself.
+            hooked = _instance_hook(interp, value, "__copy__", ())
+            return value if hooked is _NO_HOOK else hooked
         if isinstance(value, SandboxInstance):
-            return SandboxInstance(value.cls, dict(value.attrs))
+            return _shallow_instance(value)
         if isinstance(value, BoundMethod):
             return BoundMethod(value.func, value.self_obj, interp)
         if isinstance(value, _Deque):
             return value.copy()
         if isinstance(value, _Counter | _DefaultDict):
             return value.copy()
+        if isinstance(value, _Partial):
+            # A partial is rebuilt over the same callable, sharing its bound values.
+            return _Partial(interp, value._func, value._args, value._keywords, value._guard)
         if isinstance(value, tuple) and hasattr(type(value), "_fields"):
             return type(value)(*value)
         if isinstance(value, list):
@@ -3317,6 +3325,9 @@ def _copy(interp: Any) -> Any:
             return set(value)
         if isinstance(value, SandboxClass | type | NativeClass | NativeFunction):
             return value
+        hooked = _host_hook(interp, value, "__copy__", ())
+        if hooked is not _NO_HOOK:
+            return hooked
         return _copy_shallow(interp, value)
 
     return copy_
@@ -3334,19 +3345,137 @@ def _copy_hook(interp: Any, value: Any, name: str, args: tuple[Any, ...] = ()) -
     return interp.call(method, (value, *args), {}, None)
 
 
+def _super_receiver_ok(interp: Any, receiver: Any, owner: Any) -> bool:
+    """``super(owner, receiver)``'s own check: a class receiver is tested with ``issubclass``."""
+    if isinstance(receiver, SandboxClass | type | NativeClass):
+        return interp.issubclass_(receiver, owner)
+    return interp.isinstance_(receiver, owner)
+
+
+def _shallow_instance(value: SandboxInstance) -> Any:
+    """A new instance of the same class, sharing its attributes and its host slot state."""
+    clone = _blank_instance(value)
+    object.__setattr__(clone, "attrs", dict(value.attrs))
+    for slot in _slot_names(type(value)):
+        state = object.__getattribute__(value, slot)
+        object.__setattr__(clone, slot, _clone_host(value.cls.interp, state, {}))
+    return clone
+
+
+_CLONED_ATOMS = (str, bytes, int, float, complex, bool, range, frozenset)
+
+
+def _clone_host(interp: Any, value: Any, memo: dict[Any, Any]) -> Any:
+    """A copy of the host state a sandbox instance keeps in a slot.
+
+    The reference's value types are Rust structs, so *their* clone duplicates the fields a slot
+    holds (a generator's Mersenne Twister, for one). This port's own value types are the host
+    classes under ``pymonty.rt.stdlib``; those are rebuilt with their containers copied, and every
+    other host object — the interpreter, a module, a callable — is shared.
+    """
+    if value is None or isinstance(value, _CLONED_ATOMS):
+        return value
+    existing = memo.get(id(value), _NO_HOOK)
+    if existing is not _NO_HOOK:
+        return existing
+    if isinstance(value, list):
+        clone_list: list[Any] = []
+        memo[id(value)] = clone_list
+        clone_list.extend(_clone_host(interp, item, memo) for item in value)
+        return clone_list
+    if isinstance(value, dict):
+        clone_dict: dict[Any, Any] = {}
+        memo[id(value)] = clone_dict
+        for key, item in value.items():
+            clone_dict[_clone_host(interp, key, memo)] = _clone_host(interp, item, memo)
+        return clone_dict
+    if isinstance(value, set):
+        clone_set: set[Any] = set()
+        memo[id(value)] = clone_set
+        for item in value:
+            clone_set.add(_clone_host(interp, item, memo))
+        return clone_set
+    if not getattr(type(value), "__module__", "").startswith("pymonty.rt.stdlib"):
+        return value
+    clone = object.__new__(type(value))
+    memo[id(value)] = clone
+    try:
+        state = dict(vars(value))
+    except TypeError:
+        state = {}
+    for name, item in state.items():
+        object.__setattr__(clone, name, _clone_host(interp, item, memo))
+    for slot in _slot_names(type(value)):
+        item = object.__getattribute__(value, slot)
+        object.__setattr__(clone, slot, _clone_host(interp, item, memo))
+    return clone
+
+
+def _blank_instance(value: SandboxInstance) -> Any:
+    clone = object.__new__(type(value))
+    object.__setattr__(clone, "cls", value.cls)
+    object.__setattr__(clone, "attrs", {})
+    return clone
+
+
+def _slot_names(cls: type) -> list[str]:
+    """The slot names a copy carries over besides ``cls``/``attrs``, across the whole MRO."""
+    names: list[str] = []
+    for base in cls.__mro__:
+        slots = base.__dict__.get("__slots__", ())
+        if isinstance(slots, str):
+            slots = (slots,)
+        names.extend(
+            slot for slot in slots if slot not in ("cls", "attrs", "__dict__", "__weakref__")
+        )
+    return names
+
+
+def _host_hook(interp: Any, value: Any, name: str, args: tuple[Any, ...]) -> Any:
+    """A ``__copy__``/``__deepcopy__`` the value's own host type defines, or ``_NO_HOOK``."""
+    hook = getattr(type(value), name, None)
+    if hook is None or not callable(hook):
+        return _NO_HOOK
+    try:
+        return hook(value, *args)
+    except MontyExit:
+        raise
+    except Exception as exc:
+        raise interp.fail(exc) from None
+
+
+def _instance_hook(interp: Any, value: Any, name: str, args: tuple[Any, ...]) -> Any:
+    """A ``__copy__``/``__deepcopy__`` the value's own MRO answers, or ``_NO_HOOK``."""
+    from pymonty.rt.exceptions import EXCEPTION_CLASSES
+
+    try:
+        hook = interp.getattr(value, name)
+    except MontyExit as exc:
+        if isinstance(exc.value, EXCEPTION_CLASSES["AttributeError"]):
+            return _NO_HOOK
+        raise
+    return interp.call(hook, args, {}, None)
+
+
 def _copy_shallow(interp: Any, value: Any) -> Any:
     if isinstance(value, (tuple, frozenset, str, bytes, int, float, complex, bool, range)):
         return value
     if value is None:
         return None
     if _cannot_copy(interp, value):
-        raise _error("TypeError", f"cannot pickle '{interp.type_name(value)}' object")
+        raise _uncopyable(interp, value)
     return _structural_copy(interp, value, {})
+
+
+def _uncopyable(interp: Any, value: Any) -> MontyExit:
+    """CPython's refusal for a value with no working reduction; a module reports ``module``."""
+    name = "module" if isinstance(value, SandboxModule) else interp.type_name(value)
+    return _error("TypeError", f"cannot pickle '{name}' object")
 
 
 def _cannot_copy(interp: Any, value: Any) -> bool:
     del interp
-    if isinstance(value, SandboxGenerator):
+    if isinstance(value, SandboxGenerator | SandboxModule):
         return True
     if isinstance(
         value, NativeFunction | SandboxFunction | BoundMethod | NativeClass | SandboxClass
@@ -3354,7 +3483,15 @@ def _cannot_copy(interp: Any, value: Any) -> bool:
         return False
     if isinstance(value, type):
         return False
-    return hasattr(type(value), "__next__")
+    if hasattr(type(value), "__next__"):
+        return True
+    try:
+        value.__reduce_ex__(4)
+    except TypeError:
+        # A value whose own reduction refuses cannot be copied either: CPython's `copy` falls
+        # through to `__reduce_ex__` and reports the same "cannot pickle" TypeError.
+        return True
+    return False
 
 
 def _deepcopy(interp: Any) -> Any:
@@ -3388,8 +3525,10 @@ def _deep_value(interp: Any, value: Any, memo: dict[Any, Any]) -> Any:
         return existing
     copied = _copy_hook(interp, value, "__deepcopy__", (memo,))
     if copied is not _NO_HOOK:
+        # A hook's result is memoized like any other copy, so a value reached twice stays one.
+        memo.setdefault(id(value), copied)
         return copied
-    if isinstance(value, (str, bytes, int, float, complex, bool, range, frozenset)):
+    if isinstance(value, (str, bytes, int, float, complex, bool, range)):
         return value
     if value is None:
         return None
@@ -3399,25 +3538,71 @@ def _deep_value(interp: Any, value: Any, memo: dict[Any, Any]) -> Any:
         clone.self_obj = _deep(interp, value.self_obj, memo)
         return clone
     if isinstance(value, SuperProxy):
-        clone = SuperProxy(value.owner, None, value.objtype, interp)
+        # `__deepcopy__` found along the proxy's MRO runs first, so a receiver class can
+        # override how its proxy is copied.
+        hooked = _instance_hook(interp, value, "__deepcopy__", (memo,))
+        if hooked is not _NO_HOOK:
+            return hooked
+        # Otherwise `super.__reduce__` names the receiver, so the copy is rebuilt from a copied
+        # receiver and memoized afterwards: a receiver that points back at the proxy gives that
+        # inner rebuild a copy of its own, which this outer one then replaces in the memo.
+        receiver = _deep(interp, value.obj, memo)
+        if value.obj is not None and not _super_receiver_ok(interp, receiver, value.owner):
+            # Rebuilding runs `super(thisclass, copied_self)`, which rejects a receiver the
+            # copied `__deepcopy__` turned into something else.
+            raise _error(
+                "TypeError",
+                f"super(type, obj): obj (instance of {interp.type_name(receiver)}) is not an "
+                f"instance or subtype of type ({value.owner.name}).",
+            )
+        # Rebuilding as `super(thisclass, copied_self)` re-derives `__self_class__` from the
+        # copied receiver, so a `__deepcopy__` that returns another type is visible there.
+        objtype = receiver.cls if isinstance(receiver, SandboxInstance) else value.objtype
+        clone = SuperProxy(value.owner, receiver, objtype, interp)
         memo[id(value)] = clone
-        clone.obj = _deep(interp, value.obj, memo)
         return clone
     if isinstance(value, SandboxInstance):
-        clone = SandboxInstance(value.cls, {})
+        clone = _blank_instance(value)
         memo[id(value)] = clone
         for name, item in value.attrs.items():
             clone.attrs[name] = _deep(interp, item, memo)
+        for slot in _slot_names(type(value)):
+            state = object.__getattribute__(value, slot)
+            object.__setattr__(clone, slot, _clone_host(interp, state, memo))
         return clone
     if isinstance(value, _Deque):
         clone = value.copy()
         memo[id(value)] = clone
-        clone._items = [_deep(interp, item, memo) for item in value._items]
+        # Through the deque's own iterator, so a hook that mutates the source during the walk
+        # hits the mutation counter as CPython's does.
+        clone._items = [_deep(interp, item, memo) for item in value]
         return clone
     if isinstance(value, _Counter | _DefaultDict):
         clone = value.copy()
         memo[id(value)] = clone
+        if isinstance(value, _DefaultDict) and value.default_factory is not None:
+            # The factory is the reconstructor's argument, so a deep copy rebuilds it and the
+            # constructor's own check applies to whatever comes back.
+            clone.default_factory = _deep(interp, value.default_factory, memo)
+            if not _is_callable(clone.default_factory):
+                raise _error("TypeError", "first argument must be callable or None")
         return _refill(interp, value, clone, memo)
+    if isinstance(value, _Partial):
+        # Memoized before its bound values, so a partial a bound container points back at
+        # resolves to this copy rather than recursing.
+        clone = _Partial.__new__(_Partial)
+        memo[id(value)] = clone
+        func = _deep(interp, value._func, memo)
+        args = tuple(_deep(interp, item, memo) for item in value._args)
+        keywords = {key: _deep(interp, item, memo) for key, item in value._keywords.items()}
+        if not _is_callable(func):
+            raise _error("TypeError", "the first argument must be callable")
+        clone._interp = interp
+        clone._guard = value._guard
+        clone._func = func
+        clone._args = args
+        clone._keywords = keywords
+        return clone
     if isinstance(value, list):
         clone = []
         memo[id(value)] = clone
@@ -3443,14 +3628,23 @@ def _deep_value(interp: Any, value: Any, memo: dict[Any, Any]) -> Any:
         for key, item in value.items():
             clone[_deep(interp, key, memo)] = _deep(interp, item, memo)
         return clone
-    if isinstance(value, set):
-        clone = set()
+    if isinstance(value, (set, frozenset)):
+        # Neither type has a dispatch entry, so `__reduce_ex__` names a materialised list and
+        # the members are copied from that snapshot: a hook that clears the set mid-walk leaves
+        # the copy whole. `copy.copy` still hands a frozenset back untouched.
+        members = list(value)
+        clone: Any = set() if isinstance(value, set) else frozenset()
         memo[id(value)] = clone
-        for item in value:
-            clone.add(_deep(interp, item, memo))
-        return clone
+        items = [_deep(interp, item, memo) for item in members]
+        built = set(items) if isinstance(value, set) else frozenset(items)
+        memo[id(value)] = built
+        return built
+    hooked = _host_hook(interp, value, "__deepcopy__", (memo,))
+    if hooked is not _NO_HOOK:
+        memo.setdefault(id(value), hooked)
+        return hooked
     if _cannot_copy(interp, value):
-        raise _error("TypeError", f"cannot pickle '{interp.type_name(value)}' object")
+        raise _uncopyable(interp, value)
     return _structural_copy(interp, value, memo)
 
 
@@ -3464,11 +3658,15 @@ def _structural_copy(interp: Any, value: Any, memo: dict[Any, Any]) -> Any:
     cls = type(value)
     if isinstance(value, _Counter | _DefaultDict | _Deque):
         return value.copy()
-    if not hasattr(value, "__dict__"):
+    try:
+        names = dict(vars(value))
+    except (TypeError, MontyExit):
+        # No `__dict__` to walk, so the value is shared: this covers slots-only host types and
+        # the ones answering `__getattr__` with their own AttributeError.
         return value
     clone = object.__new__(cls)
     memo[id(value)] = clone
-    for name, item in vars(value).items():
+    for name, item in names.items():
         setattr(clone, name, item)
     return clone
 
