@@ -345,22 +345,19 @@ def test_io_constants_and_exceptions(monty_run: RunMonty) -> None:
 
 
 @pytest.mark.parametrize("call", ["io.open('x')", "io.open_code('x')"])
-def test_io_open_names_the_phase(monty_run: RunMonty, call: str) -> None:
+def test_io_open_is_denied_by_default(monty_run: RunMonty, call: str) -> None:
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run(f"import io\n{call}")
-    assert exc_info.value.exc_type == "NotImplementedError"
-    assert "phase P3" in str(exc_info.value)
+    assert exc_info.value.exc_type == "PermissionError"
+    assert "[Errno 13] Permission denied" in str(exc_info.value)
 
 
 # -- os and os.path ---------------------------------------------------------
 
-#: Every ``os`` call the reference answers through its mount table; all are phase P3 here.
+#: Every ``os`` call that reaches the filesystem: with nothing mounted, each is denied by path.
 OS_MOUNT_CALLS = [
-    "os.getcwd()",
-    "os.getcwdb()",
     "os.chdir('x')",
     "os.listdir('.')",
-    "os.scandir('.')",
     "os.walk('.')",
     "os.stat('x')",
     "os.mkdir('x')",
@@ -370,10 +367,10 @@ OS_MOUNT_CALLS = [
     "os.rmdir('x')",
     "os.rename('a', 'b')",
     "os.replace('a', 'b')",
-    "os.urandom(4)",
 ]
 
-#: ``os.path`` names the reference answers through ``os.stat``, the host environment or a mount.
+#: ``os.path`` names answered through ``os.stat`` or a mount; ``expanduser``/``expandvars`` and the
+#: pure algebra need nothing, so they are covered by the pure path test instead.
 OS_PATH_MOUNT_CALLS = [
     "os.path.exists('x')",
     "os.path.isfile('x')",
@@ -382,16 +379,11 @@ OS_PATH_MOUNT_CALLS = [
     "os.path.lexists('x')",
     "os.path.ismount('x')",
     "os.path.samefile('a', 'b')",
-    "os.path.samestat(1, 2)",
     "os.path.getsize('x')",
     "os.path.getmtime('x')",
     "os.path.getatime('x')",
     "os.path.getctime('x')",
     "os.path.realpath('x')",
-    "os.path.expanduser('~')",
-    "os.path.expandvars('$HOME')",
-    "os.path.abspath('x')",
-    "os.path.relpath('x')",
 ]
 
 
@@ -422,11 +414,12 @@ def test_os_fspath_is_pure(monty_run: RunMonty) -> None:
 
 
 @pytest.mark.parametrize("call", OS_MOUNT_CALLS)
-def test_os_mount_calls_name_the_phase(monty_run: RunMonty, call: str) -> None:
+def test_os_filesystem_calls_are_denied_by_default(monty_run: RunMonty, call: str) -> None:
+    """With no mount, every filesystem call is denied and names the path (docs/filesystem.md)."""
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run(f"import os\n{call}")
-    assert exc_info.value.exc_type == "NotImplementedError"
-    assert "phase P3" in str(exc_info.value)
+    assert exc_info.value.exc_type == "PermissionError"
+    assert "[Errno 13] Permission denied" in str(exc_info.value)
 
 
 @pytest.mark.parametrize(
@@ -440,6 +433,10 @@ def test_os_lacks_the_names_monty_never_implements(monty_run: RunMonty, name: st
 
 
 def test_os_path_is_pure_string_algebra(monty_run: RunMonty) -> None:
+    assert monty_run("import os.path\nos.path.expanduser('~'), os.path.expandvars('$X')") == (
+        "~",
+        "$X",
+    )
     assert monty_run(
         "import os.path\nos.path.join('a', 'b'), os.path.basename('/x/y.py'), "
         "os.path.splitext('a.tar.gz'), os.path.normpath('a//b/../c')"
@@ -452,11 +449,11 @@ def test_os_path_is_pure_string_algebra(monty_run: RunMonty) -> None:
 
 
 @pytest.mark.parametrize("call", OS_PATH_MOUNT_CALLS)
-def test_os_path_host_calls_name_the_phase(monty_run: RunMonty, call: str) -> None:
+def test_os_path_predicates_are_denied_by_default(monty_run: RunMonty, call: str) -> None:
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run(f"import os.path\n{call}")
-    assert exc_info.value.exc_type == "NotImplementedError"
-    assert "phase P3" in str(exc_info.value)
+    assert exc_info.value.exc_type == "PermissionError"
+    assert "[Errno 13] Permission denied" in str(exc_info.value)
 
 
 def test_os_path_and_posixpath_are_one_module(monty_run: RunMonty) -> None:
@@ -476,12 +473,14 @@ def test_pathlib_exports_only_path(monty_run: RunMonty) -> None:
         assert exc_info.value.exc_type == "AttributeError"
 
 
-@pytest.mark.parametrize("call", ["pathlib.Path('.')", "pathlib.Path('a', 'b')"])
-def test_pathlib_construction_names_the_phase(monty_run: RunMonty, call: str) -> None:
+def test_pathlib_construction_is_pure(monty_run: RunMonty) -> None:
+    """A path can be built with no mount; only the methods that reach the filesystem are denied."""
+    assert monty_run("import pathlib\nrepr(pathlib.Path('.'))") == "PosixPath('.')"
+    assert monty_run("import pathlib\nrepr(pathlib.Path('a', 'b'))") == "PosixPath('a/b')"
+    assert monty_run("import pathlib\nstr(pathlib.Path('/x') / 'y')") == "/x/y"
     with pytest.raises(MontyRuntimeError) as exc_info:
-        monty_run(f"import pathlib\n{call}")
-    assert exc_info.value.exc_type == "NotImplementedError"
-    assert "phase P3" in str(exc_info.value)
+        monty_run("import pathlib\npathlib.Path('/x').exists()")
+    assert exc_info.value.exc_type == "PermissionError"
 
 
 # -- typing -----------------------------------------------------------------
