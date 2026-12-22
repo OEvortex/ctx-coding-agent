@@ -55,8 +55,17 @@ def is_type(value: Any) -> bool:
     return isinstance(value, type)
 
 
+def _register_exception(name: str, cls: type) -> None:
+    """A module's exception class answers to its own name, not to the base it derives from."""
+    if issubclass(cls, BaseException):
+        from pymonty.rt.exceptions import register_exception_class
+
+        register_exception_class(name, cls)
+
+
 def wrap(interp: Any, name: str, value: Any) -> Any:
     if is_type(value):
+        _register_exception(name, value)
         return klass(interp, name, value)
     if callable(value):
         return fn(name, value)

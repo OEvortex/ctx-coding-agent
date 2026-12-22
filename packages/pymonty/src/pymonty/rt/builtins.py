@@ -322,7 +322,15 @@ def _hash(interp: Any) -> Any:
             return interp.hash_of(value)
         if isinstance(value, SandboxClass | SandboxFunction):
             return id(value)
-        return hash(value)
+        try:
+            return hash(value)
+        except TypeError as exc:
+            # The host names its own class ("deque"); a sandbox type is named as CPython's C
+            # types are, with its module ("collections.deque").
+            name = interp.type_name(value)
+            if isinstance(exc, TypeError) and "unhashable type" not in str(exc):
+                raise
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"](f"unhashable type: {name!r}")) from None
 
     return hash_
 
