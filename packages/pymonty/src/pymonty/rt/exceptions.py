@@ -160,9 +160,6 @@ class MontyExit(BaseException):
     def message(self) -> str | None:
         value = self.value
         if isinstance(value, KeyError):
-            # The reference reports a key error as the key itself, not ``str()``'s repr of it.
-            if len(value.args) == 1:
-                return str(value.args[0])
             return str(value)
         text = str(value)
         return text or None
