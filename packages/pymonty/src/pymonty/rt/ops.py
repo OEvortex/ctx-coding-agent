@@ -371,7 +371,13 @@ def unary(interp: Any, op: str, value: Any) -> Any:
 COMPARE_SYMBOLS = {"Lt": "<", "LtE": "<=", "Gt": ">", "GtE": ">=", "Eq": "==", "NotEq": "!="}
 
 
-def compare(interp: Any, op: str, left: Any, right: Any) -> bool:
+def compare(interp: Any, op: str, left: Any, right: Any) -> Any:
+    """``left <op> right``: a hook's answer comes back as it was returned.
+
+    CPython hands a rich comparison's value straight back — a class body's ``__eq__`` returning
+    ``'eq!'`` makes ``a == b`` that string — and only the truth-testing sites (``if``, ``while``,
+    ``assert``, ``not``, ``bool()``) coerce it.
+    """
     host, forward, reflected = COMPARE_OPS[op]
     if not _is_instance(interp, left) and not _is_instance(interp, right):
         try:
@@ -383,11 +389,19 @@ def compare(interp: Any, op: str, left: Any, right: Any) -> bool:
     if _is_instance(interp, left):
         result = interp.call_dunder(left, forward, (right,))
         if result is not _NOT_IMPLEMENTED:
-            return truth(interp, result)
+            return result
     if _is_instance(interp, right):
         result = interp.call_dunder(right, reflected, (left,))
         if result is not _NOT_IMPLEMENTED:
-            return truth(interp, result)
+            return result
+    if op == "NotEq":
+        # ``object.__ne__`` negates ``__eq__``, so a class that defines only ``__eq__`` still
+        # answers ``!=`` from it (and is called again, as CPython calls it again).
+        for owner, other in ((left, right), (right, left)):
+            if _is_instance(interp, owner):
+                result = interp.call_dunder(owner, "__eq__", (other,))
+                if result is not _NOT_IMPLEMENTED:
+                    return not truth(interp, result)
     if op == "Eq":
         return left is right
     if op == "NotEq":
@@ -592,7 +606,12 @@ def _index_dunder(interp: Any, value: Any) -> Any:
         return _NOT_IMPLEMENTED
 
 
-def compare_op(interp: Any, op: str, left: Any, right: Any) -> bool:
+def compare_bool(interp: Any, op: str, left: Any, right: Any) -> bool:
+    """A comparison where CPython's ``RichCompareBool`` wants a bool, not the hook's answer."""
+    return truth(interp, compare(interp, op, left, right))
+
+
+def compare_op(interp: Any, op: str, left: Any, right: Any) -> Any:
     """Any comparison operator: identity, membership and the six rich comparisons."""
     if op == "Is":
         return left is right
@@ -635,8 +654,24 @@ def contains(interp: Any, needle: Any, haystack: Any) -> bool:
 
 
 def _scan_for(interp: Any, needle: Any, haystack: Any) -> bool:
-    """Membership by iterating and comparing, for values whose container cannot answer itself."""
-    return any(compare(interp, "Eq", item, needle) for item in interp.iterate(haystack))
+    """Membership by iterating and comparing, for values whose container cannot answer itself.
+
+    ``PyObject_RichCompareBool``'s identity shortcut comes first, so an object whose ``__eq__``
+    says False still matches itself.
+    """
+    try:
+        items = interp.iterate(haystack)
+    except MontyExit as exc:
+        if isinstance(exc.value, TypeError):
+            # CPython's ``in`` names the operand it could not read, in its own words.
+            raise interp.fail(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"argument of type '{interp.type_name(haystack)}' is not a container or "
+                    "iterable"
+                )
+            ) from None
+        raise
+    return any(item is needle or compare_bool(interp, "Eq", item, needle) for item in items)
 
 
 def getitem(interp: Any, obj: Any, key: Any) -> Any:

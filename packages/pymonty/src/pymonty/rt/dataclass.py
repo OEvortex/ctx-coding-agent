@@ -192,7 +192,9 @@ def _make_eq(interp: Any, cls: SandboxClass, fields: list[DataclassField]) -> An
         for item in fields:
             left = self.attrs.get(item.name)
             right = other.attrs.get(item.name)
-            if not interp.rich_eq(left, right):
+            from pymonty.rt.ops import truth
+
+            if not truth(interp, interp.rich_eq(left, right)):
                 return False
         return True
 

@@ -634,10 +634,10 @@ class _CallUntil:
     def __next__(self) -> Any:
         if self.done:
             raise StopIteration
-        from pymonty.rt.ops import compare
+        from pymonty.rt.ops import compare_bool
 
         value = self.interp.call(self.callable, (), {}, None)
-        if compare(self.interp, "Eq", value, self.sentinel):
+        if compare_bool(self.interp, "Eq", value, self.sentinel):
             self.done = True
             raise StopIteration
         return value
@@ -831,9 +831,9 @@ class _SortKey:
         self.value = value
 
     def __lt__(self, other: _SortKey) -> bool:
-        from pymonty.rt.ops import compare
+        from pymonty.rt.ops import compare_bool
 
-        return compare(self.interp, "Lt", self.value, other.value)
+        return compare_bool(self.interp, "Lt", self.value, other.value)
 
 
 def _sort(interp: Any, items: list[Any], reverse: bool) -> list[Any]:
@@ -871,11 +871,11 @@ def _minmax(interp: Any, which: str) -> Any:
             )
         chosen = items[0]
         chosen_key = chosen if key is None else interp.call(key, (chosen,), {}, None)
-        from pymonty.rt.ops import compare
+        from pymonty.rt.ops import compare_bool
 
         for item in items[1:]:
             item_key = item if key is None else interp.call(key, (item,), {}, None)
-            if compare(interp, "Lt" if which == "min" else "Gt", item_key, chosen_key):
+            if compare_bool(interp, "Lt" if which == "min" else "Gt", item_key, chosen_key):
                 chosen = item
                 chosen_key = item_key
         return chosen

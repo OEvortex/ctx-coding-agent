@@ -1176,13 +1176,20 @@ class Interpreter:
         return result
 
     def eval_Compare(self, node: Node, frame: Frame) -> Any:
+        # A comparison yields its hook's own answer; a chain stops at the first falsy link, which
+        # CPython leaves on the stack as the chain's value.
         left = self.eval(node["left"], frame)
-        for operator_name, comparator in zip(node["ops"], node["comparators"], strict=True):
+        result: Any = True
+        links = len(node["ops"])
+        for index, (operator_name, comparator) in enumerate(
+            zip(node["ops"], node["comparators"], strict=True)
+        ):
             right = self.eval(comparator, frame)
-            if not ops.compare_op(self, operator_name, left, right):
-                return False
+            result = ops.compare_op(self, operator_name, left, right)
+            if index < links - 1 and not ops.truth(self, result):
+                return result
             left = right
-        return True
+        return result
 
     def eval_IfExp(self, node: Node, frame: Frame) -> Any:
         if ops.truth(self, self.eval(node["test"], frame)):
@@ -1438,7 +1445,7 @@ class Interpreter:
         kind = pattern.kind
         if kind == "MatchValue":
             value = self.eval(pattern["value"], frame)
-            return ops.compare(self, "Eq", subject, value)
+            return ops.compare_bool(self, "Eq", subject, value)
         if kind == "MatchSingleton":
             value = pattern["value"]
             if value is None:

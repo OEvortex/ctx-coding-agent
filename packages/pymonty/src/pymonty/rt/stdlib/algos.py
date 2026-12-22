@@ -818,9 +818,9 @@ def _key_equals(interp: Any, target: Any, current: Any) -> bool:
     """CPython's ``PyObject_RichCompareBool``: identical keys match without ``__eq__``."""
     if target is current:
         return True
-    from pymonty.rt.ops import compare
+    from pymonty.rt.ops import compare_bool
 
-    return compare(interp, "Eq", target, current)
+    return compare_bool(interp, "Eq", target, current)
 
 
 class _Grouper(_IteratorBase):
@@ -2595,15 +2595,15 @@ def _binop(interp: Any, op: str, left: Any, right: Any) -> Any:
 
 
 def _compare(interp: Any, op: str, left: Any, right: Any) -> bool:
-    from pymonty.rt.ops import compare
+    from pymonty.rt.ops import compare_bool
 
-    return compare(interp, op, left, right)
+    return compare_bool(interp, op, left, right)
 
 
 def _compare_rel(interp: Any, op: str, left: Any, right: Any) -> bool:
-    from pymonty.rt.ops import compare
+    from pymonty.rt.ops import compare_bool
 
-    return compare(interp, op, left, right)
+    return compare_bool(interp, op, left, right)
 
 
 def _negate(interp: Any, value: Any) -> Any:
@@ -2778,9 +2778,9 @@ def build_heapq(interp: Any) -> SandboxModule:
         setitem(interp, heap, index, value)
 
     def less(first: Any, second: Any) -> bool:
-        from pymonty.rt.ops import compare
+        from pymonty.rt.ops import compare_bool
 
-        return compare(interp, "Lt", first, second)
+        return compare_bool(interp, "Lt", first, second)
 
     def siftdown(heap: Any, startpos: int, pos: int) -> None:
         newitem = get(heap, pos)
@@ -2908,7 +2908,7 @@ def build_heapq(interp: Any) -> SandboxModule:
 
     def extreme(iterable: Any, key: Any, greater: bool) -> tuple[bool, Any]:
         iterator = _iter_once(interp, iterable)
-        from pymonty.rt.ops import compare
+        from pymonty.rt.ops import compare_bool
 
         found = False
         best = None
@@ -2918,7 +2918,7 @@ def build_heapq(interp: Any) -> SandboxModule:
             if not ok:
                 return found, best
             item_key = item if key is None else interp.call(key, (item,), {}, None)
-            if not found or compare(interp, "Gt" if greater else "Lt", item_key, best_key):
+            if not found or compare_bool(interp, "Gt" if greater else "Lt", item_key, best_key):
                 found, best, best_key = True, item, item_key
 
     def size_or_none(iterable: Any) -> int | None:
@@ -2946,7 +2946,7 @@ def build_heapq(interp: Any) -> SandboxModule:
         size = size_or_none(iterable)
         if size is not None and count >= size:
             return sorted_values(iterable, key, reverse=False)
-        from pymonty.rt.ops import compare
+        from pymonty.rt.ops import compare_bool
 
         iterator = _iter_once(interp, iterable)
         result: list[Any] = []
@@ -2968,7 +2968,7 @@ def build_heapq(interp: Any) -> SandboxModule:
                 ok, item = _step(interp, iterator)
                 if not ok:
                     break
-                if compare(interp, "Lt", item, top):
+                if compare_bool(interp, "Lt", item, top):
                     heapreplace_max(result, (item, order))
                     top = get(result, 0)[0]
                     order += 1
@@ -2982,7 +2982,7 @@ def build_heapq(interp: Any) -> SandboxModule:
             if not ok:
                 break
             item_key = interp.call(key, (item,), {}, None)
-            if compare(interp, "Lt", item_key, top):
+            if compare_bool(interp, "Lt", item_key, top):
                 heapreplace_max(result, (item_key, order, item))
                 top = get(result, 0)[0]
                 order += 1
@@ -2997,7 +2997,7 @@ def build_heapq(interp: Any) -> SandboxModule:
         size = size_or_none(iterable)
         if size is not None and count >= size:
             return sorted_values(iterable, key, reverse=True)
-        from pymonty.rt.ops import compare
+        from pymonty.rt.ops import compare_bool
 
         iterator = _iter_once(interp, iterable)
         result: list[Any] = []
@@ -3019,7 +3019,7 @@ def build_heapq(interp: Any) -> SandboxModule:
                 ok, item = _step(interp, iterator)
                 if not ok:
                     break
-                if compare(interp, "Gt", item, top):
+                if compare_bool(interp, "Gt", item, top):
                     heapreplace(result, (item, order))
                     top = get(result, 0)[0]
                     order -= 1
@@ -3033,7 +3033,7 @@ def build_heapq(interp: Any) -> SandboxModule:
             if not ok:
                 break
             item_key = interp.call(key, (item,), {}, None)
-            if compare(interp, "Gt", item_key, top):
+            if compare_bool(interp, "Gt", item_key, top):
                 heapreplace(result, (item_key, order, item))
                 top = get(result, 0)[0]
                 order -= 1
@@ -3154,9 +3154,9 @@ class _SortKey:
         self.value = value
 
     def __lt__(self, other: _SortKey) -> bool:
-        from pymonty.rt.ops import compare
+        from pymonty.rt.ops import compare_bool
 
-        return compare(self.interp, "Lt", self.value, other.value)
+        return compare_bool(self.interp, "Lt", self.value, other.value)
 
 
 # -- bisect --------------------------------------------------------------------------------------
@@ -3205,7 +3205,7 @@ def _insert_method(interp: Any, value: Any) -> Any:
 
 
 def _bisect(interp: Any, a: Any, x: Any, lo: int, hi: int, key: Any, left: bool) -> int:
-    from pymonty.rt.ops import compare, getitem
+    from pymonty.rt.ops import compare_bool, getitem
 
     if hi == -1:
         hi = _index_width(interp, a)
@@ -3217,7 +3217,11 @@ def _bisect(interp: Any, a: Any, x: Any, lo: int, hi: int, key: Any, left: bool)
         item = getitem(interp, a, mid)
         if key is not None:
             item = interp.call(key, (item,), {}, None)
-        go_right = compare(interp, "Lt", item, x) if left else not compare(interp, "Lt", x, item)
+        go_right = (
+            compare_bool(interp, "Lt", item, x)
+            if left
+            else not compare_bool(interp, "Lt", x, item)
+        )
         if go_right:
             lo = mid + 1
         else:
@@ -3991,7 +3995,7 @@ def _op_contains(interp: Any) -> Any:
 
 
 def _op_count_of(interp: Any) -> Any:
-    from pymonty.rt.ops import compare
+    from pymonty.rt.ops import compare_bool
 
     def countOf(a: Any, b: Any) -> int:
         count = 0
@@ -4000,14 +4004,14 @@ def _op_count_of(interp: Any) -> Any:
             found, item = _step(interp, iterator)
             if not found:
                 return count
-            if item is b or compare(interp, "Eq", item, b):
+            if item is b or compare_bool(interp, "Eq", item, b):
                 count += 1
 
     return countOf
 
 
 def _op_index_of(interp: Any) -> Any:
-    from pymonty.rt.ops import compare
+    from pymonty.rt.ops import compare_bool
 
     def indexOf(a: Any, b: Any) -> int:
         index = 0
@@ -4016,7 +4020,7 @@ def _op_index_of(interp: Any) -> Any:
             found, item = _step(interp, iterator)
             if not found:
                 raise _error("ValueError", "sequence.index(x): x not in sequence")
-            if item is b or compare(interp, "Eq", item, b):
+            if item is b or compare_bool(interp, "Eq", item, b):
                 return index
             index += 1
 
