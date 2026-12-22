@@ -200,6 +200,7 @@ class Interpreter:
         # A generator expression is a generator to a snippet: it answers ``types.GeneratorType``
         # and ``type()`` the way a generator function's does, though it runs without a thread.
         self.native_classes.setdefault(_GeneratedExpression, _GENERATOR_TYPE)
+        self.native_classes.setdefault(_SequenceIterator, _ITERATOR_TYPE)
         self._externals: dict[str, Any] = {}
         self._generators: weakref.WeakSet[Any] = weakref.WeakSet()
         # Phase P3 captures: when on, every park records a Suspension on this list.
@@ -1235,19 +1236,24 @@ class Interpreter:
     def eval_GeneratorExp(self, node: Node, frame: Frame) -> Any:
         return _GeneratedExpression(self, node, frame)
 
-    def _comp_iter(self, node: Node, frame: Frame) -> Any:
+    def _comp_iter(self, node: Node, frame: Frame, first: Any = None) -> Any:
         scope = node.scope
         comp_frame = Frame("<comp>", scope, {}, frame.globals, frame, self)
-        for _ in self._comp_loop(node, 0, comp_frame, frame):
+        for _ in self._comp_loop(node, 0, comp_frame, frame, first):
             yield self.eval(node["elt"], comp_frame)
 
-    def _comp_loop(self, node: Node, index: int, comp_frame: Frame, outer: Frame) -> Any:
+    def _comp_loop(
+        self, node: Node, index: int, comp_frame: Frame, outer: Frame, first: Any = None
+    ) -> Any:
         generators = node["generators"]
         if index == len(generators):
             yield None
             return
         gen = generators[index]
-        iterable = self.iterate(self.eval(gen["iter"], outer if index == 0 else comp_frame))
+        if index == 0 and first is not None:
+            iterable = first
+        else:
+            iterable = self.iterate(self.eval(gen["iter"], outer if index == 0 else comp_frame))
         while True:
             ok, value = self.next_item(iterable)
             if not ok:
@@ -1295,10 +1301,28 @@ class Interpreter:
         if kind == "MatchMapping":
             if not isinstance(subject, dict):
                 return False
-            keys = [self.eval(key, frame) for key in pattern["keys"]]
-            for key in keys:
+            keys: list[Any] = []
+            seen: set[Any] = set()
+            for key_node in pattern["keys"]:
+                key = self.eval(key_node, frame)
+                try:
+                    duplicate = key in seen
+                    if not duplicate:
+                        seen.add(key)
+                except TypeError as exc:
+                    raise MontyExit(
+                        self._unhashable_key_error(key, exc), [frame.entry()]
+                    ) from None
+                if duplicate:
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["ValueError"](
+                            f"mapping pattern checks duplicate key ({repr_of(self, key)})"
+                        ),
+                        [frame.entry()],
+                    )
                 if key not in subject:
                     return False
+                keys.append(key)
             for key, sub in zip(keys, pattern["patterns"], strict=True):
                 if not self.match_pattern(sub, subject[key], captures, frame):
                     return False
@@ -1310,16 +1334,15 @@ class Interpreter:
             cls = self.eval(pattern["cls"], frame)
             if not self.isinstance_(subject, cls):
                 return False
-            attributes = self._match_args(cls)
             positional = pattern["patterns"]
-            if len(positional) > len(attributes):
-                raise MontyExit(
-                    EXCEPTION_CLASSES["TypeError"](
-                        f"{self.type_name(cls)}() accepts {len(attributes)} positional "
-                        f"sub-patterns ({len(positional)} given)"
-                    )
-                )
+            attributes = self._match_args(cls, len(positional)) if positional else []
             for name, sub in zip(attributes, positional, strict=False):
+                if not isinstance(name, str):
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["TypeError"](
+                            f"__match_args__ elements must be strings (got {self.type_name(name)})"
+                        )
+                    )
                 if not self.match_pattern(sub, self.getattr(subject, name), captures, frame):
                     return False
             for attr, sub in zip(pattern["kwd_attrs"], pattern["kwd_patterns"], strict=True):
@@ -1330,17 +1353,51 @@ class Interpreter:
             EXCEPTION_CLASSES["NotImplementedError"](f"pattern {kind} is not supported")
         )
 
-    def _match_args(self, cls: Any) -> list[str]:
+    def _unhashable_key_error(self, key: Any, exc: TypeError) -> BaseException:
+        """Monty's set-element wording for a mapping-pattern key it cannot hash."""
+        text = str(exc)
+        marker = "unhashable type: "
+        inner = self.type_name(key)
+        if marker in text:
+            inner = text.split(marker, 1)[1].strip("'\"")
+        return EXCEPTION_CLASSES["TypeError"](
+            f"cannot use '{self.type_name(key)}' as a set element (unhashable type: '{inner}')"
+        )
+
+    def _match_args(self, cls: Any, wanted: int) -> list[Any]:
+        """``cls.__match_args__``, validated the way CPython validates it for a class pattern."""
         try:
             value = self.getattr(cls, "__match_args__")
         except MontyExit:
             return []
-        if isinstance(value, tuple | list):
-            return list(value)
-        return []
+        name = self.pattern_class_name(cls)
+        if not isinstance(value, tuple):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{name}.__match_args__ must be a tuple (got {self.type_name(value)})"
+                )
+            )
+        if wanted > len(value):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{name}() accepts {len(value)} positional "
+                    f"sub-pattern{'' if len(value) == 1 else 's'} ({wanted} given)"
+                )
+            )
+        return list(value)
+
+    def pattern_class_name(self, cls: Any) -> str:
+        if isinstance(cls, SandboxClass):
+            return cls.bare_name()
+        if isinstance(cls, NativeClass):
+            return cls.name
+        if isinstance(cls, type):
+            return cls.__name__
+        return self.type_name(cls)
 
     def _sequence_items(self, subject: Any) -> list[Any] | None:
-        if isinstance(subject, str | bytes | bytearray):
+        """The items a sequence pattern matches against, or None for a non-sequence."""
+        if isinstance(subject, str | bytes | bytearray | dict | set | frozenset):
             return None
         if isinstance(subject, list | tuple):
             return list(subject)
@@ -1348,6 +1405,11 @@ class Interpreter:
             found, _ = subject.cls.lookup("__len__")
             if not found:
                 return None
+            return self.to_list(subject)
+        if hasattr(subject, "__next__"):
+            return None
+        if hasattr(subject, "__len__") and hasattr(subject, "__getitem__"):
+            # ``range``, ``deque`` and the other host sequence types CPython's match accepts.
             return self.to_list(subject)
         return None
 
@@ -1662,7 +1724,7 @@ class Interpreter:
                     [frame.entry()],
                 )
             extra_kwargs[key] = value
-        if extra_kwargs is not None:
+        if kwarg is not None:
             local_vars[kwarg] = extra_kwargs
 
         if vararg is None and given > len(names):
@@ -1820,8 +1882,17 @@ class Interpreter:
         if not any(isinstance(value, Node) for value in stored.values()):
             return stored
         source = self._class_frames.get(cls)
-        scope = source.scope if source is not None else None
-        globals_ = source.globals if source is not None else {}
+        scope: Any = None
+        globals_: dict[str, Any] = {}
+        if source is not None:
+            scope = source.scope
+            globals_ = source.globals
+        if scope is None:
+            # A class built by `type(...)` has no body to resolve names in: a module scope
+            # over its globals is what its annotations get, as in CPython.
+            from pymonty.parser.scope import ScopeInfo
+
+            scope = ScopeInfo("module", None, None)
         frame = Frame("__annotate__", scope, namespace, globals_, None, self)
         evaluated: dict[str, Any] = {}
         for name, value in stored.items():
@@ -1836,6 +1907,10 @@ class Interpreter:
     def bind_descriptor(self, attr: Any, obj: Any, owner: SandboxClass) -> Any:
         if isinstance(attr, SandboxFunction):
             return BoundMethod(attr, obj, self)
+        if isinstance(attr, BoundMethod):
+            # An already-bound method stored on a class is not a descriptor: CPython binds it
+            # no further, so `Bar.__repr__ = Greeter().greet` calls `greet` with one receiver.
+            return attr
         if isinstance(attr, NativeFunction):
             return NativeFunction(attr.name, BoundNativeCall(attr.func, obj), attr.doc)
         if isinstance(attr, classmethod):
@@ -2166,7 +2241,8 @@ class Interpreter:
             found, method = instance.cls.lookup(name)
             if not found:
                 return _NOT_IMPLEMENTED
-            result = self.call(method, (instance, *args), kwargs or {}, None)
+            bound = self.bind_descriptor(method, instance, instance.cls)
+            result = self.call(bound, args, kwargs or {}, None)
             if result is NotImplemented:
                 return _NOT_IMPLEMENTED
             return result
@@ -2347,7 +2423,7 @@ class Interpreter:
     def repr_instance(self, instance: SandboxInstance) -> str:
         found, method = instance.cls.lookup("__repr__")
         if found:
-            result = self.call(method, (instance,), {}, None)
+            result = self.call(self.bind_descriptor(method, instance, instance.cls), (), {}, None)
             if not isinstance(result, str):
                 raise MontyExit(
                     EXCEPTION_CLASSES["TypeError"](
@@ -2360,7 +2436,7 @@ class Interpreter:
     def str_instance(self, instance: SandboxInstance) -> str:
         found, method = instance.cls.lookup("__str__")
         if found:
-            result = self.call(method, (instance,), {}, None)
+            result = self.call(self.bind_descriptor(method, instance, instance.cls), (), {}, None)
             if not isinstance(result, str):
                 raise MontyExit(
                     EXCEPTION_CLASSES["TypeError"](
@@ -2601,28 +2677,39 @@ def _clamped_hex(value: Any) -> NativeFunction:
 class _SequenceIterator:
     """CPython's ``__getitem__``-based fallback iterator for instances without ``__iter__``."""
 
-    __slots__ = ("index", "interp", "obj")
+    __slots__ = ("depleted", "index", "interp", "obj")
 
     def __init__(self, interp: Interpreter, obj: Any) -> None:
         self.interp = interp
         self.obj = obj
         self.index = 0
+        self.depleted = False
 
     def __iter__(self) -> _SequenceIterator:
         return self
 
     def __next__(self) -> Any:
+        # CPython's __getitem__ iterator advances only after a successful call and stays
+        # depleted once it has seen IndexError/StopIteration, so a raised error is retried
+        # at the same index instead of being skipped.
+        if self.depleted:
+            raise StopIteration
         found, method = self.obj.cls.lookup("__getitem__")
         if not found:
+            self.depleted = True
             raise StopIteration
+        index = self.index
         try:
-            return self.interp.call(method, (self.obj, self.index), {}, None)
+            value = self.interp.call(method, (self.obj, index), {}, None)
         except MontyExit as exc:
             if isinstance(exc.value, IndexError | StopIteration):
+                self.depleted = True
                 raise StopIteration from None
             raise
-        finally:
-            self.index += 1
+        if self.index == index:
+            # A re-entrant `__getitem__` may already have advanced the shared index.
+            self.index = index + 1
+        return value
 
 
 class _HostIterator:
@@ -2647,18 +2734,38 @@ class _HostIterator:
 class _GeneratedExpression:
     """A generator expression: lazy, like CPython's."""
 
-    __slots__ = ("_iterator", "frame", "interp", "node")
+    __slots__ = ("_closed", "_first", "_iterator", "_running", "frame", "interp", "node")
 
     def __init__(self, interp: Interpreter, node: Node, frame: Frame) -> None:
         self.interp = interp
         self.node = node
         self.frame = frame
         self._iterator: Any = None
+        self._running = False
+        self._closed = False
+        # CPython evaluates a generator expression's outermost iterable where the expression
+        # is created, so its side effects (and a non-iterable) happen then, not on first next().
+        generators = node["generators"]
+        self._first = (
+            interp.iterate(interp.eval(generators[0]["iter"], frame)) if generators else None
+        )
 
     def __iter__(self) -> _GeneratedExpression:
         return self
 
     def __next__(self) -> Any:
+        """Drive the expression, with CPython's PEP 479 conversion and re-entry rejection."""
+        if self._closed:
+            raise StopIteration
+        if self._running:
+            raise MontyExit(EXCEPTION_CLASSES["ValueError"]("generator already executing"))
+        self._running = True
+        try:
+            return self._advance()
+        finally:
+            self._running = False
+
+    def _advance(self) -> Any:
         if self._iterator is None:
             scope = self.node.scope
             assert scope is not None  # the scope analyser sets one for every genexp
@@ -2671,11 +2778,31 @@ class _GeneratedExpression:
                 self.interp,
                 qualname=self.interp.qualified_name("<genexpr>", self.frame),
             )
-            self._iterator = self.interp._comp_iter(self.node, comp_frame)
+            self._iterator = self.interp._comp_iter(self.node, comp_frame, first=self._first)
         try:
             return next(self._iterator)
         except StopIteration:
+            self._closed = True
             raise StopIteration from None
+        except MontyExit as exc:
+            self._closed = True
+            if isinstance(exc.value, StopIteration):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["RuntimeError"]("generator raised StopIteration"),
+                    exc.entries,
+                ) from None
+            raise
+        except Exception as exc:
+            self._closed = True
+            raise MontyExit(exc) from None
+
+    def send(self, value: Any) -> Any:
+        """Resume the expression: a generator expression never receives a sent value."""
+        del value
+        return next(self)
+
+    def throw(self, exc: Any) -> Any:
+        raise exc
 
     def __repr__(self) -> str:
         return "<generator object <genexpr>>"
@@ -2690,6 +2817,19 @@ class _Sentinel:
 
 _NO_VALUE = _Sentinel()
 _FUNCTION_TYPE = NativeClass("function", SandboxFunction)
+
+
+class _IteratorType:
+    """The ``iterator`` type CPython's ``type()`` reports for an ``__getitem__`` iterator."""
+
+    __slots__ = ()
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        raise TypeError("cannot create 'iterator' instances")
+
+
+_ITERATOR_TYPE = NativeClass("iterator", _IteratorType)
 
 
 def _docstring(body: list[Node]) -> str | None:
