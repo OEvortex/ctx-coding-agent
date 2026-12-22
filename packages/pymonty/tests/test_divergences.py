@@ -103,20 +103,23 @@ def test_user_defined_exception_classes_are_refused(monty_run: RunMonty):
 
 
 def test_compile_and_globals_do_not_exist(monty_run: RunMonty):
-    """language.md: `compile`, `globals` and `__import__` raise NameError; eval/exec are absent."""
-    for name in ("compile", "globals", "__import__", "eval", "exec"):
+    """language.md: `compile`, `globals`, `__import__`, `vars` and `dir` raise NameError."""
+    for name in ("compile", "globals", "__import__", "vars", "dir", "input", "breakpoint"):
         with pytest.raises(MontyRuntimeError) as exc_info:
             monty_run(name)
         assert exc_info.value.exc_type == "NameError"
 
 
-def test_enumerate_zip_and_reversed_are_lazy_here(monty_run: RunMonty):
-    """Diverges from *Monty* (builtins.md makes them eager), towards CPython."""
+def test_enumerate_zip_and_reversed_are_eager(monty_run: RunMonty):
+    """builtins.md: each returns a list, so the results can be indexed and re-iterated."""
     code = """
 counts = enumerate(range(1000))
-next(counts)
+(type(counts).__name__, len(counts), counts[0])
 """
-    assert monty_run(code) == (0, 0)
+    assert monty_run(code) == ("list", 1000, (0, 0))
+    assert monty_run("type(zip([1], [2])).__name__") == "list"
+    assert monty_run("type(reversed([1, 2])).__name__") == "list"
+    assert monty_run('zip([1, 2], "abc"), zip()') == ([(1, "a"), (2, "b")], [])
 
 
 def test_generators_have_no_close_or_throw(monty_run: RunMonty):

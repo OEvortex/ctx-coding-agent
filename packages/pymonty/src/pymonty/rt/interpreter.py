@@ -43,6 +43,7 @@ from pymonty.rt.frame import Frame
 from pymonty.rt.generators import SandboxGenerator
 from pymonty.rt.modules import SandboxModule
 from pymonty.rt.ops import _NOT_IMPLEMENTED
+from pymonty.rt.suspension import Suspension
 
 DeniedAttributeError = AttributeError
 
@@ -131,6 +132,9 @@ class Interpreter:
         }
         self._externals: dict[str, Any] = {}
         self._generators: weakref.WeakSet[Any] = weakref.WeakSet()
+        # Phase P3 captures: when on, every park records a Suspension on this list.
+        self.capture_suspensions = False
+        self.suspensions: list[Suspension] = []
 
     # -- entry points
     def run_module(self, frame: Frame) -> Any:
@@ -148,6 +152,25 @@ class Interpreter:
             value = self.exec_stmt(stmt, frame)
             result = value if stmt.kind == "Expr" else None
         return result
+
+    def park(self, kind: str, payload: Any) -> Suspension | None:
+        """Record a suspension before the body parks (only when a caller asked to capture them)."""
+        if not self.capture_suspensions:
+            return None
+        frame = self.current_frame
+        suspension = Suspension(
+            kind,
+            payload,
+            None if frame is None else frame.pos,
+            None if frame is None else frame.name,
+        )
+        self.suspensions.append(suspension)
+        return suspension
+
+    def resume_suspension(self) -> None:
+        """Mark the suspension a resumer just answered as no longer live."""
+        if self.suspensions:
+            self.suspensions[-1].close()
 
     def track_generator(self, generator: Any) -> None:
         """Remember a live generator so a closing session can unpark its thread."""
@@ -1136,6 +1159,55 @@ class Interpreter:
         finally:
             self._local.frame = previous
 
+    def run_snippet(self, source: Any, mode: str, globals_in: Any, locals_in: Any) -> Any:
+        """``eval()``/``exec()``: run source text in a fresh module frame over given namespaces."""
+        from pymonty.parser import parse, parse_expression
+
+        if isinstance(source, bytes):
+            source = source.decode("utf-8")
+        elif isinstance(source, bytearray):
+            source = bytes(source).decode("utf-8")
+        if not isinstance(source, str):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{mode}() arg 1 must be a string, bytes or code object"
+                ),
+                self._frame_for(self.current_frame),
+            )
+        caller = self.current_frame
+        globals_dict = globals_in if globals_in is not None else (caller.globals if caller else {})
+        if not isinstance(globals_dict, dict):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{mode}() globals must be a dict, not {self.type_name(globals_dict)}"
+                ),
+                self._frame_for(caller),
+            )
+        if locals_in is not None:
+            if not isinstance(locals_in, dict):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"{mode}() locals must be a dict, not {self.type_name(locals_in)}"
+                    ),
+                    self._frame_for(caller),
+                )
+            locals_dict = locals_in
+        elif caller is not None and caller.scope.kind != "module":
+            # PEP 667: a function sees a snapshot of its locals plus the module globals.
+            locals_dict = dict(caller.locals)
+        else:
+            locals_dict = globals_dict
+        program = (
+            parse_expression(source, "<string>") if mode == "eval" else parse(source, "<string>")
+        )
+        saved = self.program
+        self.program = program
+        try:
+            frame = Frame("<module>", program.scope, locals_dict, globals_dict, None, self)
+            return self.run_module(frame)
+        finally:
+            self.program = saved
+
     def run_generator_body(self, channel: Any) -> Any:
         """Run a generator function's body to completion in its hand-off thread."""
         function = channel.func
@@ -1584,6 +1656,17 @@ class Interpreter:
             return result
         return _NOT_IMPLEMENTED
 
+    def dunder_or_error(self, instance: Any, name: str, args: tuple[Any, ...]) -> Any:
+        """Call a dunder a host builtin asked for; CPython's TypeError when it is missing."""
+        result = self.call_dunder(instance, name, args)
+        if result is not _NOT_IMPLEMENTED:
+            return result
+        raise MontyExit(
+            EXCEPTION_CLASSES["TypeError"](
+                f"bad operand type for unary {name.strip('_')}: '{self.type_name(instance)}'"
+            )
+        )
+
     def rich_eq(self, left: Any, right: Any) -> Any:
         from pymonty.rt.ops import compare
 
@@ -1831,6 +1914,13 @@ class Interpreter:
         if not isinstance(sub, SandboxClass | NativeClass | type):
             raise MontyExit(EXCEPTION_CLASSES["TypeError"]("issubclass() arg 1 must be a class"))
         targets = cls if isinstance(cls, tuple) else (cls,)
+        for target in targets:
+            if not isinstance(target, SandboxClass | NativeClass | type):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        "issubclass() arg 2 must be a class, a tuple of classes, or a union"
+                    )
+                )
         for target in targets:
             if isinstance(target, SandboxClass):
                 if isinstance(sub, SandboxClass) and any(k is target for k in sub.mro):

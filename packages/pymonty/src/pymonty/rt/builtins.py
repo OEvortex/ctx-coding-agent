@@ -5,9 +5,9 @@ so their results and error messages match CPython. The wrappers here exist only 
 needs to own the behaviour: class machinery (``type``, ``super``, ``isinstance``), printing through
 the session's sink, and the handful of builtins whose arguments may be sandbox values with dunders
 to dispatch.
-Divergences from *Monty* (all in CPython's direction): ``enumerate``, ``zip`` and ``reversed`` are
-lazy here where Monty makes them eager, and ``eval``/``exec`` are absent rather than source-text
-interpreters.
+``enumerate``, ``zip`` and ``reversed`` are eager and return lists, as Monty documents in
+``builtins.md``. Arity and argument-type messages are CPython's own wording, because the reference
+Monty's ``Error::TypeError`` text is what a model most often sees.
 """
 
 from __future__ import annotations
@@ -80,16 +80,16 @@ def make_builtins(interp: Any) -> dict[str, Any]:
     builtins["hasattr"] = NativeFunction("hasattr", _hasattr(interp))
     builtins["delattr"] = NativeFunction("delattr", _delattr(interp))
     builtins["callable"] = NativeFunction("callable", _callable(interp))
-    builtins["repr"] = NativeFunction("repr", interp.repr_value)
+    builtins["repr"] = NativeFunction("repr", _repr(interp))
     builtins["hash"] = NativeFunction("hash", _hash(interp))
     builtins["id"] = NativeFunction("id", id)
     builtins["len"] = NativeFunction("len", _len(interp))
     builtins["iter"] = NativeFunction("iter", _iter(interp))
     builtins["next"] = NativeFunction("next", _next(interp))
     builtins["format"] = NativeFunction("format", _format(interp))
-    builtins["var"] = NativeFunction("var", _getattr(interp))
-    builtins["vars"] = NativeFunction("vars", _vars(interp))
     builtins["locals"] = NativeFunction("locals", _locals(interp))
+    builtins["eval"] = NativeFunction("eval", _eval_exec(interp, "eval"))
+    builtins["exec"] = NativeFunction("exec", _eval_exec(interp, "exec"))
     builtins["ascii"] = NativeFunction("ascii", _ascii(interp))
 
     # -- output
@@ -115,9 +115,24 @@ def make_builtins(interp: Any) -> dict[str, Any]:
     return builtins
 
 
+def _repr(interp: Any) -> Any:
+    def repr_(value: Any = _MISSING) -> str:
+        if value is _MISSING:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("repr() takes exactly one argument (0 given)")
+            )
+        return interp.repr_value(value)
+
+    return repr_
+
+
 def _type(interp: Any) -> Any:
-    def type_(value: Any, bases: Any = None, namespace: Any = None) -> Any:
-        if bases is None and namespace is None:
+    def type_(value: Any = _MISSING, bases: Any = _MISSING, namespace: Any = _MISSING) -> Any:
+        if value is _MISSING:
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("type() takes 1 or 3 arguments"))
+        if namespace is _MISSING:
+            if bases is not _MISSING:
+                raise MontyExit(EXCEPTION_CLASSES["TypeError"]("type() takes 1 or 3 arguments"))
             if isinstance(value, SandboxInstance):
                 return value.cls
             if isinstance(value, SandboxClass):
@@ -131,6 +146,8 @@ def _type(interp: Any) -> Any:
             return interp.native_classes.get(type(value), type(value))
         if not isinstance(value, str):
             raise TypeError("type() argument 1 must be str")
+        if not isinstance(bases, tuple):
+            raise TypeError(f"type() argument 2 must be tuple, not {interp.type_name(bases)}")
         if not isinstance(namespace, dict):
             raise TypeError("type() argument 3 must be dict")
         if not all(isinstance(key, str) for key in namespace):
@@ -152,14 +169,32 @@ def _super(interp: Any) -> Any:
 
 
 def _isinstance(interp: Any) -> Any:
-    def isinstance_(obj: Any, cls: Any) -> bool:
+    def isinstance_(obj: Any, cls: Any = _MISSING, *extra: Any) -> bool:
+        if cls is _MISSING:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"isinstance expected 2 arguments, got {1 + len(extra)}"
+                )
+            )
+        if extra:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"isinstance expected 2 arguments, got {2 + len(extra)}"
+                )
+            )
         return interp.isinstance_(obj, cls)
 
     return isinstance_
 
 
 def _issubclass(interp: Any) -> Any:
-    def issubclass_(sub: Any, cls: Any) -> bool:
+    def issubclass_(sub: Any, cls: Any = _MISSING) -> bool:
+        if not isinstance(sub, SandboxClass | NativeClass | type):
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("issubclass() arg 1 must be a class"))
+        if cls is _MISSING:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("issubclass expected 2 arguments, got 1")
+            )
         return interp.issubclass_(sub, cls)
 
     return issubclass_
@@ -171,6 +206,12 @@ def _getattr(interp: Any) -> Any:
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
                     f"attribute name must be string, not {interp.type_name(name)!r}"
+                )
+            )
+        if len(default) > 1:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"getattr expected at most 3 arguments, got {2 + len(default)}"
                 )
             )
         try:
@@ -198,6 +239,12 @@ def _setattr(interp: Any) -> Any:
 
 def _hasattr(interp: Any) -> Any:
     def hasattr_(obj: Any, name: Any) -> bool:
+        if not isinstance(name, str):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"attribute name must be string, not {interp.type_name(name)!r}"
+                )
+            )
         try:
             interp.getattr(obj, name)
         except MontyExit as exc:
@@ -211,13 +258,23 @@ def _hasattr(interp: Any) -> Any:
 
 def _delattr(interp: Any) -> Any:
     def delattr_(obj: Any, name: Any) -> None:
+        if not isinstance(name, str):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"attribute name must be string, not {interp.type_name(name)!r}"
+                )
+            )
         interp.delattr(obj, name)
 
     return delattr_
 
 
 def _callable(interp: Any) -> Any:
-    def callable_(value: Any) -> bool:
+    def callable_(value: Any = _MISSING) -> bool:
+        if value is _MISSING:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("callable() takes exactly one argument (0 given)")
+            )
         if isinstance(value, SandboxFunction | SandboxClass | NativeFunction | NativeClass | type):
             return True
         if isinstance(value, SandboxInstance):
@@ -231,7 +288,11 @@ def _callable(interp: Any) -> Any:
 def _ascii(interp: Any) -> Any:
     """``ascii()``: the repr of the value with non-ASCII characters backslash-escaped."""
 
-    def ascii_(value: Any) -> str:
+    def ascii_(value: Any = _MISSING) -> str:
+        if value is _MISSING:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("ascii() takes exactly one argument (0 given)")
+            )
         return interp.repr_value(value).encode("ascii", "backslashreplace").decode("ascii")
 
     return ascii_
@@ -262,11 +323,38 @@ def _hash(interp: Any) -> Any:
 
 
 def _iter(interp: Any) -> Any:
-    def iter_(value: Any, sentinel: Any = None) -> Any:
-        del sentinel
+    def iter_(value: Any, *sentinel: Any) -> Any:
+        if sentinel:
+            return _CallUntil(interp, value, sentinel[0])
         return interp.iterate(value)
 
     return iter_
+
+
+class _CallUntil:
+    """``iter(callable, sentinel)``: call until the sentinel comes back."""
+
+    __slots__ = ("callable", "done", "interp", "sentinel")
+
+    def __init__(self, interp: Any, callable_: Any, sentinel: Any) -> None:
+        self.interp = interp
+        self.callable = callable_
+        self.sentinel = sentinel
+        self.done = False
+
+    def __iter__(self) -> _CallUntil:
+        return self
+
+    def __next__(self) -> Any:
+        if self.done:
+            raise StopIteration
+        from pymonty.rt.ops import compare
+
+        value = self.interp.call(self.callable, (), {}, None)
+        if compare(self.interp, "Eq", value, self.sentinel):
+            self.done = True
+            raise StopIteration
+        return value
 
 
 def _next(interp: Any) -> Any:
@@ -295,37 +383,55 @@ def _unwrap(iterator: Any) -> Any:
 
 
 def _format(interp: Any) -> Any:
-    def format_(value: Any, spec: Any = "") -> str:
+    def format_(value: Any = _MISSING, spec: Any = "") -> str:
+        if value is _MISSING:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("format expected at least 1 argument, got 0")
+            )
         return interp.format_value(value, spec)
 
     return format_
 
 
-def _vars(interp: Any) -> Any:
-    def vars_(obj: Any) -> Any:
-        if isinstance(obj, SandboxInstance):
-            return obj.attrs
-        if isinstance(obj, SandboxClass):
-            raise MontyExit(
-                EXCEPTION_CLASSES["AttributeError"](
-                    f"type object '{obj.name}' has no attribute '__dict__'"
-                )
-            )
-        raise MontyExit(
-            EXCEPTION_CLASSES["TypeError"]("vars() argument must have __dict__ attribute")
-        )
-
-    return vars_
-
-
 def _locals(interp: Any) -> Any:
-    def locals_() -> Any:
+    """``locals()``: a snapshot of the visible names, module dunders excluded (eval_exec.md)."""
+
+    def locals_(*args: Any) -> Any:
+        if args:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"locals() takes no arguments ({len(args)} given)")
+            )
         frame = interp.current_frame
         if frame is None:
             return {}
-        return dict(frame.locals)
+        return {
+            name: value
+            for name, value in frame.locals.items()
+            if not (name.startswith("__") and name.endswith("__"))
+        }
 
     return locals_
+
+
+def _eval_exec(interp: Any, mode: str) -> Any:
+    def eval_exec_(
+        source: Any = _MISSING, globals_: Any = None, locals_: Any = None, *extra: Any, **kw: Any
+    ) -> Any:
+        if source is _MISSING:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{mode}() takes at least 1 positional argument (0 given)"
+                )
+            )
+        if mode == "exec" and "closure" in kw and kw.pop("closure") is not None:
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("exec() closure must be None"))
+        if kw or extra:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"{mode}() takes 1 to 3 positional arguments")
+            )
+        return interp.run_snippet(source, mode, globals_, locals_)
+
+    return eval_exec_
 
 
 def _print(interp: Any) -> Any:
@@ -339,7 +445,20 @@ def _print(interp: Any) -> Any:
                     "print(file=...) needs mounts and files, added in phase P2"
                 )
             )
-        text = str(sep).join(interp.str_value(value) for value in args) + str(end)
+        if sep is not None and not isinstance(sep, str):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"sep must be None or a string, not {interp.type_name(sep)}"
+                )
+            )
+        if end is not None and not isinstance(end, str):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"end must be None or a string, not {interp.type_name(end)}"
+                )
+            )
+        text = (" " if sep is None else sep).join(interp.str_value(value) for value in args)
+        text += "" if end is None else end
         interp.sink._write("stdout", text)
 
     return print_
@@ -390,6 +509,16 @@ def _sort(interp: Any, items: list[Any], reverse: bool) -> list[Any]:
 
 def _minmax(interp: Any, which: str) -> Any:
     def minmax_(*args: Any, key: Any = None, default: Any = _MISSING) -> Any:
+        if not args:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"{which} expected at least 1 argument, got 0")
+            )
+        if default is not _MISSING and len(args) > 1:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"Cannot specify a default for {which}() with multiple positional arguments"
+                )
+            )
         items = interp.to_list(args[0]) if len(args) == 1 else list(args)
         if not items:
             if default is not _MISSING:
@@ -415,9 +544,25 @@ _MISSING = object()
 
 
 def _sum(interp: Any) -> Any:
-    def sum_(iterable: Any, start: Any = 0) -> Any:
+    def sum_(iterable: Any = _MISSING, start: Any = 0) -> Any:
+        if iterable is _MISSING:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    "sum() takes at least 1 positional argument (0 given)"
+                )
+            )
         from pymonty.rt.ops import binop
 
+        if isinstance(start, str):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    "sum() can't sum strings [use ''.join(seq) instead]"
+                )
+            )
+        if isinstance(start, (bytes, bytearray)):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("sum() can't sum bytes [use b''.join(seq) instead]")
+            )
         total = start
         for item in interp.iterate(iterable):
             total = binop(interp, "Add", total, item)
@@ -427,67 +572,104 @@ def _sum(interp: Any) -> Any:
 
 
 def _enumerate(interp: Any) -> Any:
-    def enumerate_(iterable: Any, start: int = 0) -> Any:
+    """``enumerate`` is eager in Monty (builtins.md): it returns a list, not an iterator."""
+
+    def enumerate_(iterable: Any, start: Any = 0) -> Any:
+        if not isinstance(start, int) or isinstance(start, bool):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"'{interp.type_name(start)}' object cannot be interpreted as an integer"
+                )
+            )
         iterator = interp.iterate(iterable)
+        out = []
         index = start
         while True:
             ok, value = interp.next_item(iterator)
             if not ok:
-                return
-            yield (index, value)
+                return out
+            out.append((index, value))
             index += 1
 
     return enumerate_
 
 
 def _zip(interp: Any) -> Any:
-    def zip_(*iterables: Any) -> Any:
+    """``zip`` is eager in Monty (builtins.md) and stops at the shortest input."""
+
+    def zip_(*iterables: Any, strict: bool = False) -> Any:
         iterators = [interp.iterate(item) for item in iterables]
+        out: list[Any] = []
         if not iterators:
-            return
+            return out
         while True:
             row = []
-            for iterator in iterators:
+            for index, iterator in enumerate(iterators):
                 ok, value = interp.next_item(iterator)
                 if not ok:
-                    return
+                    if strict and (row or index):
+                        raise MontyExit(
+                            EXCEPTION_CLASSES["ValueError"](
+                                f"zip() argument {index + 1} is shorter than argument 1"
+                            )
+                        )
+                    return out
                 row.append(value)
-            yield tuple(row)
+            if strict:
+                for index, iterator in enumerate(iterators):
+                    ok, _ = interp.next_item(iterator)
+                    if ok:
+                        raise MontyExit(
+                            EXCEPTION_CLASSES["ValueError"](
+                                f"zip() argument {index + 1} is longer than argument 1"
+                            )
+                        )
+            out.append(tuple(row))
 
     return zip_
 
 
 def _map(interp: Any) -> Any:
-    def map_(func: Any, *iterables: Any) -> Any:
-        if not iterables:
+    def map_(func: Any = _MISSING, *iterables: Any) -> Any:
+        if func is _MISSING or not iterables:
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"]("map() must have at least two arguments.")
             )
-        iterators = [interp.iterate(item) for item in iterables]
-        while True:
-            row = []
-            for iterator in iterators:
-                ok, value = interp.next_item(iterator)
-                if not ok:
-                    return
-                row.append(value)
-            yield interp.call(func, tuple(row), {}, None)
+        return _mapped(interp, func, iterables)
 
     return map_
 
 
+def _mapped(interp: Any, func: Any, iterables: tuple[Any, ...]) -> Any:
+    iterators = [interp.iterate(item) for item in iterables]
+    while True:
+        row = []
+        for iterator in iterators:
+            ok, value = interp.next_item(iterator)
+            if not ok:
+                return
+            row.append(value)
+        yield interp.call(func, tuple(row), {}, None)
+
+
 def _filter(interp: Any) -> Any:
-    def filter_(func: Any, iterable: Any) -> Any:
-        for item in interp.iterate(iterable):
-            keep = (
-                interp.truth(item)
-                if func is None
-                else interp.truth(interp.call(func, (item,), {}, None))
-            )
-            if keep:
-                yield item
+    def filter_(func: Any = _MISSING, iterable: Any = _MISSING) -> Any:
+        if func is _MISSING or iterable is _MISSING:
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("filter expected 2 arguments, got 0"))
+        return _filtered(interp, func, iterable)
 
     return filter_
+
+
+def _filtered(interp: Any, func: Any, iterable: Any) -> Any:
+    for item in interp.iterate(iterable):
+        keep = (
+            interp.truth(item)
+            if func is None
+            else interp.truth(interp.call(func, (item,), {}, None))
+        )
+        if keep:
+            yield item
 
 
 def _reversed(interp: Any) -> Any:
@@ -500,17 +682,17 @@ def _reversed(interp: Any) -> Any:
             found_item, _ = value.cls.lookup("__getitem__")
             if found_len and found_item:
                 length = interp.length(value)
-                return (
+                return [
                     interp.call_dunder(value, "__getitem__", (index,))
                     for index in range(length - 1, -1, -1)
-                )
+                ]
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
                     f"'{interp.type_name(value)}' object is not reversible"
                 )
             )
         try:
-            return reversed(value)
+            return list(reversed(value))
         except TypeError as exc:
             raise MontyExit(EXCEPTION_CLASSES["TypeError"](str(exc))) from None
 
