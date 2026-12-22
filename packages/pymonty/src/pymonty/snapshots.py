@@ -23,10 +23,12 @@ from typing import Any
 
 from pymonty.errors import SourceRange
 from pymonty.rt.suspension import (
+    AWAIT,
     NAME_LOOKUP,
     UNHANDLED,
     CallAnswer,
     FeedDriver,
+    FutureAnswer,
     LookupAnswer,
     ParkRequest,
     journal_answer,
@@ -161,7 +163,11 @@ def _parse_call_answer(result: Any) -> Any:
             raise TypeError("resume() 'exception' must be an exception instance")
         return CallAnswer(error=error)
     if "future" in result:
-        raise RuntimeError("async host functions require phase P4 (asyncio)")
+        from pymonty.rt.stdlib import aio
+
+        future = result["future"]
+        answer = future if aio.is_awaitable(future) else aio.resolved_future(future)
+        return CallAnswer(value=answer)
     if "exc_type" in result:
         from pymonty.rt.exceptions import EXCEPTION_CLASSES
 
@@ -373,20 +379,55 @@ class AsyncNameLookupSnapshot(NameLookupSnapshot):
 
 @dataclass(frozen=True, slots=True)
 class FutureSnapshot(_SnapshotBase):
-    """Every sandbox task is blocked on external futures; ``pending_call_ids`` names them."""
+    """Every sandbox task is blocked on external futures; ``pending_call_ids`` names them.
+
+    One park covers the whole set, which is what makes a ``gather`` of async host calls a single
+    host round trip. ``resume`` answers them all at once: a value resolves that future, an
+    exception instance fails it. ``resume_auto`` takes the answers from the session's own
+    ``external_lookup``, which for the reference's inline host means settling them now.
+    """
 
     kind = "future"
 
     pending_call_ids: tuple[int, ...] = ()
     position: SourceRange | None = None
     script_name: str = "main.py"
+    cursor: Any = field(default=None, compare=False, repr=False)
 
     def resume(self, results: dict[int, Any]) -> Any:
-        del results
-        raise _not_yet("resuming a FutureSnapshot")
+        cursor = self._live()
+        if not isinstance(results, dict):
+            raise TypeError(
+                f"resume() expects a dict of call id -> outcome, not {type(results).__name__}"
+            )
+        return cursor.advance(FutureAnswer({int(key): value for key, value in results.items()}))
 
     def resume_auto(self) -> Any:
-        raise _not_yet("resume_auto")
+        cursor = self._live()
+        pending = self._pending(cursor)
+        results: dict[int, Any] = {}
+        for call_id, future in pending.items():
+            future.settle()
+            results[call_id] = future.error if future.state == "failed" else future.result
+        return cursor.advance(FutureAnswer(results))
+
+    def _pending(self, cursor: Any) -> dict[int, Any]:
+        """The live futures this snapshot waits for, by call id."""
+        loop = getattr(cursor.driver.interp, "async_loop", None)
+        if loop is None:
+            return {}
+        return {
+            call_id: loop.futures[call_id]
+            for call_id in self.pending_call_ids
+            if call_id in loop.futures
+        }
+
+    def _live(self) -> _Cursor:
+        if self.cursor is None:
+            raise RuntimeError(
+                "this snapshot is a detached record — restore it with session.load_snapshot()"
+            )
+        return self.cursor
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -477,6 +518,13 @@ def _snapshot_from_park(
     else:
         state.call_id = max(state.call_id, call_id)
     cursor = _Cursor(state, driver, request, call_id)
+    if request.kind == AWAIT:
+        return FutureSnapshot(
+            pending_call_ids=request.futures,
+            position=request.position,
+            script_name=state.script_name,
+            cursor=cursor,
+        )
     if request.kind == NAME_LOOKUP:
         return NameLookupSnapshot(
             variable_name=request.variable_name or "",
@@ -584,11 +632,7 @@ class SessionState:
             result = func(*request.args, **request.kwargs)
         except Exception as exc:
             return CallAnswer(error=exc)
-        if _is_awaitable(result):
-            close = getattr(result, "close", None)
-            if callable(close):
-                close()
-            raise RuntimeError("async external functions require phase P4 (asyncio)")
+        # An awaitable result is an async external call: it crosses as the future it is.
         return CallAnswer(value=result)
 
     def auto_lookup(self, name: str) -> Any:
@@ -628,12 +672,6 @@ class SessionState:
 
     def __repr__(self) -> str:
         return f"<SessionState feeds={len(self.feeds)} suspended={self.driver is not None}>"
-
-
-def _is_awaitable(value: Any) -> bool:
-    import inspect
-
-    return inspect.isawaitable(value)
 
 
 def _error_record(error: BaseException) -> dict[str, Any]:

@@ -180,7 +180,6 @@ class Interpreter:
         self.builtins: dict[str, Any] = {}
         self.object_class = make_object_class()
         self._modules: dict[str, Any] = {}
-        self.depth = 0
         self._max_depth = 1000
         self.max_iterations: int | None = None
         # Budgets: one tracker per session, built from the checkout's ``limits=`` when they are
@@ -280,13 +279,29 @@ class Interpreter:
         self._generators.add(generator)
 
     def close_generators(self) -> None:
-        """Close every live generator: each hand-off thread then finishes and exits."""
+        """Close every live generator and task: each hand-off thread then finishes and exits."""
         for generator in list(self._generators):
             generator.close_from_outside()
+        from pymonty.rt.stdlib.aio import close_loop
+
+        close_loop(self)
 
     @property
     def current_frame(self) -> Frame | None:
         return getattr(self._local, "frame", None)
+
+    @property
+    def depth(self) -> int:
+        """The live call depth of *this* execution thread.
+
+        Each asyncio task runs on its own thread, and ``docs/limitations/asyncio.md`` makes the
+        recursion budget per task: one task recursing deep must not spend another's headroom.
+        """
+        return getattr(self._local, "depth", 0)
+
+    @depth.setter
+    def depth(self, value: int) -> None:
+        self._local.depth = value
 
     # -- resource budgets
     @property
@@ -552,6 +567,9 @@ class Interpreter:
     def matches_exception(self, value: BaseException, target: Any) -> bool:
         if isinstance(target, tuple):
             return any(self.matches_exception(value, item) for item in target)
+        if isinstance(target, NativeClass):
+            # A module's exception class is exported wrapped, so ``except`` must unwrap it.
+            target = target.cls
         if isinstance(target, type) and issubclass(target, BaseException):
             return isinstance(value, target)
         raise MontyExit(
@@ -639,12 +657,7 @@ class Interpreter:
         frame.store(node["name"], result)
 
     def exec_AsyncFunctionDef(self, node: Node, frame: Frame) -> None:
-        raise MontyExit(
-            EXCEPTION_CLASSES["NotImplementedError"](
-                "async def is implemented in phase P4 (async)"
-            ),
-            [frame.entry()],
-        )
+        self.exec_FunctionDef(node, frame)
 
     def exec_ClassDef(self, node: Node, frame: Frame) -> None:
         bases = [self.eval(base, frame) for base in node["bases"]]
@@ -686,6 +699,7 @@ class Interpreter:
             self,
             is_lambda=node.kind == "Lambda",
             is_generator=_has_yield(node),
+            is_async=node.kind == "AsyncFunctionDef",
         )
         function.globals = frame.globals
         args = node.get("args")
@@ -1055,6 +1069,11 @@ class Interpreter:
             EXCEPTION_CLASSES["SyntaxError"]("can't use starred expression here"), [frame.entry()]
         )
 
+    def eval_Await(self, node: Node, frame: Frame) -> Any:
+        from pymonty.rt.stdlib.aio import await_value
+
+        return await_value(self, self.eval(node["value"], frame), frame)
+
     def eval_Yield(self, node: Node, frame: Frame) -> Any:
         generator = getattr(frame, "generator", None)
         if generator is None:
@@ -1345,6 +1364,10 @@ class Interpreter:
     ) -> Any:
         if function.is_generator:
             return SandboxGenerator(self, function, args, kwargs)
+        if function.is_async:
+            from pymonty.rt.stdlib.aio import Coroutine
+
+            return Coroutine(self, function, args, kwargs)
         self.depth += 1
         try:
             if self.depth > self.max_depth:
@@ -1360,20 +1383,15 @@ class Interpreter:
         finally:
             self.depth -= 1
 
-    def run_function_body(
-        self,
-        function: SandboxFunction,
-        args: tuple[Any, ...],
-        kwargs: dict[str, Any],
-        generator: Any,
-    ) -> Any:
-        scope = function.scope
-        local_vars: dict[str, Any] = {}
+    def function_frame(
+        self, function: SandboxFunction, args: tuple[Any, ...], generator: Any = None
+    ) -> Frame:
+        """A fresh frame for one activation of ``function``, with its closure and source."""
         self_obj = args[0] if function.owner_class is not None and args else None
         frame = Frame(
             function.name,
-            scope,
-            local_vars,
+            function.scope,
+            {},
             function.globals,
             function.parent_frame,
             self,
@@ -1386,6 +1404,31 @@ class Interpreter:
             frame.program = function.parent_frame.program
         frame.generator = generator  # type: ignore[attr-defined]
         frame.pos = function.node.span
+        return frame
+
+    def run_coroutine_body(self, coroutine: Any) -> Any:
+        """Run one ``async def`` body on this task's stack, as awaiting its coroutine does."""
+        function = coroutine.function
+        frame = coroutine.frame
+        previous = self.current_frame
+        self._local.frame = frame
+        try:
+            body = function.node["body"]
+            self.exec_block(body, frame)
+            return None
+        except ReturnSignal as signal:
+            return signal.value
+        finally:
+            self._local.frame = previous
+
+    def run_function_body(
+        self,
+        function: SandboxFunction,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        generator: Any,
+    ) -> Any:
+        frame = self.function_frame(function, args, generator)
         previous = self.current_frame
         self._local.frame = frame
         try:
@@ -1634,6 +1677,9 @@ class Interpreter:
                     f"module '{obj.name}' has no attribute '{name}'"
                 )
             )
+        hook = getattr(obj, "sandbox_getattr", None)
+        if hook is not None:
+            return hook(self, name)
         return self.getattr_host_value(obj, name)
 
     def getattr_instance(self, instance: SandboxInstance, name: str) -> Any:

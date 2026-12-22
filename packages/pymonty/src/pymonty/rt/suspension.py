@@ -36,6 +36,7 @@ from typing import Any
 
 from pymonty.errors import SourceRange
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
+from pymonty.rt.frame import undefined_name
 
 GENERATOR = "generator"
 EXTERNAL = "external"
@@ -147,6 +148,7 @@ class ParkRequest:
     __slots__ = (
         "args",
         "function_name",
+        "futures",
         "is_os_function",
         "kind",
         "kwargs",
@@ -164,6 +166,7 @@ class ParkRequest:
         kwargs: dict[str, Any] | None = None,
         position: SourceRange | None = None,
         is_os_function: bool = False,
+        futures: tuple[int, ...] = (),
     ) -> None:
         self.kind = kind
         self.function_name = function_name
@@ -172,6 +175,8 @@ class ParkRequest:
         self.kwargs = {} if kwargs is None else kwargs
         self.position = position
         self.is_os_function = is_os_function
+        #: The host futures an ``AWAIT`` suspension is waiting for, by call id.
+        self.futures = futures
 
     @property
     def name(self) -> str:
@@ -199,6 +204,18 @@ class CallAnswer:
         if self.error is not None:
             return f"CallAnswer(error={self.error!r})"
         return f"CallAnswer(value={self.value!r})"
+
+
+class FutureAnswer:
+    """The host's answer to a batched await: one outcome per pending call id."""
+
+    __slots__ = ("results",)
+
+    def __init__(self, results: dict[int, Any]) -> None:
+        self.results = results
+
+    def __repr__(self) -> str:
+        return f"FutureAnswer(results={self.results!r})"
 
 
 class LookupAnswer:
@@ -303,7 +320,7 @@ def deferred_name(interp: Any, marker: DeferredName, node: Any, frame: Any) -> A
     driver = getattr(interp, "park_on_host", None)
     if driver is None:
         raise MontyExit(
-            EXCEPTION_CLASSES["NameError"](f"name '{marker.name}' is not defined"), [frame.entry()]
+            EXCEPTION_CLASSES["NameError"](undefined_name(marker.name)), [frame.entry()]
         )
     request = ParkRequest(
         NAME_LOOKUP,
@@ -313,11 +330,9 @@ def deferred_name(interp: Any, marker: DeferredName, node: Any, frame: Any) -> A
     answer = driver.park_name(request)
     if not isinstance(answer, LookupAnswer) or not answer.found:
         raise MontyExit(
-            EXCEPTION_CLASSES["NameError"](f"name '{marker.name}' is not defined"), [frame.entry()]
+            EXCEPTION_CLASSES["NameError"](undefined_name(marker.name)), [frame.entry()]
         )
-    from pymonty.convert import import_external_result
-
-    return import_external_result(answer.value)
+    return host_result(answer.value)
 
 
 def deferred_call(
@@ -332,7 +347,7 @@ def deferred_call(
     driver = getattr(interp, "park_on_host", None)
     if driver is None:
         raise MontyExit(
-            EXCEPTION_CLASSES["NameError"](f"name '{marker.name}' is not defined"), [frame.entry()]
+            EXCEPTION_CLASSES["NameError"](undefined_name(marker.name)), [frame.entry()]
         )
     request = ParkRequest(
         EXTERNAL,
@@ -357,9 +372,7 @@ def external_result(
         _count_suspension(interp)
         result = func(*args, **kwargs)
         _journal_run_call(interp, name, args, kwargs, result)
-        from pymonty.convert import import_external_result
-
-        return import_external_result(result)
+        return host_result(result)
     frame = interp.current_frame
     position = None
     if frame is not None and driver.call_span is not None:
@@ -374,7 +387,7 @@ def _answer_call(interp: Any, answer: Any, frame: Any, name: str) -> Any:
     """Turn the host's answer to a call into the sandbox value (or the error it raises)."""
     entries = [] if frame is None else [frame.entry()]
     if answer is UNHANDLED:
-        raise MontyExit(EXCEPTION_CLASSES["NameError"](f"name '{name}' is not defined"), entries)
+        raise MontyExit(EXCEPTION_CLASSES["NameError"](undefined_name(name)), entries)
     if not isinstance(answer, CallAnswer):
         raise MontyExit(
             EXCEPTION_CLASSES["RuntimeError"](f"unsupported answer for the call to '{name}'"),
@@ -382,9 +395,7 @@ def _answer_call(interp: Any, answer: Any, frame: Any, name: str) -> Any:
         )
     if answer.error is not None:
         raise MontyExit(answer.error, entries)
-    from pymonty.convert import import_external_result
-
-    return import_external_result(answer.value)
+    return host_result(answer.value)
 
 
 def _count_suspension(interp: Any) -> None:
@@ -508,22 +519,22 @@ class FeedDriver:
             raise RuntimeError("no suspension is waiting for an answer")
         self.request = None
         if request.kind == EXTERNAL:
+            self.journal.append(_external_record(request, answer))
+        elif request.kind == AWAIT:
             self.journal.append(
                 {
-                    "kind": EXTERNAL,
-                    "function_name": request.function_name,
-                    "args": [_export(arg) for arg in request.args],
-                    "kwargs": {key: _export(value) for key, value in request.kwargs.items()},
-                    "unhandled": answer is UNHANDLED,
-                    "answer": None
-                    if not isinstance(answer, CallAnswer)
-                    else _export(answer.value),
-                    "exc_type": None
-                    if not isinstance(answer, CallAnswer) or answer.error is None
-                    else type(answer.error).__name__,
-                    "message": None
-                    if not isinstance(answer, CallAnswer) or answer.error is None
-                    else str(answer.error),
+                    "kind": AWAIT,
+                    "call_ids": list(request.futures),
+                    "results": {
+                        str(call_id): _export(value)
+                        for call_id, value in _future_results(answer).items()
+                        if not isinstance(value, BaseException)
+                    },
+                    "errors": {
+                        str(call_id): {"type": type(value).__name__, "message": str(value)}
+                        for call_id, value in _future_results(answer).items()
+                        if isinstance(value, BaseException)
+                    },
                 }
             )
         else:
@@ -558,6 +569,36 @@ class FeedDriver:
         return self._finished
 
     # -- body side ------------------------------------------------------------------------------
+    def park_futures(self, pending: list[Any]) -> None:
+        """Hand every future no task can resolve to the host, and apply what it answers.
+
+        This is the scheduler's idle point: when every task is blocked on an external future, the
+        reference yields that whole set to the host at once (its ``ResolveFutures`` suspension), so
+        one park covers a ``gather`` of host calls instead of one round trip each.
+        """
+        request = ParkRequest(
+            AWAIT,
+            futures=tuple(future.call_id for future in pending),
+            position=self._current_position(),
+        )
+        answer = self._exchange(request)
+        if not isinstance(answer, FutureAnswer):
+            raise MontyExit(
+                EXCEPTION_CLASSES["RuntimeError"]("unsupported answer for a set of host futures")
+            )
+        for future in pending:
+            outcome = answer.results.get(future.call_id)
+            if isinstance(outcome, BaseException):
+                future.fail(outcome)
+            else:
+                future.resolve(outcome)
+
+    def _current_position(self) -> SourceRange | None:
+        frame = self.interp.current_frame
+        if frame is None or self.call_span is None:
+            return None
+        return position_of(frame.program, self.call_span, self.filename_for(frame.program))
+
     def park_call(self, request: ParkRequest) -> Any:
         return self._exchange(request)
 
@@ -565,7 +606,7 @@ class FeedDriver:
         return self._exchange(request)
 
     def _exchange(self, request: ParkRequest) -> Any:
-        if threading.current_thread() is not self._thread:
+        if threading.current_thread() is not self._thread and not self._in_task():
             # A generator body runs on its own thread, which the feed's resumer cannot reach: the
             # two hand-offs would wait on each other. Phase P4's unified async protocol fixes it.
             raise MontyExit(
@@ -585,6 +626,11 @@ class FeedDriver:
             )
         return reply
 
+    def _in_task(self) -> bool:
+        """Whether this thread is a scheduler task: one may park on the host as the body does."""
+        loop = getattr(self.interp, "async_loop", None)
+        return loop is not None and loop.job is not None
+
     def _run(self, body: Any) -> None:
         try:
             value = body()
@@ -599,6 +645,22 @@ class FeedDriver:
         self.handoff.finish(value)
 
 
+def host_result(value: Any) -> Any:
+    """A host call's return value as the sandbox sees it.
+
+    An awaitable (an async host function's future) crosses as itself: the reference's host hands
+    one back for every async external call, and the scheduler owns it from there.
+    """
+    from pymonty.rt.stdlib.aio import host_future
+
+    awaitable = host_future(value)
+    if awaitable is not None:
+        return awaitable
+    from pymonty.convert import import_external_result
+
+    return import_external_result(value)
+
+
 def _export(value: Any) -> Any:
     """The host form of a sandbox value, for the journal a dump serialises."""
     from pymonty.convert import export_value
@@ -606,12 +668,54 @@ def _export(value: Any) -> Any:
     return export_value(value)
 
 
+def _external_record(request: ParkRequest, answer: Any) -> dict[str, Any]:
+    """One external call's journal line; an async answer records the future's call id."""
+    from pymonty.rt.stdlib.aio import Future, is_awaitable
+
+    record: dict[str, Any] = {
+        "kind": EXTERNAL,
+        "function_name": request.function_name,
+        "args": [_export(arg) for arg in request.args],
+        "kwargs": {key: _export(value) for key, value in request.kwargs.items()},
+        "unhandled": answer is UNHANDLED,
+        "answer": None if not isinstance(answer, CallAnswer) else _export(answer.value),
+        "exc_type": None
+        if not isinstance(answer, CallAnswer) or answer.error is None
+        else type(answer.error).__name__,
+        "message": None
+        if not isinstance(answer, CallAnswer) or answer.error is None
+        else str(answer.error),
+    }
+    if isinstance(answer, CallAnswer) and is_awaitable(answer.value):
+        record["answer"] = None
+        record["future"] = {
+            "call_id": answer.value.call_id if isinstance(answer.value, Future) else 0
+        }
+    return record
+
+
+def _future_results(answer: Any) -> dict[int, Any]:
+    return answer.results if isinstance(answer, FutureAnswer) else {}
+
+
 def journal_answer(entry: dict[str, Any]) -> Any:
     """Rebuild the reply a journal entry recorded, so a replay reaches the same suspension."""
+    if entry["kind"] == AWAIT:
+        results: dict[int, Any] = {
+            int(call_id): value for call_id, value in entry.get("results", {}).items()
+        }
+        for call_id, error in entry.get("errors", {}).items():
+            cls = EXCEPTION_CLASSES.get(error.get("type", ""), Exception)
+            results[int(call_id)] = cls(error.get("message") or "")
+        return FutureAnswer(results)
     if entry["kind"] == NAME_LOOKUP:
         return LookupAnswer(entry["found"], entry["value"])
     if entry.get("unhandled"):
         return UNHANDLED
+    if entry.get("future") is not None:
+        from pymonty.rt.stdlib.aio import Future
+
+        return CallAnswer(value=Future.pending(int(entry["future"].get("call_id") or 0)))
     exc_type = entry.get("exc_type")
     if exc_type is not None:
         cls = EXCEPTION_CLASSES.get(exc_type, Exception)

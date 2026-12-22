@@ -30,7 +30,7 @@ def parse(source: str, filename: str) -> Program:
     (valid Python outside the subset), both before any code runs.
     """
     try:
-        tree = ast.parse(source, filename, "exec")
+        tree = _parse_ast(source, filename, "exec")
     except SyntaxError as exc:
         raise _syntax_error(source, filename, exc) from None
     _reject_unsupported(tree)
@@ -40,10 +40,21 @@ def parse(source: str, filename: str) -> Program:
     return program
 
 
+def _parse_ast(source: str, filename: str, mode: str) -> ast.Module:
+    """Parse with ``await`` allowed at module level, which is where a feed's body lives.
+
+    Monty's VM runs a feed's module frame inside its own scheduler, so ``await`` at the top level
+    of a snippet suspends the main task exactly as it does inside an ``async def``; CPython's
+    parser only allows it with this flag, which is how its own async REPL does it.
+    """
+    flags = ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+    return compile(source, filename, mode, flags=flags, dont_inherit=True)
+
+
 def parse_expression(source: str, filename: str) -> Program:
     """Parse ``source`` as a single expression, for ``eval()``."""
     try:
-        tree = ast.parse(source, filename, "eval")
+        tree = _parse_ast(source, filename, "eval")
     except SyntaxError as exc:
         raise _syntax_error(source, filename, exc) from None
     _reject_unsupported(tree)
@@ -91,7 +102,12 @@ class _Gate(ast.NodeVisitor):
         self.in_async_def = 0
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        if any(isinstance(child, ast.Yield | ast.YieldFrom) for child in ast.walk(node)):
+        children = list(ast.walk(node))
+        if any(isinstance(child, ast.YieldFrom) for child in children):
+            # CPython's parser has no async generator to delegate from, so this is a syntax error
+            # there; ``generators.md`` records the same wording.
+            raise MontySyntaxError("'yield from' inside async function")
+        if any(isinstance(child, ast.Yield) for child in children):
             raise _reject("async generator functions", "not supported")
         self.in_async_def += 1
         try:
@@ -100,7 +116,7 @@ class _Gate(ast.NodeVisitor):
             self.in_async_def -= 1
 
     def visit_Await(self, node: ast.Await) -> None:
-        raise _reject("async / await", "implemented in phase P4")
+        self.generic_visit(node)
 
     def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
         raise _reject("async for", "not supported")
@@ -128,24 +144,28 @@ class _Gate(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_ListComp(self, node: ast.ListComp) -> None:
-        self._check_comp_elt(node.elt)
+        self._check_comp(node, node.elt)
         self.generic_visit(node)
 
     def visit_SetComp(self, node: ast.SetComp) -> None:
-        self._check_comp_elt(node.elt)
+        self._check_comp(node, node.elt)
         self.generic_visit(node)
 
     def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        self._check_comp_elt(node.elt)
+        self._check_comp(node, node.elt)
         self.generic_visit(node)
 
     def visit_DictComp(self, node: ast.DictComp) -> None:
-        self._check_comp_elt(node.key)
+        self._check_comp(node, node.key)
         self._check_comp_elt(node.value)
-        for generator in node.generators:
-            if generator.is_async:
-                raise _reject("async comprehensions", "not supported")
         self.generic_visit(node)
+
+    def _check_comp(
+        self, node: ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp, elt: ast.expr
+    ) -> None:
+        if any(generator.is_async for generator in node.generators):
+            raise _reject("async comprehensions", "not supported")
+        self._check_comp_elt(elt)
 
     def _check_comp_elt(self, elt: ast.expr) -> None:
         elements = elt.elts if isinstance(elt, ast.Tuple | ast.List) else [elt]
