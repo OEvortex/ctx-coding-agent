@@ -11,6 +11,7 @@ import colorsys
 import difflib
 import fnmatch
 import html
+import html.entities
 import keyword
 import quopri
 import re
@@ -188,6 +189,19 @@ def build_unicodedata(interp: Any) -> SandboxModule:
 
 def build_html(interp: Any) -> SandboxModule:
     return module("html", {name: fn(name, getattr(html, name)) for name in ("escape", "unescape")})
+
+
+def build_html_entities(interp: Any) -> SandboxModule:
+    del interp
+    return module(
+        "html.entities",
+        {
+            "name2codepoint": dict(html.entities.name2codepoint),
+            "html5": dict(html.entities.html5),
+            "codepoint2name": dict(html.entities.codepoint2name),
+            "entitydefs": dict(html.entities.entitydefs),
+        },
+    )
 
 
 def build_keyword(interp: Any) -> SandboxModule:

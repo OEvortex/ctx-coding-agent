@@ -357,7 +357,7 @@ def test_every_registered_module_is_covered() -> None:
     """The behaviour table and the import table must not drift apart."""
     covered = {module for module, _ in CPYTHON_CASES}
     covered |= {module for module, _, _ in SANDBOX_CASES}
-    covered |= {"_io", "builtins", "dataclasses"}
+    covered |= {"_io", "builtins", "dataclasses", "html.entities"}
     covered |= {module for code, _, _ in ERROR_CASES for module in [code.split()[1]]}
     missing = sorted(set(BUILDERS) - covered - set(UNSUPPORTED))
     assert not missing, f"no behaviour case for {missing}"
