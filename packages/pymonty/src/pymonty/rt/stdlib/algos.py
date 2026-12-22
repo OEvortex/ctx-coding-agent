@@ -15,6 +15,7 @@ from typing import Any
 
 from pymonty.rt.classes import (
     BoundMethod,
+    BoundNativeCall,
     NativeClass,
     NativeFunction,
     SandboxClass,
@@ -1470,6 +1471,13 @@ class _Partial:
         finally:
             guard.depth -= 1
 
+    def __get__(self, obj: Any, owner: Any = None) -> Any:
+        """A partial on a class binds the instance as one more leading argument, as 3.14 does."""
+        del owner
+        if obj is None:
+            return self
+        return BoundNativeCall(self, obj)
+
     def __repr__(self) -> str:
         active = _REPR_ACTIVE
         if id(self) in active:
@@ -1576,6 +1584,13 @@ class _Cached:
             self._store(key, value)
         return value
 
+    def __get__(self, obj: Any, owner: Any = None) -> Any:
+        """A cached function on a class binds the instance, so ``self`` becomes part of the key."""
+        del owner
+        if obj is None or self._func is None:
+            return self
+        return BoundNativeCall(self, obj)
+
     def _decorate(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         name = "lru_cache.<locals>.decorating_function"
         for key in kwargs:
@@ -1673,17 +1688,25 @@ def _type_of(interp: Any, value: Any) -> Any:
 
 
 def _reduce(interp: Any) -> Any:
-    def reduce_(function: Any, iterable: Any, *rest: Any, **kwargs: Any) -> Any:
+    def reduce_(*args: Any, **kwargs: Any) -> Any:
+        if len(args) > 3:
+            raise _error(
+                "TypeError",
+                f"reduce() takes at most 3 arguments ({len(args) + len(kwargs)} given)",
+            )
+        if len(args) < 2:
+            # `function` and `iterable` are positional-only, so the arity error comes first.
+            raise _error(
+                "TypeError", f"reduce() takes at least 2 positional arguments ({len(args)} given)"
+            )
         for key in kwargs:
             if key != "initial":
                 raise _error("TypeError", f"reduce() got an unexpected keyword argument '{key}'")
-        if len(rest) > 1:
-            raise _error(
-                "TypeError",
-                f"reduce() takes at most 3 arguments ({2 + len(rest) + len(kwargs)} given)",
-            )
-        if rest:
-            first = rest[0]
+        function, iterable = args[0], args[1]
+        if len(args) > 2:
+            if "initial" in kwargs:
+                raise _error("TypeError", "reduce() got multiple values for argument 'initial'")
+            first = args[2]
         elif "initial" in kwargs:
             first = kwargs["initial"]
         else:
