@@ -16,6 +16,7 @@ import pytest
 from conftest import RunMonty
 from pymonty import (
     FunctionSnapshot,
+    FutureSnapshot,
     Monty,
     MontyComplete,
     MontyRuntimeError,
@@ -114,11 +115,10 @@ def test_resume_argument_shapes_are_validated(session: MontySession, result: obj
     assert snap.resume({"return_value": 1}).output == 1
 
 
-def test_future_answer_needs_phase_p4(session: MontySession):
-    snap = snapshot_of(session, "f()")
-    with pytest.raises(RuntimeError, match="phase P4"):
-        snap.resume({"future": ...})
-    assert snap.resume({"return_value": 1}).output == 1
+def test_future_answer_yields_an_awaitable(session: MontySession):
+    """``{'future': value}`` answers a call with an awaitable, which the snippet may await."""
+    snap = snapshot_of(session, "await f()")
+    assert snap.resume({"future": 7}).output == 7
 
 
 def test_resume_not_handled_is_only_for_os_calls(session: MontySession):
@@ -326,13 +326,17 @@ def test_resume_auto_on_a_name_lookup_uses_external_lookup(session: MontySession
         snap.resume_auto()
 
 
-def test_resume_auto_rejects_a_coroutine_external(session: MontySession):
+def test_an_async_host_function_parks_a_future_snapshot(session: MontySession):
+    """An async host call crosses as a future, so the next suspension names its call ids."""
+
     async def fetch() -> int:
         return 1
 
-    snap = snapshot_of(session, "fetch()", external_lookup={"fetch": fetch})
-    with pytest.raises(RuntimeError, match="async external functions require phase P4"):
-        snap.resume_auto()
+    snap = snapshot_of(session, "await fetch()", external_lookup={"fetch": fetch})
+    parked = snap.resume_auto()
+    assert isinstance(parked, FutureSnapshot)
+    assert parked.pending_call_ids
+    assert parked.resume_auto().output == 1
 
 
 # -- the suspension budget ------------------------------------------------------------------

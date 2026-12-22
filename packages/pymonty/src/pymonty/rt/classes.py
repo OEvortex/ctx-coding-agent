@@ -267,6 +267,7 @@ class SandboxFunction:
         *,
         is_lambda: bool = False,
         is_generator: bool = False,
+        is_async: bool = False,
     ) -> None:
         self.name = name
         self.qualname = qualname
@@ -282,13 +283,15 @@ class SandboxFunction:
         self.doc: str | None = None
         self.is_lambda = is_lambda
         self.is_generator = is_generator
-        self.is_async = False
+        self.is_async = is_async
 
     @property
     def __name__(self) -> str:
         return self.name
 
     def __repr__(self) -> str:
+        if self.is_async:
+            return f"<function {self.qualname} at {hex(id(self))}>"
         kind = "lambda" if self.is_lambda else "function"
         return f"<{kind} {self.qualname} at {hex(id(self))}>"
 

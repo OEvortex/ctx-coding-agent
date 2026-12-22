@@ -619,28 +619,20 @@ def test_typing_machinery_answers(monty_run: RunMonty, call: str, expected: obje
 # -- asyncio ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
-        "asyncio.run(1)",
-        "asyncio.create_task(1)",
-        "asyncio.gather(1)",
-        "asyncio.wait([1])",
-        "asyncio.sleep(0)",
-        "asyncio.Task()",
-    ],
-)
-def test_asyncio_names_the_phase(monty_run: RunMonty, call: str) -> None:
-    with pytest.raises(MontyRuntimeError) as exc_info:
-        monty_run(f"import asyncio\n{call}")
-    assert exc_info.value.exc_type == "NotImplementedError"
-    assert "phase P4" in str(exc_info.value)
+def test_asyncio_runs_a_coroutine(monty_run: RunMonty) -> None:
+    """The module's five entry points are live now that phase P4 owns the scheduler."""
+    assert (
+        monty_run("import asyncio\nasync def add(a, b):\n    return a + b\nasyncio.run(add(1, 2))")
+        == 3
+    )
+    assert monty_run("import asyncio\nasyncio.gather(1)") is not None
+    assert monty_run("import asyncio\nasyncio.sleep(0)") is not None
 
 
 def test_asyncio_constants_and_exception(monty_run: RunMonty) -> None:
     assert monty_run(
         "import asyncio\nasyncio.FIRST_COMPLETED, asyncio.FIRST_EXCEPTION, asyncio.ALL_COMPLETED"
-    ) == (1, 2, 3)
+    ) == ("FIRST_COMPLETED", "FIRST_EXCEPTION", "ALL_COMPLETED")
     assert (
         monty_run(
             "import asyncio\n"

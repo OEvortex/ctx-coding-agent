@@ -14,6 +14,16 @@ from pymonty.errors import TracebackEntry
 from pymonty.parser.scope import ScopeInfo
 from pymonty.rt.exceptions import MontyExit
 
+#: The module names CPython suggests importing after an undefined name, as Monty's does.
+_IMPORT_HINTS = frozenset({"asyncio", "sys", "typing", "types", "re", "json"})
+
+
+def undefined_name(name: str) -> str:
+    message = f"name '{name}' is not defined"
+    if name in _IMPORT_HINTS:
+        return f"{message}. Did you forget to import '{name}'?"
+    return message
+
 
 class Frame:
     """One activation record."""
@@ -146,7 +156,7 @@ class Frame:
         if name in globals_:
             # A lookup value the host bound while resolving is the answer, ``None`` included.
             return globals_[name]
-        raise self._error("NameError", f"name '{name}' is not defined")
+        raise self._error("NameError", undefined_name(name))
 
     def _nonlocal_frame(self, name: str) -> Frame | None:
         frame = self.parent

@@ -1661,43 +1661,11 @@ def build_annotationlib(interp: Any) -> SandboxModule:
 # -- asyncio ----------------------------------------------------------------
 
 
-class _Task:
-    """``asyncio.Task``: there is no event loop, so constructing one names phase P4."""
-
-    __slots__ = ()
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        del args, kwargs
-        raise MontyExit(
-            EXCEPTION_CLASSES["NotImplementedError"](
-                "asyncio.Task() needs the event loop, added in phase P4"
-            )
-        )
-
-    def __repr__(self) -> str:
-        return "<class 'Task'>"
-
-
-class _InvalidStateError(Exception):
-    """``asyncio.InvalidStateError``; nothing in the port raises it until P4."""
-
-
-_qualify(_Task, "asyncio", "Task")
-_qualify(_InvalidStateError, "asyncio", "InvalidStateError")
-
-
 def build_asyncio(interp: Any) -> SandboxModule:
-    """``asyncio`` as a phase-P4 refusal: no coroutine can run, so every entry point says so."""
-    attrs: dict[str, Any] = {
-        "FIRST_COMPLETED": 1,
-        "FIRST_EXCEPTION": 2,
-        "ALL_COMPLETED": 3,
-        "Task": klass(interp, "Task", _Task, display="_asyncio.Task"),
-        "InvalidStateError": klass(interp, "InvalidStateError", _InvalidStateError),
-    }
-    for name in ("run", "create_task", "gather", "wait", "sleep"):
-        attrs[name] = fn(name, _refuse(f"asyncio.{name}", "P4", "needs the event loop"))
-    return module("asyncio", attrs)
+    """``asyncio`` lives in ``aio.py`` now that phase P4 gives it a scheduler."""
+    from pymonty.rt.stdlib.aio import build_asyncio as build
+
+    return build(interp)
 
 
 # -- builtins ---------------------------------------------------------------
