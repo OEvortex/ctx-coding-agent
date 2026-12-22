@@ -86,6 +86,24 @@ _DUMPER = frozenset(
         "__text_signature__",
     }
 )
+#: What a snippet may read from a class object, on a sandbox class or a native one.
+_CLASS_ATTRIBUTES = frozenset(
+    {
+        "__bases__",
+        "__base__",
+        "__mro__",
+        "__qualname__",
+        "__module__",
+        "__name__",
+        "__annotations__",
+        "_asdict",
+        "_field_defaults",
+        "_fields",
+        "_make",
+        "_replace",
+    }
+)
+
 _ALLOWED_DUNDERS = frozenset(
     {
         "__class__",
@@ -1659,6 +1677,10 @@ class Interpreter:
             return BoundMethod(attr.__func__, owner, self)
         if isinstance(attr, staticmethod):
             return attr.__func__
+        get = getattr(type(attr), "__get__", None)
+        if get is not None and obj is not None:
+            # A host descriptor (a bound method kept on a native class) binds to the instance.
+            return get(attr, obj, owner)
         return attr
 
     def getattr_class(self, cls: SandboxClass, name: str) -> Any:
@@ -1763,6 +1785,24 @@ class Interpreter:
         )
 
     def getattr_host_value(self, obj: Any, name: str) -> Any:
+        if isinstance(obj, type) and name in _CLASS_ATTRIBUTES:
+            # classes.md lets a class decorator read these; the type object carries them.
+            try:
+                if name in ("__bases__", "__base__"):
+                    # The bases are sandbox values, so a host type maps to the wrapper that
+                    # names it: ``Point.__bases__ == (tuple,)``.
+                    mapped = tuple(self.native_classes.get(base, base) for base in obj.__bases__)
+                    return mapped if name == "__bases__" else mapped[0]
+                return getattr(obj, name)
+            except AttributeError:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"type object '{self.type_name(obj)}' has no attribute '{name}'"
+                    )
+                ) from None
+        if name == "__module__":
+            # An instance has none of its own: it reports the class's, as CPython does.
+            return getattr(type(obj), "__module__", None)
         if name in _DUMPER:
             raise MontyExit(
                 EXCEPTION_CLASSES["AttributeError"](

@@ -91,7 +91,7 @@ class Frame:
             if holder is None:
                 raise self._error("NameError", f"no binding for nonlocal '{name}' found")
             return holder.locals[name]
-        if scope.kind != "class" and name in scope.locals:
+        if scope.kind not in ("class", "module") and name in scope.locals:
             try:
                 return self.locals[name]
             except KeyError:

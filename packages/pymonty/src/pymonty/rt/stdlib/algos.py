@@ -2641,7 +2641,11 @@ def _namedtuple(interp: Any) -> Any:
         module: Any = None,
     ) -> Any:
         names = _field_names(typename, field_names, rename)
-        return _namedtuple_class(typename, names, defaults)
+        cls = _namedtuple_class(typename, names, defaults)
+        # `module=` is stored unvalidated; a missing one names the calling module.
+        if module is not None:
+            cls.__module__ = module
+        return cls
 
     return namedtuple_
 
@@ -2652,10 +2656,11 @@ def _field_names(typename: Any, field_names: Any, rename: bool) -> tuple[str, ..
             "TypeError", f"Type names and field names must be valid identifiers: {typename!r}"
         )
     if isinstance(field_names, str):
+        # Only a string of names can be blank; an empty list is a valid zero-field tuple.
         field_names = field_names.replace(",", " ").split()
+        if not field_names:
+            raise _error("ValueError", f"Type names and field names cannot be empty: {typename!r}")
     names = [str(name) for name in field_names]
-    if not names:
-        raise _error("ValueError", f"Type names and field names cannot be empty: {typename!r}")
     for name in names:
         if not name.isidentifier():
             raise _error(
@@ -2689,10 +2694,12 @@ def _namedtuple_class(typename: str, fields: tuple[str, ...], defaults: Any) -> 
         return tuple.__new__(cls, values)
 
     arguments = ", ".join(fields)
+    signature = f"({arguments},)" if len(fields) == 1 else f"({arguments})"
     namespace: dict[str, Any] = {
         "__slots__": (),
         "_tuple_new": tuple_new,
         "__module__": "__main__",
+        "__doc__": f"{typename}{signature}",
         "_fields": fields,
         "_field_defaults": {},
     }
