@@ -861,6 +861,11 @@ class Interpreter:
         # A class compiled from a vendored module carries its module in the display name, as a
         # CPython class does; ``__name__`` still reads bare and ``__module__`` reads the module.
         display = node["name"] if module == "__main__" else f"{module}.{node['name']}"
+        doc = _docstring(node["body"])
+        if doc is not None:
+            # CPython binds the docstring in the class namespace before the body runs, so a
+            # body that reads ``__doc__`` sees it; assigning it there still overrides it.
+            namespace["__doc__"] = doc
         cls = SandboxClass(display, node["name"], tuple(bases), namespace, self)
         class_frame = Frame(
             node["name"],
@@ -874,9 +879,6 @@ class Interpreter:
         )
         self._class_frames[cls] = class_frame
         self.exec_block(node["body"], class_frame)
-        doc = _docstring(node["body"])
-        if doc is not None:
-            namespace["__doc__"] = doc
         self.set_class_hooks(cls, keywords)
         result: Any = cls
         for decorator in reversed(decorators):
@@ -1626,13 +1628,17 @@ class Interpreter:
             return True
         if kind == "MatchClass":
             cls = self.eval(pattern["cls"], frame)
+            if not isinstance(cls, SandboxClass | NativeClass | type):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"]("class pattern must refer to a class")
+                )
             if not self.isinstance_(subject, cls):
                 return False
             positional = pattern["patterns"]
             if positional and self._self_matching(cls):
                 # CPython's self-matching builtin types take one sub-pattern bound to the
                 # subject itself: `case str(text)` binds the whole string.
-                attributes: list[Any] = [_SELF_MATCH]
+                attributes: list[Any] = self._match_self(cls, len(positional))
             else:
                 attributes = self._match_args(cls, len(positional)) if positional else []
             for name, sub in zip(attributes, positional, strict=False):
@@ -1716,6 +1722,17 @@ class Interpreter:
         Counter(c)``.
         """
         return isinstance(cls, NativeClass) and issubclass(cls.cls, _SELF_MATCH_TUPLE)
+
+    def _match_self(self, cls: Any, wanted: int) -> list[Any]:
+        """A self-matching builtin accepts exactly one positional sub-pattern."""
+        if wanted > 1:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{self.pattern_class_name(cls)}() accepts 1 positional sub-pattern "
+                    f"({wanted} given)"
+                )
+            )
+        return [_SELF_MATCH]
 
     def _match_args(self, cls: Any, wanted: int) -> list[Any]:
         """``cls.__match_args__``, validated the way CPython validates it for a class pattern."""
@@ -2338,6 +2355,9 @@ class Interpreter:
             return instance.attrs[name]
         if found:
             return self.bind_descriptor(attr, instance, instance.cls)
+        if name == "__doc__":
+            # An instance reports its class's docstring, which is ``None`` when it has none.
+            return instance.cls.namespace.get("__doc__")
         found_getattr, hook = instance.cls.lookup("__getattr__")
         if found_getattr:
             return self.call(hook, (instance, name), {}, None)

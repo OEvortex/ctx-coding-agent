@@ -185,7 +185,9 @@ def make_dataclass_decorator(interp: Any) -> Any:
         cls: Any = None, /, *, eq: bool = True, frozen: bool = False, **options: Any
     ) -> Any:
         for name in _OPTIONS_REFUSED:
-            if name in options and options[name] is not _OPTIONS_REFUSED[name]:
+            # The reference reads each option for truth, so ``eq=(1,)`` enables equality and
+            # ``match_args=()`` disables it, whatever object carries the answer.
+            if name in options and bool(options[name]) is not _OPTIONS_REFUSED[name]:
                 raise MontyExit(
                     EXCEPTION_CLASSES["NotImplementedError"](
                         f"dataclass() does not yet support the {name} option"
