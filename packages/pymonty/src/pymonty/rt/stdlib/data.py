@@ -15,7 +15,7 @@ import contextlib
 import re
 from typing import Any
 
-from pymonty.rt import exceptions
+from pymonty.rt import exceptions, hashing
 from pymonty.rt.classes import (
     BoundMethod,
     NativeClass,
@@ -1806,33 +1806,9 @@ def _dict_writer_new(
     return instance
 
 
-def _csv_unhashable(interp: Any, value: Any) -> str | None:
-    """The innermost type CPython names for a value that refuses to hash."""
-    if isinstance(value, list | dict | set):
-        return interp.type_name(value)
-    if isinstance(value, tuple):
-        for item in value:
-            culprit = _csv_unhashable(interp, item)
-            if culprit is not None:
-                return culprit
-        return None
-    if isinstance(value, SandboxInstance) and not value.cls.lookup("__hash__")[0]:
-        return interp.type_name(value)
-    return None
-
-
-def _csv_hashed(interp: Any, value: Any, role: str) -> Any:
-    """The hashable stand-in for a name, or CPython's ``cannot use ...`` TypeError."""
-    if isinstance(value, SandboxInstance) and value.cls.lookup("__hash__")[0]:
-        return interp.call_dunder(value, "__hash__", ())
-    try:
-        hash(value)
-    except TypeError:
-        culprit = _csv_unhashable(interp, value) or interp.type_name(value)
-        raise TypeError(
-            f"cannot use '{interp.type_name(value)}' as a {role} (unhashable type: '{culprit}')"
-        ) from None
-    return value
+#: The shared role-aware hashing helper (``rt/hashing.py``), kept under its old names.
+_csv_unhashable = hashing.unhashable_reason
+_csv_hashed = hashing.hashed
 
 
 def _dict_writer_row(interp: Any, state: _DictWriterState, row: Any) -> Any:

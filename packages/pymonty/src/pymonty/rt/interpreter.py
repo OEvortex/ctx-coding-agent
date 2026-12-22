@@ -21,7 +21,7 @@ from typing import Any
 
 from pymonty.errors import MontySyntaxError
 from pymonty.parser.ir import Node
-from pymonty.rt import ops
+from pymonty.rt import hashing, ops
 from pymonty.rt.classes import (
     BoundMethod,
     BoundNativeCall,
@@ -1280,19 +1280,7 @@ class Interpreter:
 
     def _build_set(self, items: list[Any]) -> set[Any]:
         """A set display or comprehension, wording an unhashable element CPython's way."""
-        result: set[Any] = set()
-        for item in items:
-            try:
-                result.add(item)
-            except MontyExit as exc:
-                if isinstance(exc.value, TypeError) and "unhashable" in str(exc.value):
-                    raise MontyExit(self.set_element_error(item, exc.value), exc.entries) from None
-                raise
-            except TypeError as exc:
-                if "unhashable" in str(exc):
-                    raise MontyExit(self.set_element_error(item, exc), []) from None
-                raise MontyExit(_modernise(exc), []) from None
-        return result
+        return {hashing.hashed(self, item, "set element") for item in items}
 
     def eval_Dict(self, node: Node, frame: Frame) -> Any:
         result: dict[Any, Any] = {}
@@ -1317,19 +1305,12 @@ class Interpreter:
                         [frame.entry()],
                     )
                 continue
-            item_key = self.eval(key, frame)
+            item_key = hashing.hashed(self, self.eval(key, frame), "dict key")
             try:
                 result[item_key] = self.eval(value, frame)
-            except MontyExit as exc:
-                # A sandbox key whose ``__hash__`` refuses reports as a dict key here.
-                if isinstance(exc.value, TypeError) and "unhashable" in str(exc.value):
-                    raise MontyExit(
-                        self.dict_key_error(item_key, exc.value), exc.entries or [frame.entry()]
-                    ) from None
+            except MontyExit:
                 raise
             except TypeError as exc:
-                if "unhashable" in str(exc):
-                    raise MontyExit(self.dict_key_error(item_key, exc), [frame.entry()]) from None
                 raise MontyExit(_modernise(exc), [frame.entry()]) from None
         return result
 
@@ -1864,8 +1845,14 @@ class Interpreter:
                 raise
             if isinstance(exc, TypeError) and "unhashable" in str(exc):
                 receiver = getattr(func, "__self__", None)
-                if isinstance(receiver, dict) and args:
-                    raise MontyExit(self.dict_key_error(args[0], exc), [frame.entry()]) from None
+                role = "set element" if isinstance(receiver, set | frozenset) else "dict key"
+                constructor = receiver is None and getattr(func, "__name__", "") in (
+                    "dict",
+                    "set",
+                    "frozenset",
+                )
+                if args and (isinstance(receiver, dict | set | frozenset) or constructor):
+                    raise MontyExit(hashing.hashed(self, args[0], role), [frame.entry()]) from None
             if (
                 isinstance(exc, ValueError)
                 and getattr(func, "__name__", "") == "index"
