@@ -45,6 +45,7 @@ from pymonty.rt.exceptions import (
     MontyExit,
     ReturnSignal,
 )
+from pymonty.rt.externals import HostCallable, HostFunction
 from pymonty.rt.formatting import format_of, repr_of, str_of
 from pymonty.rt.frame import Frame
 from pymonty.rt.generators import SandboxGenerator
@@ -56,7 +57,6 @@ from pymonty.rt.suspension import (
     Suspension,
     deferred_call,
     deferred_name,
-    external_result,
     unresolved_name,
 )
 
@@ -3098,9 +3098,7 @@ class Interpreter:
         if isinstance(value, NativeFunction):
             # A host function handed in through ``external_lookup`` is a plain function to a
             # snippet; only the port's own builtins answer ``builtin_function_or_method``.
-            if isinstance(value.func, _ExternalCallable):
-                return "function"
-            return "builtin_function_or_method"
+            return value.type_display
         if isinstance(value, NativeClass):
             return "type"
         if value is None:
@@ -3179,18 +3177,11 @@ class Interpreter:
             return deferred
         wrapper = self._externals.get(name)
         if wrapper is None:
-            host = self.external_lookup.get(name)
-            if host is None:
+            if not callable(self.external_lookup.get(name)):
                 return None
-            # Resolving a host name is a host round trip: it spends ``max_suspensions``.
-            self.note_host_interaction()
-            if not callable(host):
-                raise MontyExit(
-                    EXCEPTION_CLASSES["NotImplementedError"](
-                        "external lookup values are host functions only in phase P1"
-                    )
-                )
-            wrapper = NativeFunction(name, _ExternalCallable(host, self, name))
+            # The proxy dispatches by name against the feed's current lookup, so replacing the
+            # entry retargets a proxy the snippet retained; the call itself is the round trip.
+            wrapper = HostFunction(name, HostCallable(self, name))
             self._externals[name] = wrapper
         return wrapper
 
@@ -3228,30 +3219,6 @@ class Interpreter:
                 EXCEPTION_CLASSES["TypeError"]("super() argument 2 must be a type or an instance")
             )
         return SuperProxy(owner, obj, objtype, self)
-
-
-class _ExternalCallable:
-    """Wraps a host callable from ``external_lookup`` so its results re-enter as sandbox values.
-
-    The call itself goes through ``rt.suspension``: a parking feed stops here and asks the host
-    instead of calling it, which is what makes a host boundary a suspension point.
-    """
-
-    __slots__ = ("fn", "interp", "name")
-
-    def __init__(self, fn: Any, interp: Interpreter, name: str) -> None:
-        self.fn = fn
-        self.interp = interp
-        self.name = name
-
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        # Each call is a host round trip, so it spends ``max_suspensions`` before it is made;
-        # ``external_result`` then makes it (parking the feed when the host answers later).
-        self.interp.note_host_interaction()
-        return external_result(self.interp, self.name, self.fn, args, kwargs)
-
-    def __repr__(self) -> str:
-        return getattr(self.fn, "__name__", "external")
 
 
 class _GeneratorIterator:
