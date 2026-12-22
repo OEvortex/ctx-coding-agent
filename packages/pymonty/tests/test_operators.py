@@ -327,3 +327,27 @@ never_equal = NeverEqual()
  [never_equal].index(never_equal))
 """
     assert monty_run(code) == (False, 1, True, 2, True, 1, 0)
+
+
+def test_a_builtin_operand_is_named_as_the_snippet_sees_it(monty_run: RunMonty):
+    """``builtin__add_type_error``: the port's own objects report the sandbox's type name."""
+    for code, message in [
+        ("len + 1", "unsupported operand type(s) for +: 'builtin_function_or_method' and 'int'"),
+        (
+            "len < 1",
+            "'<' not supported between instances of 'builtin_function_or_method' and 'int'",
+        ),
+        ("-len", "bad operand type for unary -: 'builtin_function_or_method'"),
+        (
+            "abs + abs",
+            "unsupported operand type(s) for +: 'builtin_function_or_method' and "
+            "'builtin_function_or_method'",
+        ),
+    ]:
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            monty_run(code)
+        assert str(exc_info.value) == f"TypeError: {message}"
+    # A pair the host already spells the way a snippet does keeps the host's own wording.
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("'a' + 1")
+    assert str(exc_info.value) == 'TypeError: can only concatenate str (not "int") to str'

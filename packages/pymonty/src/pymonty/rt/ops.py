@@ -61,6 +61,9 @@ _SYMBOLS = {
     "BitXor": "^",
     "BitAnd": "&",
     "FloorDiv": "//",
+    "USub": "-",
+    "UAdd": "+",
+    "Invert": "~",
 }
 
 
@@ -179,6 +182,10 @@ def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
             result = inplace(left, right)
         except MontyExit:
             raise
+        except TypeError as exc:
+            if _host_names_operand_pair(interp, left, right):
+                raise _type_error(interp, op, left, right) from None
+            raise interp.fail(exc) from None
         except Exception as exc:
             raise interp.fail(exc) from None
         if result is not NotImplemented:
@@ -187,6 +194,10 @@ def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
         return host(left, right)
     except MontyExit:
         raise
+    except TypeError as exc:
+        if _host_names_operand_pair(interp, left, right):
+            raise _type_error(interp, op, left, right) from None
+        raise interp.fail(exc) from None
     except Exception as exc:
         raise interp.fail(exc) from None
 
@@ -210,6 +221,10 @@ def binop(interp: Any, op: str, left: Any, right: Any) -> Any:
             return host(left, right)
         except MontyExit:
             raise
+        except TypeError as exc:
+            if _host_names_operand_pair(interp, left, right):
+                raise _type_error(interp, op, left, right) from None
+            raise interp.fail(exc) from None
         except Exception as exc:
             raise interp.fail(exc) from None
     if op == "Mult" and _is_sequence(left) and _is_instance(interp, right):
@@ -323,6 +338,19 @@ _NOT_IMPLEMENTED = _NotImplemented()
 NOT_IMPLEMENTED = _NOT_IMPLEMENTED
 
 
+def _host_names_operand(interp: Any, value: Any) -> bool:
+    """Does the host spell ``value`` differently from the snippet's own type name?
+
+    ``len + 1`` reaches the host operator, whose refusal names the port's ``NativeFunction``
+    instead of the sandbox's ``builtin_function_or_method``.
+    """
+    return interp.type_name(value) != type(value).__name__
+
+
+def _host_names_operand_pair(interp: Any, left: Any, right: Any) -> bool:
+    return _host_names_operand(interp, left) or _host_names_operand(interp, right)
+
+
 def _type_error(interp: Any, op: str, left: Any, right: Any) -> MontyExit:
     from pymonty.rt.exceptions import EXCEPTION_CLASSES
 
@@ -352,8 +380,6 @@ def unary(interp: Any, op: str, value: Any) -> Any:
         result = interp.call_dunder(value, dunder, ())
         if result is not _NOT_IMPLEMENTED:
             return result
-        from pymonty.rt.exceptions import EXCEPTION_CLASSES
-
         raise interp.fail(
             EXCEPTION_CLASSES["TypeError"](
                 f"bad operand type for unary {_SYMBOLS.get(op, op)}: '{interp.type_name(value)}'"
@@ -363,6 +389,15 @@ def unary(interp: Any, op: str, value: Any) -> Any:
         return host(value)
     except MontyExit:
         raise
+    except TypeError as exc:
+        if _host_names_operand(interp, value):
+            raise interp.fail(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"bad operand type for unary {_SYMBOLS.get(op, op)}: "
+                    f"'{interp.type_name(value)}'"
+                )
+            ) from None
+        raise interp.fail(exc) from None
     except Exception as exc:
         raise interp.fail(exc) from None
 
@@ -457,6 +492,10 @@ def compare(interp: Any, op: str, left: Any, right: Any) -> Any:
             return host(left, right)
         except MontyExit:
             raise
+        except TypeError as exc:
+            if _host_names_operand_pair(interp, left, right):
+                raise _compare_type_error(interp, op, left, right) from None
+            raise interp.fail(exc) from None
         except Exception as exc:
             raise interp.fail(exc) from None
     if _is_instance(interp, left):
@@ -479,9 +518,11 @@ def compare(interp: Any, op: str, left: Any, right: Any) -> Any:
         return left is right
     if op == "NotEq":
         return left is not right
-    from pymonty.rt.exceptions import EXCEPTION_CLASSES
+    raise _compare_type_error(interp, op, left, right)
 
-    raise interp.fail(
+
+def _compare_type_error(interp: Any, op: str, left: Any, right: Any) -> MontyExit:
+    return interp.fail(
         EXCEPTION_CLASSES["TypeError"](
             f"'{COMPARE_SYMBOLS.get(op, op)}' not supported between instances of "
             f"'{interp.type_name(left)}' and '{interp.type_name(right)}'"
