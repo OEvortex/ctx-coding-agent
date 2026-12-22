@@ -247,7 +247,7 @@ assert bisect.bisect_left(range(-(2**62), 2**62 - 1), 0) == 2**62
         (
             "insort_left(collections.Counter(), 3)",
             "AttributeError",
-            "'Counter' object has no attribute 'insert'",
+            "'collections.Counter' object has no attribute 'insert'",
         ),
         ("insort_left([], 0, key=42)", "TypeError", "'int' object is not callable"),
         (
@@ -669,7 +669,7 @@ def test_deque_refusals(monty_run: RunMonty) -> None:
         "collections",
         "collections.deque([1, 2]) * 1.5",
         "TypeError",
-        "unsupported operand type(s) for *: 'deque' and 'float'",
+        "unsupported operand type(s) for *: 'collections.deque' and 'float'",
     )
     raises(
         monty_run,
@@ -715,7 +715,8 @@ try:
     hash(c.deque())
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == "unhashable type: 'deque'", str(exc)
+    # CPython names the type by its qualified spelling too: unhashable type: 'collections.deque'
+    assert str(exc) == "unhashable type: 'collections.deque'", str(exc)
 
 try:
     class Q(c.deque):
@@ -1291,7 +1292,7 @@ try:
     o.concat(collections.deque([1]), collections.deque([2]))
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == "'deque' object can't be concatenated", str(exc)
+    assert str(exc) == "'collections.deque' object can't be concatenated", str(exc)
 
 class BadHint:
     def __length_hint__(self):
