@@ -618,9 +618,10 @@ class Interpreter:
             raise current
         value = self.eval(exc_node, frame)
         value = self._coerce_exception(value)
-        current = frame.current_exc
-        if current is not None and current.value is not value:
-            value.__context__ = current.value
+        handled = self.handled_exception(frame)
+        if handled is not None and handled is not value:
+            _break_context_cycle(value, handled)
+            value.__context__ = handled
         cause_node = node.get("cause")
         cause = None
         if cause_node is not None:
@@ -628,19 +629,22 @@ class Interpreter:
                 value.__cause__ = None
                 value.__suppress_context__ = True
             else:
-                cause_value = self._coerce_exception(self.eval(cause_node, frame))
+                cause_value = self._coerce_exception(self.eval(cause_node, frame), cause=True)
                 value.__cause__ = cause_value
                 cause = MontyExit(cause_value, [])
         raise MontyExit(value, [frame.entry()], cause=cause)
 
-    def _coerce_exception(self, value: Any) -> BaseException:
+    def _coerce_exception(self, value: Any, *, cause: bool = False) -> BaseException:
         if isinstance(value, type) and issubclass(value, BaseException):
             return value()
         if isinstance(value, BaseException):
             return value
-        raise MontyExit(
-            EXCEPTION_CLASSES["TypeError"]("exceptions must derive from BaseException")
+        message = (
+            "exception causes must derive from BaseException"
+            if cause
+            else "exceptions must derive from BaseException"
         )
+        raise MontyExit(EXCEPTION_CLASSES["TypeError"](message))
 
     def exec_Try(self, node: Node, frame: Frame) -> Any:
         handlers = node["handlers"]
@@ -651,6 +655,9 @@ class Interpreter:
             except MontyExit as exc:
                 if exc.uncatchable:
                     raise
+                # An exception a native raised without going through ``fail`` still chains to
+                # the one being handled, as CPython records the context when it propagates.
+                self.stamp_context(exc.value, frame)
                 handler = self._matching_handler(handlers, exc, frame)
                 if handler is None:
                     raise
@@ -659,9 +666,14 @@ class Interpreter:
                 frame.current_exc = exc
                 if name:
                     frame.store(name, exc.value)
+                stack = getattr(self, "_handled_stack", None)
+                if stack is None:
+                    stack = self._handled_stack = []
+                stack.append(exc.value)
                 try:
                     result = self.exec_block(handler["body"], frame)
                 finally:
+                    stack.pop()
                     frame.current_exc = previous
                     if name:
                         frame.locals.pop(name, None)
@@ -688,19 +700,33 @@ class Interpreter:
                 return handler
         return None
 
-    def matches_exception(self, value: BaseException, target: Any) -> bool:
-        if isinstance(target, tuple):
-            return any(self.matches_exception(value, item) for item in target)
+    def handled_exception(self, frame: Frame | None) -> BaseException | None:
+        """The exception CPython considers handled here: this frame's, else the innermost."""
+        if frame is not None and frame.current_exc is not None:
+            return frame.current_exc.value
+        stack = getattr(self, "_handled_stack", None)
+        return stack[-1] if stack else None
+
+    def exception_class(self, target: Any) -> type:
+        """The host exception class a ``except`` target names."""
         if isinstance(target, NativeClass):
             # A module's exception class is exported wrapped, so ``except`` must unwrap it.
             target = target.cls
         if isinstance(target, type) and issubclass(target, BaseException):
-            return isinstance(value, target)
+            return target
         raise MontyExit(
             EXCEPTION_CLASSES["TypeError"](
                 "catching classes that do not inherit from BaseException is not allowed"
             )
         )
+
+    def matches_exception(self, value: BaseException, target: Any) -> bool:
+        if isinstance(target, tuple):
+            # CPython validates the whole tuple one level deep before matching any entry, so a
+            # bad entry after a matching one is still the TypeError, and a nested tuple is bad.
+            classes = [self.exception_class(item) for item in target]
+            return any(isinstance(value, klass) for klass in classes)
+        return isinstance(value, self.exception_class(target))
 
     def exec_With(self, node: Node, frame: Frame) -> None:
         self._exec_with(node["items"], 0, node["body"], frame)
@@ -724,7 +750,14 @@ class Interpreter:
             if exc.uncatchable:
                 raise
             # The third argument is always None, matching docs/limitations/with.md.
-            suppressed = self.call(exit_, (type(exc.value), exc.value, None), {}, frame)
+            try:
+                suppressed = self.call(exit_, (type(exc.value), exc.value, None), {}, frame)
+            except MontyExit as exit_exc:
+                if not exit_exc.uncatchable:
+                    # An ``__exit__`` that raises chains to the body's exception, as CPython
+                    # records the context while the body's error is still in flight.
+                    self.stamp_context(exit_exc.value, frame, handled=exc.value)
+                raise
             if not ops.truth(self, suppressed):
                 raise
         except BaseException as exc:
@@ -1926,10 +1959,10 @@ class Interpreter:
                     ),
                     [] if frame is None else [frame.entry()],
                 ) from None
-            error = ops.reword_bound_hash_error(func, exc)
+            error = self.stamp_context(_modernise(ops.reword_bound_hash_error(func, exc)), frame)
             if frame is not None:
-                raise MontyExit(_modernise(error), [frame.entry()]) from None
-            raise MontyExit(_modernise(error)) from None
+                raise MontyExit(error, [frame.entry()]) from None
+            raise MontyExit(error) from None
         finally:
             _CURRENT.interp = previous
 
@@ -3219,7 +3252,24 @@ class Interpreter:
     def fail(self, exc: BaseException) -> MontyExit:
         """Wrap a native exception as a sandbox exception carrying this frame's position."""
         frame = self.current_frame
-        return MontyExit(_modernise(exc), [frame.entry()] if frame is not None else [])
+        value = self.stamp_context(_modernise(exc), frame)
+        return MontyExit(value, [frame.entry()] if frame is not None else [])
+
+    def stamp_context(
+        self, value: BaseException, frame: Frame | None, handled: BaseException | None = None
+    ) -> BaseException:
+        """CPython's implicit chaining: the exception being handled is the new one's context.
+
+        The host may have stamped its own wrapper instead, so that link is unwrapped here.
+        """
+        context = getattr(value, "__context__", None)
+        if isinstance(context, MontyExit):
+            value.__context__ = context.value
+        if handled is None:
+            handled = self.handled_exception(frame)
+        if value.__context__ is None and handled is not None and handled is not value:
+            value.__context__ = handled
+        return value
 
     def is_sandbox_instance(self, value: Any) -> bool:
         return isinstance(value, SandboxInstance)
@@ -3707,6 +3757,17 @@ class _IteratorType:
 
 
 _ITERATOR_TYPE = NativeClass("iterator", _IteratorType)
+
+
+def _break_context_cycle(value: BaseException, context: BaseException) -> None:
+    """Cut a context link that would loop, as CPython does before recording a new context."""
+    node = context
+    while node is not None:
+        following = getattr(node, "__context__", None)
+        if following is value:
+            node.__context__ = None
+            return
+        node = following
 
 
 def _range_index(value: range) -> Any:
