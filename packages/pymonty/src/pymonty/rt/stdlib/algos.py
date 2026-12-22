@@ -2322,6 +2322,12 @@ class _Counter(dict):
     def __missing__(self, key: Any) -> int:
         return 0
 
+    def __delitem__(self, element: Any) -> None:
+        # CPython's Counter deletes a stored count and silently ignores a missing element, so
+        # `del counter['nope']` is a no-op rather than a KeyError.
+        if element in self:
+            dict.__delitem__(self, element)
+
     def update(self, *args: Any, **kwds: Any) -> None:
         iterable = _counter_source("update", args)
         if iterable is not None:

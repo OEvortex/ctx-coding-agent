@@ -714,9 +714,11 @@ class Interpreter:
         )
 
     def exec_With(self, node: Node, frame: Frame) -> None:
-        self._exec_with(node["items"], 0, node["body"], frame)
+        self._exec_with(node["items"], 0, node["body"], frame, node)
 
-    def _exec_with(self, items: list[Node], index: int, body: list[Node], frame: Frame) -> None:
+    def _exec_with(
+        self, items: list[Node], index: int, body: list[Node], frame: Frame, statement: Node
+    ) -> None:
         if index == len(items):
             self.exec_block(body, frame)
             return
@@ -730,7 +732,7 @@ class Interpreter:
             target = item.get("optional_vars")
             if target is not None:
                 self.assign(target, value, frame)
-            self._exec_with(items, index + 1, body, frame)
+            self._exec_with(items, index + 1, body, frame, statement)
         except MontyExit as exc:
             if exc.uncatchable:
                 raise
@@ -744,7 +746,14 @@ class Interpreter:
             self.call(exit_, (None, None, None), {}, frame)
             raise
         else:
-            self.call(exit_, (None, None, None), {}, frame)
+            # CPython blames the `with` statement for a failure on the normal-exit path, not the
+            # body line the frame had reached when the body finished.
+            saved = frame.pos
+            frame.pos = statement.span
+            try:
+                self.call(exit_, (None, None, None), {}, frame)
+            finally:
+                frame.pos = saved
 
     def _with_methods(self, manager: Any, frame: Frame) -> tuple[Any, Any]:
         """The ``with`` statement's ``__enter__``/``__exit__``, looked up on the type.
@@ -785,18 +794,62 @@ class Interpreter:
         return self.getattr(obj, name)
 
     def exec_Assert(self, node: Node, frame: Frame) -> None:
-        if ops.truth(self, self.eval(node["test"], frame)):
-            return
-        message_node = node.get("msg")
-        if message_node is not None:
-            message = str_of(self, self.eval(message_node, frame))
-        else:
-            message = self._assert_text(node["test"])
-        raise MontyExit(EXCEPTION_CLASSES["AssertionError"](message), [frame.entry()])
+        """``docs/limitations/assert.md``: a failed assert carries an introspected text.
 
-    def _assert_text(self, test: Node) -> str:
-        text = self.program.text(test)
-        return f"assert {text}" if text else "assert"
+        A single binary comparison substitutes both operands' ``repr``s (each evaluated once); any
+        other failing test shows the falsy value's repr, except a literal ``False``, which adds
+        nothing and so raises a message-less ``AssertionError`` as CPython does. An explicit
+        message comes first, with the detail appended on a new line.
+        """
+        test = node["test"]
+        detail: str | None
+        if test.kind == "Compare" and len(test["ops"]) == 1:
+            left = self.eval(test["left"], frame)
+            operator_name = test["ops"][0]
+            right = self.eval(test["comparators"][0], frame)
+            if ops.truth(self, ops.compare_op(self, operator_name, left, right)):
+                return
+            detail = self._assert_comparison(left, operator_name, right)
+        else:
+            value = self.eval(test, frame)
+            if ops.truth(self, value):
+                return
+            detail = None if value is False else self._assert_repr(value)
+        message_node = node.get("msg")
+        message = None if message_node is None else self._assert_message(message_node, frame)
+        if message:
+            text = message if detail is None else f"{message}\nassert {detail}"
+        else:
+            text = None if detail is None else f"assert {detail}"
+        if text is None:
+            raise MontyExit(EXCEPTION_CLASSES["AssertionError"](), [frame.entry()])
+        raise MontyExit(EXCEPTION_CLASSES["AssertionError"](text), [frame.entry()])
+
+    def _assert_comparison(self, left: Any, operator_name: str, right: Any) -> str | None:
+        left_repr = self._assert_repr(left)
+        right_repr = self._assert_repr(right)
+        if left_repr is None or right_repr is None:
+            return None
+        symbol = _ASSERT_SYMBOLS.get(operator_name, operator_name)
+        return f"{left_repr} {symbol} {right_repr}"
+
+    def _assert_repr(self, value: Any) -> str | None:
+        """An operand's repr, capped as documented; a raising ``__repr__`` drops the detail."""
+        try:
+            return _clipped(repr_of(self, value))
+        except MontyExit as exc:
+            if exc.uncatchable:
+                raise
+            return None
+
+    def _assert_message(self, node: Node, frame: Frame) -> str | None:
+        """The explicit message's ``str``; one that raises or is empty is treated as absent."""
+        try:
+            return str_of(self, self.eval(node, frame))
+        except MontyExit as exc:
+            if exc.uncatchable:
+                raise
+            return None
 
     def exec_Delete(self, node: Node, frame: Frame) -> None:
         for target in node["targets"]:
@@ -3901,6 +3954,31 @@ def _class_qualname(cls: Any) -> str:
     """CPython names the class in an error by ``__qualname__``, never by its module."""
     stored = cls.namespace.get("__qualname__")
     return stored if isinstance(stored, str) and stored else cls.qualname
+
+
+#: ``docs/limitations/assert.md``: how a failed assert spells each comparison.
+_ASSERT_SYMBOLS = {
+    "Eq": "==",
+    "NotEq": "!=",
+    "Lt": "<",
+    "LtE": "<=",
+    "Gt": ">",
+    "GtE": ">=",
+    "Is": "is",
+    "IsNot": "is not",
+    "In": "in",
+    "NotIn": "not in",
+}
+
+#: ``docs/limitations/assert.md``: each operand's repr keeps this many bytes, then a ``…``.
+_ASSERT_REPR_BYTES = 120
+
+
+def _clipped(text: str, limit: int = _ASSERT_REPR_BYTES) -> str:
+    encoded = text.encode("utf-8", "surrogatepass")
+    if len(encoded) <= limit:
+        return text
+    return encoded[:limit].decode("utf-8", "ignore") + "…"
 
 
 def _property_label(attr: property) -> str:
