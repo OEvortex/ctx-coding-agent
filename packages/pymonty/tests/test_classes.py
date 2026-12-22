@@ -419,6 +419,61 @@ s = super(Base)
     assert str(exc_info.value) == "AttributeError: 'super' object has no attribute 'label'"
 
 
+def test_repr_and_str_wording_names_the_class(monty_run: RunMonty):
+    """A non-string ``__repr__`` result reports the class, as CPython's message does."""
+    code = """
+class BadRepr:
+    def __repr__(self):
+        return 1
+repr(BadRepr())
+"""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(code)
+    assert str(exc_info.value) == "TypeError: BadRepr.__repr__() must return a str, not int"
+
+
+def test_a_bound_method_member_takes_no_receiver(monty_run: RunMonty):
+    """``__repr__ = other.method`` is already bound, so dispatch must not pass ``self`` again."""
+    code = """
+class Greeter:
+    def greet(self):
+        return 'hi'
+class Bar:
+    __repr__ = Greeter().greet
+    __str__ = Greeter().greet
+(repr(Bar()), str(Bar()))
+"""
+    assert monty_run(code) == ("hi", "hi")
+
+
+def test_len_coerces_the_hook_result(monty_run: RunMonty):
+    """A ``__len__`` that returns a bool or an ``__index__`` object answers with an ``int``."""
+    code = """
+class Truthy:
+    def __len__(self):
+        return False
+class Indexed:
+    def __init__(self, value):
+        self.value = value
+    def __index__(self):
+        return self.value
+class Wrapped:
+    def __len__(self):
+        return Indexed(3)
+(type(len(Truthy())) is int, len(Truthy()), len(Wrapped()), bool(Truthy()))
+"""
+    assert monty_run(code) == (True, 0, 3, False)
+
+
+def test_a_builtin_type_names_itself_in_an_attribute_error(monty_run: RunMonty):
+    """attr__class_object_errors: the class is named, never the metaclass."""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("list.nonexistent")
+    assert (
+        str(exc_info.value) == "AttributeError: type object 'list' has no attribute 'nonexistent'"
+    )
+
+
 def test_missing_attribute_message(monty_run: RunMonty):
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run("class A:\n    pass\nA().nope")
