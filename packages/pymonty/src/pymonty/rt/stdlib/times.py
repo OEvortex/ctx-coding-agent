@@ -121,24 +121,28 @@ def _bind(
 ) -> dict[str, Any]:
     """Bind arguments the way CPython's C clinic does, with CPython's messages.
 
-    The order is positions, then unexpected keywords, then the total count, then missing
+    The order is the total count, then positions, then unexpected keywords, then missing
     arguments, then duplicates: ``date(2024, year=2024)`` reports the missing ``month`` while
-    ``datetime(..., tzinfo=tz)`` reports the duplicate. ``timezone`` and the ``at_most_total``
-    methods count the total before anything else.
+    ``datetime(..., tzinfo=tz)`` reports the duplicate. The total count includes keyword-only
+    and unrecognised keywords, as CPython's parser counts them, so ``datetime(*range(10))``
+    reports nine arguments while ``datetime(*range(9))`` reports eight positional ones.
     """
+    del total_first
     optional = optional or {}
     kwonly = kwonly or {}
-    plural = "" if len(params) == 1 else "s"
-    kind = f"positional argument{plural}" if kwonly else f"argument{plural}"
-    given = len(args) + len([key for key in kwargs if key not in kwonly])
+    given = len(args) + len(kwargs)
+    positional_count = len(params)
+    total_count = positional_count + len(kwonly)
 
-    def arity() -> TypeError:
-        return TypeError(f"{name}() takes at most {len(params)} {kind} ({given} given)")
+    def arity(count: int, counted: int) -> TypeError:
+        plural = "" if count == 1 else "s"
+        kind = "positional argument" if count == positional_count and kwonly else "argument"
+        return TypeError(f"{name}() takes at most {count} {kind}{plural} ({counted} given)")
 
-    if len(args) > len(params):
-        raise arity()
-    if total_first and given > len(params):
-        raise arity()
+    if given > total_count:
+        raise arity(total_count, given)
+    if len(args) > positional_count:
+        raise arity(positional_count, len(args))
     bound = dict(zip(params, args, strict=False))
     conflicts: list[str] = []
     unknown: list[str] = []
@@ -150,8 +154,6 @@ def _bind(
         else:
             unknown.append(key)
     if unknown:
-        if given > len(params):
-            raise arity()
         raise TypeError(f"{name}() got an unexpected keyword argument '{unknown[0]}'")
     for position, param in enumerate(params, start=1):
         if param not in bound:
@@ -162,11 +164,19 @@ def _bind(
     for key in conflicts:
         position = params.index(key) + 1
         raise TypeError(f"argument for {name}() given by name ('{key}') and position ({position})")
-    if given > len(params):
-        raise arity()
     for param, default in kwonly.items():
         bound.setdefault(param, default)
     return bound
+
+
+def _arg_name(value: Any) -> str:
+    """A value's type in CPython's "must be X, not Y" form, where ``None`` reads ``None``.
+
+    ``docs/limitations/datetime.md``: "Passing ``None`` where an integer component is expected
+    reports ``'None'`` rather than CPython's ``'NoneType'``" — and only the "not Y" half does;
+    ``'must be real number, not NoneType'`` keeps the type name.
+    """
+    return "None" if value is None else _type_label(value)
 
 
 def _type_label(value: Any) -> str:
@@ -329,7 +339,8 @@ class _Delta:
     def microseconds(self) -> int:
         return self._microseconds
 
-    def total_seconds(self) -> float:
+    def total_seconds(self, *args: Any, **kwargs: Any) -> float:
+        _no_args("timedelta.total_seconds", args, kwargs)
         return self._total_us() / _US_PER_SECOND
 
     def __repr__(self) -> str:
@@ -563,13 +574,12 @@ class _TimeZone:
         name = bound["name"]
         if not isinstance(offset, _Delta):
             raise TypeError(
-                f"timezone() argument 'offset' must be datetime.timedelta, "
-                f"not {_type_label(offset)}"
+                f"timezone() argument 'offset' must be datetime.timedelta, not {_arg_name(offset)}"
             )
         if name is None:
             raise TypeError("timezone() argument 'name' must be str, not None")
         if name is not _MISSING and not isinstance(name, str):
-            raise TypeError(f"timezone() argument 'name' must be str, not {_type_label(name)}")
+            raise TypeError(f"timezone() argument 'name' must be str, not {_arg_name(name)}")
         if offset._microseconds:
             raise ValueError("offset must be a timedelta representing a whole number of seconds")
         total = offset._days * _SECONDS_PER_DAY + offset._seconds
@@ -588,16 +598,16 @@ class _TimeZone:
     def _offset_seconds(self) -> int:
         return self._offset._days * _SECONDS_PER_DAY + self._offset._seconds
 
-    def utcoffset(self, dt: Any = None) -> _Delta:
-        _check_dt("utcoffset", dt)
+    def utcoffset(self, *args: Any) -> _Delta:
+        _one_dt_argument("timezone.utcoffset", "utcoffset", args)
         return self._offset
 
-    def tzname(self, dt: Any = None) -> str:
-        _check_dt("tzname", dt)
+    def tzname(self, *args: Any) -> str:
+        _one_dt_argument("timezone.tzname", "tzname", args)
         return _tzname_string(self._offset_seconds(), self._name)
 
-    def dst(self, dt: Any = None) -> None:
-        _check_dt("dst", dt)
+    def dst(self, *args: Any) -> None:
+        _one_dt_argument("timezone.dst", "dst", args)
         return None
 
     def __repr__(self) -> str:
@@ -688,10 +698,17 @@ def _bind_c_method(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> 
     return (None,)
 
 
+def _one_dt_argument(qualified: str, method: str, args: tuple[Any, ...]) -> None:
+    """``timezone``'s methods take exactly one ``dt``, which they validate and then ignore."""
+    if len(args) != 1:
+        raise TypeError(f"{qualified}() takes exactly one argument ({len(args)} given)")
+    _check_dt(method, args[0])
+
+
 def _check_dt(method: str, value: Any) -> None:
     if value is not None and not isinstance(value, _DateTime):
         raise TypeError(
-            f"{method}(dt) argument must be a datetime instance or None, not {_type_label(value)}"
+            f"{method}(dt) argument must be a datetime instance or None, not {_arg_name(value)}"
         )
 
 
@@ -746,7 +763,8 @@ class _Date:
     def day(self) -> int:
         return self._ymd()[2]
 
-    def isoformat(self) -> str:
+    def isoformat(self, *args: Any, **kwargs: Any) -> str:
+        _no_args("date.isoformat", args, kwargs)
         year, month, day = self._ymd()
         return f"{year:04d}-{month:02d}-{day:02d}"
 
@@ -789,29 +807,35 @@ class _Date:
         return _format_ctime(year, month, day, 0, 0, 0)
 
     def replace(self, *args: Any, **kwargs: Any) -> _Date:
-        if args:
-            raise TypeError(f"replace() takes no positional arguments ({len(args)} given)")
-        for key in kwargs:
-            if key not in ("year", "month", "day"):
-                raise TypeError(f"replace() got an unexpected keyword argument '{key}'")
+        bound = _bind(
+            "replace",
+            args,
+            kwargs,
+            ("year", "month", "day"),
+            {"year": self.year, "month": self.month, "day": self.day},
+        )
         return _Date._from_ymd(
-            _as_component("int", kwargs.get("year", self.year)),
-            _as_component("int", kwargs.get("month", self.month)),
-            _as_component("int", kwargs.get("day", self.day)),
+            _as_component("int", bound["year"]),
+            _as_component("int", bound["month"]),
+            _as_component("int", bound["day"]),
         )
 
-    def weekday(self) -> int:
+    def weekday(self, *args: Any, **kwargs: Any) -> int:
+        _no_args("date.weekday", args, kwargs)
         return (self._ordinal - 1) % 7
 
-    def isoweekday(self) -> int:
+    def isoweekday(self, *args: Any, **kwargs: Any) -> int:
+        _no_args("date.isoweekday", args, kwargs)
         return (self._ordinal - 1) % 7 + 1
 
-    def isocalendar(self) -> _IsoCalendarDate:
+    def isocalendar(self, *args: Any, **kwargs: Any) -> _IsoCalendarDate:
+        _no_args("date.isocalendar", args, kwargs)
         year, month, day = self._ymd()
         iso_year, week, weekday = _iso_week(year, month, day)
         return _IsoCalendarDate((iso_year, week, weekday))
 
-    def toordinal(self) -> int:
+    def toordinal(self, *args: Any, **kwargs: Any) -> int:
+        _no_args("date.toordinal", args, kwargs)
         return self._ordinal
 
     def timetuple(self, *args: Any, **kwargs: Any) -> _StructTime:
@@ -864,7 +888,8 @@ class _Date:
     # -- class methods
 
     @classmethod
-    def today(cls) -> _Date:
+    def today(cls, *args: Any, **kwargs: Any) -> _Date:
+        _no_args("date.today", args, kwargs)
         return _Date._from_ordinal(_today_ordinal())
 
     @classmethod
@@ -890,8 +915,8 @@ class _Date:
 
     @classmethod
     def fromordinal(cls, *args: Any, **kwargs: Any) -> _Date:
-        bound = _bind("fromordinal", args, kwargs, ("n",))
-        ordinal = _int_field(bound["n"])
+        _one_int_argument("date.fromordinal", args, kwargs)
+        ordinal = _as_component("int", args[0])
         if ordinal < 1:
             raise ValueError("ordinal must be >= 1")
         return _Date._from_ordinal(ordinal)
@@ -938,9 +963,20 @@ def _class_name(value: Any) -> str:
     return type(value).__name__
 
 
+def _one_int_argument(qualified: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    """Monty's C-arg parser for a class method taking one positional ``int``."""
+    if kwargs:
+        raise TypeError(f"{qualified}() takes no keyword arguments")
+    if len(args) != 1:
+        raise TypeError(f"{qualified}() takes exactly one argument ({len(args)} given)")
+
+
 def _int_field(value: Any) -> int:
     if isinstance(value, bool):
         return int(value)
+    indexed = _sandbox_index(value)
+    if indexed is not None:
+        return _int_field(indexed)
     if not isinstance(value, int):
         raise TypeError("an integer is required")
     return int(value)
@@ -1098,18 +1134,27 @@ class _Time:
         return _format_wall(self._wall_fields(), _strftime_argument(args, kwargs))
 
     def replace(self, *args: Any, **kwargs: Any) -> _Time:
-        if args:
-            raise TypeError(f"replace() takes no positional arguments ({len(args)} given)")
-        for key in kwargs:
-            if key not in _TIME_REPLACE_KEYS:
-                raise TypeError(f"replace() got an unexpected keyword argument '{key}'")
+        bound = _bind(
+            "replace",
+            args,
+            kwargs,
+            ("hour", "minute", "second", "microsecond", "tzinfo"),
+            {
+                "hour": self._hour,
+                "minute": self._minute,
+                "second": self._second,
+                "microsecond": self._microsecond,
+                "tzinfo": self._tzinfo,
+            },
+            kwonly={"fold": self._fold},
+        )
         return _make_time(
-            _as_component("int", kwargs.get("hour", self._hour)),
-            _as_component("int", kwargs.get("minute", self._minute)),
-            _as_component("int", kwargs.get("second", self._second)),
-            _as_component("int", kwargs.get("microsecond", self._microsecond)),
-            kwargs.get("tzinfo", self._tzinfo),
-            _as_component("int", kwargs.get("fold", self._fold)),
+            _as_component("int", bound["hour"]),
+            _as_component("int", bound["minute"]),
+            _as_component("int", bound["second"]),
+            _as_component("int", bound["microsecond"]),
+            bound["tzinfo"],
+            _as_component("int", bound["fold"]),
         )
 
     def __hash__(self) -> int:
@@ -1159,9 +1204,6 @@ def _time_key(value: _Time, other: Any) -> tuple[int, int]:
     if (value._tzinfo is None) != (other._tzinfo is None):
         raise TypeError("can't compare offset-naive and offset-aware times")
     return other._comparison_key()
-
-
-_TIME_REPLACE_KEYS = ("hour", "minute", "second", "microsecond", "tzinfo", "fold")
 
 
 def _make_time(
@@ -1342,7 +1384,7 @@ class _DateTime(_Date):
         _check_sep(sep)
         if not isinstance(timespec, str):
             raise TypeError(
-                f"isoformat() argument 'timespec' must be str, not {_type_label(timespec)}"
+                f"isoformat() argument 'timespec' must be str, not {_arg_name(timespec)}"
             )
         text = (
             self.date().isoformat()
@@ -1435,7 +1477,8 @@ class _DateTime(_Date):
         _no_args("datetime.dst", args, kwargs)
         return None
 
-    def timestamp(self) -> float:
+    def timestamp(self, *args: Any, **kwargs: Any) -> float:
+        _no_args("datetime.timestamp", args, kwargs)
         total_us = self._key() if self._tzinfo is not None else self._naive_key()
         return total_us / _US_PER_SECOND
 
@@ -1477,32 +1520,33 @@ class _DateTime(_Date):
         return _struct_time_from_wall(fields)
 
     def replace(self, *args: Any, **kwargs: Any) -> _DateTime:
-        if args:
-            raise TypeError(f"replace() takes no positional arguments ({len(args)} given)")
-        allowed = (
-            "year",
-            "month",
-            "day",
-            "hour",
-            "minute",
-            "second",
-            "microsecond",
-            "tzinfo",
-            "fold",
+        bound = _bind(
+            "replace",
+            args,
+            kwargs,
+            ("year", "month", "day", "hour", "minute", "second", "microsecond", "tzinfo"),
+            {
+                "year": self.year,
+                "month": self.month,
+                "day": self.day,
+                "hour": self._hour,
+                "minute": self._minute,
+                "second": self._second,
+                "microsecond": self._microsecond,
+                "tzinfo": self._tzinfo,
+            },
+            kwonly={"fold": _MISSING},
         )
-        for key in kwargs:
-            if key not in allowed:
-                raise TypeError(f"replace() got an unexpected keyword argument '{key}'")
-        year = _as_component("int", kwargs.get("year", self.year))
-        month = _as_component("int", kwargs.get("month", self.month))
-        day = _as_component("int", kwargs.get("day", self.day))
-        hour = _as_component("int", kwargs.get("hour", self._hour))
-        minute = _as_component("int", kwargs.get("minute", self._minute))
-        second = _as_component("int", kwargs.get("second", self._second))
-        microsecond = _as_component("int", kwargs.get("microsecond", self._microsecond))
-        tzinfo = kwargs.get("tzinfo", self._tzinfo)
-        if "fold" in kwargs:
-            _check_fold(_as_component("int", kwargs["fold"]))
+        year = _as_component("int", bound["year"])
+        month = _as_component("int", bound["month"])
+        day = _as_component("int", bound["day"])
+        hour = _as_component("int", bound["hour"])
+        minute = _as_component("int", bound["minute"])
+        second = _as_component("int", bound["second"])
+        microsecond = _as_component("int", bound["microsecond"])
+        tzinfo = bound["tzinfo"]
+        if bound["fold"] is not _MISSING:
+            _check_fold(_as_component("int", bound["fold"]))
         _check_year(year)
         _check_month(month)
         _check_day(year, month, day)
@@ -1615,10 +1659,11 @@ class _DateTime(_Date):
 
     @classmethod
     def fromordinal(cls, *args: Any, **kwargs: Any) -> _DateTime:
-        bound = _bind("fromordinal", args, kwargs, ("n",))
-        ordinal = _int_field(bound["n"])
+        _one_int_argument("datetime.fromordinal", args, kwargs)
+        ordinal = _as_component("int", args[0])
         if ordinal < 1:
             raise ValueError("ordinal must be >= 1")
+        _Date._from_ordinal(ordinal)
         return _DateTime._build(ordinal, 0, 0, 0, 0, None)
 
     @classmethod
@@ -1628,10 +1673,12 @@ class _DateTime(_Date):
         clock = bound["time"]
         tzinfo = bound["tzinfo"]
         if not isinstance(date, _Date):
-            raise TypeError(f"combine() argument 1 must be datetime.date, not {_type_label(date)}")
+            raise TypeError(
+                f"combine() argument 'date' must be datetime.date, not {_arg_name(date)}"
+            )
         if not isinstance(clock, _Time):
             raise TypeError(
-                f"combine() argument 2 must be datetime.time, not {_type_label(clock)}"
+                f"combine() argument 'time' must be datetime.time, not {_arg_name(clock)}"
             )
         if tzinfo is _MISSING:
             tzinfo = clock._tzinfo
@@ -3002,9 +3049,9 @@ def _match_offset(data: str, position: int) -> list[tuple[int, int]]:
 
 def _strptime_parse(text: Any, fmt: Any, *, leap_seconds: bool = False) -> dict[str, Any]:
     if not isinstance(text, str):
-        raise TypeError(f"strptime() argument 1 must be str, not {_type_label(text)}")
+        raise TypeError(f"strptime() argument 1 must be str, not {_arg_name(text)}")
     if not isinstance(fmt, str):
-        raise TypeError(f"strptime() argument 2 must be str, not {_type_label(fmt)}")
+        raise TypeError(f"strptime() argument 2 must be str, not {_arg_name(fmt)}")
     parts = _compile_format(fmt)
     result = _match_format(parts, 0, text, 0, {})
     if result is None:
@@ -3113,13 +3160,14 @@ _UTC = object.__new__(_TimeZone)
 _UTC._offset = _Delta._from_us(0)
 _UTC._name = None
 _TimeZone.utc = _UTC
-_TimeZone.min = _Constant(lambda: _TimeZone(_Delta._from_us(-86399 * _US_PER_SECOND)))
-_TimeZone.max = _Constant(lambda: _TimeZone(_Delta._from_us(86399 * _US_PER_SECOND)))
+_TimeZone.min = _Constant(lambda: _TimeZone(_Delta._from_us(-86340 * _US_PER_SECOND)))
+_TimeZone.max = _Constant(lambda: _TimeZone(_Delta._from_us(86340 * _US_PER_SECOND)))
 _UTC_SESSION = _TimeZone(_Delta._from_us(0), "UTC")
 _ZONE_NAMES = ("UTC", "GMT")
 
 _Delta.min = _Constant(lambda: _Delta._from_us(-999999999 * _US_PER_DAY))
 _Delta.max = _Constant(lambda: _Delta._from_us(999999999 * _US_PER_DAY + _US_PER_DAY - 1))
+_Delta.resolution = _Constant(lambda: _Delta._from_us(1))
 
 # --- the ``time`` module -------------------------------------------------------------------
 
@@ -3248,7 +3296,7 @@ def _time_strftime(interp: Any, *args: Any, **kwargs: Any) -> str:
         raise TypeError(f"strftime() takes at most 2 arguments ({len(args)} given)")
     fmt = args[0]
     if not isinstance(fmt, str):
-        raise TypeError(f"strftime() argument 1 must be str, not {_type_label(fmt)}")
+        raise TypeError(f"strftime() argument 1 must be str, not {_arg_name(fmt)}")
     if len(args) == 1:
         fields = _time_from_epoch(_epoch_seconds())
     else:
@@ -3437,9 +3485,7 @@ def build_types(interp: Any) -> SandboxModule:
 def _resolve_bases(interp: Any) -> Any:
     def resolve_bases(bases: Any) -> Any:
         if not isinstance(bases, tuple):
-            raise TypeError(
-                f"resolve_bases() argument 1 must be a tuple, not {_type_label(bases)}"
-            )
+            raise TypeError(f"resolve_bases() argument 1 must be a tuple, not {_arg_name(bases)}")
         resolved: list[Any] = []
         changed = False
         for base in bases:
@@ -3469,7 +3515,7 @@ def _hook_is_bound(value: Any) -> bool:
 
 def _get_original_bases(cls: Any) -> Any:
     if not isinstance(cls, SandboxClass):
-        raise TypeError(f"get_original_bases() argument must be a class, not {_type_label(cls)}")
+        raise TypeError(f"get_original_bases() argument must be a class, not {_arg_name(cls)}")
     found, value = cls.lookup("__orig_bases__")
     if found and isinstance(value, tuple):
         return value
