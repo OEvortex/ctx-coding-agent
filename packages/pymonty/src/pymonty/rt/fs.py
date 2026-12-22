@@ -332,9 +332,15 @@ class VirtualFS:
         if not name:
             _raise("is_dir", collapsed)
         _check_name(name, collapsed)
-        holder = _walk_required(mount, parent) if parent else mount.root
+        holder = (
+            _walk(mount, parent[len(mount.virtual_path) :].lstrip("/"), collapsed, quiet=True)
+            if parent
+            else mount.root
+        )
+        if holder is None:
+            _raise("not_found", collapsed)
         if not holder.is_dir:
-            _raise("not_dir", parent)
+            _raise("not_dir", collapsed)
         existing = holder.children.get(name)
         if existing is not None and existing.is_dir:
             _raise("is_dir", collapsed)
@@ -401,9 +407,15 @@ class VirtualFS:
         if not name:
             _raise("is_dir", collapsed)
         _check_name(name, collapsed)
-        holder = _walk_required(mount, parent) if parent else mount.root
+        holder = (
+            _walk(mount, parent[len(mount.virtual_path) :].lstrip("/"), collapsed, quiet=True)
+            if parent
+            else mount.root
+        )
+        if holder is None:
+            _raise("not_found", collapsed)
         if not holder.is_dir:
-            _raise("not_dir", parent)
+            _raise("not_dir", collapsed)
         existing = holder.children.get(name)
         if existing is not None and existing.is_dir:
             _raise("is_dir", collapsed)
@@ -430,9 +442,15 @@ class VirtualFS:
         if not name:
             _raise("exists", collapsed)
         _check_name(name, collapsed)
-        holder = _walk_required(mount, parent) if parent else mount.root
+        holder = (
+            _walk(mount, parent[len(mount.virtual_path) :].lstrip("/"), collapsed, quiet=True)
+            if parent
+            else mount.root
+        )
+        if holder is None:
+            _raise("not_found", collapsed)
         if not holder.is_dir:
-            _raise("not_dir", parent)
+            _raise("not_dir", collapsed)
         existing = holder.children.get(name)
         if existing is not None:
             if existing.is_dir and exist_ok:
@@ -522,8 +540,12 @@ class VirtualFS:
         src_parent, src_name = _split(src_path)
         dst_parent, dst_name = _split(dst_path)
         _check_name(dst_name, dst_path)
-        source = _walk_required(src_mount, src_path)
-        holder = _walk_required(src_mount, dst_parent) if dst_parent else src_mount.root
+        source = _walk_rename(src_mount, src_path, src_path, dst_path)
+        holder = (
+            _walk_rename(src_mount, dst_parent, src_path, dst_path)
+            if dst_parent
+            else src_mount.root
+        )
         if not holder.is_dir:
             _raise("not_dir", dst_parent)
         if dst_name in holder.children:
@@ -531,7 +553,7 @@ class VirtualFS:
             if existing.is_dir and not source.is_dir:
                 _raise("is_dir", dst_path)
             if existing.is_dir and source.is_dir and existing.children:
-                raise OSError(39, f"Directory not empty: {dst_path!r}")
+                raise OSError(39, f"Directory not empty: {src_path!r} -> {dst_path!r}")
             if not existing.is_dir and source.is_dir:
                 _raise("not_dir", dst_path)
         src_holder = _walk_required(src_mount, src_parent) if src_parent else src_mount.root
@@ -688,6 +710,14 @@ def _walk_required(mount: Mount, collapsed: str) -> _Node:
     relative = collapsed[len(mount.virtual_path) :].lstrip("/")
     node = _walk(mount, relative, collapsed)
     assert node is not None
+    return node
+
+
+def _walk_rename(mount: Mount, collapsed: str, src: str, dst: str) -> _Node:
+    """``rename``'s lookup: CPython names both ends when either one is missing."""
+    node = _walk(mount, collapsed[len(mount.virtual_path) :].lstrip("/"), collapsed, quiet=True)
+    if node is None:
+        raise FileNotFoundError(2, f"No such file or directory: {src!r} -> {dst!r}")
     return node
 
 

@@ -1939,16 +1939,22 @@ class _PathBase:
         return self._fs().read_bytes(self.spelling)
 
     def write_text(
-        self, data: str, encoding: Any = None, errors: Any = None, newline: Any = None
+        self, data: Any, encoding: Any = None, errors: Any = None, newline: Any = None
     ) -> int:
         del encoding, errors
+        if not isinstance(data, str):
+            raise EXCEPTION_CLASSES["TypeError"](f"data must be str, not {_type_name(data)}")
         handle = self.open("w", newline=newline)
         written = handle.write(data)
         handle.close()
         return written
 
     def write_bytes(self, data: Any) -> int:
-        return self._fs().write_bytes(self.spelling, data)
+        if not isinstance(data, bytes | bytearray | memoryview):
+            raise EXCEPTION_CLASSES["TypeError"](
+                f"memoryview: a bytes-like object is required, not {_type_name(data)!r}"
+            )
+        return self._fs().write_bytes(self.spelling, bytes(data))
 
     def open(self, mode: Any = "r", *args: Any, **kwargs: Any) -> Any:
         return vfs.open_file(
@@ -2034,10 +2040,10 @@ class _PathBase:
         self._fs().create(self.spelling, truncate=False)
 
 
-#: Arity and keyword errors name the sandbox's class, not this file's base.
-_PathBase.walk.__qualname__ = "Path.walk"
-_PathBase.glob.__qualname__ = "Path.glob"
-_PathBase.rglob.__qualname__ = "Path.rglob"
+#: CPython's binding errors name the sandbox's class, so they must not read `_PathBase`.
+for _path_member, _path_member_value in vars(_PathBase).items():
+    if not _path_member.startswith("__") and callable(_path_member_value):
+        _path_member_value.__qualname__ = f"Path.{_path_member}"
 
 
 def _path_join(parts: Any) -> str:

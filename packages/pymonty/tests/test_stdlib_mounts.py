@@ -580,6 +580,61 @@ def test_path_glob_never_crosses_out_of_the_mounts() -> None:
         assert session.feed_run("list((root / 'subdir').glob('../../*'))") == []
 
 
+def test_path_methods_name_themselves_as_the_reference_does(mounted: Any) -> None:
+    """CPython's binding errors spell the sandbox class, so `mkdir` must not read `_PathBase`."""
+    for call, expected in (
+        (
+            "root.mkdir(0o777, False, False, 'extra')",
+            "TypeError: Path.mkdir() takes from 1 to 4 positional arguments but 5 were given",
+        ),
+        (
+            "root.mkdir(bogus=True)",
+            "TypeError: Path.mkdir() got an unexpected keyword argument 'bogus'",
+        ),
+        (
+            "root.mkdir(0o777, True, parents=False)",
+            "TypeError: Path.mkdir() got multiple values for argument 'parents'",
+        ),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            mounted.feed_run(call)
+        assert str(exc_info.value) == expected, call
+
+
+def test_path_write_and_rename_name_the_argument_or_both_paths(mounted: Any) -> None:
+    """`write_text`'s type check and `rename`'s errors carry CPython's own wordings."""
+    for call, expected in (
+        ("(root / 'hello.txt').write_text(123)", "TypeError: data must be str, not int"),
+        (
+            "(root / 'hello.txt').write_bytes(123)",
+            "TypeError: memoryview: a bytes-like object is required, not 'int'",
+        ),
+        (
+            "(root / 'nope.txt').rename(root / 'new.txt')",
+            "FileNotFoundError: [Errno 2] No such file or directory: "
+            "'/mnt/nope.txt' -> '/mnt/new.txt'",
+        ),
+        (
+            "(root / 'missing' / 'child').mkdir()",
+            "FileNotFoundError: [Errno 2] No such file or directory: '/mnt/missing/child'",
+        ),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            mounted.feed_run(call)
+        assert str(exc_info.value) == expected, call
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run(
+            "(root / 'from_dir').mkdir()\n"
+            "(root / 'from_dir' / 'moved.txt').write_text('x')\n"
+            "(root / 'to_dir').mkdir()\n"
+            "(root / 'to_dir' / 'existing.txt').write_text('x')\n"
+            "(root / 'from_dir').rename(root / 'to_dir')"
+        )
+    assert str(exc_info.value) == (
+        "OSError: [Errno 39] Directory not empty: '/mnt/from_dir' -> '/mnt/to_dir'"
+    )
+
+
 def test_os_walk_yields_the_callers_spelling(mounted: Any) -> None:
     """``os.walk`` keeps ``os.path.join`` spellings and yields strings, not ``Path`` objects."""
     assert mounted.feed_run("import os\n[(top, dirs) for top, dirs, _ in os.walk('.')]") == [
