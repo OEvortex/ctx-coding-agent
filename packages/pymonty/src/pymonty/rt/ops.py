@@ -437,6 +437,36 @@ def truth(interp: Any, value: Any) -> bool:
         raise interp.fail(exc) from None
 
 
+def ternary_pow(interp: Any, base: Any, exponent: Any, modulus: Any) -> Any:
+    """``pow(base, exponent, modulus)`` over the two dunders, which carry the modulus too.
+
+    ``value.rs:py_pow`` runs the same left-then-reflected order as ``**`` — same-class instances
+    skip the retry, a subclass that overrides ``__rpow__`` goes first — and gives both hooks the
+    modulus. Everything else about the modular form (the float, integer and zero-modulus
+    refusals, in CPython's order) stays with the caller, which sees the sentinel here.
+    """
+    if _subclass_overrides(interp, base, exponent, "__rpow__"):
+        result = interp.call_dunder(exponent, "__rpow__", (base, modulus))
+        if result is not _NOT_IMPLEMENTED:
+            return result
+        if _is_instance(interp, base):
+            result = interp.call_dunder(base, "__pow__", (exponent, modulus))
+            if result is not _NOT_IMPLEMENTED:
+                return result
+        return _NOT_IMPLEMENTED
+    if _is_instance(interp, base):
+        result = interp.call_dunder(base, "__pow__", (exponent, modulus))
+        if result is not _NOT_IMPLEMENTED:
+            return result
+    if _is_instance(interp, base) and _is_instance(interp, exponent) and base.cls is exponent.cls:
+        return _NOT_IMPLEMENTED
+    if _is_instance(interp, exponent):
+        result = interp.call_dunder(exponent, "__rpow__", (base, modulus))
+        if result is not _NOT_IMPLEMENTED:
+            return result
+    return _NOT_IMPLEMENTED
+
+
 #: The largest length CPython accepts, ``ssize_t`` on a 64-bit host.
 _SSIZE_MAX = 2**63 - 1
 

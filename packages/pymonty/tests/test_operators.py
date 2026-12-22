@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from conftest import RunMonty
+from pymonty import MontyRuntimeError
 
 
 @pytest.mark.parametrize(
@@ -183,3 +184,40 @@ def test_ternary_precedence(monty_run: RunMonty):
 
 def test_attribute_and_call_precedence(monty_run: RunMonty):
     assert monty_run('"a,b".split(",")[1]') == "b"
+
+
+def test_three_argument_pow_reaches_the_reflected_dunder(monty_run: RunMonty):
+    """value.rs: ``py_pow`` gives ``__pow__``/``__rpow__`` the modulus and keeps the ** order."""
+    code = """
+class R:
+    def __rpow__(self, other, modulus):
+        return ('rpow', other, modulus)
+
+class A:
+    def __pow__(self, other, modulus):
+        return NotImplemented
+    def __rpow__(self, other, modulus):
+        return 'peer reflected'
+
+pow(2, R(), 1000)
+"""
+    assert monty_run(code) == ("rpow", 2, 1000)
+    peer = """
+class Peer:
+    def __pow__(self, other, modulus):
+        return NotImplemented
+    def __rpow__(self, other, modulus):
+        return 'peer reflected'
+pow(Peer(), Peer(), 2)
+"""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(peer)
+    assert str(exc_info.value) == (
+        "TypeError: unsupported operand type(s) for ** or pow(): 'Peer', 'Peer', 'int'"
+    )
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("pow(2.0, 3, 5)")
+    assert str(exc_info.value) == (
+        "TypeError: pow() 3rd argument not allowed unless all arguments are integers"
+    )
+    assert str(monty_run("from decimal import Decimal\npow(2, Decimal(10), 1000)")) == "24"
