@@ -19,6 +19,7 @@ from pymonty import Monty, MontyComplete, MontyRuntimeError, MontySession
 from pymonty.rt import fs as vfs
 from pymonty.rt.hostmodules import (
     ExternalModule,
+    FileModule,
     HostModule,
     ModuleStore,
     find_module_file,
@@ -623,21 +624,27 @@ def test_the_store_keeps_one_function_per_dotted_path() -> None:
 def test_the_store_reports_the_prefix_that_answered_nothing() -> None:
     store = ModuleStore({"tools": tools_module()})
     assert store.lookup("tools.nested")[0] is not None
-    assert store.lookup("tools.nope") == (None, "tools.nope")
-    assert store.lookup("tools.nested.nope.deeper") == (None, "tools.nested.nope")
-    assert store.lookup("tools.add_ints") == (None, "tools.add_ints")
+    assert store.lookup("tools.nope") == (None, "No module named 'tools.nope'")
+    assert store.lookup("tools.nested.nope.deeper") == (
+        None,
+        "No module named 'tools.nested.nope'",
+    )
+    assert store.lookup("tools.add_ints") == (None, "No module named 'tools.add_ints'")
 
 
-def test_a_store_without_entries_answers_nothing() -> None:
+def test_a_store_without_entries_has_no_opinion() -> None:
+    """``None`` means nothing here knows the name, so the import gate names it itself."""
     store = ModuleStore()
-    assert store.lookup("tools") == (None, "tools")
+    assert store.lookup("tools") == (None, None)
+    assert store.lookup("tools.sub") == (None, None)
 
 
 def test_run_module_source_builds_the_module_namespace() -> None:
     with Monty() as pool, pool.checkout() as session:
         session.feed_run("pass")
         module = run_module_source(session._interp, "helper", "/work/helper.py", "VALUE = 6\n")
-    assert isinstance(module, HostModule)
+    assert isinstance(module, FileModule)
     assert module.name == "helper"
     assert module.attrs["VALUE"] == 6
     assert module.attrs["__file__"] == "/work/helper.py"
+    assert repr(module) == "<module 'helper' from '/work/helper.py'>"

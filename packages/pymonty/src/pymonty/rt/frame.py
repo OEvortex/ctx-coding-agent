@@ -30,10 +30,12 @@ class Frame:
 
     __slots__ = (
         "current_exc",
+        "explicit_ns",
         "generator",
         "globals",
         "interp",
         "locals",
+        "module_package",
         "name",
         "owner_class",
         "parent",
@@ -71,6 +73,10 @@ class Frame:
         )
         self.pos: tuple[int, int, int, int] = (1, 0, 1, 0)
         self.current_exc: MontyExit | None = None
+        #: ``exec()``/``eval()`` given its own namespace resolves host names and packages there.
+        self.explicit_ns = False
+        #: The package a module file's frame imports against; ``None`` for a feed.
+        self.module_package: str | None = None
         self.generator: Any = None
 
     # -- traceback

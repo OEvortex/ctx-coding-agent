@@ -79,7 +79,9 @@ class Monty:
             raise TypeError("type_check_* options require type_check=True")
         zone = _checkout_timezone(timezone, os_policy)
         environment = _checkout_environ(os_policy)
-        module_store = None if external_modules is None else import_module_store(external_modules)
+        # A session without `external_modules` still searches module files, so the store exists
+        # either way; it simply has no host modules in it.
+        module_store = import_module_store(external_modules)
         del assert_message_annotations
         session = MontySession(
             script_name=script_name, limits=LimitConfig.from_mapping(limits), timezone=zone
