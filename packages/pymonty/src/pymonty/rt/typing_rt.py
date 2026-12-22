@@ -243,6 +243,56 @@ class _ForwardRef:
     def __owner__(self) -> Any:
         return self._owner
 
+    def evaluate(
+        self,
+        *,
+        globals: Any = None,
+        locals: Any = None,
+        type_params: Any = None,
+        owner: Any = None,
+        format: Any = None,
+    ) -> Any:
+        """Evaluate the reference's text, as ``annotationlib.md`` §ForwardRef describes.
+
+        ``VALUE`` resolves the text or raises; ``FORWARDREF`` turns what it cannot resolve into
+        references again. With no ``globals`` and no ``owner`` only the builtins are visible, an
+        ``owner`` supplies the session's globals, and a ``module=`` name is found before that
+        module is imported when the sandbox implements it.
+        """
+        del type_params
+        named = _format_code(format)
+        if named is not None and named not in (VALUE, FORWARDREF):
+            # `evaluate` takes VALUE and FORWARDREF only, and the reference carries the format's
+            # number as the NotImplementedError's message.
+            raise NotImplementedError(str(named))
+        code = _parse_format(format, none_is_value=True)
+        interp = _active()
+        globals_ns = _namespace(globals, "ForwardRef.evaluate", "globals")
+        locals_ns = _namespace(locals, "ForwardRef.evaluate", "locals")
+        if globals_ns is None and owner is None and self._module is not None:
+            globals_ns = _forward_module_globals(interp, self._module)
+        scopes = _Scopes(globals_ns, locals_ns)
+        frame = _AnnotationFrame(
+            interp,
+            _program_of(interp),
+            scopes.globalns,
+            scopes.localns,
+            globals_first=scopes.globals_first,
+            missing=_RAISE if code == VALUE else _STRINGIFY,
+            owner=owner if owner is not None else self._owner,
+            is_class=self._is_class,
+        )
+        value = _evaluate_text_plain(self._text, frame)
+        if code == FORWARDREF and isinstance(value, str):
+            return _ForwardRef(
+                value,
+                module=self._module,
+                owner=self._owner,
+                is_argument=self._is_argument,
+                is_class=self._is_class,
+            )
+        return value
+
     def __repr__(self) -> str:
         extra = ""
         if self._is_class:
@@ -1424,6 +1474,32 @@ def _parse_format(value: Any, *, none_is_value: bool) -> int:
 
 def _value_error(message: str) -> MontyExit:
     return _error("ValueError", message)
+
+
+def _forward_module_globals(interp: Any, module: Any) -> Any:
+    """The globals a ``ForwardRef(..., module=...)`` evaluates against, or ``None``.
+
+    A module the sandbox implements is built on the spot, so a native module resolves before it is
+    imported; a module from a file must already be imported, and a host module is never found —
+    which is what ``annotationlib.md`` documents.
+    """
+    if not isinstance(module, str) or not module:
+        return None
+    from pymonty.rt.modules import available, import_module
+
+    store = getattr(interp, "host_modules", None)
+    files = {} if store is None else store.file_modules
+    loaded = interp._modules.get(module) or files.get(module)
+    if loaded is not None:
+        return getattr(loaded, "attrs", None)
+    if module not in available():
+        # A module from a file or from the host is found only once it is imported.
+        return None
+    try:
+        built = import_module(interp, module)
+    except MontyExit:
+        return None
+    return getattr(built, "attrs", None)
 
 
 def _namespace(value: Any, function: str, param: str) -> dict[str, Any] | None:
