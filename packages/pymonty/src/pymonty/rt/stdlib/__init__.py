@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pymonty.rt.classes import NativeFunction
+from pymonty.rt.classes import NativeClass, NativeFunction, SandboxClass
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 from pymonty.rt.stdlib import algos, data, hostmods, maths, pydantic_rt, texts, times
 from pymonty.rt.stdlib._facade import SandboxModule
@@ -119,6 +119,46 @@ BUILDERS: dict[str, Any] = {
     "typing": hostmods.build_typing,
     "unicodedata": texts.build_unicodedata,
 }
+
+
+def _declare_module(builder: Any) -> Any:
+    """Wrap a builder so each class it exports reports the module that defines it.
+
+    ``datetime.date.__module__`` is ``datetime`` even though this port builds the class in
+    ``pymonty.rt.stdlib.times``. A builder that already names a module — ``_csv`` for
+    ``csv.Error``, ``_io`` for ``io.StringIO`` — keeps its own answer.
+    """
+
+    def build(interp: Any) -> SandboxModule:
+        module = builder(interp)
+        for value in module.attrs.values():
+            if isinstance(value, SandboxClass):
+                existing = value.namespace.get("__module__")
+                if not isinstance(existing, str) or existing.startswith("pymonty"):
+                    # ``__module__`` keeps the host module other seams read; the name a
+                    # snippet sees is recorded beside it.
+                    value.namespace["__sandbox_module__"] = module.name
+            elif isinstance(value, NativeClass | type) and interp is not None:
+                # A native class, and a host class a builder exports as its own, answer the
+                # module a snippet imports them from. A host class the port did not define (a
+                # re-exported builtin such as ``io.BlockingIOError``) keeps its own answer.
+                key = value.cls if isinstance(value, NativeClass) else value
+                host_module = getattr(key, "__module__", "") or ""
+                if not host_module.startswith("pymonty"):
+                    continue
+                display = value.display if isinstance(value, NativeClass) else None
+                # A qualified display already names its module: ``_io.StringIO`` stays ``_io``
+                # even though the ``io`` module re-exports it.
+                if isinstance(display, str) and "." in display:
+                    interp.native_modules.setdefault(key, display.rsplit(".", 1)[0])
+                else:
+                    interp.native_modules.setdefault(key, module.name)
+        return module
+
+    return build
+
+
+BUILDERS = {name: _declare_module(builder) for name, builder in BUILDERS.items()}
 
 #: Reference modules this port does not implement, each with the reason.
 UNSUPPORTED: dict[str, str] = {}

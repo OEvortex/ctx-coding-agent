@@ -947,9 +947,9 @@ def test_no_host_objects_reach_the_sandbox(monty_run: RunMonty) -> None:
         "r = random.Random(1)\n"
         "type(d).__name__, type(r).__name__, type(decimal.getcontext()).__name__"
     ) == ("Decimal", "Random", "Context")
-    assert (
-        monty_run("import decimal\nd = decimal.Decimal('1.5')\ntype(d).__module__") == "__main__"
-    )
+    # The reference names the module a snippet imports the class from (``decimal.Decimal``,
+    # ``class__type_introspection``), not the file this port builds it in.
+    assert monty_run("import decimal\nd = decimal.Decimal('1.5')\ntype(d).__module__") == "decimal"
 
 
 def test_every_module_answers_with_sandbox_values(monty_run: RunMonty) -> None:

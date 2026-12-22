@@ -185,7 +185,9 @@ def make_dataclass_decorator(interp: Any) -> Any:
         cls: Any = None, /, *, eq: bool = True, frozen: bool = False, **options: Any
     ) -> Any:
         for name in _OPTIONS_REFUSED:
-            if name in options and options[name] is not _OPTIONS_REFUSED[name]:
+            # The reference reads each option for truth, so ``eq=(1,)`` enables equality and
+            # ``match_args=()`` disables it, whatever object carries the answer.
+            if name in options and bool(options[name]) is not _OPTIONS_REFUSED[name]:
                 raise MontyExit(
                     EXCEPTION_CLASSES["NotImplementedError"](
                         f"dataclass() does not yet support the {name} option"
@@ -276,40 +278,47 @@ def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
         _Spec(name, item.default, item.default_factory)
         for name, item in zip(names, fields, strict=True)
     ]
-    # The hook is decided now: CPython bakes the call into the generated ``__init__``.
+    # Whether the hook exists is decided now, but the generated ``__init__`` reads
+    # ``self.__post_init__`` per call, so a later reassignment on the class wins.
     found_post_init, post_init = cls.lookup("__post_init__")
     if found_post_init:
         try:
             # A descriptor the class namespace holds is read with no instance; one whose
             # ``__get__`` refuses means there is no hook at all.
-            post_init = interp.unbind_descriptor(post_init, cls)
+            interp.unbind_descriptor(post_init, cls)
         except MontyExit as exc:
             if not isinstance(exc.value, AttributeError):
                 raise
-            post_init = None
+            found_post_init = False
     # A dunder the class body wrote itself stays: the decorator only fills in the missing ones.
     written = cls.namespace
     if not callable(written.get("__init__")):
-        cls.namespace["__init__"] = _make_init(
-            interp, cls, specs, post_init if found_post_init else None
-        )
+        cls.namespace["__init__"] = _make_init(interp, cls, specs, found_post_init, frozen=frozen)
     if not callable(written.get("__repr__")):
         cls.namespace["__repr__"] = _make_repr(interp, cls, specs)
     body_eq = callable(written.get("__eq__"))
-    body_hash = "__hash__" in written
+    class_hash = written.get("__hash__", MISSING)
+    # CPython's ``has_explicit_hash``: the ``None`` class creation inserts beside a body
+    # ``__eq__`` is the implicit opt-out, not an author's answer.
+    has_explicit_hash = not (class_hash is MISSING or (class_hash is None and body_eq))
     if eq and not body_eq:
         cls.namespace["__eq__"] = _make_eq(interp, cls, specs)
     if eq:
-        if body_hash and not body_eq:
-            # A ``__hash__`` written without an ``__eq__`` beside it is the author's own.
+        if has_explicit_hash:
+            # A ``__hash__`` the body wrote is the author's own, keyed on or left out.
             pass
         elif frozen:
-            # The decorator writes the hash after the body ran, so a ``None`` sitting beside a
-            # body ``__eq__`` is the opt-out ``type`` inserted and does not survive.
             cls.namespace["__hash__"] = _make_hash(interp, cls, specs)
-        elif not body_eq:
+        else:
             cls.namespace["__hash__"] = None
     if frozen:
+        if "__setattr__" in cls.namespace:
+            # CPython's ``_set_new_attribute`` refuses to replace one it finds there.
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"Cannot overwrite attribute __setattr__ in class {cls.bare_name()}"
+                )
+            )
         setattr_fn, delattr_fn = _frozen_setattr(interp, cls, specs)
         cls.namespace["__setattr__"] = setattr_fn
         cls.namespace["__delattr__"] = delattr_fn
@@ -496,7 +505,17 @@ def _sandbox_def(
     return function
 
 
-def _make_init(interp: Any, cls: SandboxClass, fields: list[Any], post_init: Any) -> Any:
+def _store_field(interp: Any, instance: Any, name: str, value: Any, *, frozen: bool) -> None:
+    """CPython's generated ``__init__``: ``object.__setattr__`` when frozen, else ``self.x``."""
+    if frozen:
+        interp.object_setattr(instance, name, value)
+    else:
+        interp.setattr(instance, name, value)
+
+
+def _make_init(
+    interp: Any, cls: SandboxClass, fields: list[Any], post_init: bool, *, frozen: bool
+) -> Any:
     receiver = "__dataclass_self__" if any(item.name == "self" for item in fields) else "self"
     namespace: dict[str, Any] = {}
     parameters = [receiver]
@@ -514,9 +533,9 @@ def _make_init(interp: Any, cls: SandboxClass, fields: list[Any], post_init: Any
         for item, value in zip(fields, values, strict=False):
             if value is _FACTORY_SENTINEL:
                 value = interp.call(item.default_factory, (), {}, None)
-            instance.attrs[item.name] = value
-        if post_init is not None:
-            interp.call(post_init, (instance,), {}, None)
+            _store_field(interp, instance, item.name, value, frozen=frozen)
+        if post_init:
+            interp.call(interp.getattr(instance, "__post_init__"), (), {}, None)
 
     namespace["_DC_FACTORY"] = _FACTORY_SENTINEL
     namespace["_dc_init"] = NativeFunction("_dc_init", dc_init)
@@ -650,9 +669,13 @@ def frozen_error(name: str) -> MontyExit:
 
 def build_module(interp: Any, module_class: Any) -> Any:
     """The ``dataclasses`` module: the two helpers, the sentinel, ``Field`` and the error."""
-    field_class = NativeClass("Field", SandboxField, None, interp)
-    params_class = NativeClass("_DataclassParams", _DataclassParams, None, interp)
+    # Each type reports the module a snippet imports it from, not the file it lives in.
+    field_class = NativeClass("Field", SandboxField, "dataclasses.Field", interp)
+    params_class = NativeClass(
+        "_DataclassParams", _DataclassParams, "dataclasses._DataclassParams", interp
+    )
     missing_class = NativeClass("_MISSING_TYPE", MissingType, "dataclasses._MISSING_TYPE", interp)
+    interp.native_modules.setdefault(FrozenInstanceError, "dataclasses")
     interp.native_classes.setdefault(SandboxField, field_class)
     interp.native_classes.setdefault(_DataclassParams, params_class)
     interp.native_classes.setdefault(MissingType, missing_class)

@@ -472,7 +472,9 @@ try:
     frozen()
 except TypeError as exc:
     missing = str(exc)
-(type(ByKeyword.__dataclass_params__).__name__, frozen(cls=ByKeyword) is ByKeyword, missing)
+class Plain:
+    pass
+(type(ByKeyword.__dataclass_params__).__name__, frozen(cls=Plain) is Plain, missing)
 """
     assert monty_run(code) == (
         "_DataclassParams",

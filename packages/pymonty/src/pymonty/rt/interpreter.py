@@ -135,6 +135,9 @@ _ALLOWED_DUNDERS = frozenset(
     {
         "__class__",
         "__name__",
+        # A native callable names its own place: ``'abc'.maketrans.__qualname__`` is
+        # ``str.maketrans``.
+        "__qualname__",
         "__doc__",
         "__len__",
         "__contains__",
@@ -290,6 +293,8 @@ class Interpreter:
         self.native_classes: dict[type, NativeClass] = {
             value.cls: value for value in self.builtins.values() if isinstance(value, NativeClass)
         }
+        #: The module a native class reports as ``__module__``, filled in as modules are built.
+        self.native_modules: dict[Any, str] = {}
         # ``typing``'s value types exist before the module is imported: ``list[int]`` builds a
         # ``types.GenericAlias`` and ``int | None`` a ``typing.Union`` either way.
         from pymonty.rt.typing_rt import register_types
@@ -858,6 +863,11 @@ class Interpreter:
         # A class compiled from a vendored module carries its module in the display name, as a
         # CPython class does; ``__name__`` still reads bare and ``__module__`` reads the module.
         display = node["name"] if module == "__main__" else f"{module}.{node['name']}"
+        doc = _docstring(node["body"])
+        if doc is not None:
+            # CPython binds the docstring in the class namespace before the body runs, so a
+            # body that reads ``__doc__`` sees it; assigning it there still overrides it.
+            namespace["__doc__"] = doc
         cls = SandboxClass(display, node["name"], tuple(bases), namespace, self)
         class_frame = Frame(
             node["name"],
@@ -871,9 +881,6 @@ class Interpreter:
         )
         self._class_frames[cls] = class_frame
         self.exec_block(node["body"], class_frame)
-        doc = _docstring(node["body"])
-        if doc is not None:
-            namespace["__doc__"] = doc
         self.set_class_hooks(cls, keywords)
         result: Any = cls
         for decorator in reversed(decorators):
@@ -886,6 +893,16 @@ class Interpreter:
             hook = self._descriptor_hook(value, "__set_name__")
             if hook is not None:
                 self.call(hook, (cls, name), {}, None)
+        if "__eq__" in cls.namespace and "__hash__" not in cls.namespace:
+            # ``type`` gives a class that defines equality the identity-hash opt-out, so its
+            # instances are unhashable until the body writes ``__hash__`` too.
+            cls.namespace["__hash__"] = None
+        for name in _IMPLICIT_CLASSMETHODS:
+            member = cls.namespace.get(name)
+            if isinstance(member, SandboxFunction):
+                # ``type.__new__`` wraps these two hooks in a classmethod, so a body's plain
+                # ``def`` binds the class; assigning one after creation does not.
+                cls.namespace[name] = classmethod(member)
         found, hook = False, None
         for klass in cls.mro[1:]:
             if "__init_subclass__" in klass.namespace:
@@ -1623,13 +1640,17 @@ class Interpreter:
             return True
         if kind == "MatchClass":
             cls = self.eval(pattern["cls"], frame)
+            if not isinstance(cls, SandboxClass | NativeClass | type):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"]("class pattern must refer to a class")
+                )
             if not self.isinstance_(subject, cls):
                 return False
             positional = pattern["patterns"]
             if positional and self._self_matching(cls):
                 # CPython's self-matching builtin types take one sub-pattern bound to the
                 # subject itself: `case str(text)` binds the whole string.
-                attributes: list[Any] = [_SELF_MATCH]
+                attributes: list[Any] = self._match_self(cls, len(positional))
             else:
                 attributes = self._match_args(cls, len(positional)) if positional else []
             for name, sub in zip(attributes, positional, strict=False):
@@ -1713,6 +1734,17 @@ class Interpreter:
         Counter(c)``.
         """
         return isinstance(cls, NativeClass) and issubclass(cls.cls, _SELF_MATCH_TUPLE)
+
+    def _match_self(self, cls: Any, wanted: int) -> list[Any]:
+        """A self-matching builtin accepts exactly one positional sub-pattern."""
+        if wanted > 1:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{self.pattern_class_name(cls)}() accepts 1 positional sub-pattern "
+                    f"({wanted} given)"
+                )
+            )
+        return [_SELF_MATCH]
 
     def _match_args(self, cls: Any, wanted: int) -> list[Any]:
         """``cls.__match_args__``, validated the way CPython validates it for a class pattern."""
@@ -2272,6 +2304,16 @@ class Interpreter:
                 return obj.name
             if name == "__doc__":
                 return getattr(obj.cls, "__doc__", None)
+            if name == "__module__":
+                # A native class names the module a snippet imports it from, not the port's
+                # own implementation module: ``datetime.date`` and ``_io.StringIO``.
+                declared = self.native_modules.get(obj.cls)
+                if declared is not None:
+                    return declared
+                display = obj.display
+                if isinstance(display, str) and "." in display:
+                    return display.rsplit(".", 1)[0]
+                return getattr(obj.cls, "__module__", None)
             try:
                 return self.getattr_host_value(obj.cls, name)
             except MontyExit as exc:
@@ -2326,10 +2368,19 @@ class Interpreter:
                 )
                 if data or name not in instance.attrs:
                     return self.call(getter, (instance, instance.cls), {}, None)
+            elif (
+                self._descriptor_hook(attr, "__set__") is not None
+                or self._descriptor_hook(attr, "__delete__") is not None
+            ):
+                # A data descriptor with no ``__get__`` reads as the class member itself.
+                return attr
         if name in instance.attrs:
             return instance.attrs[name]
         if found:
             return self.bind_descriptor(attr, instance, instance.cls)
+        if name == "__doc__":
+            # An instance reports its class's docstring, which is ``None`` when it has none.
+            return instance.cls.namespace.get("__doc__")
         found_getattr, hook = instance.cls.lookup("__getattr__")
         if found_getattr:
             return self.call(hook, (instance, name), {}, None)
@@ -2415,7 +2466,20 @@ class Interpreter:
         get = getattr(type(attr), "__get__", None)
         if get is not None and obj is not None:
             # A host descriptor (a bound method kept on a native class) binds to the instance.
-            return get(attr, obj, owner)
+            try:
+                return get(attr, obj, owner)
+            except TypeError as exc:
+                # The host descriptor saw our internal value: name the sandbox class instead.
+                message = str(exc)
+                if isinstance(obj, SandboxInstance):
+                    message = message.replace("'SandboxInstance'", f"'{obj.cls.bare_name()}'")
+                raise MontyExit(EXCEPTION_CLASSES["TypeError"](message)) from None
+        if isinstance(attr, MethodType | BuiltinMethodType | MethodWrapperType) and not hasattr(
+            attr, "__get__"
+        ):
+            # A C function keeps its own identity wherever it is read: ``str.maketrans`` stored
+            # on a class body reads the same object from the class, an instance and ``super``.
+            return attr
         if callable(attr) and obj is not None and not isinstance(attr, SandboxClass | NativeClass):
             # CPython passes the receiver to a class member that is callable but not itself a
             # descriptor, such as a ``functools.partial`` standing in for a hook. A class member
@@ -2431,6 +2495,9 @@ class Interpreter:
         if name == "__qualname__":
             return cls.namespace.get("__qualname__", cls.bare_name())
         if name == "__module__":
+            declared = cls.namespace.get("__sandbox_module__")
+            if isinstance(declared, str):
+                return declared
             return cls.namespace.get("__module__", "__main__")
         if name == "__doc__":
             return cls.namespace.get("__doc__")
@@ -2594,6 +2661,8 @@ class Interpreter:
     def getattr_type_object(self, obj: TypeObject, name: str) -> Any:
         if name in ("__name__", "__qualname__"):
             return obj.name
+        if name == "__module__":
+            return self.native_modules.get(obj, "builtins")
         if name == "__doc__":
             return obj.doc
         found, value = type_object_member(self, obj, name)
@@ -2637,6 +2706,38 @@ class Interpreter:
             # classes.md: a `property`/`classmethod`/`staticmethod` exposes its descriptor
             # protocol for explicit calls (`property(len).__get__([1, 2])`).
             try:
+                hook = getattr(obj, name)
+            except AttributeError:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '{name}'"
+                    )
+                ) from None
+            if name == "__get__" and isinstance(obj, classmethod):
+                # ``classmethod.__get__`` binds to ``type(receiver)``, or to the class it is
+                # given: a sandbox receiver binds to the sandbox class, never to the host
+                # dataclass that models it.
+                def bind(receiver: Any = None, owner: Any = None) -> Any:
+                    if isinstance(receiver, SandboxClass):
+                        return hook(None, receiver if owner is None else owner)
+                    if isinstance(receiver, SandboxInstance):
+                        return hook(None, receiver.cls if owner is None else owner)
+                    return hook(receiver, owner)
+
+                return NativeFunction("__get__", bind)
+            if isinstance(obj, property) and name in ("__get__", "__set__", "__delete__"):
+                return NativeFunction(name, _property_access(hook))
+            return hook
+        if isinstance(obj, classmethod | staticmethod) and name in (
+            "__func__",
+            "__wrapped__",
+            "__name__",
+            "__qualname__",
+            "__doc__",
+        ):
+            # The two decorator members carry the function they wrap, which a snippet may read
+            # to build a decorator of its own.
+            try:
                 return getattr(obj, name)
             except AttributeError:
                 raise MontyExit(
@@ -2644,7 +2745,15 @@ class Interpreter:
                         f"'{self.type_name(obj)}' object has no attribute '{name}'"
                     )
                 ) from None
+        if name in _DESCRIPTOR_SPECIALS and obj in _DESCRIPTOR_TYPES:
+            # The type object behind a native descriptor answers its own slots unbound:
+            # ``type(list.append).__get__(list.append, items)`` is the bound method again.
+            return getattr(obj, name)
         if isinstance(obj, type):
+            if name == "__module__":
+                declared = self.native_modules.get(obj)
+                if declared is not None:
+                    return declared
             # classes.md lets a class decorator read these; the type object carries them, and
             # the bases and MRO map to the sandbox values that name them.
             found, value = type_object_member(self, obj, name)
@@ -2696,6 +2805,9 @@ class Interpreter:
                 return self.native_classes.get(value, value)
             return value
         if name == "__module__":
+            declared = self.native_modules.get(obj if isinstance(obj, type) else type(obj))
+            if declared is not None:
+                return declared
             # An instance has none of its own: it reports the class's, as CPython does.
             return getattr(type(obj), "__module__", None)
         if name in _DUMPER:
@@ -2835,6 +2947,33 @@ class Interpreter:
         self.call(hook, (instance,), {}, None)
         return True
 
+    def getitem_class(self, cls: SandboxClass, key: Any) -> Any:
+        """``Cls[key]``: ``__class_getitem__`` bound to the class, as CPython's implicit hook."""
+        found, member = cls.lookup("__class_getitem__")
+        if not found:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"type '{cls.bare_name()}' is not subscriptable")
+            )
+        if isinstance(member, classmethod):
+            # Only the hook ``type.__new__`` wrapped binds the class; a plain function assigned
+            # after creation takes the key alone, as CPython's does.
+            member = self.bind_descriptor(member, cls, cls)
+        return self.call(member, (key,), {}, None)
+
+    def object_setattr(self, instance: SandboxInstance, name: str, value: Any) -> None:
+        """``object.__setattr__``: a data descriptor on the class takes the value, else the dict.
+
+        A frozen dataclass's ``__setattr__`` refuses every write, so its generated ``__init__``
+        and an explicit ``object.__setattr__`` both come through here instead.
+        """
+        found, attr = instance.cls.lookup(name)
+        if found:
+            hook = self._descriptor_hook(attr, "__set__")
+            if hook is not None:
+                self.call(hook, (instance, value), {}, None)
+                return
+        instance.attrs[name] = value
+
     def setattr_instance(self, instance: SandboxInstance, name: str, value: Any) -> None:
         from pymonty.rt.dataclass import frozen_error, is_frozen
 
@@ -2882,7 +3021,7 @@ class Interpreter:
                 raise MontyExit(
                     EXCEPTION_CLASSES["TypeError"](
                         message.replace(
-                            "a 'SandboxInstance' object", f"a '{instance.cls.name}' object"
+                            "a 'SandboxInstance' object", f"a '{instance.cls.bare_name()}' object"
                         )
                     )
                 ) from None
@@ -3701,9 +3840,25 @@ def _object_new(interp: Any) -> Any:
     return __new__
 
 
+def _property_access(hook: Any) -> Any:
+    """A ``property``'s explicit slot call, naming the sandbox class in a receiver refusal."""
+
+    def access(*args: Any) -> Any:
+        try:
+            return hook(*args)
+        except AttributeError as exc:
+            message = str(exc)
+            receiver = args[0] if args else None
+            if "'SandboxInstance'" in message and isinstance(receiver, SandboxInstance):
+                message = message.replace("'SandboxInstance'", f"'{receiver.cls.bare_name()}'")
+            raise MontyExit(EXCEPTION_CLASSES["AttributeError"](message)) from None
+
+    return access
+
+
 def _object_setattr(interp: Any) -> Any:
     def __setattr__(self: Any, name: str, value: Any) -> None:
-        self.attrs[name] = value
+        interp.object_setattr(self, name, value)
 
     return __setattr__
 
