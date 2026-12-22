@@ -327,6 +327,174 @@ def test_a_generic_alias_reports_the_origin_attribute_error(monty_run: RunMonty)
         monty_run("list[int].missing")
 
 
+def test_forward_ref_keywords_render_in_order(monty_run: RunMonty) -> None:
+    code = """\
+from annotationlib import ForwardRef
+assert repr(ForwardRef('a', is_class=True)) == "ForwardRef('a', is_class=True)"
+assert repr(ForwardRef('a', module='m')) == "ForwardRef('a', module='m')"
+assert repr(ForwardRef('a', module='m', is_class=True)) == (
+    "ForwardRef('a', module='m', is_class=True)"
+)
+assert str(ForwardRef('Later')) == "ForwardRef('Later')"
+'ok'
+"""
+    assert monty_run(code) == "ok"
+
+
+def test_forward_ref_evaluates(monty_run: RunMonty) -> None:
+    code = """\
+import math
+from annotationlib import Format, ForwardRef
+assert ForwardRef('Later').evaluate(globals={'Later': int}) is int
+assert ForwardRef('Later').evaluate(locals={'Later': str}) is str
+assert ForwardRef('Later').evaluate(globals={'Later': int}, locals={'Later': str}) is str
+assert ForwardRef('list[Later]').evaluate(globals={'Later': int}) == list[int]
+assert ForwardRef('pi', module='math').evaluate() == math.pi
+assert ForwardRef('sqrt(4)', module='math').evaluate() == 2.0
+assert ForwardRef('pi', module='math').evaluate(globals={'pi': 1}) == 1
+assert ForwardRef('pi', module='math').evaluate(format=Format.STRING) == 'pi'
+assert ForwardRef('int').evaluate() is int
+assert ForwardRef('None').evaluate() is None
+assert ForwardRef('1 + 1').evaluate() == 2
+'ok'
+"""
+    assert monty_run(code) == "ok"
+
+
+def test_forward_ref_evaluate_names_that_never_resolve(monty_run: RunMonty) -> None:
+    code = """\
+from annotationlib import Format, ForwardRef
+try:
+    ForwardRef('Later').evaluate()
+    assert False, 'expected NameError'
+except NameError as exc:
+    assert str(exc) == "name 'Later' is not defined"
+try:
+    ForwardRef('pi', module='no_such_module').evaluate()
+    assert False, 'expected NameError'
+except NameError as exc:
+    assert str(exc) == "name 'pi' is not defined"
+for fmt in [Format.VALUE, Format.FORWARDREF]:
+    try:
+        ForwardRef('x =').evaluate(format=fmt)
+        assert False, 'expected SyntaxError'
+    except SyntaxError as exc:
+        assert str(exc) == "Forward reference must be an expression -- got 'x ='"
+for fmt in [Format.VALUE_WITH_FAKE_GLOBALS, 7]:
+    try:
+        ForwardRef('Later').evaluate(format=fmt)
+        assert False, 'expected NotImplementedError'
+    except NotImplementedError as exc:
+        assert str(exc) == str(fmt)
+'ok'
+"""
+    assert monty_run(code) == "ok"
+
+
+def test_forward_ref_owner_supplies_globals(monty_run: RunMonty) -> None:
+    code = """\
+from annotationlib import Format, ForwardRef
+
+Later = float
+
+
+def owner():
+    pass
+
+
+assert ForwardRef('Later', owner=owner).evaluate() is float
+assert ForwardRef('Later').evaluate(owner=owner) is float
+assert ForwardRef('Later', owner=owner).evaluate(globals={'Later': int}) is int
+composed = ForwardRef('Missing.attr', owner=owner).evaluate(format=Format.FORWARDREF)
+assert composed.__forward_arg__ == 'Missing.attr'
+assert composed.__owner__ is owner
+assert composed == ForwardRef('Missing.attr', owner=owner).evaluate(format=Format.FORWARDREF)
+assert composed != ForwardRef('Missing.attr', owner=owner)
+'ok'
+"""
+    assert monty_run(code) == "ok"
+
+
+def test_forward_ref_keeps_unresolved_names(monty_run: RunMonty) -> None:
+    code = """\
+from annotationlib import Format, ForwardRef
+unresolved = ForwardRef('Missing')
+assert unresolved.evaluate(format=Format.FORWARDREF) is unresolved
+assert ForwardRef('Missing').evaluate(format=Format.FORWARDREF, globals={'Missing': int}) is int
+nested = ForwardRef('list[Missing]').evaluate(format=Format.FORWARDREF)
+assert nested.__origin__ is list
+assert nested.__args__[0].__forward_arg__ == 'Missing'
+assert nested.__args__[0] != ForwardRef('Missing')
+assert (
+    ForwardRef('Missing | None').evaluate(format=Format.FORWARDREF).__forward_arg__
+    == 'Missing | None'
+)
+shapes = ForwardRef('(Missing[()], Missing[int,], Missing[int, str])').evaluate(
+    format=Format.FORWARDREF
+)
+assert [ref.__resolved_str__ for ref in shapes] == [
+    'Missing[()]',
+    'Missing[int,]',
+    'Missing[int, str]',
+]
+call = ForwardRef('Missing([int], (str,), key=dict)').evaluate(format=Format.FORWARDREF)
+assert call.__resolved_str__ == 'Missing([int], (str,), key=dict)'
+'ok'
+"""
+    assert monty_run(code) == "ok"
+
+
+def test_a_deeply_nested_owner_recurses(monty_run: RunMonty) -> None:
+    code = """\
+from annotationlib import ForwardRef
+deep = ForwardRef('x')
+for _ in range(2000):
+    deep = ForwardRef('x', owner=deep)
+for operation in [hash, repr, lambda ref: ref == ForwardRef('x', owner=ref)]:
+    try:
+        operation(deep)
+        assert False, 'expected RecursionError'
+    except RecursionError as exc:
+        assert str(exc) == 'maximum recursion depth exceeded'
+'ok'
+"""
+    assert monty_run(code) == "ok"
+
+
+def test_an_fstring_in_an_annotation_stringifies(monty_run: RunMonty) -> None:
+    code = """\
+from annotationlib import Format, get_annotations
+
+def converted(
+    a: f'{Missing!r}',
+    b: f'{Missing!s:>10}',
+    c: f'{Missing!a}',
+    d: repr(Missing),
+    e: str(Missing),
+):
+    pass
+
+assert get_annotations(converted, format=Format.FORWARDREF) == {
+    'a': 'Missing',
+    'b': '   Missing',
+    'c': 'Missing',
+    'd': 'Missing',
+    'e': 'Missing',
+}
+
+def formatted(a: f'{Missing:>10}'):
+    pass
+
+try:
+    get_annotations(formatted, format=Format.FORWARDREF)
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == 'Cannot stringify annotation containing string formatting'
+'ok'
+"""
+    assert monty_run(code) == "ok"
+
+
 def test_a_builtin_has_no_hints(monty_run: RunMonty) -> None:
     assert monty_run("import typing\ntyping.get_type_hints(len)") == {}
 

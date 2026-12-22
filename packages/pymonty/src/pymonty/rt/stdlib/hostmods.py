@@ -2570,9 +2570,19 @@ def build_annotationlib(interp: Any) -> SandboxModule:
     """``annotationlib``: ``Format``, ``ForwardRef`` and ``get_annotations``."""
     from pymonty.rt import typing_rt
 
-    klass(interp, "Format", typing_rt._Format)
-    klass(interp, "ForwardRef", typing_rt._ForwardRef, display="typing.ForwardRef")
+    # `class__type_introspection.py`: both report the public names, never this file's prefixes.
+    _qualify(typing_rt._Format, "annotationlib", "Format")
+    _qualify(typing_rt._ForwardRef, "annotationlib", "ForwardRef")
     attrs = typing_rt.build_annotationlib(interp)
+    # `typing.ForwardRef is annotationlib.ForwardRef`, so both modules export one wrapper, the
+    # one the session already registered from either side.
+    for name, cls in (("Format", typing_rt._Format), ("ForwardRef", typing_rt._ForwardRef)):
+        wrapper = interp.native_classes.get(cls) or klass(
+            interp, name, cls, display=f"annotationlib.{name}"
+        )
+        # One shared type reports one home, and CPython's is `annotationlib`.
+        wrapper.display = f"annotationlib.{name}"
+        attrs[name] = wrapper
     attrs["get_annotations"] = fn("get_annotations", typing_rt.get_annotations)
     return module("annotationlib", attrs)
 
