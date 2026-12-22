@@ -112,7 +112,14 @@ class Frame:
             holder = self._nonlocal_frame(name)
             if holder is None:
                 raise self._error("NameError", f"no binding for nonlocal '{name}' found")
-            return holder.locals[name]
+            try:
+                return holder.locals[name]
+            except KeyError:
+                raise self._error(
+                    "NameError",
+                    f"cannot access free variable '{name}' where it is not associated with a "
+                    "value in enclosing scope",
+                ) from None
         if scope.kind not in ("class", "module") and name in scope.locals:
             try:
                 return self.locals[name]
@@ -137,6 +144,10 @@ class Frame:
     def _from_enclosing(self, name: str) -> Any:
         frame = self.parent
         while frame is not None:
+            if name in frame.scope.globals_decl:
+                # A `global` declared in an intermediate frame owns the name for the whole
+                # closure: the walk stops there and reads the module, as CPython's cell does.
+                return self._from_globals(name)
             # A snippet frame an ``eval``/``exec`` inside a function runs over keeps its own
             # names in a locals snapshot, which a comprehension nested in it still sees.
             visible = name in frame.scope.locals or (
@@ -148,7 +159,14 @@ class Frame:
                 try:
                     return frame.locals[name]
                 except KeyError:
-                    pass
+                    if frame.scope.kind != "module":
+                        # The enclosing function owns the name but holds no binding for it — a
+                        # deleted or not-yet-assigned closure cell, which CPython words this way.
+                        raise self._error(
+                            "NameError",
+                            f"cannot access free variable '{name}' where it is not associated "
+                            "with a value in enclosing scope",
+                        ) from None
             elif frame.scope.kind == "class":
                 pass
             frame = frame.parent
@@ -213,6 +231,19 @@ class Frame:
         else:
             container = self.locals
         if name not in container:
+            if name in scope.nonlocals:
+                # A deleted closure cell: CPython names it a free variable.
+                raise self._error(
+                    "NameError",
+                    f"cannot access free variable '{name}' where it is not associated with a "
+                    "value in enclosing scope",
+                )
+            if scope.kind not in ("class", "module") and name in scope.locals:
+                raise self._error(
+                    "UnboundLocalError",
+                    f"cannot access local variable '{name}' where it is not associated with a "
+                    "value",
+                )
             raise self._error("NameError", f"name '{name}' is not defined")
         if self.interp.resources.max_memory is not None:
             self.interp.note_binding(container, name, None)
