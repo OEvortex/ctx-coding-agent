@@ -299,15 +299,63 @@ def test_binascii_ignorechars_is_not_implemented(monty_run: RunMonty) -> None:
         monty_run("import binascii\nbinascii.unhexlify(b'61-62', ignorechars=b'-')")
 
 
-# --- the divergences this port keeps ---------------------------------------
-
-
-def test_csv_dict_reader_is_driven_by_its_own_iterator(monty_run: RunMonty) -> None:
-    """Monty makes ``iter(reader) is reader`` hold; the core's ``iterate`` recursion does not."""
+def test_csv_readers_and_dict_readers_are_their_own_iterators(monty_run: RunMonty) -> None:
     monty_run(
-        "import csv, io\n"
-        "reader = csv.DictReader(io.StringIO('a,b\\r\\n1,2\\r\\n'))\n"
-        "assert list(reader) == [{'a': '1', 'b': '2'}]\n"
+        "import csv\n"
+        "reader = csv.reader(['a,b', '1,2'])\n"
+        "assert iter(reader) is reader\n"
+        "assert next(reader) == ['a', 'b']\n"
+        "assert reader.line_num == 1\n"
+        "dict_reader = csv.DictReader(['a,b', '1,2'])\n"
+        "assert iter(dict_reader) is dict_reader\n"
+        "assert list(dict_reader) == [{'a': '1', 'b': '2'}]\n"
+        "assert dict_reader.line_num == 2\n"
+        "assert str(type(reader)) == \"<class '_csv.reader'>\"\n"
+        "assert str(type(dict_reader.reader)) == \"<class '_csv.reader'>\"\n"
+        "assert repr(reader).startswith('<_csv.reader object at 0x')\n"
+    )
+
+
+def test_csv_reader_and_writer_refuse_new_attributes_as_cpython_does(monty_run: RunMonty) -> None:
+    monty_run(
+        "import csv\n"
+        "reader = csv.reader([])\n"
+        "for name in ('line_num', 'dialect'):\n"
+        "    try:\n"
+        "        setattr(reader, name, 1)\n"
+        "        assert False, 'expected AttributeError'\n"
+        "    except AttributeError as exc:\n"
+        "        assert str(exc) == 'readonly attribute'\n"
+        "try:\n"
+        "    reader.nope = 1\n"
+        "except AttributeError as exc:\n"
+        "    assert str(exc) == (\n"
+        "        \"'_csv.reader' object has no attribute 'nope' \"\n"
+        "        'and no __dict__ for setting new attributes'\n"
+        "    )\n"
+        "class Sink:\n"
+        "    def write(self, text):\n"
+        "        return len(text)\n"
+        "try:\n"
+        "    csv.writer(Sink()).nope = 1\n"
+        "except AttributeError as exc:\n"
+        "    assert str(exc) == (\n"
+        "        \"'_csv.writer' object has no attribute 'nope' \"\n"
+        "        'and no __dict__ for setting new attributes'\n"
+        "    )\n"
+    )
+
+
+def test_csv_dialect_instances_report_the_private_type(monty_run: RunMonty) -> None:
+    """``csv.get_dialect()`` hands back ``_csv.Dialect`` objects, as the reference does."""
+    monty_run(
+        "import csv\n"
+        "made = csv.Dialect(delimiter=';')\n"
+        "assert str(type(made)) == \"<class '_csv.Dialect'>\"\n"
+        "assert str(type(csv.get_dialect('excel'))) == \"<class '_csv.Dialect'>\"\n"
+        "assert type(made) is type(csv.excel)\n"
+        "assert made.delimiter == ';'\n"
+        "assert type(made).__name__ == '_csv.Dialect'\n"
     )
 
 

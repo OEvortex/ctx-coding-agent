@@ -27,7 +27,7 @@ from pymonty.rt.classes import (
 )
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 from pymonty.rt.stdlib import _hash_core
-from pymonty.rt.stdlib._facade import SandboxModule, fn, klass, module
+from pymonty.rt.stdlib._facade import SandboxModule, fn, module
 
 _MISSING = object()
 
@@ -1083,35 +1083,22 @@ def _csv_float(text: str) -> float:
         raise ValueError(f"could not convert string to float: {text!r}") from None
 
 
-class _Reader:
-    """``_csv.reader``: parses records from an iterator of lines."""
+class _ReaderState:
+    """What a ``_csv.reader`` keeps: the line source, the dialect and the line count."""
 
-    __slots__ = ("_dialect", "_wrapped", "line_num", "source")
+    __slots__ = ("dialect", "line_num", "source", "wrapped")
 
     def __init__(
         self, source: Any, dialect: _DialectState, wrapped: _DialectState | None = None
     ) -> None:
         self.source = source
-        self._dialect = dialect
-        self._wrapped = dialect if wrapped is None else wrapped
+        self.dialect = dialect
+        self.wrapped = dialect if wrapped is None else wrapped
         self.line_num = 0
-
-    @property
-    def dialect(self) -> Any:
-        return self._wrapped
-
-    def __iter__(self) -> _Reader:
-        return self
-
-    def __next__(self) -> list[Any]:
-        return self.next_fields()
-
-    def __repr__(self) -> str:
-        return f"<_csv.reader object at {hex(id(self))}>"
 
     def next_fields(self) -> list[Any]:
         """The next record's fields; ``StopIteration`` once the source is exhausted."""
-        dialect = self._dialect
+        dialect = self.dialect
         fields: list[Any] = []
         parser = _CsvParser(dialect)
         while True:
@@ -1137,46 +1124,39 @@ class _Reader:
                 return fields
 
 
-class _Writer:
-    """``_csv.writer``: formats records and hands each line to the target's ``write()``."""
+class _WriterState:
+    """What a ``_csv.writer`` keeps: the target, its ``write`` and the dialect."""
 
-    __slots__ = ("_dialect", "_interp", "_wrapped", "target", "write")
+    __slots__ = ("dialect", "interp", "target", "wrapped", "write")
 
     def __init__(
         self, interp: Any, target: Any, write: Any, dialect: _DialectState, wrapped: Any = None
     ) -> None:
-        self._interp = interp
+        self.interp = interp
         self.target = target
         self.write = write
-        self._dialect = dialect
-        self._wrapped = dialect if wrapped is None else wrapped
-
-    @property
-    def dialect(self) -> Any:
-        return self._wrapped
-
-    def __repr__(self) -> str:
-        return f"<_csv.writer object at {hex(id(self))}>"
+        self.dialect = dialect
+        self.wrapped = dialect if wrapped is None else wrapped
 
     def writerow(self, *args: Any, **kwargs: Any) -> Any:
         if kwargs:
             raise TypeError("writer.writerow() takes no keyword arguments")
         if len(args) != 1:
             raise TypeError(f"writer.writerow() takes exactly one argument ({len(args)} given)")
-        return self.write_row(_csv_row_items(self._interp, args[0]))
+        return self.write_row(_csv_row_items(self.interp, args[0]))
 
     def writerows(self, *args: Any, **kwargs: Any) -> None:
         if kwargs:
             raise TypeError("writer.writerows() takes no keyword arguments")
         if len(args) != 1:
             raise TypeError(f"writer.writerows() takes exactly one argument ({len(args)} given)")
-        for row in _csv_iter(self._interp, args[0]):
-            self.write_row(_csv_row_items(self._interp, row))
+        for row in _csv_iter(self.interp, args[0]):
+            self.write_row(_csv_row_items(self.interp, row))
         return None
 
     def write_row(self, items: list[Any]) -> Any:
-        line = _csv_format_row(self._dialect, items)
-        return self._interp.call(self.write, (line,), {}, None)
+        line = _csv_format_row(self.dialect, items)
+        return self.interp.call(self.write, (line,), {}, None)
 
 
 def _csv_format_row(dialect: _DialectState, items: list[Any]) -> str:
@@ -1349,9 +1329,7 @@ class _DictReaderState:
 
     __slots__ = ("dialect", "fieldnames", "reader", "restkey", "restval")
 
-    def __init__(
-        self, reader: _Reader, names: Any, restkey: Any, restval: Any, dialect: Any
-    ) -> None:
+    def __init__(self, reader: Any, names: Any, restkey: Any, restval: Any, dialect: Any) -> None:
         self.reader = reader
         self.fieldnames = names
         self.restkey = restkey
@@ -1364,7 +1342,7 @@ class _DictWriterState:
 
     __slots__ = ("extrasaction", "fieldnames", "restval", "writer")
 
-    def __init__(self, writer: _Writer, names: Any, restval: Any, extrasaction: str) -> None:
+    def __init__(self, writer: Any, names: Any, restval: Any, extrasaction: str) -> None:
         self.writer = writer
         self.fieldnames = names
         self.restval = restval
@@ -1372,8 +1350,6 @@ class _DictWriterState:
 
 
 def build_csv(interp: Any) -> SandboxModule:
-    klass(interp, "_csv.reader", _Reader)
-    klass(interp, "_csv.writer", _Writer)
     dialect_hooks = _dialect_hooks()
     dialect_hooks["__new__"] = NativeFunction(
         "__new__", lambda cls, *a, **k: make_dialect(*a, **k)
@@ -1383,11 +1359,15 @@ def build_csv(interp: Any) -> SandboxModule:
     dialect_hooks["__repr__"] = NativeFunction(
         "__repr__", lambda instance: f"<_csv.Dialect object at {hex(id(instance))}>"
     )
-    dialect_class = SandboxClass("Dialect", "Dialect", (), dialect_hooks, interp)
-    reader_class = SandboxClass(
+    dialect_class = SandboxClass("_csv.Dialect", "Dialect", (), dialect_hooks, interp)
+    reader_class = SandboxClass("_csv.reader", "_csv.reader", (), {}, interp)
+    writer_class = SandboxClass("_csv.writer", "_csv.writer", (), {}, interp)
+    reader_class.namespace.update(_reader_hooks())
+    writer_class.namespace.update(_writer_hooks())
+    dict_reader_class = SandboxClass(
         "csv.DictReader", "csv.DictReader", (), _dict_reader_hooks(interp), interp
     )
-    writer_class = SandboxClass(
+    dict_writer_class = SandboxClass(
         "csv.DictWriter", "csv.DictWriter", (), _dict_writer_hooks(interp), interp
     )
 
@@ -1429,17 +1409,30 @@ def build_csv(interp: Any) -> SandboxModule:
             raise TypeError(f"this function got an unexpected keyword argument {unexpected!r}")
         return target, dialect, params
 
-    def reader(*args: Any, **kwargs: Any) -> _Reader:
-        source, dialect, params = positionals("reader", args, kwargs)
+    def make_reader(source: Any, dialect: Any, params: dict[str, Any]) -> Any:
         lines = _csv_iter(interp, source)
-        state = resolve(dialect, params)
-        return _Reader(lines, state, wrap_dialect(state))
+        state = resolve(None if dialect is _MISSING else dialect, params)
+        return _wrap_state(reader_class, _ReaderState(lines, state, wrap_dialect(state)))
 
-    def writer(*args: Any, **kwargs: Any) -> _Writer:
-        target, dialect, params = positionals("writer", args, kwargs)
-        state = resolve(dialect, params)
+    def make_writer(target: Any, dialect: Any, params: dict[str, Any]) -> Any:
+        state = resolve(None if dialect is _MISSING else dialect, params)
         write = _csv_write_method(interp, target)
-        return _Writer(interp, target, write, state, wrap_dialect(state))
+        return _wrap_state(
+            writer_class, _WriterState(interp, target, write, state, wrap_dialect(state))
+        )
+
+    def reader(*args: Any, **kwargs: Any) -> Any:
+        return make_reader(*positionals("reader", args, kwargs))
+
+    def writer(*args: Any, **kwargs: Any) -> Any:
+        return make_writer(*positionals("writer", args, kwargs))
+
+    reader_class.namespace["__new__"] = NativeFunction(
+        "__new__", lambda cls, *a, **k: make_reader(*positionals("reader", a, k))
+    )
+    writer_class.namespace["__new__"] = NativeFunction(
+        "__new__", lambda cls, *a, **k: make_writer(*positionals("writer", a, k))
+    )
 
     def dialect_constructor(*args: Any, **kwargs: Any) -> Any:
         return make_dialect(*args, **kwargs)
@@ -1487,10 +1480,10 @@ def build_csv(interp: Any) -> SandboxModule:
         raise NotImplementedError("field_size_limit(): changing the limit is not supported")
 
     def dict_reader(*args: Any, **kwargs: Any) -> Any:
-        return _dict_reader_new(interp, reader_class, wrap_dialect, args, kwargs)
+        return _dict_reader_new(interp, dict_reader_class, make_reader, wrap_dialect, args, kwargs)
 
     def dict_writer(*args: Any, **kwargs: Any) -> Any:
-        return _dict_writer_new(interp, writer_class, wrap_dialect, args, kwargs)
+        return _dict_writer_new(interp, dict_writer_class, make_writer, wrap_dialect, args, kwargs)
 
     attrs = {
         "reader": fn("reader", reader),
@@ -1514,6 +1507,85 @@ def build_csv(interp: Any) -> SandboxModule:
         "__version__": "1.0",
     }
     return module("csv", attrs)
+
+
+def _wrap_state(cls: SandboxClass, state: Any) -> SandboxInstance:
+    """A fresh sandbox object over a ``_csv.reader``/``_csv.writer``'s state."""
+    instance = SandboxInstance(cls)
+    instance.attrs["_csv"] = state
+    return instance
+
+
+def _reader_state(reader: Any) -> _ReaderState:
+    return reader.attrs["_csv"]
+
+
+def _writer_state(writer: Any) -> _WriterState:
+    return writer.attrs["_csv"]
+
+
+def _reader_hooks() -> dict[str, Any]:
+    def getattr_(instance: Any, name: str) -> Any:
+        state = _reader_state(instance)
+        if name == "line_num":
+            return state.line_num
+        if name == "dialect":
+            return state.wrapped
+        raise AttributeError(f"'_csv.reader' object has no attribute {name!r}")
+
+    def setattr_(instance: Any, name: str, value: Any) -> None:
+        del instance, value
+        if name in ("line_num", "dialect"):
+            raise AttributeError("readonly attribute")
+        raise AttributeError(
+            f"'_csv.reader' object has no attribute {name!r} "
+            "and no __dict__ for setting new attributes"
+        )
+
+    def iter_(instance: Any) -> Any:
+        return instance
+
+    def next_(instance: Any) -> Any:
+        return _reader_state(instance).next_fields()
+
+    return {
+        "__getattr__": NativeFunction("__getattr__", getattr_),
+        "__setattr__": NativeFunction("__setattr__", setattr_),
+        "__iter__": NativeFunction("__iter__", iter_),
+        "__next__": NativeFunction("__next__", next_),
+        "__repr__": NativeFunction(
+            "__repr__", lambda instance: f"<_csv.reader object at {hex(id(instance))}>"
+        ),
+    }
+
+
+def _writer_hooks() -> dict[str, Any]:
+    def getattr_(instance: Any, name: str) -> Any:
+        state = _writer_state(instance)
+        if name == "dialect":
+            return state.wrapped
+        if name == "writerow":
+            return NativeFunction("writerow", state.writerow)
+        if name == "writerows":
+            return NativeFunction("writerows", state.writerows)
+        raise AttributeError(f"'_csv.writer' object has no attribute {name!r}")
+
+    def setattr_(instance: Any, name: str, value: Any) -> None:
+        del instance, value
+        if name == "dialect":
+            raise AttributeError("readonly attribute")
+        raise AttributeError(
+            f"'_csv.writer' object has no attribute {name!r} "
+            "and no __dict__ for setting new attributes"
+        )
+
+    return {
+        "__getattr__": NativeFunction("__getattr__", getattr_),
+        "__setattr__": NativeFunction("__setattr__", setattr_),
+        "__repr__": NativeFunction(
+            "__repr__", lambda instance: f"<_csv.writer object at {hex(id(instance))}>"
+        ),
+    }
 
 
 def _dialect_hooks() -> dict[str, Any]:
@@ -1541,11 +1613,11 @@ def _dict_reader_hooks(interp: Any) -> dict[str, Any]:
         if name == "reader":
             return state.reader
         if name == "line_num":
-            return state.reader.line_num
+            return _reader_state(state.reader).line_num
         if name == "fieldnames":
             if state.fieldnames is None:
                 with contextlib.suppress(StopIteration):
-                    state.fieldnames = state.reader.next_fields()
+                    state.fieldnames = _reader_state(state.reader).next_fields()
             return state.fieldnames
         if name in ("restkey", "restval", "dialect"):
             return getattr(state, name)
@@ -1567,7 +1639,7 @@ def _dict_reader_hooks(interp: Any) -> dict[str, Any]:
         )
 
     def iter_(instance: Any) -> Any:
-        return _dict_reader_rows(interp, instance)
+        return instance
 
     def next_(instance: Any) -> Any:
         return _dict_reader_row(interp, instance)
@@ -1610,14 +1682,14 @@ def _csv_bind(
 def _dict_reader_new(
     interp: Any,
     reader_class: SandboxClass,
+    make_reader: Any,
     wrap_dialect: Any,
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
 ) -> Any:
     bound = _csv_bind("DictReader.__init__", _CSV_DICT_READER_ARGS, args, kwargs, interp)
     source, names, restkey, restval, dialect, params = bound
-    dialect_state = _DialectState(interp, None if dialect is _MISSING else dialect, params)
-    reader = _Reader(_csv_iter(interp, source), dialect_state, wrap_dialect(dialect_state))
+    reader = make_reader(source, _MISSING if dialect is _MISSING else dialect, params)
     state = _DictReaderState(
         reader,
         None if names is _MISSING else _csv_fieldnames(interp, names),
@@ -1633,35 +1705,21 @@ def _dict_reader_new(
 def _dict_reader_row(interp: Any, instance: Any) -> dict[Any, Any]:
     del interp
     state = instance.attrs["_csv"]
+    reader = _reader_state(state.reader)
     names = state.fieldnames
     if names is None:
-        names = state.reader.next_fields()
+        names = reader.next_fields()
         state.fieldnames = names
-    fields = state.reader.next_fields()
+    fields = reader.next_fields()
     # A blank line is not a record: its fields are empty and it is skipped.
     while not fields:
-        fields = state.reader.next_fields()
+        fields = reader.next_fields()
     row: dict[Any, Any] = {}
     for index, name in enumerate(names):
         row[name] = fields[index] if index < len(fields) else state.restval
     if len(fields) > len(names):
         row[state.restkey] = fields[len(names) :]
     return row
-
-
-def _dict_reader_rows(interp: Any, instance: Any) -> Any:
-    def rows() -> Any:
-        while True:
-            try:
-                yield _dict_reader_row(interp, instance)
-            except MontyExit as exc:
-                if isinstance(exc.value, StopIteration):
-                    return
-                raise
-            except StopIteration:
-                return
-
-    return rows()
 
 
 def _dict_writer_hooks(interp: Any) -> dict[str, Any]:
@@ -1703,6 +1761,7 @@ def _dict_writer_hooks(interp: Any) -> dict[str, Any]:
 def _dict_writer_new(
     interp: Any,
     writer_class: SandboxClass,
+    make_writer: Any,
     wrap_dialect: Any,
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
@@ -1718,9 +1777,7 @@ def _dict_writer_new(
         raise TypeError(
             "DictWriter.__init__() missing 1 required positional argument: 'fieldnames'"
         )
-    write = _csv_write_method(interp, target)
-    dialect_state = _DialectState(interp, None if dialect is _MISSING else dialect, params)
-    writer = _Writer(interp, target, write, dialect_state, wrap_dialect(dialect_state))
+    writer = make_writer(target, _MISSING if dialect is _MISSING else dialect, params)
     extras = "raise" if extrasaction is _MISSING else str(extrasaction).lower()
     if extras not in ("raise", "ignore"):
         raise ValueError(f"extrasaction ({extrasaction}) must be 'raise' or 'ignore'")
@@ -1781,7 +1838,7 @@ def _dict_writer_row(interp: Any, state: _DictWriterState, row: Any) -> Any:
         if get is None:
             get = _csv_row_method(interp, row, "get")
         items.append(interp.call(get, (name, state.restval), {}, None))
-    return state.writer.write_row(items)
+    return _writer_state(state.writer).write_row(items)
 
 
 def _csv_row_method(interp: Any, row: Any, name: str) -> Any:
