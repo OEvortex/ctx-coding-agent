@@ -1480,8 +1480,17 @@ class Interpreter:
                     return stop_value
             else:
                 # A resumed ``yield from`` forwards the sent value to the sub-iterator itself,
-                # so one send resumes it once; a plain iterator has no ``send`` to resume.
-                value = self.call(self.getattr(sub, "send"), (sent,), {}, None)
+                # so one send resumes it once; a plain iterator has no ``send`` to resume. A
+                # ``StopIteration`` from that send is the sub-iterator's exhaustion, its value
+                # becoming the ``yield from`` result.
+                try:
+                    value = self.call(self.getattr(sub, "send"), (sent,), {}, None)
+                except MontyExit as exc:
+                    if isinstance(exc.value, StopIteration):
+                        return exc.value.value
+                    raise
+                except StopIteration as stop:
+                    return stop.value
             sent = generator.yield_value(value)
 
     def next_or_stop(self, iterator: Any) -> tuple[bool, Any, Any]:
@@ -3613,12 +3622,21 @@ class _GeneratedExpression:
         if self._iterator is None:
             scope = self.node.scope
             assert scope is not None  # the scope analyser sets one for every genexp
+            # A genexpr written at module level is compiled as a function of its globals, so a
+            # runtime ``eval`` whose locals differ from its globals must not leak them in: the
+            # frame hangs off a module frame over the globals, which is where a walrus written
+            # inside it binds too.
+            parent = self.frame
+            if parent.parent is None and parent.locals is not parent.globals:
+                parent = Frame(
+                    "<module>", parent.scope, parent.globals, parent.globals, None, self.interp
+                )
             comp_frame = Frame(
                 "<genexpr>",
                 scope,
                 {},
                 self.frame.globals,
-                self.frame,
+                parent,
                 self.interp,
                 qualname=self.qualname,
             )
