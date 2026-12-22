@@ -335,7 +335,7 @@ def test_super_argument_errors(monty_run: RunMonty):
     """CPython's messages for a bad class, a mismatched receiver and the zero-arg form."""
     cases = [
         ("super(1, 2)", "TypeError: super() argument 1 must be a type, not int"),
-        ("super(1, (), ())", "TypeError: super() takes at most 2 arguments (3 given)"),
+        ("super(1, (), ())", "TypeError: super() expected at most 2 arguments, got 3"),
         ("super(object, x=1)", "TypeError: super() takes no keyword arguments"),
         ("super()", "RuntimeError: super(): no arguments"),
         (
