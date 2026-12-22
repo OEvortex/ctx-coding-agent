@@ -3470,7 +3470,7 @@ class Interpreter:
             return "NotImplementedType"
         native = self.native_classes.get(type(value))
         if native is not None:
-            return native.qualified()
+            return native.name if native.heap else native.qualified()
         return type(value).__name__
 
     def isinstance_(self, obj: Any, cls: Any) -> bool:

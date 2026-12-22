@@ -677,9 +677,9 @@ def frozen_error(name: str) -> MontyExit:
 def build_module(interp: Any, module_class: Any) -> Any:
     """The ``dataclasses`` module: the two helpers, the sentinel, ``Field`` and the error."""
     # Each type reports the module a snippet imports it from, not the file it lives in.
-    field_class = NativeClass("Field", SandboxField, "dataclasses.Field", interp)
+    field_class = NativeClass("Field", SandboxField, "dataclasses.Field", interp, heap=True)
     params_class = NativeClass(
-        "_DataclassParams", _DataclassParams, "dataclasses._DataclassParams", interp
+        "_DataclassParams", _DataclassParams, "dataclasses._DataclassParams", interp, heap=True
     )
     missing_class = NativeClass("_MISSING_TYPE", MissingType, "dataclasses._MISSING_TYPE", interp)
     interp.native_modules.setdefault(FrozenInstanceError, "dataclasses")

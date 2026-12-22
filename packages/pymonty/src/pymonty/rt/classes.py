@@ -395,7 +395,7 @@ class NativeClass:
     type-naming error messages use. A module's builder fills ``display`` in.
     """
 
-    __slots__ = ("__weakref__", "cls", "display", "extra", "interp", "invoke", "name")
+    __slots__ = ("__weakref__", "cls", "display", "extra", "heap", "interp", "invoke", "name")
 
     def __init__(
         self,
@@ -405,11 +405,15 @@ class NativeClass:
         interp: Any = None,
         invoke: Any = None,
         extra: dict[str, Any] | None = None,
+        heap: bool = False,
     ) -> None:
         self.name = name
         self.cls = cls
         self.display = display
         self.interp = interp
+        #: CPython's ``tp_name`` carries the module for a static type and the bare qualname for
+        #: a type written in Python, which is the name every error message and ``repr`` uses.
+        self.heap = heap
         #: What calling the type runs, when the port builds the value itself (``bool``).
         self.invoke = invoke
         #: Members the port supplies ahead of the host type's own (``bytes.fromhex``, which only
