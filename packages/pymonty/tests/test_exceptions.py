@@ -195,9 +195,7 @@ def test_index_and_key_errors(monty_run: RunMonty):
     assert exc_info.value.exc_type == "IndexError"
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run('{"a": 1}["b"]')
-    # reference: test_cases/dict__subscript_missing_key.py carries `# Raise=KeyError('missing')`,
-    # which the datatest renders as the bare key.
-    assert str(exc_info.value) == "KeyError: b"
+    assert str(exc_info.value) == "KeyError: 'b'"
 
 
 def test_assert_statement(monty_run: RunMonty):

@@ -393,7 +393,7 @@ class NativeClass:
     type-naming error messages use. A module's builder fills ``display`` in.
     """
 
-    __slots__ = ("__weakref__", "cls", "display", "interp", "invoke", "name")
+    __slots__ = ("__weakref__", "cls", "display", "extra", "interp", "invoke", "name")
 
     def __init__(
         self,
@@ -402,6 +402,7 @@ class NativeClass:
         display: str | None = None,
         interp: Any = None,
         invoke: Any = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         self.name = name
         self.cls = cls
@@ -409,6 +410,9 @@ class NativeClass:
         self.interp = interp
         #: What calling the type runs, when the port builds the value itself (``bool``).
         self.invoke = invoke
+        #: Members the port supplies ahead of the host type's own (``bytes.fromhex``, which only
+        #: takes a bytes-like argument from Python 3.14 on).
+        self.extra: dict[str, Any] = extra or {}
 
     def qualified(self) -> str:
         return self.display or self.name

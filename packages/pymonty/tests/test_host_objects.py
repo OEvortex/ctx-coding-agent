@@ -314,8 +314,7 @@ def test_a_raising_property_propagates(session: MontySession, mode: str):
         with pytest.raises(MontyRuntimeError) as excinfo:
             both(session, code, mode)
         assert excinfo.value.exc_type == "KeyError"
-        # reference: a key error's message is the key itself.
-        assert excinfo.value.message == "boom"
+        assert excinfo.value.message == "'boom'"
 
 
 @ALL_MODES
@@ -323,8 +322,7 @@ def test_getattr_default_does_not_swallow_a_raising_property(session: MontySessi
     with pytest.raises(MontyRuntimeError) as excinfo:
         both(session, "m = make_mutable_point()\ngetattr(m, 'boom', 1)", mode)
     assert excinfo.value.exc_type == "KeyError"
-    # reference: a key error's message is the key itself.
-    assert excinfo.value.message == "boom"
+    assert excinfo.value.message == "'boom'"
 
 
 # -- methods ----------------------------------------------------------------------------

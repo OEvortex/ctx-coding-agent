@@ -30,7 +30,7 @@ from typing import Any
 
 from pymonty.errors import MontySyntaxError
 from pymonty.parser.ir import Node
-from pymonty.rt import ops
+from pymonty.rt import hashing, ops
 from pymonty.rt.classes import (
     BoundMethod,
     BoundNativeCall,
@@ -529,6 +529,14 @@ class Interpreter:
 
     def exec_AugAssign(self, node: Node, frame: Frame) -> None:
         target = node["target"]
+        if target.kind == "Subscript":
+            # The object and index are evaluated once, as CPython's own aug-assign does.
+            obj = self.eval(target["value"], frame)
+            key = self.eval_slice(target["slice"], frame)
+            current = ops.getitem(self, obj, key)
+            value = ops.augassign(self, node["op"], current, self.eval(node["value"], frame))
+            ops.setitem(self, obj, key, value)
+            return
         current = self.eval(target, frame)
         value = ops.augassign(self, node["op"], current, self.eval(node["value"], frame))
         self.assign(target, value, frame)
@@ -1329,16 +1337,7 @@ class Interpreter:
         """A set display or comprehension, wording an unhashable element CPython's way."""
         result: set[Any] = set()
         for item in items:
-            try:
-                result.add(item)
-            except MontyExit as exc:
-                if isinstance(exc.value, TypeError) and "unhashable" in str(exc.value):
-                    raise MontyExit(self.set_element_error(item, exc.value), exc.entries) from None
-                raise
-            except TypeError as exc:
-                if "unhashable" in str(exc):
-                    raise MontyExit(self.set_element_error(item, exc), []) from None
-                raise MontyExit(_modernise(exc), []) from None
+            ops.set_add(self, result, item)
         return result
 
     def eval_Dict(self, node: Node, frame: Frame) -> Any:
@@ -1364,20 +1363,7 @@ class Interpreter:
                         [frame.entry()],
                     )
                 continue
-            item_key = self.eval(key, frame)
-            try:
-                result[item_key] = self.eval(value, frame)
-            except MontyExit as exc:
-                # A sandbox key whose ``__hash__`` refuses reports as a dict key here.
-                if isinstance(exc.value, TypeError) and "unhashable" in str(exc.value):
-                    raise MontyExit(
-                        self.dict_key_error(item_key, exc.value), exc.entries or [frame.entry()]
-                    ) from None
-                raise
-            except TypeError as exc:
-                if "unhashable" in str(exc):
-                    raise MontyExit(self.dict_key_error(item_key, exc), [frame.entry()]) from None
-                raise MontyExit(_modernise(exc), [frame.entry()]) from None
+            ops.dict_insert(self, result, self.eval(key, frame), self.eval(value, frame))
         return result
 
     def eval_Lambda(self, node: Node, frame: Frame) -> Any:
@@ -1912,11 +1898,14 @@ class Interpreter:
         except BaseException as exc:
             if isinstance(exc, BreakSignal | ContinueSignal | ReturnSignal | GeneratorExitSignal):
                 raise
-            if isinstance(exc, TypeError) and "unhashable" in str(exc):
-                receiver = getattr(func, "__self__", None)
-                if isinstance(receiver, dict) and args:
+            if isinstance(exc, TypeError) and "unhashable" in str(exc) and args:
+                # A container *constructor* hashes its argument here; the bound methods go
+                # through ``ops.reword_bound_hash_error`` below.
+                name = getattr(func, "__name__", "")
+                if name in ("dict", "set", "frozenset"):
+                    role = "dict key" if name == "dict" else "set element"
                     entries = [] if frame is None else [frame.entry()]
-                    raise MontyExit(self.dict_key_error(args[0], exc), entries) from None
+                    raise MontyExit(hashing.hashed(self, args[0], role), entries) from None
             if (
                 isinstance(exc, ValueError)
                 and getattr(func, "__name__", "") == "index"
@@ -2299,6 +2288,16 @@ class Interpreter:
         if isinstance(obj, BoundMethod):
             return self.getattr_bound_method(obj, name)
         if isinstance(obj, NativeClass):
+            if name in obj.extra:
+                return obj.extra[name]
+            if name.startswith("__") and name.endswith("__") and name not in _TYPE_SELF_NAMES:
+                # A builtin type's own dunder, unbound: ``str.__add__(a, b)``, ``list.__init__``.
+                slot = getattr(obj.cls, name, None)
+                if slot is not None and not isinstance(slot, type):
+                    # Cached so ``list.__lt__ is list.__lt__``, as CPython's slot wrappers are.
+                    member = NativeFunction(name, slot)
+                    obj.extra[name] = member
+                    return member
             if name in ("__name__", "__qualname__"):
                 return obj.name
             if name == "__doc__":
@@ -3779,6 +3778,23 @@ def _init_subclass_hook(owner: str) -> Any:
             raise TypeError(f"{owner}.__init_subclass__() takes no keyword arguments")
 
     return __init_subclass__
+
+
+#: Dunders a type object answers about *itself* rather than through the host type.
+_TYPE_SELF_NAMES = frozenset(
+    {
+        "__bases__",
+        "__base__",
+        "__class__",
+        "__dict__",
+        "__doc__",
+        "__module__",
+        "__mro__",
+        "__name__",
+        "__qualname__",
+        "__subclasses__",
+    }
+)
 
 
 _OBJECT_METHODS: dict[str, Any] = {
