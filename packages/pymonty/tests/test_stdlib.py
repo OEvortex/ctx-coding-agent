@@ -281,7 +281,11 @@ SANDBOX_CASES: list[tuple[str, str, object]] = [
     ("sys", "sys.argv, sys.prefix, sys.executable", (["main.py"], "", "")),
     ("sys", "sorted(sys.modules), sys.modules['sys'] is sys", (["sys"], True)),
     # a union of typing forms prints as its members joined by "|", as the reference's does
-    ("typing", "repr(typing.Optional[int]), repr(typing.Union[int, str])", ("int | None", "int | str")),
+    (
+        "typing",
+        "repr(typing.Optional[int]), repr(typing.Union[int, str])",
+        ("int | None", "int | str"),
+    ),
     (
         "this",
         "this.s.splitlines()[0], len(this.s) > 100",
