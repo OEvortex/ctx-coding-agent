@@ -1771,6 +1771,10 @@ def _host_offset(when: Any) -> int:
 
 
 #: The building thread's session zone; ``None`` is the default fixed UTC.
+#:
+#: A thread-local stands in for the interpreter-owned setting the session clock will carry
+#: (the seam report's core request): two different zones interleaved on one thread would each
+#: install theirs at import, so only one session per thread is exact.
 _SESSION_ZONE = threading.local()
 
 
@@ -1785,7 +1789,14 @@ def _install_session_zone(interp: Any) -> None:
     ``session_zone`` attribute the interpreter will carry and falls back to UTC.
     """
     name = getattr(interp, "session_zone", None)
-    _SESSION_ZONE.zone = None if name is None or name == "UTC" else _Zone(name)
+    if name is None or name == "UTC":
+        _SESSION_ZONE.zone = None
+        return
+    try:
+        _SESSION_ZONE.zone = _Zone(name)
+    except KeyError as exc:
+        # datetime.md: an unknown IANA name is refused when the session is checked out.
+        raise ValueError(f"unknown timezone {name!r}") from exc
 
 
 def _local_offset(ordinal: int, hour: int, minute: int, second: int) -> int:
