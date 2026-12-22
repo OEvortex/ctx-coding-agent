@@ -1,0 +1,178 @@
+"""Execution frames: an explicit ``Frame`` per call, holding a ``ScopeInfo`` and its bindings.
+
+A frame knows its static scope (which names are local, global or nonlocal) and the frame chain it
+was created in. Name lookup walks that chain directly, skipping class bodies, which is what gives
+closures their late binding without a separate cell representation: the enclosing frame stays alive
+as long as something holds it.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pymonty.errors import TracebackEntry
+from pymonty.parser.scope import ScopeInfo
+from pymonty.rt.exceptions import MontyExit
+
+
+class Frame:
+    """One activation record."""
+
+    __slots__ = (
+        "current_exc",
+        "generator",
+        "globals",
+        "interp",
+        "locals",
+        "name",
+        "owner_class",
+        "parent",
+        "pos",
+        "program",
+        "scope",
+        "self_obj",
+    )
+
+    def __init__(
+        self,
+        name: str,
+        scope: ScopeInfo,
+        locals: dict[str, Any],
+        globals_: dict[str, Any],
+        parent: Frame | None,
+        interp: Any,
+        owner_class: Any = None,
+        self_obj: Any = None,
+    ) -> None:
+        self.name = name
+        self.scope = scope
+        self.locals = locals
+        self.globals = globals_
+        self.parent = parent
+        self.program = interp.program
+        self.interp = interp
+        self.owner_class = owner_class
+        self.self_obj = self_obj
+        self.pos: tuple[int, int, int, int] = (1, 0, 1, 0)
+        self.current_exc: MontyExit | None = None
+        self.generator: Any = None
+
+    # -- traceback
+    def entry(self) -> TracebackEntry:
+        lineno, col, end_lineno, end_col = self.pos
+        source_line = self._source_line(lineno, end_lineno)
+        return TracebackEntry(
+            function_name=None if self.name == "<module>" else self.name,
+            filename=self.program.filename,
+            line=lineno,
+            column=col + 1,
+            end_line=end_lineno,
+            end_column=end_col + 1,
+            source_line=source_line,
+        )
+
+    def _source_line(self, lineno: int, end_lineno: int) -> str | None:
+        program = self.program
+        if lineno == end_lineno:
+            return program.line_of(lineno)
+        if end_lineno - lineno > 8:
+            return program.line_of(lineno)
+        lines = [program.line_of(number) for number in range(lineno, end_lineno + 1)]
+        stripped = [line for line in lines if line]
+        return "\n".join(stripped) if stripped else None
+
+    # -- names
+    def load(self, name: str) -> Any:
+        scope = self.scope
+        if name in scope.globals_decl:
+            return self._from_globals(name)
+        if name in scope.nonlocals:
+            holder = self._nonlocal_frame(name)
+            if holder is None:
+                raise self._error("NameError", f"no binding for nonlocal '{name}' found")
+            return holder.locals[name]
+        if scope.kind != "class" and name in scope.locals:
+            try:
+                return self.locals[name]
+            except KeyError:
+                raise self._error(
+                    "UnboundLocalError",
+                    f"cannot access local variable '{name}' where it is not "
+                    "associated with a value",
+                ) from None
+        if scope.kind == "class" and name in self.locals:
+            return self.locals[name]
+        return self._from_enclosing(name)
+
+    def _from_enclosing(self, name: str) -> Any:
+        frame = self.parent
+        while frame is not None:
+            if frame.scope.kind != "class" and name in frame.scope.locals:
+                try:
+                    return frame.locals[name]
+                except KeyError:
+                    pass
+            elif frame.scope.kind == "class":
+                pass
+            frame = frame.parent
+        return self._from_globals(name)
+
+    def _from_globals(self, name: str) -> Any:
+        globals_ = self.globals
+        if name in globals_:
+            return globals_[name]
+        builtins = self.interp.builtins
+        if name in builtins:
+            return builtins[name]
+        name_error = self.interp.name_missing(name)
+        if name_error is not None:
+            return name_error
+        raise self._error("NameError", f"name '{name}' is not defined")
+
+    def _nonlocal_frame(self, name: str) -> Frame | None:
+        frame = self.parent
+        while frame is not None:
+            if (
+                frame.scope.kind in ("function", "lambda", "comprehension")
+                and name in frame.scope.locals
+            ):
+                return frame
+            frame = frame.parent
+        return None
+
+    def store(self, name: str, value: Any) -> None:
+        scope = self.scope
+        if name in scope.globals_decl:
+            self.globals[name] = value
+            return
+        if name in scope.nonlocals:
+            holder = self._nonlocal_frame(name)
+            if holder is None:
+                raise self._error("NameError", f"no binding for nonlocal '{name}' found")
+            holder.locals[name] = value
+            return
+        self.locals[name] = value
+
+    def delete(self, name: str) -> None:
+        scope = self.scope
+        if name in scope.globals_decl:
+            container = self.globals
+        elif name in scope.nonlocals:
+            holder = self._nonlocal_frame(name)
+            if holder is None:
+                raise self._error("NameError", f"no binding for nonlocal '{name}' found")
+            container = holder.locals
+        else:
+            container = self.locals
+        if name not in container:
+            raise self._error("NameError", f"name '{name}' is not defined")
+        del container[name]
+
+    def _error(self, exc_type: str, message: str) -> MontyExit:
+        from pymonty.rt.exceptions import EXCEPTION_CLASSES
+
+        exit_ = MontyExit(EXCEPTION_CLASSES[exc_type](message), [self.entry()])
+        return exit_
+
+    def __repr__(self) -> str:
+        return f"<Frame {self.name} at line {self.pos[0]}>"

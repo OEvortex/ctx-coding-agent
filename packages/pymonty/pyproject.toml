@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pymonty"]
+
+[project]
+name = "ctx-pymonty"
+version = "0.1.0"
+description = "A pure-Python, dependency-free reimplementation of the Monty secure Python sandbox."
+license = "Apache-2.0"
+authors = [
+    { name = "OEvortex" },
+]
+readme = "README.md"
+homepage = "https://github.com/OEvortex/ctx-coding-agent"
+repository = "https://github.com/OEvortex/ctx-coding-agent"
+requires-python = ">=3.12"
+keywords = ["sandbox", "interpreter", "monty", "python"]
+# Deliberately empty: pymonty runs on a bare interpreter with nothing installed
+# beyond the standard library.
+dependencies = []

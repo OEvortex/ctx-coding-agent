@@ -1,0 +1,2113 @@
+"""The evaluator: a tree-walking interpreter over :class:`pymonty.parser.ir.Node`.
+
+Design notes that matter for later phases:
+* Every call creates an explicit :class:`~pymonty.rt.frame.Frame`; the frame chain *is* the closure
+environment and the traceback, so a bytecode backend can keep the same objects and simply replace
+the walker. * ``exec``/``eval``/``compile`` are never used: statements are interpreted one by one,
+expressions node by node. * Control flow inside the walker uses signals (``ReturnSignal``,
+``BreakSignal``, ...) and sandbox exceptions travel inside
+:class:`~pymonty.rt.exceptions.MontyExit`; native exception types from host operations are bridged
+as they are raised, so ``try/except`` behaves like CPython's. * Generators are the one place a
+plain recursive walk cannot suspend, so a generator body runs on a hand-off thread (see
+:mod:`pymonty.rt.generators`).
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import Any
+
+from pymonty.parser.ir import Node
+from pymonty.rt import ops
+from pymonty.rt.classes import (
+    BoundMethod,
+    NativeClass,
+    NativeFunction,
+    SandboxClass,
+    SandboxFunction,
+    SandboxInstance,
+    SuperProxy,
+    make_object_class,
+)
+from pymonty.rt.exceptions import (
+    EXCEPTION_CLASSES,
+    BreakSignal,
+    ContinueSignal,
+    GeneratorExitSignal,
+    MontyExit,
+    ReturnSignal,
+)
+from pymonty.rt.formatting import format_of, repr_of, str_of
+from pymonty.rt.frame import Frame
+from pymonty.rt.generators import SandboxGenerator
+from pymonty.rt.modules import SandboxModule
+from pymonty.rt.ops import _NOT_IMPLEMENTED
+
+DeniedAttributeError = AttributeError
+
+_DUMPER = frozenset(
+    {
+        "__subclasses__",
+        "__bases__",
+        "__base__",
+        "__mro__",
+        "__dict__",
+        "__globals__",
+        "__code__",
+        "__closure__",
+        "__defaults__",
+        "__kwdefaults__",
+        "__func__",
+        "__self__",
+        "__init_subclass__",
+        "__subclasshook__",
+        "__build_class__",
+        "__loader__",
+        "__spec__",
+        "__reduce__",
+        "__reduce_ex__",
+        "__getstate__",
+        "__setstate__",
+        "__mro_entries__",
+        "__prepare__",
+        "__objclass__",
+        "__wrapped__",
+        "__annotations__",
+        "__text_signature__",
+    }
+)
+_ALLOWED_DUNDERS = frozenset(
+    {
+        "__class__",
+        "__name__",
+        "__doc__",
+        "__len__",
+        "__contains__",
+        "__iter__",
+        "__next__",
+        "__enter__",
+        "__exit__",
+        "__getitem__",
+        "__setitem__",
+        "__delitem__",
+        "__str__",
+        "__repr__",
+        "__hash__",
+        "__eq__",
+        "__ne__",
+        "__lt__",
+        "__le__",
+        "__gt__",
+        "__ge__",
+        "__format__",
+        "__bool__",
+        "__cause__",
+        "__context__",
+        "__suppress_context__",
+    }
+)
+
+
+class Interpreter:
+    """One sandboxed session's evaluator."""
+
+    def __init__(self, program: Any, sink: Any, external_lookup: dict[str, Any]) -> None:
+        self.program = program
+        self.sink = sink
+        self.external_lookup = external_lookup
+        self.builtins: dict[str, Any] = {}
+        self.object_class = make_object_class()
+        self._modules: dict[str, Any] = {}
+        self.depth = 0
+        self.max_depth = 1000
+        self.max_iterations: int | None = None
+        self._local = threading.local()
+        from pymonty.rt.builtins import make_builtins
+
+        self.builtins = make_builtins(self)
+        self.native_classes: dict[type, NativeClass] = {
+            value.cls: value for value in self.builtins.values() if isinstance(value, NativeClass)
+        }
+        self._externals: dict[str, Any] = {}
+
+    # -- entry points
+    def run_module(self, frame: Frame) -> Any:
+        """Execute the module body, returning the last expression statement's value."""
+        self._local.frame = frame
+        body = self.program.module["body"]
+        return self._exec_module(body, frame)
+
+    def _exec_module(self, body: list[Node], frame: Frame) -> Any:
+        result = None
+        for stmt in body:
+            frame.pos = stmt.span
+            value = self.exec_stmt(stmt, frame)
+            if value is not _NO_VALUE:
+                result = value
+        return result
+
+    @property
+    def current_frame(self) -> Frame | None:
+        return getattr(self._local, "frame", None)
+
+    # -- statements
+    def exec_block(self, body: list[Node], frame: Frame) -> Any:
+        result: Any = _NO_VALUE
+        for stmt in body:
+            frame.pos = stmt.span
+            value = self.exec_stmt(stmt, frame)
+            if value is not _NO_VALUE:
+                result = value
+        return result
+
+    def exec_stmt(self, node: Node, frame: Frame) -> Any:
+        handler = _STATEMENTS.get(node.kind)
+        if handler is None:
+            raise MontyExit(
+                EXCEPTION_CLASSES["NotImplementedError"](
+                    f"{node.kind} statements are not supported by the Monty subset"
+                ),
+                [frame.entry()],
+            )
+        return handler(self, node, frame)
+
+    def exec_Expr(self, node: Node, frame: Frame) -> Any:
+        return self.eval(node["value"], frame)
+
+    def exec_Pass(self, node: Node, frame: Frame) -> None:
+        del node, frame
+
+    def exec_Assign(self, node: Node, frame: Frame) -> None:
+        value = self.eval(node["value"], frame)
+        for target in node["targets"]:
+            self.assign(target, value, frame)
+
+    def exec_AugAssign(self, node: Node, frame: Frame) -> None:
+        target = node["target"]
+        current = self.eval(target, frame)
+        value = ops.binop(self, node["op"], current, self.eval(node["value"], frame))
+        self.assign(target, value, frame)
+
+    def exec_AnnAssign(self, node: Node, frame: Frame) -> None:
+        target = node["target"]
+        if target.kind == "Name":
+            annotations = frame.locals.get("__annotations__")
+            if not isinstance(annotations, dict):
+                annotations = {}
+                frame.locals["__annotations__"] = annotations
+            annotations[target["id"]] = node.get("annotation")
+        if node.get("value") is not None:
+            self.assign(target, self.eval(node["value"], frame), frame)
+
+    def exec_If(self, node: Node, frame: Frame) -> Any:
+        if ops.truth(self, self.eval(node["test"], frame)):
+            return self.exec_block(node["body"], frame)
+        return self.exec_block(node["orelse"], frame)
+
+    def exec_While(self, node: Node, frame: Frame) -> None:
+        broke = False
+        while ops.truth(self, self.eval(node["test"], frame)):
+            try:
+                self.exec_block(node["body"], frame)
+            except BreakSignal:
+                broke = True
+                break
+            except ContinueSignal:
+                continue
+        if not broke:
+            self.exec_block(node["orelse"], frame)
+
+    def exec_For(self, node: Node, frame: Frame) -> None:
+        iterable = self.iterate(self.eval(node["iter"], frame))
+        broke = False
+        while True:
+            ok, value = self.next_item(iterable)
+            if not ok:
+                break
+            self.assign(node["target"], value, frame)
+            try:
+                self.exec_block(node["body"], frame)
+            except BreakSignal:
+                broke = True
+                break
+            except ContinueSignal:
+                continue
+        if not broke:
+            self.exec_block(node["orelse"], frame)
+
+    def exec_Break(self, node: Node, frame: Frame) -> None:
+        del node, frame
+        raise BreakSignal
+
+    def exec_Continue(self, node: Node, frame: Frame) -> None:
+        del node, frame
+        raise ContinueSignal
+
+    def exec_Return(self, node: Node, frame: Frame) -> None:
+        value = node.get("value")
+        raise ReturnSignal(None if value is None else self.eval(value, frame))
+
+    def exec_Raise(self, node: Node, frame: Frame) -> None:
+        exc_node = node.get("exc")
+        if exc_node is None:
+            current = frame.current_exc
+            if current is None:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["RuntimeError"]("No active exception to reraise"),
+                    [frame.entry()],
+                )
+            raise current
+        value = self.eval(exc_node, frame)
+        value = self._coerce_exception(value)
+        current = frame.current_exc
+        if current is not None and current.value is not value:
+            value.__context__ = current.value
+        cause_node = node.get("cause")
+        cause = None
+        if cause_node is not None:
+            if cause_node.kind == "Constant" and cause_node["value"] is None:
+                value.__cause__ = None
+                value.__suppress_context__ = True
+            else:
+                cause_value = self._coerce_exception(self.eval(cause_node, frame))
+                value.__cause__ = cause_value
+                cause = MontyExit(cause_value, [])
+        raise MontyExit(value, [frame.entry()], cause=cause)
+
+    def _coerce_exception(self, value: Any) -> BaseException:
+        if isinstance(value, type) and issubclass(value, BaseException):
+            return value()
+        if isinstance(value, BaseException):
+            return value
+        raise MontyExit(
+            EXCEPTION_CLASSES["TypeError"]("exceptions must derive from BaseException")
+        )
+
+    def exec_Try(self, node: Node, frame: Frame) -> Any:
+        handlers = node["handlers"]
+        result: Any = _NO_VALUE
+        try:
+            try:
+                result = self.exec_block(node["body"], frame)
+            except MontyExit as exc:
+                handler = self._matching_handler(handlers, exc, frame)
+                if handler is None:
+                    raise
+                name = handler.get("name")
+                previous = frame.current_exc
+                frame.current_exc = exc
+                if name:
+                    frame.store(name, exc.value)
+                try:
+                    result = self.exec_block(handler["body"], frame)
+                finally:
+                    frame.current_exc = previous
+                    if name:
+                        frame.locals.pop(name, None)
+            else:
+                result = self.exec_block(node["orelse"], frame)
+        finally:
+            self.exec_block(node["finalbody"], frame)
+        return result
+
+    def _matching_handler(self, handlers: list[Node], exc: MontyExit, frame: Frame) -> Node | None:
+        for handler in handlers:
+            type_node = handler.get("type")
+            if type_node is None:
+                return handler
+            target = self.eval(type_node, frame)
+            if self.matches_exception(exc.value, target):
+                return handler
+        return None
+
+    def matches_exception(self, value: BaseException, target: Any) -> bool:
+        if isinstance(target, tuple):
+            return any(self.matches_exception(value, item) for item in target)
+        if isinstance(target, type) and issubclass(target, BaseException):
+            return isinstance(value, target)
+        raise MontyExit(
+            EXCEPTION_CLASSES["TypeError"](
+                "catching classes that do not inherit from BaseException is not allowed"
+            )
+        )
+
+    def exec_With(self, node: Node, frame: Frame) -> None:
+        self._exec_with(node["items"], 0, node["body"], frame)
+
+    def _exec_with(self, items: list[Node], index: int, body: list[Node], frame: Frame) -> None:
+        if index == len(items):
+            self.exec_block(body, frame)
+            return
+        item = items[index]
+        manager = self.eval(item["context_expr"], frame)
+        enter = self.getattr(manager, "__enter__")
+        exit_ = self.getattr(manager, "__exit__")
+        value = self.call(enter, (), {}, frame)
+        target = item.get("optional_vars")
+        if target is not None:
+            self.assign(target, value, frame)
+        try:
+            self._exec_with(items, index + 1, body, frame)
+        except MontyExit as exc:
+            # The third argument is always None, matching docs/limitations/with.md.
+            suppressed = self.call(exit_, (type(exc.value), exc.value, None), {}, frame)
+            if not ops.truth(self, suppressed):
+                raise
+        except BaseException:
+            self.call(exit_, (None, None, None), {}, frame)
+            raise
+        else:
+            self.call(exit_, (None, None, None), {}, frame)
+
+    def exec_Assert(self, node: Node, frame: Frame) -> None:
+        if ops.truth(self, self.eval(node["test"], frame)):
+            return
+        message_node = node.get("msg")
+        if message_node is not None:
+            message = str_of(self, self.eval(message_node, frame))
+        else:
+            message = self._assert_text(node["test"])
+        raise MontyExit(EXCEPTION_CLASSES["AssertionError"](message), [frame.entry()])
+
+    def _assert_text(self, test: Node) -> str:
+        text = self.program.text(test)
+        return f"assert {text}" if text else "assert"
+
+    def exec_Delete(self, node: Node, frame: Frame) -> None:
+        for target in node["targets"]:
+            self._delete_target(target, frame)
+
+    def _delete_target(self, target: Node, frame: Frame) -> None:
+        kind = target.kind
+        if kind == "Name":
+            frame.delete(target["id"])
+        elif kind == "Attribute":
+            self.delattr(self.eval(target["value"], frame), target["attr"])
+        elif kind == "Subscript":
+            obj = self.eval(target["value"], frame)
+            ops.delitem(self, obj, self.eval(target["slice"], frame))
+        elif kind in ("Tuple", "List"):
+            for item in target["elts"]:
+                self._delete_target(item, frame)
+        else:
+            raise MontyExit(
+                EXCEPTION_CLASSES["SyntaxError"]("cannot delete this expression"), [frame.entry()]
+            )
+
+    def exec_Global(self, node: Node, frame: Frame) -> None:
+        del node, frame
+
+    def exec_Nonlocal(self, node: Node, frame: Frame) -> None:
+        del node, frame
+
+    def exec_FunctionDef(self, node: Node, frame: Frame) -> None:
+        function = self.make_function(node, frame)
+        result = self._apply_decorators(node, function, frame)
+        frame.store(node["name"], result)
+
+    def exec_AsyncFunctionDef(self, node: Node, frame: Frame) -> None:
+        raise MontyExit(
+            EXCEPTION_CLASSES["NotImplementedError"](
+                "async def is implemented in phase P4 (async)"
+            ),
+            [frame.entry()],
+        )
+
+    def exec_ClassDef(self, node: Node, frame: Frame) -> None:
+        bases = [self.eval(base, frame) for base in node["bases"]]
+        if not bases:
+            bases = [self.object_class]
+        namespace: dict[str, Any] = {"__module__": "__main__", "__qualname__": node["name"]}
+        cls = SandboxClass(node["name"], node["name"], tuple(bases), namespace, self)
+        class_frame = Frame(
+            node["name"], node.scope, namespace, frame.globals, frame, self, owner_class=cls
+        )
+        self.exec_block(node["body"], class_frame)
+        doc = _docstring(node["body"])
+        if doc is not None:
+            namespace["__doc__"] = doc
+        result = self._apply_decorators(node, cls, frame)
+        frame.store(node["name"], result)
+
+    def _apply_decorators(self, node: Node, value: Any, frame: Frame) -> Any:
+        for decorator in reversed(node.get("decorator_list") or ()):
+            func = self.eval(decorator, frame)
+            value = self.call(func, (value,), {}, frame)
+        return value
+
+    def make_function(self, node: Node, frame: Frame) -> SandboxFunction:
+        name = node.get("name") or "<lambda>"
+        scope = node.scope
+        function = SandboxFunction(
+            name,
+            name,
+            node,
+            scope,
+            frame,
+            self,
+            is_lambda=node.kind == "Lambda",
+            is_generator=_has_yield(node),
+        )
+        function.globals = frame.globals
+        args = node.get("args")
+        if args is not None:
+            function.defaults = tuple(
+                self.eval(item, frame) for item in args.get("defaults") or ()
+            )
+            kwdefaults: dict[str, Any] = {}
+            for kwonly, default in zip(
+                args.get("kwonlyargs") or (), args.get("kw_defaults") or (), strict=False
+            ):
+                if default is not None:
+                    kwdefaults[kwonly["arg"]] = self.eval(default, frame)
+            function.kwdefaults = kwdefaults
+            annotations: dict[str, Any] = {}
+            for field in ("posonlyargs", "args", "kwonlyargs"):
+                for arg in args.get(field) or ():
+                    annotation = arg.get("annotation")
+                    if annotation is not None:
+                        annotations[arg["arg"]] = annotation
+            function.annotations = annotations
+        if frame.scope.kind == "class":
+            function.owner_class = frame.owner_class
+        body = node.get("body")
+        if isinstance(body, list) and body:
+            first = body[0]
+            if first.kind == "Expr" and first["value"].kind == "Constant":
+                constant = first["value"]["value"]
+                if isinstance(constant, str):
+                    function.doc = constant
+        return function
+
+    def exec_Import(self, node: Node, frame: Frame) -> None:
+        from pymonty.rt.modules import import_module
+
+        for alias in node["names"]:
+            module = import_module(self, alias["name"])
+            frame.store(alias.get("asname") or alias["name"].split(".")[0], module)
+
+    def exec_ImportFrom(self, node: Node, frame: Frame) -> None:
+        from pymonty.rt.modules import import_from
+
+        module = import_from(self, node["module"] or "", node.get("level") or 0)
+        for alias in node["names"]:
+            if alias["name"] == "*":
+                module.export_all(frame)
+                continue
+            value = self.getattr(module, alias["name"])
+            frame.store(alias.get("asname") or alias["name"], value)
+
+    def exec_Match(self, node: Node, frame: Frame) -> None:
+        subject = self.eval(node["subject"], frame)
+        for case in node["cases"]:
+            captures: dict[str, Any] = {}
+            if not self.match_pattern(case["pattern"], subject, captures, frame):
+                continue
+            for name, value in captures.items():
+                frame.store(name, value)
+            guard = case.get("guard")
+            if guard is not None and not ops.truth(self, self.eval(guard, frame)):
+                continue
+            self.exec_block(case["body"], frame)
+            return
+
+    # -- assignments
+    def assign(self, target: Node, value: Any, frame: Frame) -> None:
+        kind = target.kind
+        if kind == "Name":
+            frame.store(target["id"], value)
+            return
+        if kind == "Attribute":
+            obj = self.eval(target["value"], frame)
+            self.setattr(obj, target["attr"], value)
+            return
+        if kind == "Subscript":
+            obj = self.eval(target["value"], frame)
+            ops.setitem(self, obj, self.eval(target["slice"], frame), value)
+            return
+        if kind in ("Tuple", "List"):
+            self._unpack(target["elts"], value, frame)
+            return
+        if kind == "Starred":
+            self.assign(target["value"], value, frame)
+            return
+        raise MontyExit(
+            EXCEPTION_CLASSES["SyntaxError"]("cannot assign to this expression"), [frame.entry()]
+        )
+
+    def _unpack(self, targets: list[Node], value: Any, frame: Frame) -> None:
+        items = self.to_list(value)
+        star_index = None
+        for index, target in enumerate(targets):
+            if target.kind == "Starred":
+                star_index = index
+                break
+        if star_index is None:
+            if len(items) != len(targets):
+                if len(items) < len(targets):
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["ValueError"](
+                            f"not enough values to unpack (expected {len(targets)}, "
+                            f"got {len(items)})"
+                        ),
+                        [frame.entry()],
+                    )
+                raise MontyExit(
+                    EXCEPTION_CLASSES["ValueError"](
+                        f"too many values to unpack (expected {len(targets)})"
+                    ),
+                    [frame.entry()],
+                )
+            for target, item in zip(targets, items, strict=True):
+                self.assign(target, item, frame)
+            return
+        before = targets[:star_index]
+        after = targets[star_index + 1 :]
+        needed = len(before) + len(after)
+        if len(items) < needed:
+            raise MontyExit(
+                EXCEPTION_CLASSES["ValueError"](
+                    f"not enough values to unpack (expected at least {needed}, got {len(items)})"
+                ),
+                [frame.entry()],
+            )
+        for target, item in zip(before, items[: len(before)], strict=True):
+            self.assign(target, item, frame)
+        middle = items[len(before) : len(items) - len(after)]
+        self.assign(targets[star_index]["value"], middle, frame)
+        for target, item in zip(after, items[len(items) - len(after) :], strict=True):
+            self.assign(target, item, frame)
+
+    # -- expressions
+    def eval(self, node: Node, frame: Frame) -> Any:
+        handler = _EXPRESSIONS.get(node.kind)
+        if handler is None:
+            raise MontyExit(
+                EXCEPTION_CLASSES["NotImplementedError"](
+                    f"{node.kind} expressions are not supported by the Monty subset"
+                ),
+                [frame.entry()],
+            )
+        return handler(self, node, frame)
+
+    def eval_Constant(self, node: Node, frame: Frame) -> Any:
+        del frame
+        return node["value"]
+
+    def eval_Name(self, node: Node, frame: Frame) -> Any:
+        return frame.load(node["id"])
+
+    def eval_Attribute(self, node: Node, frame: Frame) -> Any:
+        return self.getattr(self.eval(node["value"], frame), node["attr"])
+
+    def eval_Subscript(self, node: Node, frame: Frame) -> Any:
+        obj = self.eval(node["value"], frame)
+        return ops.getitem(self, obj, self.eval_slice(node["slice"], frame))
+
+    def eval_slice(self, node: Node, frame: Frame) -> Any:
+        if node.kind == "Slice":
+            lower = node.get("lower")
+            upper = node.get("upper")
+            step = node.get("step")
+            return slice(
+                None if lower is None else self.eval(lower, frame),
+                None if upper is None else self.eval(upper, frame),
+                None if step is None else self.eval(step, frame),
+            )
+        if node.kind == "Tuple":
+            return tuple(self.eval_slice(item, frame) for item in node["elts"])
+        return self.eval(node, frame)
+
+    def eval_Slice(self, node: Node, frame: Frame) -> Any:
+        return self.eval_slice(node, frame)
+
+    def eval_BinOp(self, node: Node, frame: Frame) -> Any:
+        left = self.eval(node["left"], frame)
+        right = self.eval(node["right"], frame)
+        return ops.binop(self, node["op"], left, right)
+
+    def eval_UnaryOp(self, node: Node, frame: Frame) -> Any:
+        return ops.unary(self, node["op"], self.eval(node["operand"], frame))
+
+    def eval_BoolOp(self, node: Node, frame: Frame) -> Any:
+        values = node["values"]
+        is_and = node["op"] == "And"
+        result = self.eval(values[0], frame)
+        for value in values[1:]:
+            truthy = ops.truth(self, result)
+            if is_and and not truthy:
+                return result
+            if not is_and and truthy:
+                return result
+            result = self.eval(value, frame)
+        return result
+
+    def eval_Compare(self, node: Node, frame: Frame) -> Any:
+        left = self.eval(node["left"], frame)
+        for operator_name, comparator in zip(node["ops"], node["comparators"], strict=True):
+            right = self.eval(comparator, frame)
+            if not ops.compare_op(self, operator_name, left, right):
+                return False
+            left = right
+        return True
+
+    def eval_IfExp(self, node: Node, frame: Frame) -> Any:
+        if ops.truth(self, self.eval(node["test"], frame)):
+            return self.eval(node["body"], frame)
+        return self.eval(node["orelse"], frame)
+
+    def eval_NamedExpr(self, node: Node, frame: Frame) -> Any:
+        value = self.eval(node["value"], frame)
+        target = node["target"]
+        self._store_walrus(frame, target["id"], value)
+        return value
+
+    def _store_walrus(self, frame: Frame, name: str, value: Any) -> None:
+        if frame.scope.kind != "comprehension" or name in frame.scope.locals:
+            frame.store(name, value)
+            return
+        holder = frame.parent
+        while holder is not None:
+            if holder.scope.kind != "comprehension" and name in holder.scope.locals:
+                holder.store(name, value)
+                return
+            holder = holder.parent
+        frame.store(name, value)
+
+    def eval_List(self, node: Node, frame: Frame) -> Any:
+        return self._build_sequence(node["elts"], frame, list)
+
+    def eval_Tuple(self, node: Node, frame: Frame) -> Any:
+        return self._build_sequence(node["elts"], frame, tuple)
+
+    def eval_Set(self, node: Node, frame: Frame) -> Any:
+        return self._build_sequence(node["elts"], frame, set)
+
+    def _build_sequence(self, elts: list[Node], frame: Frame, factory: Any) -> Any:
+        items: list[Any] = []
+        for elt in elts:
+            if elt.kind == "Starred":
+                items.extend(self.to_list(self.eval(elt["value"], frame)))
+            else:
+                items.append(self.eval(elt, frame))
+        return factory(items)
+
+    def eval_Dict(self, node: Node, frame: Frame) -> Any:
+        result: dict[Any, Any] = {}
+        for key, value in zip(node["keys"], node["values"], strict=True):
+            if key is None:
+                mapping = self.eval(value, frame)
+                if isinstance(mapping, dict):
+                    result.update(mapping)
+                else:
+                    for pair_key in self.iterate(mapping):
+                        result[pair_key] = ops.getitem(self, mapping, pair_key)
+                continue
+            result[self.eval(key, frame)] = self.eval(value, frame)
+        return result
+
+    def eval_Lambda(self, node: Node, frame: Frame) -> Any:
+        return self.make_function(node, frame)
+
+    def eval_Call(self, node: Node, frame: Frame) -> Any:
+        func = self.eval(node["func"], frame)
+        args: list[Any] = []
+        for arg in node["args"]:
+            if arg.kind == "Starred":
+                args.extend(self.to_list(self.eval(arg["value"], frame)))
+            else:
+                args.append(self.eval(arg, frame))
+        kwargs: dict[str, Any] = {}
+        for keyword in node["keywords"]:
+            name = keyword["arg"]
+            value = self.eval(keyword["value"], frame)
+            if name is None:
+                if not isinstance(value, dict):
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["TypeError"](
+                            f"argument after ** must be a mapping, not {self.type_name(value)}"
+                        ),
+                        [frame.entry()],
+                    )
+                for key, item in value.items():
+                    if not isinstance(key, str):
+                        raise MontyExit(
+                            EXCEPTION_CLASSES["TypeError"]("keywords must be strings"),
+                            [frame.entry()],
+                        )
+                    if key in kwargs:
+                        raise MontyExit(
+                            EXCEPTION_CLASSES["TypeError"](
+                                f"got multiple values for keyword argument '{key}'"
+                            ),
+                            [frame.entry()],
+                        )
+                    kwargs[key] = item
+                continue
+            if name in kwargs:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"got multiple values for keyword argument '{name}'"
+                    ),
+                    [frame.entry()],
+                )
+            kwargs[name] = value
+        return self.call(func, tuple(args), kwargs, frame)
+
+    def eval_JoinedStr(self, node: Node, frame: Frame) -> str:
+        parts: list[str] = []
+        for value in node["values"]:
+            if value.kind == "Constant":
+                parts.append(str(value["value"]))
+            else:
+                parts.append(self._formatted(value, frame))
+        return "".join(parts)
+
+    def _formatted(self, node: Node, frame: Frame) -> str:
+        value = self.eval(node["value"], frame)
+        conversion = node.get("conversion")
+        if conversion == -1 or conversion is None:
+            pass
+        elif conversion in (ord("r"), "r"):
+            value = repr_of(self, value)
+        elif conversion in (ord("s"), "s"):
+            value = str_of(self, value)
+        elif conversion in (ord("a"), "a"):
+            value = (
+                ascii(repr_of(self, value)) if isinstance(value, SandboxInstance) else ascii(value)
+            )
+        spec_node = node.get("format_spec")
+        spec = "" if spec_node is None else self.eval(spec_node, frame)
+        return format_of(self, value, spec)
+
+    def eval_FormattedValue(self, node: Node, frame: Frame) -> str:
+        return self._formatted(node, frame)
+
+    def eval_Starred(self, node: Node, frame: Frame) -> Any:
+        raise MontyExit(
+            EXCEPTION_CLASSES["SyntaxError"]("can't use starred expression here"), [frame.entry()]
+        )
+
+    def eval_Yield(self, node: Node, frame: Frame) -> Any:
+        generator = getattr(frame, "generator", None)
+        if generator is None:
+            raise MontyExit(
+                EXCEPTION_CLASSES["SyntaxError"]("'yield' outside function"), [frame.entry()]
+            )
+        value_node = node.get("value")
+        value = None if value_node is None else self.eval(value_node, frame)
+        return generator.yield_value(value)
+
+    def eval_YieldFrom(self, node: Node, frame: Frame) -> Any:
+        generator = getattr(frame, "generator", None)
+        if generator is None:
+            raise MontyExit(
+                EXCEPTION_CLASSES["SyntaxError"]("'yield from' outside function"), [frame.entry()]
+            )
+        sub = self.eval(node["value"], frame)
+        return self._yield_from(generator, sub)
+
+    def _yield_from(self, generator: SandboxGenerator, sub: Any) -> Any:
+        iterator = self.iterate(sub)
+        while True:
+            ok, value, stop_value = self.next_or_stop(iterator)
+            if not ok:
+                return stop_value
+            sent = generator.yield_value(value)
+            if sent is not None:
+                self.call(self.getattr(sub, "send"), (sent,), {}, None)
+
+    def next_or_stop(self, iterator: Any) -> tuple[bool, Any, Any]:
+        """``next()`` returning exhaustion instead of raising, keeping ``StopIteration.value``."""
+
+        """``next()`` returning exhaustion instead of raising, keeping ``StopIteration.value``."""
+        try:
+            return True, next(iterator), None
+        except StopIteration as stop:
+            return False, None, stop.value
+        except MontyExit as exc:
+            if isinstance(exc.value, StopIteration):
+                return False, None, exc.value.value
+            raise
+        except Exception as exc:
+            raise MontyExit(exc) from None
+
+    def eval_ListComp(self, node: Node, frame: Frame) -> list[Any]:
+        out: list[Any] = []
+        for value in self._comp_iter(node, frame):
+            out.append(value)
+        return out
+
+    def eval_SetComp(self, node: Node, frame: Frame) -> set[Any]:
+        out: set[Any] = set()
+        for value in self._comp_iter(node, frame):
+            out.add(value)
+        return out
+
+    def eval_DictComp(self, node: Node, frame: Frame) -> dict[Any, Any]:
+        out: dict[Any, Any] = {}
+        scope = node.scope
+        comp_frame = Frame("<dictcomp>", scope, {}, frame.globals, frame, self)
+        for _ in self._comp_loop(node, 0, comp_frame, frame):
+            out[self.eval(node["key"], comp_frame)] = self.eval(node["value"], comp_frame)
+        return out
+
+    def eval_GeneratorExp(self, node: Node, frame: Frame) -> Any:
+        return _GeneratedExpression(self, node, frame)
+
+    def _comp_iter(self, node: Node, frame: Frame) -> Any:
+        scope = node.scope
+        comp_frame = Frame("<comp>", scope, {}, frame.globals, frame, self)
+        for _ in self._comp_loop(node, 0, comp_frame, frame):
+            yield self.eval(node["elt"], comp_frame)
+
+    def _comp_loop(self, node: Node, index: int, comp_frame: Frame, outer: Frame) -> Any:
+        generators = node["generators"]
+        if index == len(generators):
+            yield None
+            return
+        gen = generators[index]
+        iterable = self.iterate(self.eval(gen["iter"], outer if index == 0 else comp_frame))
+        while True:
+            ok, value = self.next_item(iterable)
+            if not ok:
+                break
+            self.assign(gen["target"], value, comp_frame)
+            if not all(ops.truth(self, self.eval(cond, comp_frame)) for cond in gen["ifs"]):
+                continue
+            yield from self._comp_loop(node, index + 1, comp_frame, outer)
+
+    # -- patterns
+    def match_pattern(
+        self, pattern: Node, subject: Any, captures: dict[str, Any], frame: Frame
+    ) -> bool:
+        kind = pattern.kind
+        if kind == "MatchValue":
+            value = self.eval(pattern["value"], frame)
+            return ops.compare(self, "Eq", subject, value)
+        if kind == "MatchSingleton":
+            value = pattern["value"]
+            if value is None:
+                return subject is None
+            return subject is value
+        if kind == "MatchAs":
+            name = pattern.get("name")
+            inner = pattern.get("pattern")
+            if inner is not None and not self.match_pattern(inner, subject, captures, frame):
+                return False
+            if name:
+                captures[name] = subject
+            return True
+        if kind == "MatchStar":
+            return True
+        if kind == "MatchOr":
+            for sub in pattern["patterns"]:
+                local: dict[str, Any] = {}
+                if self.match_pattern(sub, subject, local, frame):
+                    captures.update(local)
+                    return True
+            return False
+        if kind == "MatchSequence":
+            items = self._sequence_items(subject)
+            if items is None:
+                return False
+            return self._match_sequence(pattern["patterns"], items, captures, frame)
+        if kind == "MatchMapping":
+            if not isinstance(subject, dict):
+                return False
+            keys = [self.eval(key, frame) for key in pattern["keys"]]
+            for key in keys:
+                if key not in subject:
+                    return False
+            for key, sub in zip(keys, pattern["patterns"], strict=True):
+                if not self.match_pattern(sub, subject[key], captures, frame):
+                    return False
+            rest = pattern.get("rest")
+            if rest:
+                captures[rest] = {key: value for key, value in subject.items() if key not in keys}
+            return True
+        if kind == "MatchClass":
+            cls = self.eval(pattern["cls"], frame)
+            if not self.isinstance_(subject, cls):
+                return False
+            attributes = self._match_args(cls)
+            positional = pattern["patterns"]
+            if len(positional) > len(attributes):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"{self.type_name(cls)}() accepts {len(attributes)} positional "
+                        f"sub-patterns ({len(positional)} given)"
+                    )
+                )
+            for name, sub in zip(attributes, positional, strict=False):
+                if not self.match_pattern(sub, self.getattr(subject, name), captures, frame):
+                    return False
+            for attr, sub in zip(pattern["kwd_attrs"], pattern["kwd_patterns"], strict=True):
+                if not self.match_pattern(sub, self.getattr(subject, attr), captures, frame):
+                    return False
+            return True
+        raise MontyExit(
+            EXCEPTION_CLASSES["NotImplementedError"](f"pattern {kind} is not supported")
+        )
+
+    def _match_args(self, cls: Any) -> list[str]:
+        try:
+            value = self.getattr(cls, "__match_args__")
+        except MontyExit:
+            return []
+        if isinstance(value, tuple | list):
+            return list(value)
+        return []
+
+    def _sequence_items(self, subject: Any) -> list[Any] | None:
+        if isinstance(subject, str | bytes | bytearray):
+            return None
+        if isinstance(subject, list | tuple):
+            return list(subject)
+        if isinstance(subject, SandboxInstance):
+            found, _ = subject.cls.lookup("__len__")
+            if not found:
+                return None
+            return self.to_list(subject)
+        return None
+
+    def _match_sequence(
+        self, patterns: list[Node], items: list[Any], captures: dict[str, Any], frame: Frame
+    ) -> bool:
+        star = None
+        for index, pattern in enumerate(patterns):
+            if pattern.kind == "MatchStar":
+                star = index
+                break
+        if star is None:
+            if len(items) != len(patterns):
+                return False
+            for pattern, item in zip(patterns, items, strict=True):
+                if not self.match_pattern(pattern, item, captures, frame):
+                    return False
+            return True
+        before = patterns[:star]
+        after = patterns[star + 1 :]
+        if len(items) < len(before) + len(after):
+            return False
+        for pattern, item in zip(before, items[: len(before)], strict=True):
+            if not self.match_pattern(pattern, item, captures, frame):
+                return False
+        middle = items[len(before) : len(items) - len(after)]
+        star_pattern = patterns[star]
+        if star_pattern.get("name"):
+            captures[star_pattern["name"]] = middle
+        for pattern, item in zip(after, items[len(items) - len(after) :], strict=True):
+            if not self.match_pattern(pattern, item, captures, frame):
+                return False
+        return True
+
+    # -- calling
+    def call(
+        self, func: Any, args: tuple[Any, ...], kwargs: dict[str, Any], frame: Frame | None
+    ) -> Any:
+        if isinstance(func, SandboxFunction):
+            return self.call_sandbox_function(func, args, kwargs, frame)
+        if isinstance(func, BoundMethod):
+            return self.call(func.func, (func.self_obj, *args), kwargs, frame)
+        if isinstance(func, NativeFunction):
+            return self.call_native(func.name, func.func, args, kwargs, frame)
+        if isinstance(func, SandboxClass):
+            return self.instantiate(func, args, kwargs, frame)
+        if isinstance(func, SandboxInstance):
+            result = self.call_dunder(func, "__call__", args, kwargs)
+            if result is _NO_VALUE:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"'{self.type_name(func)}' object is not callable"
+                    )
+                )
+            return result
+        if isinstance(func, SandboxGenerator):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("generator object is not callable"),
+                [frame.entry()] if frame is not None else [],
+            )
+        if isinstance(func, NativeClass):
+            return self.call_native(func.name, func.cls, args, kwargs, frame)
+        if isinstance(func, SuperProxy):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("'super' object is not callable"),
+                [frame.entry()] if frame is not None else [],
+            )
+        if isinstance(func, type):
+            return self.call_native(func.__name__, func, args, kwargs, frame)
+        if callable(func):
+            return self.call_native(
+                getattr(func, "__name__", "<callable>"), func, args, kwargs, frame
+            )
+        raise MontyExit(
+            EXCEPTION_CLASSES["TypeError"](f"'{self.type_name(func)}' object is not callable"),
+            [frame.entry()] if frame is not None else [],
+        )
+
+    def call_native(
+        self,
+        name: str,
+        func: Any,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        frame: Frame | None,
+    ) -> Any:
+        del name
+        try:
+            return func(*args, **kwargs)
+        except MontyExit:
+            raise
+        except BaseException as exc:
+            if isinstance(exc, BreakSignal | ContinueSignal | ReturnSignal | GeneratorExitSignal):
+                raise
+            if frame is not None:
+                raise MontyExit(exc, [frame.entry()]) from None
+            raise MontyExit(exc) from None
+
+    def call_sandbox_function(
+        self,
+        function: SandboxFunction,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        caller: Frame | None,
+    ) -> Any:
+        if function.is_generator:
+            return SandboxGenerator(self, function, args, kwargs)
+        self.depth += 1
+        try:
+            if self.depth > self.max_depth:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["RecursionError"]("maximum recursion depth exceeded"),
+                    [caller.entry()] if caller is not None else [],
+                )
+            return self.run_function_body(function, args, kwargs, None)
+        except MontyExit as exc:
+            if caller is not None:
+                exc.add_entry(caller.entry())
+            raise
+        finally:
+            self.depth -= 1
+
+    def run_function_body(
+        self,
+        function: SandboxFunction,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        generator: SandboxGenerator | None,
+    ) -> Any:
+        scope = function.scope
+        local_vars: dict[str, Any] = {}
+        self_obj = args[0] if function.owner_class is not None and args else None
+        frame = Frame(
+            function.name,
+            scope,
+            local_vars,
+            function.globals,
+            function.parent_frame,
+            self,
+            owner_class=function.owner_class,
+            self_obj=self_obj,
+        )
+        frame.generator = generator  # type: ignore[attr-defined]
+        frame.pos = function.node.span
+        previous = self.current_frame
+        self._local.frame = frame
+        try:
+            self.bind_arguments(function, args, kwargs, frame)
+            body = function.node["body"]
+            if function.is_lambda:
+                return self.eval(body, frame)
+            self.exec_block(body, frame)
+            return None
+        except ReturnSignal as signal:
+            return signal.value
+        finally:
+            self._local.frame = previous
+
+    def run_generator_body(self, generator: SandboxGenerator) -> Any:
+        """Run a generator function's body to completion in its hand-off thread."""
+        function = generator.func
+        self.depth += 1
+        if self.depth > self.max_depth:
+            self.depth -= 1
+            raise MontyExit(
+                EXCEPTION_CLASSES["RecursionError"]("maximum recursion depth exceeded")
+            )
+        try:
+            return self.run_function_body(function, generator.args, generator.kwargs, generator)
+        except MontyExit as exc:
+            if isinstance(exc.value, StopIteration):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["RuntimeError"]("generator raised StopIteration")
+                ) from None
+            raise
+        finally:
+            self.depth -= 1
+
+    def bind_arguments(
+        self,
+        function: SandboxFunction,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        frame: Frame,
+    ) -> None:
+        args_node = function.node.get("args")
+        posonly = [item["arg"] for item in args_node.get("posonlyargs") or ()] if args_node else []
+        positional = [item["arg"] for item in args_node.get("args") or ()] if args_node else []
+        kwonly = [item["arg"] for item in args_node.get("kwonlyargs") or ()] if args_node else []
+        vararg = args_node.get("vararg")["arg"] if args_node and args_node.get("vararg") else None
+        kwarg = args_node.get("kwarg")["arg"] if args_node and args_node.get("kwarg") else None
+        names = posonly + positional
+        name = function.name
+
+        given = len(args)
+        if given > len(names) and vararg is None:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{name}() takes {len(names)} positional argument"
+                    f"{'' if len(names) == 1 else 's'} but {given} "
+                    f"{'was' if given == 1 else 'were'} given"
+                ),
+                [frame.entry()],
+            )
+        for index, param in enumerate(names):
+            if index < given:
+                frame.locals[param] = args[index]
+        extra_args = args[len(names) :]
+        if vararg is not None:
+            frame.locals[vararg] = tuple(extra_args)
+        extra_kwargs: dict[str, Any] = {}
+        for key, value in kwargs.items():
+            if key in posonly:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"{name}() got some positional-only arguments passed as keyword "
+                        f"arguments: {key!r}"
+                    ),
+                    [frame.entry()],
+                )
+            if key in names:
+                if key in frame.locals:
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["TypeError"](
+                            f"{name}() got multiple values for argument {key!r}"
+                        ),
+                        [frame.entry()],
+                    )
+                frame.locals[key] = value
+            elif key in kwonly:
+                frame.locals[key] = value
+            elif kwarg is not None:
+                extra_kwargs[key] = value
+            else:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"{name}() got an unexpected keyword argument {key!r}"
+                    ),
+                    [frame.entry()],
+                )
+        if kwarg is not None:
+            frame.locals[kwarg] = extra_kwargs
+        defaults = function.defaults
+        missing_positional = []
+        first_default = len(names) - len(defaults)
+        for index, param in enumerate(names):
+            if index < given:
+                continue
+            if param in frame.locals:
+                continue
+            if index >= first_default:
+                frame.locals[param] = defaults[index - first_default]
+            else:
+                missing_positional.append(param)
+        missing_kwonly = [
+            param
+            for param in kwonly
+            if param not in frame.locals and param not in function.kwdefaults
+        ]
+        for param in kwonly:
+            if param not in frame.locals and param in function.kwdefaults:
+                frame.locals[param] = function.kwdefaults[param]
+        if missing_positional:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{name}() missing {len(missing_positional)} required positional argument"
+                    f"{'' if len(missing_positional) == 1 else 's'}: "
+                    f"{_format_names(missing_positional)}"
+                ),
+                [frame.entry()],
+            )
+        if missing_kwonly:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{name}() missing {len(missing_kwonly)} required keyword-only argument"
+                    f"{'' if len(missing_kwonly) == 1 else 's'}: {_format_names(missing_kwonly)}"
+                ),
+                [frame.entry()],
+            )
+
+    def instantiate(
+        self,
+        cls: SandboxClass,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        frame: Frame | None = None,
+    ) -> Any:
+        found_new, new = cls.lookup("__new__")
+        if found_new and new is not _OBJECT_NEW:
+            instance = self.call(new, (cls, *args), kwargs, frame)
+            if not isinstance(instance, SandboxInstance):
+                return instance
+        else:
+            instance = SandboxInstance(cls)
+        found_init, init = cls.lookup("__init__")
+        if found_init and init is not _OBJECT_INIT:
+            result = self.call(init, (instance, *args), kwargs, frame)
+            if result is not None:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"__init__() should return None, not {self.type_name(result)!r}"
+                    ),
+                    [frame.entry()] if frame is not None else [],
+                )
+        elif args or kwargs:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{cls.name}() takes no arguments ({len(args)} given)"
+                ),
+                [frame.entry()] if frame is not None else [],
+            )
+        return instance
+
+    # -- attributes
+    def getattr(self, obj: Any, name: str) -> Any:
+        if isinstance(obj, SandboxInstance):
+            return self.getattr_instance(obj, name)
+        if isinstance(obj, SandboxClass):
+            return self.getattr_class(obj, name)
+        if isinstance(obj, SuperProxy):
+            return self.getattr_super(obj, name)
+        if isinstance(obj, SandboxFunction):
+            return self.getattr_function(obj, name)
+        if isinstance(obj, SandboxGenerator):
+            return self.getattr_generator(obj, name)
+        if isinstance(obj, NativeFunction):
+            return self.getattr_native_function(obj, name)
+        if isinstance(obj, BoundMethod):
+            return self.getattr_bound_method(obj, name)
+        if isinstance(obj, NativeClass):
+            if name in ("__name__", "__qualname__"):
+                return obj.name
+            if name == "__doc__":
+                return getattr(obj.cls, "__doc__", None)
+            return self.getattr_host_value(obj.cls, name)
+        if isinstance(obj, SandboxModule):
+            if name in obj.attrs:
+                return obj.attrs[name]
+            raise MontyExit(
+                EXCEPTION_CLASSES["AttributeError"](
+                    f"module '{obj.name}' has no attribute '{name}'"
+                )
+            )
+        return self.getattr_host_value(obj, name)
+
+    def getattr_instance(self, instance: SandboxInstance, name: str) -> Any:
+        if name == "__dict__":
+            raise MontyExit(
+                EXCEPTION_CLASSES["AttributeError"](
+                    f"'{instance.cls.name}' object has no attribute '__dict__'"
+                )
+            )
+        if name == "__class__":
+            return instance.cls
+        found, attr = instance.cls.lookup(name)
+        if found and isinstance(attr, property):
+            getter = attr.fget
+            if getter is None:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"property '{name}' of '{instance.cls.name}' object has no getter"
+                    )
+                )
+            return self.call(getter, (instance,), {}, None)
+        if name in instance.attrs:
+            return instance.attrs[name]
+        if found:
+            return self.bind_descriptor(attr, instance, instance.cls)
+        found_getattr, hook = instance.cls.lookup("__getattr__")
+        if found_getattr:
+            return self.call(hook, (instance, name), {}, None)
+        raise MontyExit(
+            EXCEPTION_CLASSES["AttributeError"](
+                f"'{instance.cls.name}' object has no attribute '{name}'"
+            )
+        )
+
+    def bind_descriptor(self, attr: Any, obj: Any, owner: SandboxClass) -> Any:
+        if isinstance(attr, SandboxFunction):
+            return BoundMethod(attr, obj, self)
+        if isinstance(attr, classmethod):
+            return BoundMethod(attr.__func__, owner, self)
+        if isinstance(attr, staticmethod):
+            return attr.__func__
+        return attr
+
+    def getattr_class(self, cls: SandboxClass, name: str) -> Any:
+        if name == "__name__":
+            return cls.name
+        if name == "__qualname__":
+            return cls.namespace.get("__qualname__", cls.name)
+        if name == "__module__":
+            return cls.namespace.get("__module__", "__main__")
+        if name == "__doc__":
+            return cls.namespace.get("__doc__")
+        if name == "__bases__":
+            return tuple(cls.bases)
+        if name == "__mro__":
+            return list(cls.mro)
+        if name == "__dict__":
+            raise MontyExit(
+                EXCEPTION_CLASSES["AttributeError"](
+                    f"type object '{cls.name}' has no attribute '__dict__'"
+                )
+            )
+        if name == "mro":
+            return NativeFunction("mro", lambda: list(cls.mro))
+        if name == "__annotations__":
+            return cls.namespace.get("__annotations__", {})
+        found, attr = cls.lookup(name)
+        if found:
+            if isinstance(attr, classmethod):
+                return BoundMethod(attr.__func__, cls, self)
+            if isinstance(attr, staticmethod):
+                return attr.__func__
+            return attr
+        fallback = _OBJECT_METHODS.get(name)
+        if fallback is not None:
+            return NativeFunction(f"object.{name}", fallback(self))
+        raise MontyExit(
+            EXCEPTION_CLASSES["AttributeError"](
+                f"type object '{cls.name}' has no attribute '{name}'"
+            )
+        )
+
+    def getattr_super(self, proxy: SuperProxy, name: str) -> Any:
+        mro = proxy.objtype.mro
+        try:
+            start = mro.index(proxy.owner) + 1
+        except ValueError:
+            start = 0
+        for klass in mro[start:]:
+            namespace = klass.namespace
+            if name in namespace:
+                return self.bind_descriptor(namespace[name], proxy.obj, proxy.objtype)
+        raise MontyExit(
+            EXCEPTION_CLASSES["AttributeError"](f"'super' object has no attribute '{name}'")
+        )
+
+    def getattr_function(self, function: SandboxFunction, name: str) -> Any:
+        if name == "__name__":
+            return function.name
+        if name == "__qualname__":
+            return function.qualname
+        if name == "__doc__":
+            return function.doc
+        if name == "__module__":
+            return "__main__"
+        if name in function.attrs:
+            return function.attrs[name]
+        raise MontyExit(
+            EXCEPTION_CLASSES["AttributeError"](f"'function' object has no attribute '{name}'")
+        )
+
+    def getattr_generator(self, generator: SandboxGenerator, name: str) -> Any:
+        if name == "__iter__":
+            return NativeFunction("__iter__", lambda: generator)
+        if name == "__next__":
+            return NativeFunction("__next__", generator.__next__)
+        if name == "send":
+            return NativeFunction("send", generator.send_value)
+        raise MontyExit(
+            EXCEPTION_CLASSES["AttributeError"](f"'generator' object has no attribute '{name}'")
+        )
+
+    def getattr_native_function(self, function: NativeFunction, name: str) -> Any:
+        if name == "__name__":
+            return function.name
+        if name == "__doc__":
+            return function.doc
+        raise MontyExit(
+            EXCEPTION_CLASSES["AttributeError"](
+                f"'builtin_function_or_method' object has no attribute '{name}'"
+            )
+        )
+
+    def getattr_bound_method(self, method: BoundMethod, name: str) -> Any:
+        if name == "__name__":
+            return getattr(method.func, "__name__", "<method>")
+        if name == "__func__":
+            raise MontyExit(
+                EXCEPTION_CLASSES["AttributeError"]("'method' object has no attribute '__func__'")
+            )
+        raise MontyExit(
+            EXCEPTION_CLASSES["AttributeError"](f"'method' object has no attribute '{name}'")
+        )
+
+    def getattr_host_value(self, obj: Any, name: str) -> Any:
+        if name in _DUMPER:
+            raise MontyExit(
+                EXCEPTION_CLASSES["AttributeError"](
+                    f"'{self.type_name(obj)}' object has no attribute '{name}'"
+                )
+            )
+        if name.startswith("_") and name not in _ALLOWED_DUNDERS:
+            raise MontyExit(
+                EXCEPTION_CLASSES["AttributeError"](
+                    f"'{self.type_name(obj)}' object has no attribute '{name}'"
+                )
+            )
+        try:
+            return getattr(obj, name)
+        except MontyExit:
+            raise
+        except AttributeError:
+            raise MontyExit(
+                EXCEPTION_CLASSES["AttributeError"](
+                    f"'{self.type_name(obj)}' object has no attribute '{name}'"
+                )
+            ) from None
+        except Exception as exc:
+            raise MontyExit(exc) from None
+
+    def setattr(self, obj: Any, name: str, value: Any) -> None:
+        if isinstance(obj, SandboxInstance):
+            self.setattr_instance(obj, name, value)
+            return
+        if isinstance(obj, SandboxClass):
+            if name in ("__bases__", "__class__"):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"]("type controls __class__ and __bases__")
+                )
+            obj.namespace[name] = value
+            return
+        if isinstance(obj, SandboxFunction):
+            obj.attrs[name] = value
+            return
+        if isinstance(obj, NativeClass):
+            raise MontyExit(
+                EXCEPTION_CLASSES["AttributeError"](
+                    f"cannot set attribute '{name}' of immutable type '{obj.name}'"
+                )
+            )
+        raise MontyExit(
+            EXCEPTION_CLASSES["AttributeError"](
+                f"'{self.type_name(obj)}' object has no attribute '{name}'"
+            )
+        )
+
+    def setattr_instance(self, instance: SandboxInstance, name: str, value: Any) -> None:
+        from pymonty.rt.dataclass import frozen_error, is_frozen
+
+        if is_frozen(instance.cls):
+            raise frozen_error(name)
+        found_hook, hook = instance.cls.lookup("__setattr__")
+        if found_hook:
+            self.call(hook, (instance, name, value), {}, None)
+            return
+        found, attr = instance.cls.lookup(name)
+        if found and isinstance(attr, property):
+            setter = attr.fset
+            if setter is None:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"property '{name}' of '{instance.cls.name}' object has no setter"
+                    )
+                )
+            self.call(setter, (instance, value), {}, None)
+            return
+        instance.attrs[name] = value
+
+    def delattr(self, obj: Any, name: str) -> None:
+        if isinstance(obj, SandboxInstance):
+            found_hook, hook = obj.cls.lookup("__delattr__")
+            if found_hook:
+                self.call(hook, (obj, name), {}, None)
+                return
+            if name in obj.attrs:
+                del obj.attrs[name]
+                return
+            raise MontyExit(
+                EXCEPTION_CLASSES["AttributeError"](
+                    f"'{obj.cls.name}' object has no attribute {name!r}"
+                )
+            )
+        if isinstance(obj, SandboxClass):
+            obj.namespace.pop(name, None)
+            return
+        raise MontyExit(
+            EXCEPTION_CLASSES["AttributeError"](
+                f"'{self.type_name(obj)}' object has no attribute {name!r}"
+            )
+        )
+
+    def _frame_for(self, frame: Frame | None) -> list[Any]:
+        if frame is None:
+            return []
+        return [frame.entry()]
+
+    def _has_dunder(self, value: Any, name: str) -> tuple[bool, Any]:
+        if isinstance(value, SandboxInstance):
+            return value.cls.lookup(name)
+        return False, None
+
+    # -- dunder dispatch used by operators
+    def call_dunder(
+        self, instance: Any, name: str, args: tuple[Any, ...], kwargs: dict[str, Any] | None = None
+    ) -> Any:
+        if isinstance(instance, SandboxInstance):
+            found, method = instance.cls.lookup(name)
+            if not found:
+                return _NOT_IMPLEMENTED
+            result = self.call(method, (instance, *args), kwargs or {}, None)
+            if result is NotImplemented:
+                return _NOT_IMPLEMENTED
+            return result
+        return _NOT_IMPLEMENTED
+
+    def rich_eq(self, left: Any, right: Any) -> Any:
+        from pymonty.rt.ops import compare
+
+        return compare(self, "Eq", left, right)
+
+    def rich_ne(self, left: Any, right: Any) -> Any:
+        from pymonty.rt.ops import compare
+
+        return compare(self, "NotEq", left, right)
+
+    def rich_order(self, left: Any, right: Any, dunder: str) -> Any:
+        from pymonty.rt.ops import COMPARE_OPS, compare
+
+        for name, (_, forward, _) in COMPARE_OPS.items():
+            if forward == dunder:
+                return compare(self, name, left, right)
+        raise TypeError(dunder)
+
+    def hash_of(self, value: Any) -> int:
+        found, _ = value.cls.lookup("__hash__")
+        if not found:
+            return id(value)
+        result = self.call_dunder(value, "__hash__", ())
+        if result is _NOT_IMPLEMENTED:
+            return id(value)
+        if not isinstance(result, int):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("__hash__ method should return an integer")
+            )
+        return result
+
+    # -- iteration
+    def iterate(self, value: Any) -> Any:
+        if isinstance(value, SandboxGenerator):
+            return _GeneratorIterator(self, value)
+        if isinstance(value, SandboxInstance):
+            found, _ = value.cls.lookup("__iter__")
+            if found:
+                result = self.call_dunder(value, "__iter__", ())
+                if isinstance(result, SandboxInstance):
+                    return self.iterate(result)
+                if isinstance(result, SandboxGenerator):
+                    return _GeneratorIterator(self, result)
+                return result
+            return self._sequence_iterator(value)
+        try:
+            return iter(value)
+        except MontyExit:
+            raise
+        except TypeError as exc:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"'{self.type_name(value)}' object is not iterable")
+            ) from exc
+        except Exception as exc:
+            raise MontyExit(exc) from None
+
+    def _sequence_iterator(self, value: SandboxInstance) -> Any:
+        found, _ = value.cls.lookup("__getitem__")
+        if not found:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"'{self.type_name(value)}' object is not iterable")
+            )
+        return _SequenceIterator(self, value)
+
+    def next_item(self, iterator: Any) -> tuple[bool, Any]:
+        try:
+            return True, next(iterator)
+        except StopIteration:
+            return False, None
+        except MontyExit as exc:
+            if isinstance(exc.value, StopIteration):
+                return False, None
+            raise
+        except TypeError as exc:
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"](str(exc))) from None
+        except Exception as exc:
+            raise MontyExit(exc) from None
+
+    def to_list(self, value: Any) -> list[Any]:
+        if isinstance(value, list):
+            return list(value)
+        iterator = self.iterate(value)
+        out: list[Any] = []
+        while True:
+            ok, item = self.next_item(iterator)
+            if not ok:
+                return out
+            out.append(item)
+
+    def host_iterator(self, value: Any) -> Any:
+        """A Python iterator over a sandbox value, for host code that calls ``iter()`` on it."""
+        return _HostIterator(self, self.iterate(value))
+
+    def length(self, value: Any) -> int:
+        if isinstance(value, SandboxInstance):
+            result = self.call_dunder(value, "__len__", ())
+            if result is _NOT_IMPLEMENTED:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"object of type '{self.type_name(value)}' has no len()"
+                    )
+                )
+            if not isinstance(result, int):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"'{self.type_name(value)}' object cannot be interpreted as an integer"
+                    )
+                )
+            if result < 0:
+                raise MontyExit(EXCEPTION_CLASSES["ValueError"]("__len__() should return >= 0"))
+            return result
+        try:
+            return len(value)
+        except MontyExit:
+            raise
+        except Exception as exc:
+            raise MontyExit(exc) from None
+
+    # -- conversions
+    def fail(self, exc: BaseException) -> MontyExit:
+        """Wrap a native exception as a sandbox exception carrying this frame's position."""
+        frame = self.current_frame
+        return MontyExit(exc, [frame.entry()] if frame is not None else [])
+
+    def is_sandbox_instance(self, value: Any) -> bool:
+        return isinstance(value, SandboxInstance)
+
+    def repr_value(self, value: Any) -> str:
+        return repr_of(self, value)
+
+    def str_value(self, value: Any) -> str:
+        return str_of(self, value)
+
+    def format_value(self, value: Any, spec: str) -> str:
+        return format_of(self, value, spec)
+
+    def truth(self, value: Any) -> bool:
+        return ops.truth(self, value)
+
+    def repr_instance(self, instance: SandboxInstance) -> str:
+        found, method = instance.cls.lookup("__repr__")
+        if found:
+            result = self.call(method, (instance,), {}, None)
+            if not isinstance(result, str):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"__repr__ returned non-string (type {self.type_name(result)})"
+                    )
+                )
+            return result
+        return f"<{instance.cls.name} object at {hex(id(instance))}>"
+
+    def str_instance(self, instance: SandboxInstance) -> str:
+        found, method = instance.cls.lookup("__str__")
+        if found:
+            result = self.call(method, (instance,), {}, None)
+            if not isinstance(result, str):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"__str__ returned non-string (type {self.type_name(result)})"
+                    )
+                )
+            return result
+        return self.repr_instance(instance)
+
+    def int_of(self, value: Any) -> int:
+        if isinstance(value, SandboxInstance):
+            for dunder in ("__int__", "__index__"):
+                result = self.call_dunder(value, dunder, ())
+                if result is not _NOT_IMPLEMENTED:
+                    return int(result)
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"int() argument must be a string, a bytes-like object or a real number, "
+                    f"not '{self.type_name(value)}'"
+                )
+            )
+        return int(value)
+
+    def float_of(self, value: Any) -> float:
+        if isinstance(value, SandboxInstance):
+            result = self.call_dunder(value, "__float__", ())
+            if result is not _NOT_IMPLEMENTED:
+                return float(result)
+            index = self.call_dunder(value, "__index__", ())
+            if index is not _NOT_IMPLEMENTED:
+                return float(index)
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"must be real number, not {self.type_name(value)}")
+            )
+        return float(value)
+
+    def index_of(self, value: Any) -> int:
+        if isinstance(value, SandboxInstance):
+            result = self.call_dunder(value, "__index__", ())
+            if result is not _NOT_IMPLEMENTED:
+                return int(result)
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"'{self.type_name(value)}' object cannot be interpreted as an integer"
+                )
+            )
+        return value.__index__()
+
+    def type_name(self, value: Any) -> str:
+        if isinstance(value, SandboxInstance):
+            return value.cls.name
+        if isinstance(value, SandboxClass):
+            return "type"
+        if isinstance(value, SandboxFunction | BoundMethod):
+            return "function"
+        if isinstance(value, SandboxGenerator):
+            return "generator"
+        if isinstance(value, NativeFunction):
+            return "builtin_function_or_method"
+        if isinstance(value, NativeClass):
+            return "type"
+        if value is None:
+            return "NoneType"
+        return type(value).__name__
+
+    def isinstance_(self, obj: Any, cls: Any) -> bool:
+        if isinstance(cls, tuple):
+            return any(self.isinstance_(obj, item) for item in cls)
+        if isinstance(cls, SandboxClass):
+            if isinstance(obj, SandboxInstance):
+                return any(klass is cls for klass in obj.cls.mro)
+            return False
+        if isinstance(cls, NativeClass):
+            return isinstance(obj, cls.cls)
+        if isinstance(cls, type):
+            if isinstance(obj, SandboxInstance):
+                return False
+            return isinstance(obj, cls)
+        raise MontyExit(
+            EXCEPTION_CLASSES["TypeError"](
+                "isinstance() arg 2 must be a type, a tuple of types, or a union"
+            )
+        )
+
+    def issubclass_(self, sub: Any, cls: Any) -> bool:
+        if not isinstance(sub, SandboxClass | NativeClass | type):
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("issubclass() arg 1 must be a class"))
+        targets = cls if isinstance(cls, tuple) else (cls,)
+        for target in targets:
+            if isinstance(target, SandboxClass):
+                if isinstance(sub, SandboxClass) and any(k is target for k in sub.mro):
+                    return True
+            elif isinstance(target, NativeClass):
+                base = target.cls
+                if isinstance(sub, SandboxClass):
+                    continue
+                real = sub.cls if isinstance(sub, NativeClass) else sub
+                if isinstance(real, type) and issubclass(real, base):
+                    return True
+            elif isinstance(target, type) and isinstance(sub, type) and issubclass(sub, target):
+                return True
+        return False
+
+    def name_missing(self, name: str) -> Any:
+        wrapper = self._externals.get(name)
+        if wrapper is None:
+            host = self.external_lookup.get(name)
+            if host is None:
+                return None
+            if not callable(host):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["NotImplementedError"](
+                        "external lookup values are host functions only in phase P1"
+                    )
+                )
+            wrapper = NativeFunction(name, _ExternalCallable(host, self))
+            self._externals[name] = wrapper
+        return wrapper
+
+    def instantiate_super(self, args: tuple[Any, ...], frame: Frame) -> Any:
+        if len(args) == 2:
+            owner, obj = args
+            if not isinstance(owner, SandboxClass):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"]("super() argument 1 must be a type")
+                )
+            objtype = (
+                obj
+                if isinstance(obj, SandboxClass)
+                else (obj.cls if isinstance(obj, SandboxInstance) else None)
+            )
+        elif not args:
+            current = frame
+            owner = current.owner_class
+            obj = current.self_obj
+            objtype = (
+                obj
+                if isinstance(obj, SandboxClass)
+                else (obj.cls if isinstance(obj, SandboxInstance) else None)
+            )
+            if owner is None:
+                raise MontyExit(EXCEPTION_CLASSES["RuntimeError"]("super(): no arguments"))
+        else:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"super() takes 0 or 2 arguments ({len(args)} given)"
+                )
+            )
+        if objtype is None:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("super() argument 2 must be a type or an instance")
+            )
+        return SuperProxy(owner, obj, objtype, self)
+
+
+class _ExternalCallable:
+    """Wraps a host callable from ``external_lookup`` so its results re-enter as sandbox values."""
+
+    __slots__ = ("fn", "interp")
+
+    def __init__(self, fn: Any, interp: Interpreter) -> None:
+        self.fn = fn
+        self.interp = interp
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        from pymonty.convert import import_external_result
+
+        result = self.fn(*args, **kwargs)
+        return import_external_result(result)
+
+    def __repr__(self) -> str:
+        return getattr(self.fn, "__name__", "external")
+
+
+class _GeneratorIterator:
+    """Iterates a sandbox generator, translating its StopIteration into Python's protocol."""
+
+    __slots__ = ("generator", "interp")
+
+    def __init__(self, interp: Interpreter, generator: SandboxGenerator) -> None:
+        self.interp = interp
+        self.generator = generator
+
+    def __iter__(self) -> _GeneratorIterator:
+        return self
+
+    def __next__(self) -> Any:
+        try:
+            return self.generator.send_value(None)
+        except MontyExit as exc:
+            if isinstance(exc.value, StopIteration):
+                raise StopIteration(exc.value.value) from None
+            raise
+
+
+class _SequenceIterator:
+    """CPython's ``__getitem__``-based fallback iterator for instances without ``__iter__``."""
+
+    __slots__ = ("index", "interp", "obj")
+
+    def __init__(self, interp: Interpreter, obj: Any) -> None:
+        self.interp = interp
+        self.obj = obj
+        self.index = 0
+
+    def __iter__(self) -> _SequenceIterator:
+        return self
+
+    def __next__(self) -> Any:
+        found, method = self.obj.cls.lookup("__getitem__")
+        if not found:
+            raise StopIteration
+        try:
+            return self.interp.call(method, (self.obj, self.index), {}, None)
+        except MontyExit as exc:
+            if isinstance(exc.value, IndexError | StopIteration):
+                raise StopIteration from None
+            raise
+        finally:
+            self.index += 1
+
+
+class _HostIterator:
+    """Adapts our iterator into a real Python iterator for host-side consumers."""
+
+    __slots__ = ("interp", "iterator")
+
+    def __init__(self, interp: Interpreter, iterator: Any) -> None:
+        self.interp = interp
+        self.iterator = iterator
+
+    def __iter__(self) -> _HostIterator:
+        return self
+
+    def __next__(self) -> Any:
+        ok, value = self.interp.next_item(self.iterator)
+        if not ok:
+            raise StopIteration
+        return value
+
+
+class _GeneratedExpression:
+    """A generator expression: lazy, like CPython's."""
+
+    __slots__ = ("_iterator", "frame", "interp", "node")
+
+    def __init__(self, interp: Interpreter, node: Node, frame: Frame) -> None:
+        self.interp = interp
+        self.node = node
+        self.frame = frame
+        self._iterator: Any = None
+
+    def __iter__(self) -> _GeneratedExpression:
+        return self
+
+    def __next__(self) -> Any:
+        if self._iterator is None:
+            scope = self.node.scope
+            assert scope is not None  # the scope analyser sets one for every genexp
+            comp_frame = Frame("<genexpr>", scope, {}, self.frame.globals, self.frame, self.interp)
+            self._iterator = self.interp._comp_iter(self.node, comp_frame)
+        try:
+            return next(self._iterator)
+        except StopIteration:
+            raise StopIteration from None
+
+    def __repr__(self) -> str:
+        return "<generator object <genexpr>>"
+
+
+class _Sentinel:
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<no value>"
+
+
+_NO_VALUE = _Sentinel()
+_FUNCTION_TYPE = NativeClass("function", SandboxFunction)
+
+
+def _docstring(body: list[Node]) -> str | None:
+    if body and body[0].kind == "Expr":
+        value = body[0]["value"]
+        if value.kind == "Constant" and isinstance(value["value"], str):
+            return value["value"]
+    return None
+
+
+def _format_names(names: list[str]) -> str:
+    quoted = [f"'{name}'" for name in names]
+    if len(quoted) == 1:
+        return quoted[0]
+    return ", ".join(quoted[:-1]) + f" and {quoted[-1]}"
+
+
+def _has_yield(node: Node) -> bool:
+    """Does this function body yield (without entering a nested function/class body)?"""
+    stack = [node.get("body")]
+    while stack:
+        current = stack.pop()
+        if current is None:
+            continue
+        if isinstance(current, list | tuple):
+            stack.extend(current)
+            continue
+        if not isinstance(current, Node):
+            continue
+        if current.kind in ("FunctionDef", "AsyncFunctionDef", "Lambda", "ClassDef"):
+            continue
+        if current.kind in ("Yield", "YieldFrom"):
+            return True
+        stack.extend(current.fields.values())
+    return False
+
+
+def _object_init(interp: Any) -> Any:
+    def __init__(self: Any, *args: Any, **kwargs: Any) -> None:
+        del args, kwargs
+
+    return __init__
+
+
+def _object_new(interp: Any) -> Any:
+    def __new__(cls: Any, *args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        return SandboxInstance(cls)
+
+    return __new__
+
+
+def _object_setattr(interp: Any) -> Any:
+    def __setattr__(self: Any, name: str, value: Any) -> None:
+        self.attrs[name] = value
+
+    return __setattr__
+
+
+def _object_init_subclass(interp: Any) -> Any:
+    def __init_subclass__(cls: Any, **kwargs: Any) -> None:
+        del cls, kwargs
+
+    return __init_subclass__
+
+
+_OBJECT_METHODS: dict[str, Any] = {
+    "__init__": _object_init,
+    "__new__": _object_new,
+    "__setattr__": _object_setattr,
+    "__init_subclass__": _object_init_subclass,
+}
+
+
+_OBJECT_NEW = None
+_OBJECT_INIT = None
+
+
+class _ObjectNew:
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<built-in method __new__ of type object>"
+
+
+_OBJECT_NEW = _ObjectNew()
+_OBJECT_INIT = _ObjectNew()
+
+
+def _build_tables() -> None:
+    for name in dir(Interpreter):
+        if name.startswith("exec_"):
+            _STATEMENTS[name[5:]] = getattr(Interpreter, name)
+        elif name.startswith("eval_"):
+            _EXPRESSIONS[name[5:]] = getattr(Interpreter, name)
+
+
+_STATEMENTS: dict[str, Any] = {}
+_EXPRESSIONS: dict[str, Any] = {}
+_build_tables()
