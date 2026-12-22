@@ -175,9 +175,20 @@ def _divmod(interp: Any) -> Any:
 
 
 def _pow(interp: Any) -> Any:
-    """``pow``: two arguments dispatch ``__pow__``; three pass the modulus to the same dunder."""
+    """``pow``: two arguments dispatch ``__pow__``; three pass the modulus to the same dunder.
 
-    def pow_(*args: Any) -> Any:
+    The modular form is integer-only, and its refusals come in CPython's order: a float anywhere
+    rejects the modulus, any other non-integer is an unsupported operand, and only then is a zero
+    modulus a ``ValueError``.
+    """
+
+    def pow_(*args: Any, **kwargs: Any) -> Any:
+        if kwargs:
+            raise MontyExit(
+                EXCEPTION_CLASSES["NotImplementedError"](
+                    "pow() does not yet support keyword arguments"
+                )
+            )
         if len(args) > 3:
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
@@ -186,10 +197,13 @@ def _pow(interp: Any) -> Any:
             )
         if len(args) < 2:
             raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"]("pow() missing required argument 'exp' (pos 2)")
+                EXCEPTION_CLASSES["TypeError"](
+                    f"pow() missing required argument '{'base' if not args else 'exp'}' "
+                    f"(pos {1 if not args else 2})"
+                )
             )
         base, exponent = args[0], args[1]
-        if len(args) == 2:
+        if len(args) == 2 or args[2] is None:
             from pymonty.rt.ops import binop
 
             return binop(interp, "Pow", base, exponent)
@@ -198,6 +212,22 @@ def _pow(interp: Any) -> Any:
             result = interp.call_dunder(base, "__pow__", (exponent, modulus))
             if result is not _NOT_IMPLEMENTED_DUNDER:
                 return result
+        for value in (base, exponent, modulus):
+            if isinstance(value, float):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        "pow() 3rd argument not allowed unless all arguments are integers"
+                    )
+                )
+        if not all(isinstance(value, int) for value in (base, exponent, modulus)):
+            names = ", ".join(repr(interp.type_name(value)) for value in (base, exponent, modulus))
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"unsupported operand type(s) for ** or pow(): {names}"
+                )
+            )
+        if modulus == 0:
+            raise MontyExit(EXCEPTION_CLASSES["ValueError"]("pow() 3rd argument cannot be 0"))
         try:
             return _host_builtins.pow(base, exponent, modulus)
         except MontyExit:
@@ -659,7 +689,7 @@ def _print(interp: Any) -> Any:
         if extra:
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
-                    f"print() got an unexpected keyword argument {next(iter(extra))!r}"
+                    f"print() got an unexpected keyword argument '{next(iter(extra))}'"
                 )
             )
         if file is not None:
@@ -688,8 +718,21 @@ def _print(interp: Any) -> Any:
 
 
 def _sorted(interp: Any) -> Any:
-    def sorted_(iterable: Any, *, key: Any = None, reverse: bool = False) -> list[Any]:
-        items = interp.to_list(iterable)
+    def sorted_(*args: Any, **kwargs: Any) -> list[Any]:
+        key = kwargs.pop("key", None)
+        reverse = kwargs.pop("reverse", False)
+        if kwargs:
+            # CPython's ``sorted`` hands its keywords to ``list.sort``, which names itself.
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"sort() got an unexpected keyword argument '{next(iter(kwargs))}'"
+                )
+            )
+        if len(args) != 1:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"sorted expected 1 argument, got {len(args)}")
+            )
+        items = interp.to_list(args[0])
         if key is None:
             return _sort(interp, items, reverse)
         keyed = [(interp.call(key, (item,), {}, None), item) for item in items]
@@ -731,7 +774,15 @@ def _sort(interp: Any, items: list[Any], reverse: bool) -> list[Any]:
 
 
 def _minmax(interp: Any, which: str) -> Any:
-    def minmax_(*args: Any, key: Any = None, default: Any = _MISSING) -> Any:
+    def minmax_(*args: Any, **kwargs: Any) -> Any:
+        key = kwargs.pop("key", None)
+        default = kwargs.pop("default", _MISSING)
+        if kwargs:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{which}() got an unexpected keyword argument '{next(iter(kwargs))}'"
+                )
+            )
         if not args:
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](f"{which} expected at least 1 argument, got 0")
@@ -869,7 +920,7 @@ def _sum(interp: Any) -> Any:
         if kwargs:
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
-                    f"sum() got an unexpected keyword argument {next(iter(kwargs))!r}"
+                    f"sum() got an unexpected keyword argument '{next(iter(kwargs))}'"
                 )
             )
         if not args:
@@ -892,9 +943,15 @@ def _sum(interp: Any) -> Any:
                     "sum() can't sum strings [use ''.join(seq) instead]"
                 )
             )
-        if isinstance(start, (bytes, bytearray)):
+        if isinstance(start, bytes):
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"]("sum() can't sum bytes [use b''.join(seq) instead]")
+            )
+        if isinstance(start, bytearray):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    "sum() can't sum bytearray [use b''.join(seq) instead]"
+                )
             )
         running = _Sum(interp, start)
         for item in interp.iterate(iterable):
@@ -1046,7 +1103,7 @@ def _map_argument() -> Any:
         elif kwargs:
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
-                    f"map() got an unexpected keyword argument {next(iter(kwargs))!r}"
+                    f"map() got an unexpected keyword argument '{next(iter(kwargs))}'"
                 )
             )
         if len(args) < 2:

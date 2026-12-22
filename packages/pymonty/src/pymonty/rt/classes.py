@@ -560,17 +560,22 @@ class Field:
 
 def _linearise(name: str, bases: tuple[Any, ...]) -> tuple[Any, ...]:
     """CPython's C3 linearisation over sandbox classes."""
-    mros = []
+    mros: list[list[Any]] = []
+    mros_seen: list[Any] = []
     for base in bases:
-        if isinstance(base, SandboxClass):
-            mros.append(list(base.mro))
-        else:
+        if not isinstance(base, SandboxClass):
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
                     f"Monty does not support subclassing {base!r}: classes can only inherit from "
                     "classes defined in Python, object and type"
                 )
             )
+        if any(base is earlier for earlier in mros_seen):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"duplicate base class {base.bare_name()}")
+            )
+        mros_seen.append(base)
+        mros.append(list(base.mro))
     sequence = [list(bases), *mros]
     result: list[Any] = []
     while True:
@@ -581,9 +586,11 @@ def _linearise(name: str, bases: tuple[Any, ...]) -> tuple[Any, ...]:
             if not any(candidate in seq[1:] for seq in sequence):
                 break
         else:
+            # CPython names the heads it could not order, which is the bases left in conflict.
+            blocked = ", ".join(klass.bare_name() for klass in _unique(candidates))
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
-                    f"Cannot create a consistent method resolution order (MRO) for bases {name}"
+                    f"Cannot create a consistent method resolution order (MRO) for bases {blocked}"
                 )
             )
         result.append(candidate)
@@ -591,6 +598,14 @@ def _linearise(name: str, bases: tuple[Any, ...]) -> tuple[Any, ...]:
             if seq and seq[0] is candidate:
                 seq.pop(0)
     return tuple(result)
+
+
+def _unique(classes: list[Any]) -> list[Any]:
+    seen: list[Any] = []
+    for klass in classes:
+        if not any(klass is other for other in seen):
+            seen.append(klass)
+    return seen
 
 
 class ObjectClass(SandboxClass):
