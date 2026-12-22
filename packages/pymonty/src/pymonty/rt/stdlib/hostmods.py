@@ -24,6 +24,7 @@ from __future__ import annotations
 import posixpath
 from typing import Any
 
+from pymonty.rt import fs as vfs
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 from pymonty.rt.stdlib._facade import SandboxModule, expose, fn, klass, module
 
@@ -699,22 +700,48 @@ _qualify(_BytesIO, "_io", "BytesIO", "_io.BytesIO")
 _qualify(_UnsupportedOperation, "io", "UnsupportedOperation")
 
 
-def _file_type(name: str) -> type:
-    """``open()``'s classes, present for ``type()``/``isinstance()``, impossible to construct."""
+def _refusing_stream(name: str) -> Any:
+    """A stream class that refuses to be constructed directly, as ``open.md`` documents."""
 
-    class _FileObject:
-        __slots__ = ()
+    def __init__(self: Any, *args: Any, **kwargs: Any) -> None:
+        del self, args, kwargs
+        raise MontyExit(EXCEPTION_CLASSES["TypeError"](f"cannot create '_io.{name}' instances"))
 
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            del args, kwargs
-            raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"](f"cannot create '_io.{name}' instances")
-            )
+    return __init__
 
-        def __repr__(self) -> str:
-            return f"<class '_io.{name}'>"
 
-    return _qualify(_FileObject, "io", name)
+class _TextIOWrapper(vfs.FileObject):
+    """``open()``'s text stream: the type of a text file, and never built by hand."""
+
+    __slots__ = ()
+    __init__ = _refusing_stream("TextIOWrapper")
+
+
+class _BufferedReader(vfs.FileObject):
+    """``open()``'s binary read stream."""
+
+    __slots__ = ()
+    __init__ = _refusing_stream("BufferedReader")
+
+
+class _BufferedWriter(vfs.FileObject):
+    """``open()``'s binary write stream."""
+
+    __slots__ = ()
+    __init__ = _refusing_stream("BufferedWriter")
+
+
+class _BufferedRandom(vfs.FileObject):
+    """Present so ``isinstance`` checks resolve; no mode produces one."""
+
+    __slots__ = ()
+    __init__ = _refusing_stream("BufferedRandom")
+
+
+_qualify(_TextIOWrapper, "_io", "TextIOWrapper")
+_qualify(_BufferedReader, "_io", "BufferedReader")
+_qualify(_BufferedWriter, "_io", "BufferedWriter")
+_qualify(_BufferedRandom, "_io", "BufferedRandom")
 
 
 def build_io(interp: Any) -> SandboxModule:
@@ -732,17 +759,61 @@ def _io_attrs(interp: Any) -> dict[str, Any]:
     return {
         "StringIO": klass(interp, "StringIO", _StringIO),
         "BytesIO": klass(interp, "BytesIO", _BytesIO),
-        "TextIOWrapper": klass(interp, "_io.TextIOWrapper", _file_type("TextIOWrapper")),
-        "BufferedReader": klass(interp, "_io.BufferedReader", _file_type("BufferedReader")),
-        "BufferedWriter": klass(interp, "_io.BufferedWriter", _file_type("BufferedWriter")),
-        "BufferedRandom": klass(interp, "_io.BufferedRandom", _file_type("BufferedRandom")),
-        "UnsupportedOperation": klass(interp, "UnsupportedOperation", _UnsupportedOperation),
+        "TextIOWrapper": klass(interp, "_io.TextIOWrapper", _TextIOWrapper),
+        "BufferedReader": klass(interp, "_io.BufferedReader", _BufferedReader),
+        "BufferedWriter": klass(interp, "_io.BufferedWriter", _BufferedWriter),
+        "BufferedRandom": klass(interp, "_io.BufferedRandom", _BufferedRandom),
+        "UnsupportedOperation": klass(interp, "UnsupportedOperation", vfs.UnsupportedOperation),
         "BlockingIOError": EXCEPTION_CLASSES["BlockingIOError"],
         "DEFAULT_BUFFER_SIZE": DEFAULT_BUFFER_SIZE,
-        "open": fn("open", _refuse("open", "P3", "needs virtual mounts and files")),
-        "open_code": fn("open_code", _refuse("open_code", "P3", "needs virtual mounts and files")),
+        "open": fn("open", _open(interp)),
+        "open_code": fn("open_code", _open_code(interp)),
         "text_encoding": fn("text_encoding", _text_encoding),
     }
+
+
+#: Which stream class ``open()`` builds for each shape of file: text, binary read, binary write.
+_STREAM_CLASSES = {
+    "read": _TextIOWrapper,
+    "binary": _BufferedReader,
+    "binary_write": _BufferedWriter,
+}
+
+
+def _open(interp: Any) -> Any:
+    """``open()`` as ``io`` exposes it; the matrix lives in the filesystem layer."""
+
+    def open_(
+        file: Any,
+        mode: Any = "r",
+        buffering: Any = -1,
+        encoding: Any = None,
+        errors: Any = None,
+        newline: Any = None,
+        closefd: Any = True,
+        opener: Any = None,
+    ) -> Any:
+        return vfs.open_file(
+            interp,
+            file,
+            mode,
+            buffering,
+            encoding,
+            errors,
+            newline,
+            closefd,
+            opener,
+            classes=_STREAM_CLASSES,
+        )
+
+    return open_
+
+
+def _open_code(interp: Any) -> Any:
+    def open_code_(path: Any, *, encoding: Any = None) -> Any:
+        return vfs.open_code(interp, path, encoding=encoding, classes=_STREAM_CLASSES)
+
+    return open_code_
 
 
 def _text_encoding(encoding: Any = None, stacklevel: Any = 1) -> str:
@@ -780,6 +851,53 @@ _OS_MOUNT_CALLS = (
 
 
 def build_os(interp: Any) -> SandboxModule:
+    """:func:`os` over the session's virtual filesystem; nothing here can reach the host disk."""
+
+    def filesystem() -> Any:
+        return vfs.session_fs(interp)
+
+    def listdir(path: Any = ".") -> list[str]:
+        return filesystem().iterdir(path)
+
+    def stat(path: Any, *, follow_symlinks: Any = True, dir_fd: Any = None) -> Any:
+        del dir_fd
+        if not follow_symlinks:
+            raise MontyExit(
+                EXCEPTION_CLASSES["NotImplementedError"](
+                    "stat: follow_symlinks unavailable on this platform"
+                )
+            )
+        return _stat_result(filesystem().stat(path))
+
+    def mkdir(path: Any, mode: Any = 0o777, *, dir_fd: Any = None) -> None:
+        del mode, dir_fd
+        filesystem().mkdir(path)
+
+    def makedirs(name: Any, mode: Any = 0o777, exist_ok: Any = False) -> None:
+        del mode
+        filesystem().mkdir(name, parents=True, exist_ok=bool(exist_ok))
+
+    def remove(path: Any, *, dir_fd: Any = None) -> None:
+        del dir_fd
+        filesystem().unlink(path)
+
+    def rmdir(path: Any, *, dir_fd: Any = None) -> None:
+        del dir_fd
+        filesystem().rmdir(path)
+
+    def rename(src: Any, dst: Any, *, src_dir_fd: Any = None, dst_dir_fd: Any = None) -> None:
+        del src_dir_fd, dst_dir_fd
+        filesystem().rename(src, dst)
+
+    def chdir(path: Any) -> None:
+        filesystem().chdir(path)
+
+    def walk(
+        top: Any = ".", topdown: Any = True, onerror: Any = None, followlinks: Any = False
+    ) -> Any:
+        del onerror, followlinks
+        return _walk(filesystem(), top, bool(topdown))
+
     attrs: dict[str, Any] = {
         "path": _path_alias(interp),
         # POSIX constants on every host: the sandbox's path model is POSIX-only.
@@ -796,10 +914,55 @@ def build_os(interp: Any) -> SandboxModule:
         "environ": {},
         "fspath": fn("fspath", _fspath),
         "getenv": fn("getenv", _getenv),
+        "getcwd": fn("getcwd", lambda: filesystem().getcwd()),
+        "getcwdb": fn("getcwdb", lambda: filesystem().getcwd().encode()),
+        "listdir": fn("listdir", listdir),
+        "stat": fn("stat", stat),
+        "mkdir": fn("mkdir", mkdir),
+        "makedirs": fn("makedirs", makedirs),
+        "remove": fn("remove", remove),
+        "unlink": fn("unlink", remove),
+        "rmdir": fn("rmdir", rmdir),
+        "rename": fn("rename", rename),
+        "replace": fn("replace", rename),
+        "chdir": fn("chdir", chdir),
+        "walk": fn("walk", walk),
+        # Host entropy is still a grant this port does not take, so the call names its phase.
+        "urandom": fn("urandom", _refuse("urandom", "P3", "needs host entropy")),
     }
-    for name in _OS_MOUNT_CALLS:
-        attrs[name] = fn(name, _refuse(name, "P3", "needs virtual mounts and files"))
     return module("os", attrs)
+
+
+def _stat_result(report: Any) -> _Struct:
+    """The sandbox's ``StatResult``: the ten fields, printed as Monty prints them."""
+    return _struct_type("StatResult")("StatResult", vfs.STAT_FIELDS, report.values())
+
+
+def _walk(filesystem: Any, top: Any, topdown: bool) -> list[tuple[str, list[str], list[str]]]:
+    """``os.walk``: every directory under ``top`` with its file and directory names."""
+    root = filesystem.normalize(top)
+    entries = filesystem.scan(root)
+    directories = [path for path, is_dir, _file, _link in entries if is_dir]
+    result: list[tuple[str, list[str], list[str]]] = []
+    for directory in directories:
+        prefix = f"{root.rstrip('/')}/{directory}" if directory else root
+        files = sorted(
+            path[len(directory) + 1 :]
+            for path, is_dir, _file, _link in entries
+            if not is_dir
+            and (directory == "" or path.startswith(directory + "/"))
+            and "/" not in path[len(directory) + 1 :]
+        )
+        children = sorted(
+            path[len(directory) + 1 :]
+            for path, is_dir, _file, _link in entries
+            if is_dir
+            and path
+            and (directory == "" or path.startswith(directory + "/"))
+            and "/" not in path[len(directory) + 1 :]
+        )
+        result.append((prefix, children, files))
+    return result if topdown else result[::-1]
 
 
 def _fspath(path: Any) -> Any:
@@ -862,11 +1025,93 @@ _POSIXPATH_NAMES = [
 
 
 def build_posixpath(interp: Any) -> SandboxModule:
+    """``os.path``: pure string algebra plus predicates answered from the virtual filesystem."""
+
+    def filesystem() -> Any:
+        return vfs.session_fs(interp)
+
+    def exists(path: Any) -> bool:
+        return filesystem().exists(path)
+
+    def isfile(path: Any) -> bool:
+        return filesystem().is_file(path)
+
+    def isdir(path: Any) -> bool:
+        return filesystem().is_dir(path)
+
+    def islink(path: Any) -> bool:
+        return filesystem().is_symlink(path)
+
+    def lexists(path: Any) -> bool:
+        return filesystem().exists(path)
+
+    def ismount(path: Any) -> bool:
+        return filesystem().exists(path)
+
+    def samefile(a: Any, b: Any) -> bool:
+        first = filesystem().stat(a)
+        second = filesystem().stat(b)
+        return first.values() == second.values()
+
+    def samestat(a: Any, b: Any) -> bool:
+        return a.st_ino == b.st_ino and a.st_dev == b.st_dev
+
+    def getsize(path: Any) -> int:
+        return filesystem().stat(path).st_size
+
+    def getmtime(path: Any) -> float:
+        return filesystem().stat(path).st_mtime
+
+    def realpath(path: Any, *, strict: Any = False) -> str:
+        filesystem().select(path)
+        collapsed = filesystem().normalize(path)
+        if strict and not filesystem().exists(collapsed):
+            raise MontyExit(
+                EXCEPTION_CLASSES["FileNotFoundError"](
+                    f"[Errno 2] No such file or directory: {collapsed!r}"
+                )
+            )
+        return collapsed
+
+    def expanduser(path: Any) -> Any:
+        # Only $HOME is consulted, through the host; with no environment the path is unchanged.
+        return path
+
+    def expandvars(path: Any) -> Any:
+        return path
+
     attrs = expose(interp, posixpath, _POSIXPATH_NAMES)
-    for name in _POSPATH_HOST_CALLS:
-        attrs[name] = fn(name, _refuse(f"os.path.{name}", "P3", "needs virtual mounts and files"))
-    attrs["supports_unicode_filenames"] = False
+    attrs.update(
+        {
+            "exists": fn("exists", exists),
+            "isfile": fn("isfile", isfile),
+            "isdir": fn("isdir", isdir),
+            "islink": fn("islink", islink),
+            "lexists": fn("lexists", lexists),
+            "ismount": fn("ismount", ismount),
+            "samefile": fn("samefile", samefile),
+            "samestat": fn("samestat", samestat),
+            "getsize": fn("getsize", getsize),
+            "getmtime": fn("getmtime", getmtime),
+            "getatime": fn("getatime", getmtime),
+            "getctime": fn("getctime", getmtime),
+            "realpath": fn("realpath", realpath),
+            "expanduser": fn("expanduser", expanduser),
+            "expandvars": fn("expandvars", expandvars),
+            "abspath": fn("abspath", lambda path: filesystem().normalize(path)),
+            "relpath": fn("relpath", _relpath(interp)),
+            "supports_unicode_filenames": False,
+        }
+    )
     return module("posixpath", attrs)
+
+
+def _relpath(interp: Any) -> Any:
+    def relpath(path: Any, start: Any = None) -> str:
+        origin = start if start is not None else vfs.session_fs(interp).getcwd()
+        return posixpath.relpath(path, origin)
+
+    return relpath
 
 
 def _path_alias(interp: Any) -> SandboxModule:
@@ -883,30 +1128,283 @@ def _path_alias(interp: Any) -> SandboxModule:
 # -- pathlib ----------------------------------------------------------------
 
 
-class _Path:
-    """``pathlib.Path``: waiting for the virtual filesystem, so every construction names P3."""
+class _PathBase:
+    """``pathlib.Path``: POSIX path algebra over one spelling, plus the virtual filesystem's I/O.
 
-    __slots__ = ()
+    Construction is pure, so a path can be built with no mount at all; every method that
+    reaches the filesystem goes through the session's
+    :class:`~pymonty.rt.fs.VirtualFS`, which denies a path no mount covers.
+    """
+
+    __slots__ = ("_interp", "spelling")
 
     def __init__(self, *parts: Any) -> None:
-        del parts
+        self.spelling = _path_join(parts)
+
+    # -- spelling
+    def __str__(self) -> str:
+        return self.spelling
+
+    def __repr__(self) -> str:
+        return f"PosixPath({self.spelling!r})"
+
+    def __eq__(self, other: Any) -> Any:
+        if isinstance(other, _PathBase):
+            return self.spelling == other.spelling
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(self.spelling)
+
+    def __truediv__(self, other: Any) -> Any:
+        return type(self)(self.spelling, other)
+
+    def __rtruediv__(self, other: Any) -> Any:
+        return type(self)(other, self.spelling)
+
+    def __fspath__(self) -> str:
+        return self.spelling
+
+    # -- algebra
+    @property
+    def parts(self) -> tuple[str, ...]:
+        pieces = tuple(part for part in self.spelling.split("/") if part not in ("", "."))
+        return (("/",) if self.spelling.startswith("/") else ()) + pieces
+
+    @property
+    def drive(self) -> str:
+        return ""
+
+    @property
+    def root(self) -> str:
+        return "/" if self.spelling.startswith("/") else ""
+
+    @property
+    def anchor(self) -> str:
+        return self.root
+
+    @property
+    def name(self) -> str:
+        if self.spelling in ("", ".", "/"):
+            return ""
+        return self.spelling.rstrip("/").rpartition("/")[2]
+
+    @property
+    def parent(self) -> Any:
+        head = self.spelling.rstrip("/").rpartition("/")[0]
+        return type(self)(head or ("/" if self.spelling.startswith("/") else "."))
+
+    @property
+    def parents(self) -> tuple[Any, ...]:
+        chain: list[Any] = []
+        current = self.parent
+        while current != chain[-1] if chain else True:
+            chain.append(current)
+            if current.spelling in ("/", "."):
+                break
+            current = current.parent
+        return tuple(chain)
+
+    @property
+    def suffix(self) -> str:
+        name = self.name
+        index = name.rfind(".")
+        return "" if index <= 0 or name in (".", "..") else name[index:]
+
+    @property
+    def suffixes(self) -> list[str]:
+        name = self.name
+        if name.startswith("."):
+            name = name[1:]
+        return [f".{part}" for part in name.split(".")[1:]] if "." in name else []
+
+    @property
+    def stem(self) -> str:
+        name = self.name
+        suffix = self.suffix
+        return name[: -len(suffix)] if suffix else name
+
+    def as_posix(self) -> str:
+        return self.spelling
+
+    def is_absolute(self) -> bool:
+        return self.spelling.startswith("/")
+
+    def is_reserved(self) -> bool:
+        return False
+
+    def joinpath(self, *parts: Any) -> Any:
+        return type(self)(self.spelling, *parts)
+
+    def with_name(self, name: str) -> Any:
+        if not isinstance(name, str):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("with_name() argument must be a string")
+            )
+        head, _, _tail = self.spelling.rpartition("/")
+        return type(self)(head, name)
+
+    def with_suffix(self, suffix: str) -> Any:
+        if not isinstance(suffix, str):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("with_suffix() argument must be a string")
+            )
+        if suffix and not suffix.startswith("."):
+            raise MontyExit(EXCEPTION_CLASSES["ValueError"]("Invalid suffix " + repr(suffix)))
+        stem = self.stem
+        return self.with_name(stem + suffix)
+
+    def with_stem(self, stem: str) -> Any:
+        return self.with_name(stem + self.suffix)
+
+    def relative_to(self, *other: Any) -> Any:
+        target = _path_join(other)
+        mine = self.spelling.rstrip("/")
+        target = target.rstrip("/")
+        if target in ("", "."):
+            return type(self)(mine or ".")
+        if mine == target:
+            return type(self)(".")
+        if mine.startswith(target + "/"):
+            return type(self)(mine[len(target) + 1 :])
         raise MontyExit(
-            EXCEPTION_CLASSES["NotImplementedError"](
-                "Path() needs virtual mounts and files, added in phase P3"
+            EXCEPTION_CLASSES["ValueError"](
+                f"{self.spelling!r} is not in the subpath of {target!r}"
             )
         )
 
-    def __repr__(self) -> str:
-        return "<class 'PosixPath'>"
+    def is_relative_to(self, *other: Any) -> bool:
+        try:
+            self.relative_to(*other)
+        except MontyExit:
+            return False
+        return True
+
+    def match(self, pattern: Any, *, case_sensitive: Any = None) -> bool:
+        del case_sensitive
+        import fnmatch as _fnmatch
+
+        text = str(pattern)
+        candidate = self.spelling
+        if not text.startswith("/"):
+            candidate = self.name if "/" not in text else candidate
+        return _fnmatch.fnmatchcase(candidate, text)
+
+    # -- the filesystem
+    def _fs(self) -> Any:
+        return vfs.session_fs(self._interp)
+
+    def cwd(self) -> Any:
+        return type(self)(self._fs().getcwd())
+
+    def exists(self, *, follow_symlinks: Any = True) -> bool:
+        del follow_symlinks
+        return self._fs().exists(self.spelling)
+
+    def is_file(self) -> bool:
+        return self._fs().is_file(self.spelling)
+
+    def is_dir(self) -> bool:
+        return self._fs().is_dir(self.spelling)
+
+    def is_symlink(self) -> bool:
+        return self._fs().is_symlink(self.spelling)
+
+    def stat(self, *, follow_symlinks: Any = True) -> Any:
+        del follow_symlinks
+        return _stat_result(self._fs().stat(self.spelling))
+
+    def read_text(self, encoding: Any = None, errors: Any = None, newline: Any = None) -> str:
+        del encoding, errors
+        return self.open("r", newline=newline).read()
+
+    def read_bytes(self) -> bytes:
+        return self._fs().read_bytes(self.spelling)
+
+    def write_text(
+        self, data: str, encoding: Any = None, errors: Any = None, newline: Any = None
+    ) -> int:
+        del encoding, errors
+        handle = self.open("w", newline=newline)
+        written = handle.write(data)
+        handle.close()
+        return written
+
+    def write_bytes(self, data: Any) -> int:
+        return self._fs().write_bytes(self.spelling, data)
+
+    def open(self, mode: Any = "r", *args: Any, **kwargs: Any) -> Any:
+        return vfs.open_file(self._interp, self.spelling, mode, *args, **kwargs)
+
+    def iterdir(self) -> list[Any]:
+        return [type(self)(self.spelling, name) for name in self._fs().iterdir(self.spelling)]
+
+    def mkdir(self, mode: Any = 0o777, parents: Any = False, exist_ok: Any = False) -> None:
+        del mode
+        self._fs().mkdir(self.spelling, parents=bool(parents), exist_ok=bool(exist_ok))
+
+    def unlink(self, missing_ok: Any = False) -> None:
+        self._fs().unlink(self.spelling, missing_ok=bool(missing_ok))
+
+    def rmdir(self) -> None:
+        self._fs().rmdir(self.spelling)
+
+    def rename(self, target: Any) -> Any:
+        self._fs().rename(self.spelling, target)
+        return type(self)(target)
+
+    def replace(self, target: Any) -> Any:
+        self._fs().rename(self.spelling, target)
+        return type(self)(target)
+
+    def resolve(self, strict: Any = False) -> Any:
+        del strict
+        return type(self)(self._fs().normalize(self.spelling))
+
+    def absolute(self) -> Any:
+        return type(self)(self._fs().normalize(self.spelling))
+
+    def samefile(self, other: Any) -> bool:
+        return self._fs().stat(self.spelling).values() == self._fs().stat(other).values()
+
+    def touch(self, mode: Any = 0o666, exist_ok: Any = True) -> None:
+        del mode
+        if not exist_ok and self._fs().exists(self.spelling):
+            raise MontyExit(
+                EXCEPTION_CLASSES["FileExistsError"](
+                    f"[Errno 17] File exists: {self._fs().normalize(self.spelling)!r}"
+                )
+            )
+        self._fs().create(self.spelling, truncate=False)
 
 
-_qualify(_Path, "pathlib", "Path")
+def _path_join(parts: Any) -> str:
+    """CPython's ``Path(*parts)`` spelling: backslashes are separators, ``''`` is ``'.'``."""
+    text = ""
+    for part in parts:
+        piece = str(part.spelling if isinstance(part, _PathBase) else part).replace("\\", "/")
+        if not piece or piece == ".":
+            continue
+        text = piece if not text or piece.startswith("/") else text.rstrip("/") + "/" + piece
+    if not text:
+        return "."
+    text = (
+        "/" + "/".join(piece for piece in text.split("/") if piece)
+        if text.startswith("/")
+        else text
+    )
+    return text
+
+
+def _path_class(interp: Any) -> type:
+    """The session's ``Path``: construction is pure, I/O follows the session's mounts."""
+    return type("Path", (_PathBase,), {"_interp": interp})
 
 
 def build_pathlib(interp: Any) -> SandboxModule:
     # Only Path is exported; the pure/windows spellings are not separate names
     # (docs/limitations/pathlib.md), though Path reports itself as PosixPath.
-    return module("pathlib", {"Path": klass(interp, "PosixPath", _Path)})
+    return module("pathlib", {"Path": klass(interp, "PosixPath", _path_class(interp))})
 
 
 # -- typing -----------------------------------------------------------------
