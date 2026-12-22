@@ -2646,7 +2646,8 @@ def build_collections(interp: Any) -> SandboxModule:
             "deque": klass(interp, "deque", deque),
             "defaultdict": klass(interp, "defaultdict", defaultdict),
             "namedtuple": fn("namedtuple", _namedtuple(interp)),
-            "Counter": klass(interp, "Counter", Counter),
+            # native.rs names Counter by its bare class name, unlike ``defaultdict`` above.
+            "Counter": klass(interp, "Counter", Counter, display="Counter"),
             "__name__": "collections",
         },
     )
