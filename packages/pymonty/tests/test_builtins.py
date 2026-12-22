@@ -245,7 +245,28 @@ ERROR_CASES = [
     ("exec('1', {}, {}, closure=1)", "TypeError", "exec() closure must be None"),
     ("locals(1)", "TypeError", "locals() takes no arguments (1 given)"),
     ("callable()", "TypeError", "callable() takes exactly one argument (0 given)"),
+    ("callable(1, 2)", "TypeError", "callable() takes exactly one argument (2 given)"),
+    ("callable(obj=len)", "TypeError", "callable() takes no keyword arguments"),
     ("ascii()", "TypeError", "ascii() takes exactly one argument (0 given)"),
+    ("getattr()", "TypeError", "getattr expected at least 2 arguments, got 0"),
+    ("getattr(1)", "TypeError", "getattr expected at least 2 arguments, got 1"),
+    ("getattr(1, 'a', 2, 3)", "TypeError", "getattr expected at most 3 arguments, got 4"),
+    ("getattr(1, kwarg=1)", "TypeError", "getattr() takes no keyword arguments"),
+    ("hasattr()", "TypeError", "hasattr expected 2 arguments, got 0"),
+    ("hasattr(1, 'a', 2)", "TypeError", "hasattr expected 2 arguments, got 3"),
+    ("delattr(1)", "TypeError", "delattr expected 2 arguments, got 1"),
+    ("sum([1], 2, 3)", "TypeError", "sum() takes at most 2 arguments (3 given)"),
+    ("type(None, (), {})", "TypeError", "type.__new__() argument 1 must be str, not None"),
+    ("type(1, (), {})", "TypeError", "type.__new__() argument 1 must be str, not int"),
+    ("type('A', [], {})", "TypeError", "type.__new__() argument 2 must be tuple, not list"),
+    (
+        "type('A', (), [])",
+        "TypeError",
+        "type.__new__() argument 3 must be dict or frozendict, not list",
+    ),
+    ("type('A', (), {1: 2})", "TypeError", "non-string key (int) in the namespace of class 'A'"),
+    ("type(1, x=1)", "TypeError", "type() takes no keyword arguments"),
+    ("type('A', (), {}, x=1)", "TypeError", "A.__init_subclass__() takes no keyword arguments"),
 ]
 
 
@@ -280,6 +301,41 @@ def test_errors_match_cpython(
     assert exc_info.value.exc_type == exc_type
     if message is not None:
         assert str(exc_info.value) == f"{exc_type}: {message}"
+
+
+def test_sum_keeps_cpythons_compensated_totals(monty_run: RunMonty) -> None:
+    """CPython's ``sum()`` compensates floats, so ten tenths add up to exactly one."""
+    assert monty_run("sum([0.1] * 10) == 1.0") is True
+    assert monty_run("sum([0.1] * 10)") == 1.0
+    assert monty_run("sum((1 + 2j, 3))") == complex(4, 2)
+    assert monty_run("sum([1, 2], start=3)") == 6
+    assert monty_run("sum([], 5)") == 5
+
+
+def test_a_sandbox_total_stops_the_numeric_fast_paths(monty_run: RunMonty) -> None:
+    """An item that fits no numeric path goes through ``+``, so a sandbox ``__add__`` runs."""
+    code = """
+class Tally:
+    def __init__(self, value):
+        self.value = value
+    def __add__(self, other):
+        return Tally(self.value + other.value)
+sum([Tally(1), Tally(2)], Tally(0)).value
+"""
+    assert monty_run(code) == 3
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("sum([1, 2], '')")
+    assert str(exc_info.value) == "TypeError: sum() can't sum strings [use ''.join(seq) instead]"
+
+
+def test_type_three_arg_form_names_the_rejected_argument(monty_run: RunMonty) -> None:
+    """classes.md: the 3-arg form validates name, bases, namespace in CPython's order."""
+    code = """
+A = type('A', (object,), {'x': 1})
+a = A()
+(type(a) is A, isinstance(a, A), a.x, A.__name__, A.__doc__)
+"""
+    assert monty_run(code) == (True, True, 1, "A", None)
 
 
 def test_eager_builtins_return_lists(monty_run: RunMonty) -> None:
