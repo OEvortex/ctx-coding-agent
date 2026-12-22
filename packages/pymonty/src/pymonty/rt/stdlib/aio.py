@@ -48,8 +48,11 @@ WAIT_TURNS = 2
 #: The longest real wait, matching ``times.py``'s cap on ``time.sleep``.
 _SLEEP_MAX = 10.0
 
-#: How long every task may sit parked with nothing runnable before the port calls it a deadlock.
-_IDLE_LIMIT = 20.0
+#: How long a task waits on a turn that nothing can hand it before the port reports the stall.
+#: Only scheduling jitter is worth waiting for: with no ready task and no outstanding host
+#: future the session can never progress again, and the reference reports that stall at once
+#: (``pending_futures_exit``).
+_IDLE_GRACE = 0.2
 
 _NEW = "new"
 _RUNNING = "running"
@@ -344,6 +347,8 @@ class Loop:
         """Run other tasks until ``settled()`` holds."""
         me = self.enter()
         while not settled():
+            if me.closed or self.closed:
+                raise _runtime("the session was closed while a task was suspended")
             nxt = self.take_ready(me)
             if nxt is not None:
                 self.switch_to(nxt)
@@ -354,11 +359,13 @@ class Loop:
         me.state = _RUNNING
 
     def idle(self, me: _Job, settled: Any) -> None:
-        """Wait for another task to become runnable, or for ``settled()`` to hold."""
+        """Wait for another task to become runnable, or report that nothing can progress."""
         waited = 0.0
         while not settled():
+            if me.closed or self.closed:
+                raise _runtime("the session was closed while a task was suspended")
             with self._work:
-                if self.ready or self.closed:
+                if self.ready:
                     return
                 busy = self.current is not None and self.current is not me
                 woken = self._work.wait(0.05)
@@ -366,7 +373,7 @@ class Loop:
                 waited = 0.0
                 continue
             waited += 0.05
-            if waited > _IDLE_LIMIT:
+            if waited > _IDLE_GRACE:
                 raise _runtime("asyncio: no task can make progress")
 
     def finish(self, job: _Job) -> None:
