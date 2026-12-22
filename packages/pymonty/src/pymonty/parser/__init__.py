@@ -147,12 +147,6 @@ class _Gate(ast.NodeVisitor):
         self._check_annotation(node.annotation)
         self.generic_visit(node)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._check_annotation(node.returns)
-        for arg in self._all_args(node.args):
-            self._check_annotation(arg.annotation)
-        self.generic_visit(node)
-
     @staticmethod
     def _all_args(args: ast.arguments) -> list[ast.arg]:
         found = [*args.posonlyargs, *args.args, *args.kwonlyargs]
@@ -285,6 +279,9 @@ class _Gate(ast.NodeVisitor):
     # -- functions
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._check_parameters(node)
+        self._check_annotation(node.returns)
+        for arg in self._all_args(node.args):
+            self._check_annotation(arg.annotation)
         self._scoped(node)
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
