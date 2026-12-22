@@ -59,6 +59,7 @@ from pymonty.rt.externals import HostCallable, HostFunction
 from pymonty.rt.formatting import format_of, repr_of, str_of
 from pymonty.rt.frame import Frame
 from pymonty.rt.generators import SandboxGenerator
+from pymonty.rt.hostmodules import FileModule
 from pymonty.rt.modules import SandboxModule
 from pymonty.rt.ops import _NOT_IMPLEMENTED
 from pymonty.rt.resources import LOOP_CHECK_INTERVAL, ResourceError, ResourceTracker
@@ -995,28 +996,17 @@ class Interpreter:
                 frame.store(dotted, module)
 
     def exec_ImportFrom(self, node: Node, frame: Frame) -> None:
-        from pymonty.rt.modules import import_from
+        from pymonty.rt.modules import import_from, import_from_name, star_bind
 
         if node.get("module") == "__future__" and not (node.get("level") or 0):
             self.future_import(node["names"], frame)
             return
-        module = import_from(self, node["module"] or "", node.get("level") or 0)
+        module = import_from(self, node["module"] or "", node.get("level") or 0, frame)
         for alias in node["names"]:
             if alias["name"] == "*":
-                module.export_all(frame)
+                star_bind(self, module, frame)
                 continue
-            try:
-                value = self.getattr(module, alias["name"])
-            except MontyExit as exc:
-                if not isinstance(exc.value, AttributeError):
-                    raise
-                raise MontyExit(
-                    EXCEPTION_CLASSES["ImportError"](
-                        f"cannot import name {alias['name']!r} from {module.name!r} "
-                        "(unknown location)"
-                    ),
-                    exc.entries or [frame.entry()],
-                ) from None
+            value = import_from_name(self, module, alias["name"])
             frame.store(alias.get("asname") or alias["name"], value)
 
     def future_import(self, names: list[Any], frame: Frame) -> None:
@@ -2069,6 +2059,7 @@ class Interpreter:
             self._externals_off += 1
         try:
             frame = Frame("<module>", program.scope, locals_dict, globals_dict, None, self)
+            frame.explicit_ns = explicit
             return self.run_module(frame)
         finally:
             if explicit:
@@ -2285,6 +2276,8 @@ class Interpreter:
                         )
                     ) from None
                 raise
+        if isinstance(obj, FileModule):
+            return obj.get_attribute(self, name)
         if isinstance(obj, SandboxModule):
             if name in obj.attrs:
                 return obj.attrs[name]
@@ -2732,6 +2725,10 @@ class Interpreter:
             raise MontyExit(exc) from None
 
     def setattr(self, obj: Any, name: str, value: Any) -> None:
+        if isinstance(obj, FileModule):
+            # A module file's namespace is the snippet's own: `m.x = 1` rebinds its globals.
+            obj.set_attribute(name, value)
+            return
         if isinstance(obj, SandboxInstance):
             self.setattr_instance(obj, name, value)
             return

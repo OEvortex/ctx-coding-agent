@@ -12,13 +12,24 @@ per session so its module-level state persists.
 
 from __future__ import annotations
 
+from keyword import iskeyword
 from typing import Any
 
+from pymonty.rt import ops
+from pymonty.rt.classes import SandboxInstance
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 from pymonty.rt.stdlib import ALIASES, BLOCKED, BUILDERS, UNSUPPORTED
 from pymonty.rt.stdlib._facade import SandboxModule
 
-__all__ = ["SandboxModule", "available", "build_dataclasses", "import_from", "import_module"]
+__all__ = [
+    "SandboxModule",
+    "available",
+    "build_dataclasses",
+    "import_from",
+    "import_from_name",
+    "import_module",
+    "star_bind",
+]
 
 
 def build_dataclasses(interp: Any) -> SandboxModule:
@@ -51,16 +62,182 @@ def import_module(interp: Any, dotted: str) -> SandboxModule:
     return module
 
 
-def import_from(interp: Any, module_name: str, level: int) -> SandboxModule:
-    """Resolve the module half of ``from ... import ...``."""
+def import_from(interp: Any, module_name: str, level: int, frame: Any = None) -> SandboxModule:
+    """Resolve the module half of ``from ... import ...``, relative dots included."""
     if level or not module_name:
-        # CPython's wording when a snippet, which is always a top-level module, uses `from .`.
+        module_name = _relative_name(interp, module_name, level, frame)
+    return import_module(interp, module_name)
+
+
+def import_from_name(interp: Any, module: Any, name: str) -> Any:
+    """One name of ``from <module> import <name>``, which may be a submodule of a package.
+
+    A package answers a name it does not hold as an attribute by importing it as a submodule, and
+    a name neither has reads as the reference's ``cannot import name`` — naming the file for a
+    module file and the circular import for a module still being initialised.
+    """
+    from pymonty.rt.hostmodules import module_attr, module_location
+
+    try:
+        return module_attr(interp, module, name)
+    except MontyExit as exc:
+        if not isinstance(exc.value, AttributeError):
+            raise
+        entries = exc.entries
+    try:
+        submodule = import_module(interp, f"{module.name}.{name}")
+    except MontyExit as exc:
+        if not isinstance(exc.value, ModuleNotFoundError):
+            raise exc
+        if not isinstance(exc.value, ImportError):
+            raise exc
+    else:
+        if getattr(submodule, "name", None) == f"{module.name}.{name}":
+            return submodule
+    raise MontyExit(
+        EXCEPTION_CLASSES["ImportError"](
+            f"cannot import name {name!r} from {module_location(module)}"
+        ),
+        entries,
+    )
+
+
+def star_bind(interp: Any, module: Any, frame: Any) -> None:
+    """``from <module> import *``: bind ``__all__``'s names, or the public ones.
+
+    ``__all__`` is read one index at a time, so the names before a bad entry are already bound
+    when the error is raised, which is what the reference's case file pins.
+    """
+    from pymonty.rt.hostmodules import module_attr, module_names
+
+    names = module_names(interp, module)
+    if "__all__" in names:
+        for name in _all_names(interp, module, module_attr(interp, module, "__all__")):
+            frame.store(name, module_attr(interp, module, name))
+        return
+    for name in names:
+        if not name.startswith("_"):
+            frame.store(name, module_attr(interp, module, name))
+
+
+#: The mapping types whose ``__all__`` reads "is not a sequence" rather than indexing.
+_NOT_A_SEQUENCE = frozenset({"dict", "collections.defaultdict"})
+
+
+def _all_names(interp: Any, module: Any, all_: Any) -> Any:
+    """The names ``__all__`` lists, read by index until it runs out."""
+    from pymonty.rt.hostmodules import module_label, module_name_value
+
+    # Mappings are not sequences to CPython's `PySequence_GetItem`, but a `Counter` gains
+    # integer indexing as a Python subclass of `dict`, which is why the reference indexes it.
+    if _type_label(interp, all_) in _NOT_A_SEQUENCE:
+        raise MontyExit(
+            EXCEPTION_CLASSES["TypeError"](f"{_type_label(interp, all_)} is not a sequence")
+        )
+    if hasattr(type(all_), "__getitem__") or isinstance(all_, (list, tuple)):
+        label = module_label(module)
+        if not label:
+            name = module_name_value(module)
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"module __name__ must be a string, not {_type_label(interp, name)}"
+                )
+            )
+        index = 0
+        while True:
+            try:
+                item = ops.getitem(interp, all_, index)
+            except MontyExit as exc:
+                if isinstance(exc.value, IndexError):
+                    return
+                if isinstance(exc.value, TypeError) and "not subscriptable" in str(exc.value):
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["TypeError"](
+                            f"{_type_label(interp, all_)!r} object does not support indexing"
+                        )
+                    ) from None
+                raise
+            if not isinstance(item, str):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"Item in {label}.__all__ must be str, not {interp.type_name(item)}"
+                    )
+                )
+            yield item
+            index += 1
+    raise MontyExit(
+        EXCEPTION_CLASSES["TypeError"](
+            f"{_type_label(interp, all_)!r} object does not support indexing"
+        )
+    )
+
+
+def _type_label(interp: Any, value: Any) -> str:
+    """The type name a star import's errors spell, which is a class's bare name."""
+    if isinstance(value, SandboxInstance):
+        # A snippet's class reports its bare name, as CPython's `tp_name` does.
+        return value.cls.name.rpartition(".")[2]
+    return interp.type_name(value)
+
+
+def _relative_name(interp: Any, module_name: str, level: int, frame: Any) -> str:
+    """Resolve ``from ...x`` against the importing module's package, as CPython does."""
+    package = _package_of(interp, frame)
+    if not package:
         raise MontyExit(
             EXCEPTION_CLASSES["ImportError"](
                 "attempted relative import with no known parent package"
             )
         )
-    return import_module(interp, module_name)
+    parts = package.split(".")
+    if level > len(parts):
+        raise MontyExit(
+            EXCEPTION_CLASSES["ImportError"]("attempted relative import beyond top-level package")
+        )
+    base = parts[: len(parts) - (level - 1)]
+    for index, part in enumerate(base):
+        if part.isidentifier() and not iskeyword(part):
+            continue
+        # The first component names itself; a bad component below a good one names the whole name.
+        label = base[0] if index == 0 else ".".join(base)
+        raise MontyExit(EXCEPTION_CLASSES["ModuleNotFoundError"](f"No module named '{label}'"))
+    joined = ".".join(base)
+    return f"{joined}.{module_name}" if module_name else joined
+
+
+def _package_of(interp: Any, frame: Any) -> str:
+    """The package a relative import resolves against, from the frame's globals.
+
+    A feed's own module scope has no package however it is written, while a module file's frame
+    carries its own and ``exec()`` with an explicit namespace reads that namespace.
+    """
+    from pymonty.rt.frame import Frame
+
+    if not isinstance(frame, Frame):
+        return ""
+    # A function defined in a module file imports against that module's package, so the answer
+    # comes from the enclosing module frame when this one is not it.
+    enclosing: Any = frame
+    while enclosing is not None:
+        if enclosing.module_package is not None:
+            return enclosing.module_package
+        enclosing = enclosing.parent
+    if not frame.explicit_ns:
+        return ""
+    names = frame.globals
+    package = names.get("__package__")
+    if package is None:
+        name = names.get("__name__")
+        if name is None:
+            raise MontyExit(EXCEPTION_CLASSES["KeyError"]("'__name__' not in globals"))
+        if not isinstance(name, str):
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("__name__ must be a string"))
+        if "__path__" in names:
+            return name
+        return name.rpartition(".")[0]
+    if not isinstance(package, str):
+        raise MontyExit(EXCEPTION_CLASSES["TypeError"]("package must be a string"))
+    return package
 
 
 def available() -> list[str]:
