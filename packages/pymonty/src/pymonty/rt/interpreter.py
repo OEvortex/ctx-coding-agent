@@ -1912,9 +1912,17 @@ class Interpreter:
             ):
                 # The reference keeps the older ``list.index(x): x not in list`` wording.
                 receiver = func.__self__
+                label = interp_type_name(receiver)
                 raise MontyExit(
-                    EXCEPTION_CLASSES["ValueError"](
-                        f"{interp_type_name(receiver)}.index(x): x not in list"
+                    EXCEPTION_CLASSES["ValueError"](f"{label}.index(x): x not in {label}"),
+                    [] if frame is None else [frame.entry()],
+                ) from None
+            if isinstance(exc, TypeError) and "slice indices must be integers" in str(exc):
+                # The host spells a str/bytes bound check with 3.12's "or None or"; the
+                # reference drops it, a ``None`` bound never reaching here.
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        "slice indices must be integers or have an __index__ method"
                     ),
                     [] if frame is None else [frame.entry()],
                 ) from None
