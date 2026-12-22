@@ -33,6 +33,7 @@ def parse(source: str, filename: str, *, top_level_await: bool = True) -> Progra
         tree = _parse_ast(source, filename, "exec")
     except SyntaxError as exc:
         raise _syntax_error(source, filename, exc) from None
+    _check_future_imports(tree, source, filename)
     _reject_unsupported(tree, source, filename, top_level_await=top_level_await)
     module = build(tree)
     program = Program(source, filename, module)
@@ -62,6 +63,7 @@ def parse_expression(source: str, filename: str, *, top_level_await: bool = Fals
         tree = _parse_ast(source, filename, "eval")
     except SyntaxError as exc:
         raise _syntax_error(source, filename, exc) from None
+    # an expression holds no statement, so it can hold no future import
     _reject_unsupported(tree, source, filename, top_level_await=top_level_await)
     expression = build(tree.body)
     module = Node(
@@ -511,6 +513,65 @@ class _Gate(ast.NodeVisitor):
             binds.update(first or ())
             return False
         return False
+
+
+#: The features ``__future__`` defines. Monty's subset either already has each one or has no
+#: use for it, so a well-placed future statement is a no-op; an unknown name is refused the way
+#: CPython's compiler refuses it, which keeps a typo from silently doing nothing.
+_FUTURE_FEATURES = frozenset(
+    {
+        "nested_scopes",
+        "generators",
+        "division",
+        "absolute_import",
+        "with_statement",
+        "print_function",
+        "unicode_literals",
+        "barry_as_FLUFL",
+        "generator_stop",
+        "annotations",
+    }
+)
+
+
+def _is_future_import(node: ast.AST) -> bool:
+    return isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "__future__"
+
+
+def _check_future_imports(tree: ast.Module, source: str, filename: str) -> None:
+    """Refuse a mislaid or unknown ``from __future__ import ...`` as CPython's compiler does.
+
+    Only the leading run of the module body, after at most its docstring, may hold a future
+    statement. One anywhere else — a nested body, or after any other statement — is refused
+    before its feature names are read, so it cannot change how the surrounding code compiles.
+    """
+    leading: list[ast.ImportFrom] = []
+    for index, statement in enumerate(tree.body):
+        if isinstance(statement, ast.ImportFrom) and _is_future_import(statement):
+            leading.append(statement)
+            continue
+        if (
+            index == 0
+            and isinstance(statement, ast.Expr)
+            and isinstance(statement.value, ast.Constant)
+        ):
+            continue
+        break
+    accepted = {id(statement) for statement in leading}
+    for node in ast.walk(tree):
+        if _is_future_import(node) and id(node) not in accepted:
+            raise _syntax_at(
+                "from __future__ imports must occur at the beginning of the file",
+                node,
+                source,
+                filename,
+            )
+    for statement in leading:
+        for alias in statement.names:
+            if alias.name not in _FUTURE_FEATURES:
+                raise _syntax_at(
+                    f"future feature {alias.name} is not defined", alias, source, filename
+                )
 
 
 def _reject_unsupported(

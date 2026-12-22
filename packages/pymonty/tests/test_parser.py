@@ -121,3 +121,73 @@ def test_a_sourceless_syntax_error_has_no_location(pool: Monty) -> None:
 )
 def test_eval_tolerates_leading_whitespace(pool: Monty, expression: str, expected: int) -> None:
     assert feed(pool, f"x = 10\n{expression}") == expected
+
+
+def blame(pool: Monty, code: str) -> tuple[str, int]:
+    """The message and blamed line of the ``MontySyntaxError`` ``code`` raises at parse time."""
+    with pytest.raises(MontySyntaxError) as info:
+        feed(pool, code)
+    frames = info.value.traceback()
+    assert frames, "a parse-time rejection carries the line it blames"
+    return str(info.value), frames[0].line
+
+
+PLACEMENT = "from __future__ imports must occur at the beginning of the file"
+
+
+@pytest.mark.parametrize(
+    ("code", "line"),
+    [
+        ("x = 1\nfrom __future__ import annotations", 2),
+        ("from __future__ import annotations\nx = 1\nfrom __future__ import division", 3),
+        ("class C:\n    from __future__ import annotations", 2),
+        ("def f():\n    from __future__ import teleportation", 2),
+        (
+            '"""Only a docstring may precede it."""\ndef f():\n'
+            "    from __future__ import annotations",
+            3,
+        ),
+    ],
+)
+def test_a_future_import_must_lead_the_file(pool: Monty, code: str, line: int) -> None:
+    assert blame(pool, code) == (PLACEMENT, line)
+
+
+def test_a_mislaid_future_import_is_refused_before_its_feature_is_checked(pool: Monty) -> None:
+    # an unknown feature would be "not defined" in place, but placement wins
+    assert blame(pool, "x = 1\nfrom __future__ import teleportation") == (PLACEMENT, 2)
+
+
+@pytest.mark.parametrize(("feature", "line"), [("teleportation", 1), ("*", 1)])
+def test_an_undefined_future_feature_is_refused(pool: Monty, feature: str, line: int) -> None:
+    assert blame(pool, f"from __future__ import {feature}") == (
+        f"future feature {feature} is not defined",
+        line,
+    )
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "from __future__ import annotations",
+        '"""A module docstring comes first."""\nfrom __future__ import annotations\nx: int = 1',
+        "from __future__ import annotations\nfrom __future__ import division\nx = 1",
+        "from __future__ import "
+        + ", ".join(
+            [
+                "nested_scopes",
+                "generators",
+                "division",
+                "absolute_import",
+                "with_statement",
+                "print_function",
+                "unicode_literals",
+                "generator_stop",
+                "annotations",
+            ]
+        ),
+        "# a comment and a blank line precede it\n\nfrom __future__ import annotations\nx = 1",
+    ],
+)
+def test_a_well_placed_future_import_still_parses(pool: Monty, code: str) -> None:
+    feed(pool, code)
