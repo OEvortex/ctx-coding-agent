@@ -1921,11 +1921,17 @@ class Interpreter:
             program = (
                 parse_expression(source, "<string>")
                 if mode == "eval"
-                else parse(source, "<string>")
+                # An `exec` string is an ordinary module: no scheduler, so no top-level `await`.
+                else parse(source, "<string>", top_level_await=False)
             )
         except MontySyntaxError as exc:
-            # ``exec``/``eval`` of unparseable source raises a *catchable* SyntaxError.
+            # ``exec``/``eval`` of unparseable source raises a *catchable* SyntaxError, with the
+            # ``(file, line N)`` tail CPython's own ``str(SyntaxError)`` carries when the error
+            # has a location — the source is the string, so the name is always ``<string>``.
             message = str(exc) or "invalid syntax"
+            frames = exc.traceback()
+            if frames:
+                message = f"{message} (<string>, line {frames[0].line})"
             raise MontyExit(
                 EXCEPTION_CLASSES["SyntaxError"](message), self._frame_for(caller)
             ) from None

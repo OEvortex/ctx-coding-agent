@@ -20,17 +20,20 @@ from pymonty.parser.scope import analyse
 __all__ = ["Node", "Program", "build", "parse"]
 
 
-def parse(source: str, filename: str) -> Program:
+def parse(source: str, filename: str, *, top_level_await: bool = True) -> Program:
     """Parse ``source`` into a :class:`Program`.
 
     Syntax the subset refuses raises ``MontySyntaxError`` (bad syntax) or ``NotImplementedError``
-    (valid Python outside the subset), both before any code runs.
+    (valid Python outside the subset), both before any code runs. ``top_level_await`` is the
+    feed's own allowance — a snippet's module body runs inside the VM's scheduler, while the
+    code ``exec``/``eval`` compiles is an ordinary module where CPython refuses a module-level
+    ``await``.
     """
     try:
         tree = _parse_ast(source, filename, "exec")
     except SyntaxError as exc:
         raise _syntax_error(source, filename, exc) from None
-    _reject_unsupported(tree, source, filename)
+    _reject_unsupported(tree, source, filename, top_level_await=top_level_await)
     module = build(tree)
     program = Program(source, filename, module)
     analyse(program)
@@ -48,13 +51,18 @@ def _parse_ast(source: str, filename: str, mode: str) -> ast.Module:
     return compile(source, filename, mode, flags=flags, dont_inherit=True)
 
 
-def parse_expression(source: str, filename: str) -> Program:
-    """Parse ``source`` as a single expression, for ``eval()``."""
+def parse_expression(source: str, filename: str, *, top_level_await: bool = False) -> Program:
+    """Parse ``source`` as a single expression, for ``eval()``.
+
+    CPython's ``eval`` tolerates leading spaces and tabs on its first line (its ``eval_input``
+    grammar skips them, which ``compile(..., "eval")`` does not), so they are dropped here.
+    """
+    source = source.lstrip(" \t")
     try:
         tree = _parse_ast(source, filename, "eval")
     except SyntaxError as exc:
         raise _syntax_error(source, filename, exc) from None
-    _reject_unsupported(tree, source, filename)
+    _reject_unsupported(tree, source, filename, top_level_await=top_level_await)
     expression = build(tree.body)
     module = Node(
         "Module", {"body": [Node("Expr", {"value": expression}, 1, 0, 1, 0)]}, 1, 0, 1, 0
@@ -71,9 +79,11 @@ def _syntax_error(source: str, filename: str, exc: SyntaxError) -> MontySyntaxEr
         raise _reject(
             "unpacking in a comprehension result", "comprehension result expressions cannot unpack"
         ) from None
-    if exc.text and exc.offset:
+    if exc.text:
         line = exc.lineno or 1
-        column = max(exc.offset, 1)
+        # CPython reports offset 0 for an incomplete expression (`eval('1 +')`), and the message
+        # still carries its `(<file>, line N)` suffix.
+        column = max(exc.offset or 0, 1)
         frame = Frame(
             filename=filename,
             line=line,
@@ -145,9 +155,12 @@ def _literal_key(node: ast.AST) -> Any:
 class _Gate(ast.NodeVisitor):
     """Refuses the grammar Monty's docs list as rejected at parse time."""
 
-    def __init__(self, source: str, filename: str) -> None:
+    def __init__(self, source: str, filename: str, *, top_level_await: bool = True) -> None:
         self.source = source
         self.filename = filename
+        self.top_level_await = top_level_await
+        #: Innermost scope an `await` would sit in: ``module``, ``class``, ``async`` or ``sync``.
+        self.await_scope = ["module"]
         self.in_async_def = 0
         self.loop_depth = 0
         self.function_depth = 0
@@ -231,12 +244,26 @@ class _Gate(ast.NodeVisitor):
             self._check_annotation(arg.annotation)
         self.in_async_def += 1
         try:
-            self._scoped(node)
+            self._awaiting_scope("async", node)
         finally:
             self.in_async_def -= 1
 
     def visit_Await(self, node: ast.Await) -> None:
+        # CPython refuses `await` where its compiler has no coroutine to await in, and words a
+        # class body (never a function) differently from a sync function or a lambda.
+        scope = self.await_scope[-1]
+        if scope == "class" or (scope == "module" and not self.top_level_await):
+            raise self._syntax("'await' outside function", node)
+        if scope == "sync":
+            raise self._syntax("'await' outside async function", node)
         self.generic_visit(node)
+
+    def _awaiting_scope(self, kind: str, node: ast.AST) -> None:
+        self.await_scope.append(kind)
+        try:
+            self.generic_visit(node)
+        finally:
+            self.await_scope.pop()
 
     def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
         raise _reject("async for", "not supported")
@@ -302,11 +329,18 @@ class _Gate(ast.NodeVisitor):
         self._check_annotation(node.returns)
         for arg in self._all_args(node.args):
             self._check_annotation(arg.annotation)
-        self._scoped(node)
+        self._function_scope("sync", node)
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
         self._check_parameters(node)
-        self._scoped(node)
+        self._function_scope("sync", node)
+
+    def _function_scope(self, kind: str, node: ast.AST) -> None:
+        self.await_scope.append(kind)
+        try:
+            self._scoped(node)
+        finally:
+            self.await_scope.pop()
 
     def _check_parameters(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> None:
         seen: set[str] = set()
@@ -326,7 +360,11 @@ class _Gate(ast.NodeVisitor):
         for keyword in node.keywords:
             if keyword.arg is None:
                 raise _reject("**kwargs in a class header", "not supported")
-        self._scoped(node, function=False)
+        self.await_scope.append("class")
+        try:
+            self._scoped(node, function=False)
+        finally:
+            self.await_scope.pop()
 
     # -- loops
     def visit_For(self, node: ast.For) -> None:
@@ -475,5 +513,7 @@ class _Gate(ast.NodeVisitor):
         return False
 
 
-def _reject_unsupported(tree: ast.AST, source: str, filename: str) -> None:
-    _Gate(source, filename).visit(tree)
+def _reject_unsupported(
+    tree: ast.AST, source: str, filename: str, *, top_level_await: bool = True
+) -> None:
+    _Gate(source, filename, top_level_await=top_level_await).visit(tree)
