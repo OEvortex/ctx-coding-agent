@@ -149,7 +149,7 @@ AUG_OPS = {
 
 
 #: The host containers whose augmented assignment Monty answers with the binary operation.
-_AUGASSIGN_BINARY = (bytearray, bytes, dict, frozenset, list, set, str, tuple)
+_AUGASSIGN_BINARY = (bytearray, bytes, dict, frozenset, set, str, tuple)
 
 
 def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
@@ -371,7 +371,8 @@ def unary(interp: Any, op: str, value: Any) -> Any:
 COMPARE_SYMBOLS = {"Lt": "<", "LtE": "<=", "Gt": ">", "GtE": ">=", "Eq": "==", "NotEq": "!="}
 
 
-def compare(interp: Any, op: str, left: Any, right: Any) -> bool:
+def compare(interp: Any, op: str, left: Any, right: Any, raw: bool = False) -> Any:
+    """A rich comparison: ``raw`` keeps the dunder's own result for the ``==`` operator."""
     host, forward, reflected = COMPARE_OPS[op]
     if not _is_instance(interp, left) and not _is_instance(interp, right):
         try:
@@ -383,15 +384,24 @@ def compare(interp: Any, op: str, left: Any, right: Any) -> bool:
     if _is_instance(interp, left):
         result = interp.call_dunder(left, forward, (right,))
         if result is not _NOT_IMPLEMENTED:
-            return truth(interp, result)
+            return result if raw else truth(interp, result)
     if _is_instance(interp, right):
         result = interp.call_dunder(right, reflected, (left,))
         if result is not _NOT_IMPLEMENTED:
-            return truth(interp, result)
+            return result if raw else truth(interp, result)
+    if op == "NotEq":
+        # CPython's default ``__ne__`` negates ``__eq__``; identity is the last resort.
+        if _is_instance(interp, left):
+            result = interp.call_dunder(left, "__eq__", (right,))
+            if result is not _NOT_IMPLEMENTED:
+                return not truth(interp, result)
+        if _is_instance(interp, right):
+            result = interp.call_dunder(right, "__eq__", (left,))
+            if result is not _NOT_IMPLEMENTED:
+                return not truth(interp, result)
+        return left is not right
     if op == "Eq":
         return left is right
-    if op == "NotEq":
-        return left is not right
     from pymonty.rt.exceptions import EXCEPTION_CLASSES
 
     raise interp.fail(
@@ -592,7 +602,7 @@ def _index_dunder(interp: Any, value: Any) -> Any:
         return _NOT_IMPLEMENTED
 
 
-def compare_op(interp: Any, op: str, left: Any, right: Any) -> bool:
+def compare_op(interp: Any, op: str, left: Any, right: Any) -> Any:
     """Any comparison operator: identity, membership and the six rich comparisons."""
     if op == "Is":
         return left is right
@@ -602,7 +612,8 @@ def compare_op(interp: Any, op: str, left: Any, right: Any) -> bool:
         return contains(interp, left, right)
     if op == "NotIn":
         return not contains(interp, left, right)
-    return compare(interp, op, left, right)
+    # ``==``/``!=`` answer whatever the dunder returned, as CPython's operators do.
+    return compare(interp, op, left, right, raw=True)
 
 
 def contains(interp: Any, needle: Any, haystack: Any) -> bool:
@@ -650,7 +661,8 @@ def _scan_for(interp: Any, needle: Any, haystack: Any) -> bool:
                 )
             ) from None
         raise
-    return any(compare(interp, "Eq", item, needle) for item in iterator)
+    # ``PyObject_RichCompareBool`` accepts an identical object before it asks ``__eq__``.
+    return any(item is needle or compare(interp, "Eq", item, needle) for item in iterator)
 
 
 def getitem(interp: Any, obj: Any, key: Any) -> Any:
@@ -667,9 +679,17 @@ def getitem(interp: Any, obj: Any, key: Any) -> Any:
         )
     try:
         return obj[key]
-    except MontyExit:
+    except MontyExit as exc:
+        if (
+            isinstance(obj, dict)
+            and isinstance(exc.value, TypeError)
+            and "unhashable" in str(exc.value)
+        ):
+            raise interp.fail(interp.dict_key_error(key, exc.value)) from None
         raise
     except TypeError as exc:
+        if isinstance(obj, dict) and "unhashable" in str(exc):
+            raise interp.fail(interp.dict_key_error(key, exc)) from None
         if isinstance(key, slice) and "slice indices must be integers" in str(exc):
             # Monty's wording drops CPython's "None or": a ``None`` bound never reaches here.
             from pymonty.rt.exceptions import EXCEPTION_CLASSES
@@ -698,8 +718,18 @@ def setitem(interp: Any, obj: Any, key: Any, value: Any) -> None:
         )
     try:
         obj[key] = value
-    except MontyExit:
+    except MontyExit as exc:
+        if (
+            isinstance(obj, dict)
+            and isinstance(exc.value, TypeError)
+            and "unhashable" in str(exc.value)
+        ):
+            raise interp.fail(interp.dict_key_error(key, exc.value)) from None
         raise
+    except TypeError as exc:
+        if isinstance(obj, dict) and "unhashable" in str(exc):
+            raise interp.fail(interp.dict_key_error(key, exc)) from None
+        raise interp.fail(exc) from None
     except Exception as exc:
         raise interp.fail(exc) from None
 

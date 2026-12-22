@@ -122,14 +122,24 @@ x
 
 
 def test_augmented_assignment_uses_binary_arithmetic(monty_run: RunMonty):
-    """Augmented assignment is `x = x + y` (docs/limitations/classes.md), not in-place."""
+    """A user class's `+=` is `x = x + y` (docs/limitations/classes.md); a list extends itself."""
     code = """
+class Box:
+    def __init__(self, value):
+        self.value = value
+    def __add__(self, other):
+        return Box(self.value + other)
+    def __iadd__(self, other):
+        raise AssertionError('an in-place dunder of a user class never runs')
+
+box = Box(1)
+box += 2
 data = [1]
 alias = data
 data += [2]
-alias
+(box.value, alias, data is alias)
 """
-    assert monty_run(code) == [1]
+    assert monty_run(code) == (3, [1, 2], True)
 
 
 def test_chained_assignment(monty_run: RunMonty):

@@ -408,6 +408,18 @@ class NativeClass:
     def qualified(self) -> str:
         return self.display or self.name
 
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        """A type object is callable from host code too, e.g. as a ``sort(key=...)`` hook."""
+        interp = self.interp
+        if interp is None:
+            # A builtin type is registered without a session; host code runs inside one.
+            from pymonty.rt.interpreter import _CURRENT
+
+            interp = getattr(_CURRENT, "interp", None)
+        if interp is None:
+            raise TypeError(f"'{self.name}' is not callable")
+        return interp.call(self, args, kwargs, None)
+
     def __repr__(self) -> str:
         return f"<class '{self.qualified()}'>"
 
