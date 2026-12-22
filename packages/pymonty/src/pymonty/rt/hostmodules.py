@@ -35,12 +35,29 @@ import uuid
 from collections.abc import Mapping
 from typing import Any
 
+from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 from pymonty.rt.externals import HostFunction, import_result
 from pymonty.rt.stdlib._facade import SandboxModule
 
-__all__ = ["ExternalModule", "HostModule", "ModuleStore", "find_module_file", "import_host_module"]
+__all__ = [
+    "ExternalModule",
+    "FileModule",
+    "HostModule",
+    "ModuleStore",
+    "find_module_file",
+    "import_host_module",
+    "module_attr",
+    "module_label",
+    "module_location",
+    "module_name_value",
+    "module_names",
+    "run_module_source",
+]
 
 _MODULE_TYPES = (types.ModuleType,)
+
+#: Only the first 32 ``__path__`` entries of a package are searched (``modules.md``).
+MAX_PATH_ENTRIES = 32
 
 
 class ExternalModule:
@@ -120,6 +137,59 @@ class HostModule(SandboxModule):
     __slots__ = ()
 
 
+class FileModule(SandboxModule):
+    """A module a snippet's own file built: its namespace is writable and its file is known.
+
+    The reference treats such a module as CPython does: ``m.x = 1`` rebinds the module's globals,
+    ``m.__name__``/``m.__file__``/``m.__package__`` read the namespace (a body that rebinds
+    ``__name__`` renames the module), a package carries ``__path__``, and ``repr`` names the file.
+    """
+
+    __slots__ = ("origin", "partial")
+
+    def __init__(self, name: str, attrs: dict[str, Any], origin: str) -> None:
+        super().__init__(name, attrs)
+        self.origin = origin
+        #: A module whose body is still running: ``from`` it says so instead of failing plainly.
+        self.partial = True
+
+    @property
+    def display_name(self) -> str:
+        """The name the attribute errors spell, which a body may rebind."""
+        name = self.attrs.get("__name__", self.name)
+        return name if isinstance(name, str) else ""
+
+    @property
+    def search(self) -> list[str] | None:
+        """``__path__`` as the sandbox holds it, or ``None`` for a module that is not a package.
+
+        A body may assign ``__path__`` itself, and the reference reads a list, a tuple or a named
+        tuple alike.
+        """
+        path = self.attrs.get("__path__")
+        if isinstance(path, list | tuple):
+            return list(path)
+        return None
+
+    def get_attribute(self, interp: Any, name: str) -> Any:
+        if name in self.attrs:
+            return self.attrs[name]
+        label = self.display_name
+        raise MontyExit(
+            EXCEPTION_CLASSES["AttributeError"](
+                f"module {label!r} has no attribute {name!r}"
+                if label
+                else f"module has no attribute {name!r}"
+            )
+        )
+
+    def set_attribute(self, name: str, value: Any) -> None:
+        self.attrs[name] = value
+
+    def __repr__(self) -> str:
+        return f"<module {self.name!r} from {self.origin!r}>"
+
+
 class ModuleFunction(HostFunction):
     """A host module's callable as the snippet sees it: a function named by its dotted path."""
 
@@ -144,7 +214,6 @@ class ModuleAttribute:
         self.name = name
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
         from pymonty.rt.suspension import external_result
 
         try:
@@ -188,12 +257,12 @@ class ModuleStore:
         self.entries = _check_entries(entries)
         self.resolved: dict[str, ExternalModule] = {}
         self.functions: dict[str, ModuleFunction] = {}
-        self.file_modules: dict[str, HostModule] = {}
+        self.file_modules: dict[str, FileModule] = {}
         #: Whether the file module of a top-level name is a package (``__init__.py``) or a module.
         self.file_packages: dict[str, bool] = {}
 
     # -- the import gate ---------------------------------------------------------------
-    def lookup(self, dotted: str) -> tuple[HostModule | None, str | None]:
+    def lookup(self, dotted: str) -> tuple[SandboxModule | None, str | None]:
         """The module an import of ``dotted`` binds, or the ``ModuleNotFoundError`` message.
 
         A ``None`` message means this session has no opinion — nothing here knows the name — so the
@@ -212,21 +281,23 @@ class ModuleStore:
         return (self.module_value(dotted, entry), None)
 
     def _file_missing(self, dotted: str, parts: list[str]) -> str | None:
-        """The message for a name no file answers, or ``None`` when nothing here knows the top.
+        """The message for a name no file answers, or ``None`` when no file prefix is known.
 
-        A ``<name>.py`` is a module, so a component under it reads "is not a package", while a
-        ``<name>/__init__.py`` is a package whose missing child is named plainly.
+        The longest known prefix settles it: under a package the missing child names itself, and
+        under a plain module the message says that module is not a package.
         """
-        if len(parts) == 1:
-            return None
-        package = self.file_packages.get(parts[0])
-        if package is None:
-            return None
-        if package:
-            return f"No module named '{dotted}'"
-        return f"No module named '{dotted}'; '{parts[0]}' is not a package"
+        for index in range(len(parts) - 1, 0, -1):
+            prefix = ".".join(parts[:index])
+            known = self.file_packages.get(prefix)
+            if known is None:
+                continue
+            child = ".".join(parts[: index + 1])
+            if known:
+                return f"No module named '{child}'"
+            return f"No module named '{child}'; '{prefix}' is not a package"
+        return None
 
-    def module(self, dotted: str) -> HostModule | None:
+    def module(self, dotted: str) -> SandboxModule | None:
         """The module object for a fresh import of ``dotted``, or ``None`` when nothing has it."""
         return self.lookup(dotted)[0]
 
@@ -320,20 +391,46 @@ class ModuleStore:
         return (entry, None)
 
     # -- modules from files ------------------------------------------------------------
-    def file_module(self, dotted: str) -> HostModule | None:
-        """Run the module file ``dotted`` names in the working directory, once per session."""
+    def file_module(self, dotted: str) -> FileModule | None:
+        """The module file ``dotted`` names, run once per session and cached by its dotted name.
+
+        A dotted name searches the parent package's ``__path__`` (the working directory for a
+        top-level name), ``<name>/__init__.py`` before ``<name>.py``. The module is cached before
+        its body runs, so a circular import sees the partly initialised module; a body that raises
+        takes it back out of the cache, so the next import runs it again.
+        """
         found = self.file_modules.get(dotted)
         if found is not None:
             return found
-        candidate = find_module_file(self.interp, dotted)
+        parent, _, last = dotted.rpartition(".")
+        package: FileModule | None = None
+        dirs = [self._working_directory()]
+        if parent:
+            package = self.file_module(parent)
+            if package is None or package.search is None:
+                return None
+            dirs = package.search
+        candidate = _find_source(self.interp, dirs, last)
         if candidate is None:
             return None
         path, source = candidate
-        is_package = path.endswith("__init__.py")
-        module = run_module_source(self.interp, dotted, path, source)
+        module = FileModule(dotted, {}, path)
         self.file_modules[dotted] = module
-        self.file_packages.setdefault(dotted, is_package)
+        self.file_packages[dotted] = path.endswith("__init__.py")
+        try:
+            _run_body(self.interp, module, source)
+        except BaseException:
+            self.file_modules.pop(dotted, None)
+            raise
+        module.partial = False
+        if package is not None:
+            package.attrs[last] = module
         return module
+
+    def _working_directory(self) -> str:
+        filesystem = getattr(self.interp, "fs", None)
+        cwd = None if filesystem is None else filesystem.getcwd()
+        return cwd or "/"
 
 
 def import_host_module(interp: Any, dotted: str) -> HostModule | None:
@@ -342,8 +439,6 @@ def import_host_module(interp: Any, dotted: str) -> HostModule | None:
     A name neither the host nor the working directory answers raises ``ModuleNotFoundError``
     naming the first prefix that answered nothing, which is the message the reference gives.
     """
-    from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
-
     store = getattr(interp, "host_modules", None)
     if store is None:
         return None
@@ -357,48 +452,62 @@ def import_host_module(interp: Any, dotted: str) -> HostModule | None:
 
 
 def find_module_file(interp: Any, dotted: str) -> tuple[str, str] | None:
-    """The first readable ``<name>/__init__.py`` or ``<name>.py`` under the working directory.
+    """The first readable ``<name>/__init__.py`` or ``<name>.py`` for a top-level ``dotted``."""
+    name = dotted.rpartition(".")[2]
+    return _find_source(interp, [directory_of(interp)], name)
 
-    The import-time working directory is the only search location: there is no ``sys.path``, and a
-    file that cannot be read is skipped rather than raising, so the import goes on to report the
+
+def directory_of(interp: Any) -> str:
+    filesystem = getattr(interp, "fs", None)
+    cwd = None if filesystem is None else filesystem.getcwd()
+    return cwd or "/"
+
+
+def _find_source(interp: Any, dirs: Any, name: str) -> tuple[str, str] | None:
+    """``(<path>, source)`` for the first candidate under ``dirs``, or ``None``.
+
+    A file that cannot be read is skipped rather than raising, so the import goes on to report the
     module as missing.
     """
     filesystem = getattr(interp, "fs", None)
     if filesystem is None:
         return None
-    base = dotted.replace(".", "/")
-    cwd = filesystem.getcwd() or "/"
-    for relative in (f"{base}/__init__.py", f"{base}.py"):
-        path = f"/{relative}" if cwd == "/" else f"{cwd.rstrip('/')}/{relative}"
-        try:
-            if not filesystem.is_file(path):
+    for directory in list(dirs)[:MAX_PATH_ENTRIES]:
+        for relative in (f"{name}/__init__.py", f"{name}.py"):
+            path = _join(str(directory), relative)
+            try:
+                if not filesystem.is_file(path):
+                    continue
+                source = filesystem.read_bytes(path).decode("utf-8")
+            except (OSError, UnicodeDecodeError):
                 continue
-            source = filesystem.read_bytes(path).decode("utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        return (path, source)
+            return (path, source)
     return None
 
 
-def run_module_source(interp: Any, dotted: str, path: str, source: str) -> HostModule:
-    """Execute one module file's source and return the module object it built.
+def _join(directory: str, relative: str) -> str:
+    return f"/{relative}" if directory == "/" else f"{directory.rstrip('/')}/{relative}"
 
-    The module gets its own globals — ``__name__``, ``__file__``, ``__package__`` and, for a
-    package, ``__path__`` — and nothing else of the importer's, so a name it does not define is a
-    ``NameError`` even when the importing snippet has one.
-    """
+
+def _run_body(interp: Any, module: FileModule, source: str) -> None:
+    """Execute one module file's source into the module's own namespace."""
     from pymonty.parser import parse
     from pymonty.rt.frame import Frame
 
-    program = parse(source, path)
-    namespace: dict[str, Any] = {
-        "__name__": dotted,
-        "__file__": path,
-        "__package__": dotted.rpartition(".")[0],
-    }
-    if path.endswith("__init__.py"):
-        namespace["__path__"] = [path[: -len("__init__.py")].rstrip("/") or "/"]
-    frame = Frame("<module>", program.scope, namespace, namespace, None, interp)
+    dotted = module.name
+    is_package = module.origin.endswith("__init__.py")
+    # A package's own initialiser runs with the package as its `__package__`; a module file's is
+    # its parent package, which is empty for a top-level module.
+    package = dotted if is_package else dotted.rpartition(".")[0]
+    attrs = module.attrs
+    attrs["__name__"] = dotted
+    attrs["__file__"] = module.origin
+    attrs["__package__"] = package
+    if is_package:
+        attrs["__path__"] = [module.origin[: -len("__init__.py")].rstrip("/") or "/"]
+    program = parse(source, module.origin)
+    frame = Frame("<module>", program.scope, attrs, attrs, None, interp)
+    frame.module_package = package
     saved_program = interp.program
     saved_frame = getattr(interp._local, "frame", None)
     interp.program = program
@@ -407,7 +516,57 @@ def run_module_source(interp: Any, dotted: str, path: str, source: str) -> HostM
     finally:
         interp.program = saved_program
         interp._local.frame = saved_frame
-    return HostModule(dotted, namespace)
+
+
+def run_module_source(interp: Any, dotted: str, path: str, source: str) -> FileModule:
+    """Execute one module file's source and return the module object it built."""
+    module = FileModule(dotted, {}, path)
+    _run_body(interp, module, source)
+    module.partial = False
+    return module
+
+
+def module_attr(interp: Any, module: Any, name: str) -> Any:
+    """One attribute of a module object, through whichever kind it is."""
+    if isinstance(module, FileModule):
+        return module.get_attribute(interp, name)
+    return interp.getattr(module, name)
+
+
+def module_names(interp: Any, module: Any) -> list[str]:
+    """Every name a module's namespace holds, in the order the reference reads them."""
+    del interp
+    return list(getattr(module, "attrs", {}))
+
+
+def module_name_value(module: Any) -> Any:
+    """The ``__name__`` a module's namespace holds, whatever type a body made it."""
+    if isinstance(module, FileModule):
+        return module.attrs.get("__name__")
+    return module.name
+
+
+def module_label(module: Any) -> str:
+    """The name a star import's errors spell: a module body may rebind ``__name__``."""
+    if isinstance(module, FileModule):
+        return module.display_name
+    return module.name
+
+
+def module_location(module: Any) -> str:
+    """The ``from <here>`` half of ``cannot import name``.
+
+    A module with a file names it, a partly initialised one says so, and everything else is an
+    "unknown location", which is what CPython says of a builtin module.
+    """
+    if isinstance(module, FileModule):
+        if module.partial:
+            return (
+                f"partially initialized module {module.display_name!r} "
+                f"(most likely due to a circular import) ({module.origin})"
+            )
+        return f"{module.display_name!r} ({module.origin})"
+    return f"{module.name!r} (unknown location)"
 
 
 def _check_entries(entries: Any) -> Mapping[str, Any]:

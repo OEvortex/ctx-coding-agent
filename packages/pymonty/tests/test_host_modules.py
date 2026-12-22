@@ -19,6 +19,7 @@ from pymonty import Monty, MontyComplete, MontyRuntimeError, MontySession
 from pymonty.rt import fs as vfs
 from pymonty.rt.hostmodules import (
     ExternalModule,
+    FileModule,
     HostModule,
     ModuleStore,
     find_module_file,
@@ -642,7 +643,8 @@ def test_run_module_source_builds_the_module_namespace() -> None:
     with Monty() as pool, pool.checkout() as session:
         session.feed_run("pass")
         module = run_module_source(session._interp, "helper", "/work/helper.py", "VALUE = 6\n")
-    assert isinstance(module, HostModule)
+    assert isinstance(module, FileModule)
     assert module.name == "helper"
     assert module.attrs["VALUE"] == 6
     assert module.attrs["__file__"] == "/work/helper.py"
+    assert repr(module) == "<module 'helper' from '/work/helper.py'>"
