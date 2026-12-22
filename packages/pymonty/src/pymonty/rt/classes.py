@@ -105,6 +105,10 @@ class SandboxClass:
 
         return union_or(self, other, reflected=True)
 
+    def __getitem__(self, key: Any) -> Any:
+        """``Cls[key]``: the class subscription hook, an implicit classmethod on the class."""
+        return self.interp.getitem_class(self, key)
+
 
 class SandboxInstance:
     """An instance of a sandbox class; holds ``__dict__``-style attributes."""
@@ -298,10 +302,8 @@ class SandboxFunction:
         return self.name
 
     def __repr__(self) -> str:
-        if self.is_async:
-            return f"<function {self.qualname} at {hex(id(self))}>"
-        kind = "lambda" if self.is_lambda else "function"
-        return f"<{kind} {self.qualname} at {hex(id(self))}>"
+        # CPython names a lambda by its variable, so the type word stays ``function``.
+        return f"<function {self.qualname} at {hex(id(self))}>"
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.interp.call(self, args, kwargs, None)
@@ -954,6 +956,7 @@ class ObjectClass(SandboxClass):
     def __init__(self) -> None:
         super().__init__("object", "object", (), {}, None)
         self.mro = (self,)
+        self.namespace["__module__"] = "builtins"
 
 
 def make_object_class() -> ObjectClass:
