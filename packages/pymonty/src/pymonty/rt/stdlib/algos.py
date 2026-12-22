@@ -755,6 +755,7 @@ class _GroupBy(_IteratorBase):
     )
 
     type_name = "itertools.groupby"
+    grouper_cls: Any
 
     def __init__(self, interp: Any, source: Any, keyfunc: Any) -> None:
         super().__init__(interp)
@@ -979,7 +980,7 @@ def _new(cls: Any, **state: Any) -> Any:
 def build_itertools(interp: Any) -> SandboxModule:
     attrs: dict[str, Any] = {}
 
-    def expose(name: str, base: type, init: Any) -> None:
+    def expose(name: str, base: type, init: Any) -> Any:
         cls = type(
             name, (base,), {"__slots__": (), "__init__": init, "type_name": f"itertools.{name}"}
         )
@@ -1127,7 +1128,7 @@ def _index_bytes_fit(count: int) -> bool:
 # -- itertools: the sandbox constructors ------------------------------------------------------
 
 
-def _init_count(interp: Any, base: type) -> Any:
+def _init_count(interp: Any, base: Any) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         values = _bind_named("count", args, kwargs, (), ("start", "step"))
         start = 0 if values["start"] is _MISSING else values["start"]
@@ -1145,7 +1146,7 @@ def _widen_bool(value: Any) -> Any:
     return int(value) if isinstance(value, bool) else value
 
 
-def _init_repeat(interp: Any, base: type) -> Any:
+def _init_repeat(interp: Any, base: Any) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         values = _bind_named("repeat", args, kwargs, ("object",), ("times",))
         times = values["times"]
@@ -1157,7 +1158,7 @@ def _init_repeat(interp: Any, base: type) -> Any:
     return init
 
 
-def _init_pairwise(interp: Any, base: type) -> Any:
+def _init_pairwise(interp: Any, base: Any) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         (iterable,) = _unpack("pairwise", args, kwargs)
         base.__init__(self, interp, _iter_once(interp, iterable))
@@ -1165,7 +1166,7 @@ def _init_pairwise(interp: Any, base: type) -> Any:
     return init
 
 
-def _init_compress(interp: Any, base: type) -> Any:
+def _init_compress(interp: Any, base: Any) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         values = _bind_named("compress", args, kwargs, ("data", "selectors"))
         base.__init__(
@@ -1178,7 +1179,7 @@ def _init_compress(interp: Any, base: type) -> Any:
     return init
 
 
-def _init_islice(interp: Any, base: type) -> Any:
+def _init_islice(interp: Any, base: Any) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         slots = _unpack("islice", args, kwargs, 2, 4)
         start, stop, step = _islice_bounds(interp, slots[1:])
@@ -1223,7 +1224,7 @@ def _islice_index(interp: Any, value: Any) -> Any:
     return index
 
 
-def _init_chain(interp: Any, base: type, sources_cls: Any) -> Any:
+def _init_chain(interp: Any, base: Any, sources_cls: Any) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         if kwargs:
             raise _error("TypeError", "chain() takes no keyword arguments")
@@ -1249,7 +1250,7 @@ def _chain_from_iterable(interp: Any, cls: Any, sources_cls: Any) -> Any:
     return from_iterable
 
 
-def _init_cycle(interp: Any, base: type) -> Any:
+def _init_cycle(interp: Any, base: Any) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         (iterable,) = _unpack("cycle", args, kwargs)
         base.__init__(self, interp, _iter_once(interp, iterable))
@@ -1257,7 +1258,7 @@ def _init_cycle(interp: Any, base: type) -> Any:
     return init
 
 
-def _init_predicate(interp: Any, base: type, name: str) -> Any:
+def _init_predicate(interp: Any, base: Any, name: str) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         callable_, iterable = _unpack(name, args, kwargs, 2)
         base.__init__(self, interp, callable_, _iter_once(interp, iterable))
@@ -1265,7 +1266,7 @@ def _init_predicate(interp: Any, base: type, name: str) -> Any:
     return init
 
 
-def _init_starmap(interp: Any, base: type) -> Any:
+def _init_starmap(interp: Any, base: Any) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         function, iterable = _unpack("starmap", args, kwargs, 2)
         base.__init__(self, interp, function, _iter_once(interp, iterable))
@@ -1273,7 +1274,7 @@ def _init_starmap(interp: Any, base: type) -> Any:
     return init
 
 
-def _init_accumulate(interp: Any, base: type) -> Any:
+def _init_accumulate(interp: Any, base: Any) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         if len(args) > 2:
             if kwargs:
@@ -1299,7 +1300,7 @@ def _init_accumulate(interp: Any, base: type) -> Any:
     return init
 
 
-def _init_batched(interp: Any, base: type) -> Any:
+def _init_batched(interp: Any, base: Any) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         if len(args) > 2:
             raise _error(
@@ -1315,7 +1316,7 @@ def _init_batched(interp: Any, base: type) -> Any:
     return init
 
 
-def _init_zip_longest(interp: Any, base: type) -> Any:
+def _init_zip_longest(interp: Any, base: Any) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         fillvalue = None
         for key in list(kwargs):
@@ -1330,7 +1331,7 @@ def _init_zip_longest(interp: Any, base: type) -> Any:
     return init
 
 
-def _init_combinations(interp: Any, base: type, name: str) -> Any:
+def _init_combinations(interp: Any, base: Any, name: str) -> Any:
     replacement = name != "combinations"
 
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
@@ -1346,7 +1347,7 @@ def _init_combinations(interp: Any, base: type, name: str) -> Any:
     return init
 
 
-def _init_permutations(interp: Any, base: type) -> Any:
+def _init_permutations(interp: Any, base: Any) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         values = _bind_named("permutations", args, kwargs, ("iterable",), ("r",))
         pool = interp.to_list(values["iterable"])
@@ -1364,7 +1365,7 @@ def _init_permutations(interp: Any, base: type) -> Any:
     return init
 
 
-def _init_product(interp: Any, base: type) -> Any:
+def _init_product(interp: Any, base: Any) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         repeat = 1
         for key in list(kwargs):
@@ -1384,7 +1385,7 @@ def _init_product(interp: Any, base: type) -> Any:
     return init
 
 
-def _init_groupby(interp: Any, base: type) -> Any:
+def _init_groupby(interp: Any, base: Any) -> Any:
     def init(self: Any, *args: Any, **kwargs: Any) -> None:
         values = _bind_named("groupby", args, kwargs, ("iterable",), ("key",))
         key = values["key"]
