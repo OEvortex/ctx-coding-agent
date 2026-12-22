@@ -1601,54 +1601,35 @@ def _assert_never(arg: Any) -> Any:
 
 
 def build_typing(interp: Any) -> SandboxModule:
-    """``typing`` as inert markers (``docs/limitations/typing.md``).
+    """``typing``: the forms, aliases, unions and ``get_type_hints`` (``typing.md``).
 
-    Nothing here resolves or checks a type: subscription only records the spelling, so an
-    annotated import works without the port's annotation machinery. ``get_type_hints`` and
-    ``ForwardRef`` need that machinery, so they name phase P4.
+    The values themselves live in :mod:`pymonty.rt.typing_rt`, because the aliases and unions
+    they build are sandbox values the interpreter's own operators and ``isinstance`` reach.
     """
-    attrs: dict[str, Any] = {
-        "TYPE_CHECKING": False,
-        "Any": _TypingMarker("typing.Any"),
-        "Self": _TypingMarker("typing.Self"),
-        "Never": _TypingMarker("typing.Never"),
-        "NoReturn": _TypingMarker("typing.NoReturn"),
-        "Generic": _TypingMarker("typing.Generic"),
-        "Protocol": _TypingMarker("typing.Protocol"),
-        "Final": _TypingMarker("typing.Final"),
-        "ClassVar": _TypingMarker("typing.ClassVar"),
-        "Union": _UnionForm("typing.Union"),
-        "Optional": _UnionForm("typing.Optional", optional=True),
-        "TypeVar": klass(interp, "TypeVar", _TypeVar),
-        "cast": fn("cast", _cast),
-        "assert_type": fn("assert_type", _assert_type),
-        "assert_never": fn("assert_never", _assert_never),
-        "get_type_hints": fn(
-            "get_type_hints",
-            _refuse("get_type_hints", "P4", "needs annotations and type checking"),
-        ),
-        "ForwardRef": fn("ForwardRef", _refuse("ForwardRef", "P4", "needs annotations")),
-    }
-    for spelling in (
-        "List",
-        "Dict",
-        "Tuple",
-        "Set",
-        "FrozenSet",
-        "Callable",
-        "Type",
-        "Sequence",
-        "Mapping",
-        "MutableMapping",
-        "MutableSequence",
-        "Iterable",
-        "Iterator",
-        "Generator",
-        "Annotated",
-        "Literal",
-    ):
-        attrs[spelling] = _Form(f"typing.{spelling}")
+    from pymonty.rt import typing_rt
+
+    attrs = typing_rt.build_typing(interp)
+    # The value types are already named for every session (``register_types``), so the module
+    # exports those same wrappers: ``type(int | None) is typing.Union``.
+    attrs["Union"] = interp.native_classes[typing_rt._Union]
+    attrs["ForwardRef"] = interp.native_classes[typing_rt._ForwardRef]
+    attrs["TypeVar"] = interp.native_classes[typing_rt._TypeVarForm]
+    attrs["cast"] = fn("cast", typing_rt.cast)
+    attrs["assert_type"] = fn("assert_type", typing_rt.assert_type)
+    attrs["assert_never"] = fn("assert_never", typing_rt.assert_never)
+    attrs["get_type_hints"] = fn("get_type_hints", typing_rt.get_type_hints)
     return module("typing", attrs)
+
+
+def build_annotationlib(interp: Any) -> SandboxModule:
+    """``annotationlib``: ``Format``, ``ForwardRef`` and ``get_annotations``."""
+    from pymonty.rt import typing_rt
+
+    klass(interp, "Format", typing_rt._Format)
+    klass(interp, "ForwardRef", typing_rt._ForwardRef, display="typing.ForwardRef")
+    attrs = typing_rt.build_annotationlib(interp)
+    attrs["get_annotations"] = fn("get_annotations", typing_rt.get_annotations)
+    return module("annotationlib", attrs)
 
 
 # -- asyncio ----------------------------------------------------------------

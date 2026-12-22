@@ -46,7 +46,7 @@ def klass(interp: Any, name: str, cls: type, display: str | None = None) -> Nati
     ``display`` is the qualified spelling ``repr(type(x))`` uses; a module's builder settles it
     when the type reports itself under a name CPython would not derive (``_asyncio.Task``).
     """
-    wrapper = NativeClass(name, cls, display)
+    wrapper = NativeClass(name, cls, display, interp)
     interp.native_classes.setdefault(cls, wrapper)
     return wrapper
 

@@ -14,6 +14,7 @@ from pymonty.rt.stdlib import algos, data, hostmods, maths, texts, times
 BUILDERS: dict[str, Any] = {
     "_io": hostmods.build_under_io,
     "_markupbase": texts.build_markupbase,
+    "annotationlib": hostmods.build_annotationlib,
     "ast": times.build_ast,
     "asyncio": hostmods.build_asyncio,
     "base64": data.build_base64,
@@ -65,7 +66,6 @@ BUILDERS: dict[str, Any] = {
 
 #: Reference modules this port does not implement, each with the reason.
 UNSUPPORTED: dict[str, str] = {
-    "annotationlib": "needs the annotation machinery of real classes this port does not have",
     "gc": "exposes the reference's test hooks, which a sandbox must not reach",
     "pydantic": "needs pydantic's own validation stack, which the sandbox has no copy of",
 }
@@ -78,6 +78,7 @@ BLOCKED = frozenset(
     {
         "ctypes",
         "ctypes.util",
+        "__future__",
         "importlib",
         "multiprocessing",
         "socket",

@@ -582,12 +582,13 @@ def test_typing_lacks_the_names_monty_leaves_out(monty_run: RunMonty, name: str)
     assert exc_info.value.exc_type == "AttributeError"
 
 
-@pytest.mark.parametrize("call", ["typing.get_type_hints(int)", "typing.ForwardRef('X')"])
-def test_typing_machinery_names_the_phase(monty_run: RunMonty, call: str) -> None:
-    with pytest.raises(MontyRuntimeError) as exc_info:
-        monty_run(f"import typing\n{call}")
-    assert exc_info.value.exc_type == "NotImplementedError"
-    assert "phase P4" in str(exc_info.value)
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [("typing.get_type_hints(int)", {}), ("repr(typing.ForwardRef('X'))", "ForwardRef('X')")],
+)
+def test_typing_machinery_answers(monty_run: RunMonty, call: str, expected: object) -> None:
+    """P4 landed the machinery: a builtin has no hints, and a reference prints its text."""
+    assert monty_run(f"import typing\n{call}") == expected
 
 
 # -- asyncio ----------------------------------------------------------------

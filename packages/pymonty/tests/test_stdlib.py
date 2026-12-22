@@ -280,6 +280,14 @@ p.tags""",
         "repr(typing.Optional[int]), repr(typing.Union[int, str])",
         ("int | None", "int | str"),
     ),
+    # ``annotationlib``: ``Format``'s members are plain ints, and a forward reference prints
+    # CPython's way (``docs/limitations/typing.md``).
+    (
+        "annotationlib",
+        "annotationlib.Format.STRING, annotationlib.Format.FORWARDREF, "
+        "repr(annotationlib.ForwardRef('Later'))",
+        (4, 3, "ForwardRef('Later')"),
+    ),
     # ``docs/limitations/{re,string,unicodedata}.md``: the reference has no ``re.subn``, no
     # ``string.Template``/``Formatter`` and only six ``unicodedata`` queries.
     ("re", "hasattr(re, 'subn'), hasattr(re, 'purge'), hasattr(re, 'U')", (False, False, False)),

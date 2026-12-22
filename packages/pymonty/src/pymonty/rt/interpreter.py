@@ -18,6 +18,7 @@ import threading
 import weakref
 from typing import Any
 
+from pymonty.errors import MontySyntaxError
 from pymonty.parser.ir import Node
 from pymonty.rt import ops
 from pymonty.rt.classes import (
@@ -55,6 +56,16 @@ from pymonty.rt.suspension import (
 )
 
 DeniedAttributeError = AttributeError
+
+#: The interpreter a native module function is running under, so a shared host callable
+#: (``typing.get_type_hints``) can reach the session that is calling it.
+_CURRENT = threading.local()
+
+
+def current_interpreter() -> Any:
+    """The interpreter whose call stack is running, or ``None`` outside a feed."""
+    return getattr(_CURRENT, "interp", None)
+
 
 _DUMPER = frozenset(
     {
@@ -138,7 +149,27 @@ _ALLOWED_DUNDERS = frozenset(
 )
 
 #: Namedtuple attributes CPython documents; the private-name rule must not hide them.
-_ALLOWED_PRIVATE = frozenset({"_fields", "_field_defaults", "_make", "_asdict", "_replace"})
+_ALLOWED_PRIVATE = frozenset(
+    {
+        "_fields",
+        "_field_defaults",
+        "_make",
+        "_asdict",
+        "_replace",
+        # ``typing``'s introspection (``typing.md``): an alias reports its origin and args, a
+        # reference its text and owner.
+        "__args__",
+        "__forward_arg__",
+        "__forward_is_argument__",
+        "__forward_is_class__",
+        "__forward_module__",
+        "__metadata__",
+        "__origin__",
+        "__owner__",
+        "__parameters__",
+        "__resolved_str__",
+    }
+)
 
 #: Messages a host older than the targeted CPython 3.15 words differently, and their 3.15 text.
 #: The sandbox promises one wording whatever interpreter it happens to run on.
@@ -171,6 +202,10 @@ class Interpreter:
         session_zone: Any = None,
     ) -> None:
         self.program = program
+        # ``from __future__ import annotations``: annotations of every later ``def`` and class
+        # body are stored as text (PEP 563), as CPython's compiler does.
+        self.future_annotations = False
+        self.typing: Any = None
         self.sink = sink
         self.external_lookup = external_lookup
         # The checkout's ``timezone=``: ``None`` is UTC, an IANA name, or ``(offset, name)``.
@@ -195,6 +230,11 @@ class Interpreter:
         self.native_classes: dict[type, NativeClass] = {
             value.cls: value for value in self.builtins.values() if isinstance(value, NativeClass)
         }
+        # ``typing``'s value types exist before the module is imported: ``list[int]`` builds a
+        # ``types.GenericAlias`` and ``int | None`` a ``typing.Union`` either way.
+        from pymonty.rt.typing_rt import register_types
+
+        register_types(self)
         # A generator expression is a generator to a snippet: it answers ``types.GeneratorType``
         # and ``type()`` the way a generator function's does, though it runs without a thread.
         self.native_classes.setdefault(_GeneratedExpression, _GENERATOR_TYPE)
@@ -410,12 +450,22 @@ class Interpreter:
 
     def exec_AnnAssign(self, node: Node, frame: Frame) -> None:
         target = node["target"]
-        if target.kind == "Name":
-            annotations = frame.locals.get("__annotations__")
-            if not isinstance(annotations, dict):
-                annotations = {}
-                frame.locals["__annotations__"] = annotations
-            annotations[target["id"]] = node.get("annotation")
+        annotation = node.get("annotation")
+        if target.kind == "Name" and frame.scope.kind == "class":
+            # A class body's annotations live in its spec; a module's are checked and dropped
+            # (``typing.md``), and a non-name target contributes nothing on either side.
+            from pymonty.rt import typing_rt
+
+            owner = frame.owner_class
+            spec = frame.locals.get("__annotations__")
+            if not isinstance(spec, typing_rt._AnnotationSpec):
+                spec = typing_rt.make_spec(
+                    self, self.program, frame.globals, frame.locals, is_class=True
+                )
+                spec.owner = owner
+                frame.locals["__annotations__"] = spec
+            if annotation is not None:
+                spec.record(target["id"], annotation)
         if node.get("value") is not None:
             self.assign(target, self.eval(node["value"], frame), frame)
 
@@ -639,12 +689,36 @@ class Interpreter:
         frame.store(node["name"], result)
 
     def exec_AsyncFunctionDef(self, node: Node, frame: Frame) -> None:
-        raise MontyExit(
-            EXCEPTION_CLASSES["NotImplementedError"](
-                "async def is implemented in phase P4 (async)"
-            ),
-            [frame.entry()],
-        )
+        # ``async def`` defines a function like any other, so its annotations are reachable
+        # (``get_type_hints``); running one needs the event loop, which is still P4.
+        function = self.make_function(node, frame)
+        function.is_async = True
+        result = self._apply_decorators(node, function, frame)
+        frame.store(node["name"], result)
+
+    def annotation_spec(
+        self, node: Node, args: Node, frame: Frame, function: SandboxFunction
+    ) -> Any:
+        """A ``def``'s annotations, compiled in declaration order (PEP 649).
+
+        Positional-only parameters come first, then regular ones, ``*args``, the keyword-only
+        ones, ``**kwargs`` and finally ``return`` — the order ``get_type_hints`` reports.
+        """
+        from pymonty.rt import typing_rt
+
+        spec = typing_rt.make_spec(self, self.program, frame.globals)
+        spec.owner = function
+        for field in ("posonlyargs", "args", "vararg", "kwonlyargs", "kwarg"):
+            entry = args.get(field)
+            candidates = (entry,) if isinstance(entry, Node) else tuple(entry or ())
+            for arg in candidates:
+                annotation = arg.get("annotation")
+                if annotation is not None:
+                    spec.record(arg["arg"], annotation)
+        returns = node.get("returns")
+        if returns is not None:
+            spec.record("return", returns)
+        return spec
 
     def exec_ClassDef(self, node: Node, frame: Frame) -> None:
         bases = [self.eval(base, frame) for base in node["bases"]]
@@ -700,13 +774,7 @@ class Interpreter:
                 if default is not None:
                     kwdefaults[kwonly["arg"]] = self.eval(default, frame)
             function.kwdefaults = kwdefaults
-            annotations: dict[str, Any] = {}
-            for field in ("posonlyargs", "args", "kwonlyargs"):
-                for arg in args.get(field) or ():
-                    annotation = arg.get("annotation")
-                    if annotation is not None:
-                        annotations[arg["arg"]] = annotation
-            function.annotations = annotations
+            function.annotations = self.annotation_spec(node, args, frame, function)
         if frame.scope.kind == "class":
             function.owner_class = frame.owner_class
         body = node.get("body")
@@ -735,6 +803,9 @@ class Interpreter:
     def exec_ImportFrom(self, node: Node, frame: Frame) -> None:
         from pymonty.rt.modules import import_from
 
+        if node.get("module") == "__future__" and not (node.get("level") or 0):
+            self.future_import(node["names"], frame)
+            return
         module = import_from(self, node["module"] or "", node.get("level") or 0)
         for alias in node["names"]:
             if alias["name"] == "*":
@@ -753,6 +824,30 @@ class Interpreter:
                     exc.entries or [frame.entry()],
                 ) from None
             frame.store(alias.get("asname") or alias["name"], value)
+
+    def future_import(self, names: list[Any], frame: Frame) -> None:
+        """``from __future__ import ...``: a compiler directive that binds nothing."""
+        for alias in names:
+            name = alias["name"]
+            if alias.get("asname"):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["NotImplementedError"](
+                        "The monty syntax parser does not yet support aliasing a "
+                        "`__future__` feature"
+                    ),
+                    [frame.entry()],
+                )
+            if name == "barry_as_FLUFL":
+                raise MontyExit(
+                    EXCEPTION_CLASSES["NotImplementedError"](
+                        "The monty syntax parser does not yet support the "
+                        "'barry_as_FLUFL' future feature"
+                    ),
+                    [frame.entry()],
+                )
+            if name == "annotations":
+                # PEP 563: every later ``def`` and class body stores its annotations as text.
+                self.future_annotations = True
 
     def exec_Match(self, node: Node, frame: Frame) -> None:
         subject = self.eval(node["subject"], frame)
@@ -1305,9 +1400,9 @@ class Interpreter:
         if isinstance(func, type):
             return self.call_native(func.__name__, func, args, kwargs, frame)
         if callable(func):
-            return self.call_native(
-                getattr(func, "__name__", "<callable>"), func, args, kwargs, frame
-            )
+            # Not ``getattr(func, "__name__")``: a sandbox-facing host type (a typing alias, a
+            # union) refuses dunder lookups, and the name is only for diagnostics anyway.
+            return self.call_native(type(func).__name__, func, args, kwargs, frame)
         raise MontyExit(
             EXCEPTION_CLASSES["TypeError"](f"'{self.type_name(func)}' object is not callable"),
             [frame.entry()] if frame is not None else [],
@@ -1322,6 +1417,8 @@ class Interpreter:
         frame: Frame | None,
     ) -> Any:
         del name
+        previous = getattr(_CURRENT, "interp", None)
+        _CURRENT.interp = self
         try:
             return func(*args, **kwargs)
         except MontyExit as exc:
@@ -1335,6 +1432,8 @@ class Interpreter:
             if frame is not None:
                 raise MontyExit(_modernise(exc), [frame.entry()]) from None
             raise MontyExit(_modernise(exc)) from None
+        finally:
+            _CURRENT.interp = previous
 
     def call_sandbox_function(
         self,
@@ -1343,6 +1442,14 @@ class Interpreter:
         kwargs: dict[str, Any],
         caller: Frame | None,
     ) -> Any:
+        if function.is_async:
+            raise MontyExit(
+                EXCEPTION_CLASSES["NotImplementedError"](
+                    "calling an async function: coroutines need the event loop, added in "
+                    "phase P4 (async)"
+                ),
+                [caller.entry()] if caller is not None else [],
+            )
         if function.is_generator:
             return SandboxGenerator(self, function, args, kwargs)
         self.depth += 1
@@ -1438,16 +1545,29 @@ class Interpreter:
             locals_dict = dict(caller.locals)
         else:
             locals_dict = globals_dict
-        program = (
-            parse_expression(source, "<string>") if mode == "eval" else parse(source, "<string>")
-        )
+        try:
+            program = (
+                parse_expression(source, "<string>")
+                if mode == "eval"
+                else parse(source, "<string>")
+            )
+        except MontySyntaxError as exc:
+            # ``exec``/``eval`` of unparseable source raises a *catchable* SyntaxError.
+            message = str(exc) or "invalid syntax"
+            raise MontyExit(
+                EXCEPTION_CLASSES["SyntaxError"](message), self._frame_for(caller)
+            ) from None
         saved = self.program
+        saved_frame = getattr(self._local, "frame", None)
         self.program = program
         try:
             frame = Frame("<module>", program.scope, locals_dict, globals_dict, None, self)
             return self.run_module(frame)
         finally:
             self.program = saved
+            # ``run_module`` installs the frame ``globals()`` and ``exec()`` read; an ``exec``
+            # in a loop must not leave its own namespace behind for the snippet that ran it.
+            self._local.frame = saved_frame
 
     def run_generator_body(self, channel: Any) -> Any:
         """Run a generator function's body to completion in its hand-off thread."""
@@ -1705,7 +1825,9 @@ class Interpreter:
         if name == "mro":
             return NativeFunction("mro", lambda: list(cls.mro))
         if name == "__annotations__":
-            return cls.namespace.get("__annotations__", {})
+            from pymonty.rt import typing_rt
+
+            return typing_rt.class_annotations(self, cls)
         found, attr = cls.lookup(name)
         if found:
             if isinstance(attr, classmethod):
@@ -1737,6 +1859,14 @@ class Interpreter:
         )
 
     def getattr_function(self, function: SandboxFunction, name: str) -> Any:
+        if name == "__annotations__":
+            from pymonty.rt import typing_rt
+
+            return typing_rt.function_annotations(self, function)
+        if name == "__annotate__":
+            # Monty does not expose the compiler's generated annotation function
+            # (``typing.md``), so the attribute reads ``None`` unless one was supplied.
+            return None
         if name == "__name__":
             return function.name
         if name == "__qualname__":
@@ -1800,6 +1930,9 @@ class Interpreter:
                         f"type object '{self.type_name(obj)}' has no attribute '{name}'"
                     )
                 ) from None
+        if name == "__class__":
+            # A native value reports the type the sandbox knows it by, never the host class.
+            return self.native_classes.get(type(obj), type(obj))
         if name == "__module__":
             # An instance has none of its own: it reports the class's, as CPython does.
             return getattr(type(obj), "__module__", None)
@@ -2255,6 +2388,20 @@ class Interpreter:
     def isinstance_(self, obj: Any, cls: Any) -> bool:
         if isinstance(cls, tuple):
             return any(self.isinstance_(obj, item) for item in cls)
+        from pymonty.rt.typing_rt import _GenericAlias, union_members
+
+        members = union_members(cls)
+        if members is not None:
+            for member in members:
+                if isinstance(member, _GenericAlias):
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["TypeError"](
+                            "isinstance() argument 2 cannot be a parameterized generic"
+                        )
+                    )
+                if self.isinstance_(obj, member):
+                    return True
+            return False
         if isinstance(cls, SandboxClass):
             if isinstance(obj, SandboxInstance):
                 return any(klass is cls for klass in obj.cls.mro)
