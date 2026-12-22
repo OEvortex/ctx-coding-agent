@@ -21,17 +21,11 @@ async def _fd_files(params: SearchParams, scope: Path, cwd: Path) -> Outcome | N
     # `--glob` is a *flag* in fd, and the pattern is one positional argument:
     # a second one is read as another search path. So the globs are unioned
     # here, one run each, instead of being handed over as a list fd cannot take.
-    args = [fd, "--type", "f", "--color", "never", "--glob"]
-    if params.no_ignore:
-        args.append("--unrestricted")
-    else:
-        # Hidden entries included, one --exclude per build/VCS dir (fd takes a
-        # glob per flag; no brace-syntax dependency).
-        args.append("--hidden")
-        for name in sorted(IGNORED_DIRS):
-            args += ["--exclude", name]
-    if params.case_sensitive:
-        args.append("--case-sensitive")
+    # Hidden entries included, one --exclude per build/VCS dir (fd takes a glob
+    # per flag; no brace-syntax dependency).
+    args = [fd, "--type", "f", "--color", "never", "--glob", "--hidden"]
+    for name in sorted(IGNORED_DIRS):
+        args += ["--exclude", name]
     globs = _name_globs(params) or [""]
     found: set[str] = set()
     for want in globs:
@@ -53,10 +47,7 @@ async def _rg_files(params: SearchParams, scope: Path, cwd: Path) -> Outcome | N
     args = [rg, "--files", "--color", "never"]
     for want in _name_globs(params):
         args += ["--glob", want]
-    if params.no_ignore:
-        args.append("--no-ignore")
-    else:
-        args += ["--hidden", "--glob", _ignore_glob(params)]
+    args += ["--hidden", "--glob", _ignore_glob(params)]
     run = await _run([*args, "."], scope)
     if run.timed_out:
         return Outcome(backend="rg --files", timed_out=True)

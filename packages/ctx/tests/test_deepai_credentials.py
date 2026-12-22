@@ -66,7 +66,9 @@ class TestCliAccount:
         secret.write_bytes(_das1({"apiKey": "custom-key", "username": "carol"}))
         monkeypatch.setenv("T3CODE_HOME", str(custom))
 
-        assert deepai.load_deepai_credentials().api_key == "custom-key"
+        custom_creds = deepai.load_deepai_credentials()
+        assert custom_creds is not None
+        assert custom_creds.api_key == "custom-key"
 
     def test_das2_and_das3_need_a_key_this_process_does_not_have(self, tmp_path):
         _write_cli_secret(tmp_path, b"DAS3" + b"\x00" * 80)
@@ -83,7 +85,9 @@ class TestPrecedence:
         _write_cli_secret(tmp_path, _das1({"apiKey": "cli-key"}))
         monkeypatch.setenv("DEEPAI_CODE_TOKEN", "env-key")
 
-        assert deepai.load_deepai_credentials().api_key == "env-key"
+        env_creds = deepai.load_deepai_credentials()
+        assert env_creds is not None
+        assert env_creds.api_key == "env-key"
 
     def test_the_ctx_cache_beats_the_cli_account(self, tmp_path):
         cache = tmp_path / ".ctx" / "deepai_auth.json"
@@ -100,4 +104,6 @@ class TestPrecedence:
 
     def test_legacy_api_key_env_still_works(self, monkeypatch):
         monkeypatch.setenv("DEEPAI_API_KEY", "legacy-env-key")
-        assert deepai.load_deepai_credentials().api_key == "legacy-env-key"
+        legacy_creds = deepai.load_deepai_credentials()
+        assert legacy_creds is not None
+        assert legacy_creds.api_key == "legacy-env-key"

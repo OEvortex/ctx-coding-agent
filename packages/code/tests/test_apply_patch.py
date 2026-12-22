@@ -7,23 +7,9 @@ from ctx.code.tools.apply_patch import (
     CreateOp,
     InsertOp,
     ReplaceOp,
-    format_diff_display,
-    generate_diff,
     generate_diff_preview,
 )
 from pydantic import ValidationError
-
-
-class TestGenerateDiff:
-    def test_counts_added_removed(self):
-        diff, added, removed = generate_diff("a\nb\nc\n", "a\nx\nc\n")
-        assert added == 1
-        assert removed == 1
-        assert "-b" in diff and "+x" in diff
-
-    def test_identical_is_empty(self):
-        _diff, added, removed = generate_diff("same\n", "same\n")
-        assert added == 0 and removed == 0
 
 
 class TestDiffPreview:
@@ -38,13 +24,6 @@ class TestDiffPreview:
         rows = generate_diff_preview(old, new, context=2)
         markers = [r for r in rows if r[0] == "~"]
         assert markers, "long unchanged run should collapse to a ~ marker"
-
-
-class TestFormatDiffDisplay:
-    def test_colors_ops(self):
-        diff, _, _ = generate_diff("a\n", "b\n")
-        out = format_diff_display(diff)
-        assert "[green]" in out and "[red]" in out
 
 
 class TestParams:

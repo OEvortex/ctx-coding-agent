@@ -168,7 +168,7 @@ def render_patch(
 
 
 def render_rows(
-    rows: Sequence[Sequence[str]],
+    rows: Sequence[tuple[str, str | int, str]],
     cols: int,
     *,
     path: str | None = None,

@@ -354,6 +354,43 @@
     "constrained_sampling": null
   },
   {
+    "name": "index",
+    "description": "Show what a file or directory defines without reading it: types, functions and constants with the line span of each body and a compressed signature (`c 158-3784 VxApp`, `fa 369-417 run`, `f 515-603 _init_runtime (self)`). A skeleton is about 7% of the file's tokens: first look at unfamiliar code, then `read` the lines you picked. `focus` returns only definitions matching a regex (cheapest 'where is X'); `at` returns the body of the item at a line; `budget` caps the answer and says what was left out. Python via ast, 17 other languages via tree-sitter. For code patterns use `search` mode='ast'.",
+    "parameters": {
+      "properties": {
+        "path": {
+          "description": "File or directory path \u2014 absolute, ~/, $VAR, or relative to the working directory",
+          "type": "string"
+        },
+        "focus": {
+          "description": "Only items whose name or signature matches this regex (case-insensitive); their parents come along for context",
+          "type": "string"
+        },
+        "at": {
+          "description": "1-based line: print the body of the item containing it",
+          "type": "integer"
+        },
+        "budget": {
+          "description": "Token cap: items come in value order and the last line reports what was left out (default 2000 for a directory)",
+          "maximum": 20000,
+          "minimum": 200,
+          "type": "integer"
+        },
+        "depth": {
+          "description": "Nesting depth to print (default all)",
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "constrained_sampling": null
+  },
+  {
     "name": "swarm",
     "description": "Run a swarm: several real agents working in parallel, each in its own conversation, on a shared board you own. Use it when the user asks for several agents or work that splits cleanly. `add` starts a worker with the brief it will work from; `board` is how you steer it afterwards.",
     "parameters": {

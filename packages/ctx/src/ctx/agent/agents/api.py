@@ -19,7 +19,7 @@ from ctx.agent.commands import CommandDef, CommandOutcome, wrap_command_handler
 from ctx.agent.tools.base import BaseTool
 from ctx.agent.tools.schema_tool import OwnedTool
 
-# ``CommandOutcome``, ``CommandDef``, and ``_json_schema_to_pydantic`` live in
+# ``CommandOutcome``, ``CommandDef``, and ``json_schema_to_pydantic`` live in
 # :mod:`ctx.agent.commands` / :mod:`ctx.agent.tools.schema`; importing the
 # schema helper at module load creates a cycle (tools -> agents -> tools).
 # It is imported lazily inside the methods that need it.
@@ -211,10 +211,10 @@ class AgentAPI:
             raise ValueError("Tool name must be a non-empty string")
 
         if execute is None and description is not None and parameters is not None:
-            from ctx.agent.tools.schema import _json_schema_to_pydantic
+            from ctx.agent.tools.schema import json_schema_to_pydantic
 
             def _decorator(fn: Callable[..., Any]) -> BaseTool:
-                params_model = _json_schema_to_pydantic(name, parameters)
+                params_model = json_schema_to_pydantic(name, parameters)
                 tool = OwnedTool(
                     name=name,
                     description=description,
@@ -237,9 +237,9 @@ class AgentAPI:
                 "(or use the @api.local_tool(...) decorator form)"
             )
 
-        from ctx.agent.tools.schema import _json_schema_to_pydantic
+        from ctx.agent.tools.schema import json_schema_to_pydantic
 
-        params_model = _json_schema_to_pydantic(name, parameters)
+        params_model = json_schema_to_pydantic(name, parameters)
         tool = OwnedTool(
             name=name,
             description=description,

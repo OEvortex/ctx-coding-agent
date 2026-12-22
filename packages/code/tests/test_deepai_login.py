@@ -177,6 +177,7 @@ class TestDeviceSignIn:
 
         approved = deepai.poll_device_sign_in("d" * 32)
         assert approved.state == "approved"
+        assert approved.credentials is not None
         assert approved.credentials["api_key"] == "sk-dev"
         assert approved.credentials["username"] == "dev"
         assert seen[1][0] == "https://api2.deepai.org/deepai_code/device_auth/token/"

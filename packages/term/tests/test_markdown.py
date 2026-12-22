@@ -874,7 +874,7 @@ class TestAnOpenFenceKeepsItsLines:
                 grew = markdown.code_panel(list(body[:end]), "python", cols)
                 assert grew == self._cold(body[:end], "python", cols), (cols, end)
 
-    def test_only_the_new_lines_are_laid_out(self):
+    def test_only_the_new_lines_are_laid_out(self, monkeypatch):
         body = self._lines(200)
         markdown.code_panel(body, "python", 100)
         laid: list[tuple[str, ...]] = []
@@ -884,11 +884,8 @@ class TestAnOpenFenceKeepsItsLines:
             laid.append((chunk,))
             return highlight(chunk, theme, language)
 
-        markdown.code._highlight = spy
-        try:
-            markdown.code_panel([*body, "    tail = 1"], "python", 100)
-        finally:
-            markdown.code._highlight = highlight
+        monkeypatch.setattr(markdown.code, "_highlight", spy)
+        markdown.code_panel([*body, "    tail = 1"], "python", 100)
         assert laid == [("    tail = 1",)]
 
     def test_a_changed_line_is_laid_out_again(self):

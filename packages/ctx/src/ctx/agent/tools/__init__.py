@@ -9,6 +9,7 @@ the plugin composition; see :mod:`ctx.plugins`.
 from __future__ import annotations
 
 import copy
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -16,7 +17,10 @@ from typing import Any
 from ctx.protocol.types import ToolDefinition
 
 from .base import BaseTool
+from .schema import sanitize_tool_name, truncate_tool_name
 from .schema_tool import SchemaTool, define_tool
+
+logger = logging.getLogger(__name__)
 
 #: Well-known names of the session-wired tools. The tools themselves ship in
 #: the product package, but the names are harness-level: the runtime resolves
@@ -38,11 +42,9 @@ __all__ = [
     "get_tool",
     "get_tool_definitions",
     "get_tools_with_extras",
-    "lookup_default_tool",
     "register_tool",
     "register_tool_flair",
     "register_tools",
-    "set_default_tool_lookup",
     "tool_flair",
     "unregister_tool",
     "unregister_tool_flair",
@@ -51,7 +53,6 @@ __all__ = [
 _TOOL_REGISTRY: dict[str, BaseTool] = {}
 _DEFAULT_TOOL_NAMES: list[str] = []
 _PARENT_ONLY_TOOL_NAMES: set[str] = set()
-_default_tool_lookup: Any = None
 
 
 @dataclass(frozen=True)
@@ -107,7 +108,13 @@ def register_tool(
 ) -> BaseTool:
     """Register a tool instance or class in the global harness tool registry."""
     instance = tool() if isinstance(tool, type) else tool
-    name = instance.name
+    # Providers accept a name matching ``[A-Za-z0-9_-]{1,64}``, and one name
+    # outside that fails every request in the session, not just that tool's
+    # call. Normalize once here rather than trusting every extension to.
+    name = truncate_tool_name(sanitize_tool_name(instance.name))
+    if name != instance.name:
+        logger.warning("Tool name %r registered as %r", instance.name, name)
+        instance.name = name
     if not override and name in _TOOL_REGISTRY:
         return _TOOL_REGISTRY[name]
     _TOOL_REGISTRY[name] = instance
@@ -141,17 +148,8 @@ def unregister_tool(name: str) -> None:
 
 
 def get_tool(name: str) -> BaseTool | None:
-    """Look up a registered tool by name, with fallback to legacy lookup."""
-    tool = _TOOL_REGISTRY.get(name)
-    if tool is not None:
-        return tool
-    if _default_tool_lookup is not None:
-        return _default_tool_lookup(name)
-    return None
-
-
-# Alias for backwards compatibility
-lookup_default_tool = get_tool
+    """The registered tool by that name, or ``None``."""
+    return _TOOL_REGISTRY.get(name)
 
 
 def get_all_tools() -> dict[str, BaseTool]:
@@ -184,19 +182,14 @@ def get_tools_with_extras(
         tool = get_tool(name)
         if tool is not None and tool not in tools:
             tools.append(tool)
-    if extra_tools:
-        ext_names = {t.name for t in extra_tools}
-        tools = [t for t in tools if t.name not in ext_names]
-        for ext_tool in extra_tools:
-            if not any(t.name == ext_tool.name for t in tools):
-                tools.append(ext_tool)
+    for ext_tool in extra_tools or ():
+        for index, existing in enumerate(tools):
+            if existing.name == ext_tool.name:
+                tools[index] = ext_tool
+                break
+        else:
+            tools.append(ext_tool)
     return tools
-
-
-def set_default_tool_lookup(lookup: Any) -> None:
-    """Register a fallback ``name -> BaseTool | None`` resolver."""
-    global _default_tool_lookup
-    _default_tool_lookup = lookup
 
 
 _SCHEMA_DROP_KEYS = frozenset(

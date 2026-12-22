@@ -37,12 +37,7 @@ from pydantic import ValidationError
 from ctx.agent.async_utils import OperationCancelledError, await_or_cancel
 from ctx.agent.context_governance import prepare_for_model
 from ctx.agent.hooks.agent_hook import AgentHook, AgentHookContext, AgentRunHookContext
-from ctx.agent.tools import (
-    BaseTool,
-    get_parent_only_tools,
-    get_tool_definitions,
-    lookup_default_tool,
-)
+from ctx.agent.tools import BaseTool, get_parent_only_tools, get_tool, get_tool_definitions
 from ctx.agent.turn_handlers import _ChunkHandlers
 from ctx.agent.turn_state import StreamState, _ChunkOutcome
 from ctx.ai import BaseProvider
@@ -237,7 +232,7 @@ def _finalize_tool_call_data(tool_call_data: dict, tools: list[BaseTool]) -> Pen
     _by_name = {t.name: t for t in tools}
     tool = _by_name.get(tool_call.name)
     if tool is None:
-        fallback = lookup_default_tool(tool_call.name)
+        fallback = get_tool(tool_call.name)
         # ``swarm`` and ``board`` are registered globally but handed only to
         # the top-level conversation. A sub-agent that names one still finds it
         # in the registry, so the fallback has to honour the same restriction

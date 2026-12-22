@@ -39,50 +39,67 @@ class PromptBlock:
     requires: tuple[str, ...] = ()
 
 
-#: One line per tool, keyed by the tool name it routes to. The line is dropped
-#: when that tool is not in the session's active set (an agent profile can
-#: allow or deny tools), because a bullet for an absent tool is a malformed
-#: call waiting to happen.
-_TOOL_LINES: tuple[tuple[str, str], ...] = (
+#: One line per tool: the full bullet the default prompt ships, and the shorter
+#: one the lite tier gets. Keyed by the tool name the line routes to, and the
+#: line is dropped when that tool is not in the session's active set (an agent
+#: profile can allow or deny tools), because a bullet for an absent tool is a
+#: malformed call waiting to happen.
+_TOOL_LINES: tuple[tuple[str, str, str], ...] = (
     (
         "read",
         "- `read` — a file, a line range of one, or a directory listing; images\n"
         "  (jpg, png, gif, webp) come back as pictures.",
+        "- `read` — a file, a line range, or a directory listing.",
     ),
     (
         "search",
         "- `search` — text or filename matches under one path; mode='ast' matches\n"
         "  code by structure (`$X` is one node) where a regex would only guess.",
+        "- `search` — text or filename matches under a path; mode='ast' for code shape.",
+    ),
+    (
+        "index",
+        "- `index` — what a file or directory defines: one line per type, function\n"
+        "  and constant with the span of its body, at about 7% of the file's tokens.\n"
+        "  Look here before reading a large or unfamiliar file; `focus` finds a name,\n"
+        "  `at` prints the body around a line.",
+        "- `index` — what a file defines, one line per name, instead of reading it all.",
     ),
     (
         "apply_patch",
         "- `apply_patch` — every file edit: replace an exact string (the first\n"
         "  match), insert at a line, or create a file. Several ops ride one call.",
+        "- `apply_patch` — replace an exact string, insert, or create a file.",
     ),
     (
         "bash",
         "- `bash` — builds, tests, git, package managers, and piping command output.\n"
         "  Run things here.",
+        "- `bash` — builds, tests, git, package managers, and piping command output.",
     ),
     (
         "web",
         "- `web` — search the web or fetch a URL when the answer is not in this repo\n"
         "  and not something you already know.",
+        "- `web` — web search or fetch a URL.",
     ),
     (
         "skill",
         "- `skill` — load one listed skill when it clearly matches the task, instead\n"
         "  of guessing at instructions you could have loaded.",
+        "- `skill` — load a listed skill on a clear match.",
     ),
     (
         "todo",
         "- `todo` — the visible plan; on work of 3+ steps keep it current and tick\n"
         "  each step done as it finishes.",
+        "- `todo` — the visible plan; keep current on multi-step work.",
     ),
     (
         "run_python",
         "- `run_python` — one program whose tools are async functions, for an answer\n"
         "  that needs several calls joined; only its return value enters the chat.",
+        "- `run_python` — one program that joins several tool calls into one value.",
     ),
     (
         "ask_user",
@@ -93,19 +110,8 @@ _TOOL_LINES: tuple[tuple[str, str], ...] = (
         "  not allowed — if you have a question, ask it here. The sole exception is\n"
         "  confirming an obvious, already-authorized next step (just proceed) or the\n"
         "  plain `git push`-style permission the guidelines already grant.",
+        "- `ask_user` — the only way to ask the user anything; never ask in prose.",
     ),
-)
-
-_TOOL_LINES_LITE: tuple[tuple[str, str], ...] = (
-    ("read", "- `read` — a file, a line range, or a directory listing."),
-    ("search", "- `search` — text or filename matches under a path; mode='ast' for code shape."),
-    ("apply_patch", "- `apply_patch` — replace an exact string, insert, or create a file."),
-    ("bash", "- `bash` — builds, tests, git, package managers, and piping command output."),
-    ("web", "- `web` — web search or fetch a URL."),
-    ("skill", "- `skill` — load a listed skill on a clear match."),
-    ("todo", "- `todo` — the visible plan; keep current on multi-step work."),
-    ("run_python", "- `run_python` — one program that joins several tool calls into one value."),
-    ("ask_user", "- `ask_user` — the only way to ask the user anything; never ask in prose."),
 )
 
 #: The shell commands each tool takes over. The routing line names only the
@@ -118,10 +124,9 @@ _TOOL_SUBSTITUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("web", ("curl", "wget")),
 )
 
-#: What every `# Tools` block ends with: the routing rule that keeps the shell
-#: out of file work, then how to compose calls. Stated once, here, rather than
-#: repeated in each tool's `prompt_guidelines` and again in the bullets.
-_TOOLS_FOOTER = """\
+#: How to compose calls. Stated once here rather than in each tool's
+#: ``prompt_guidelines`` and again in its bullet.
+_CALLING_TOOLS = """\
 Calling tools:
 - Fire independent calls together in one turn; go one at a time only when a
   call's arguments depend on another's output.
@@ -129,8 +134,6 @@ Calling tools:
   file or tree.
 - Never guess a signature, dict key, CLI flag, or test path; confirm it with
   `search` or `read` first."""
-
-_TOOLS_INTRO = "The request's tool schemas carry the exact arguments; this is which to reach for."
 
 
 def _and_list(items: list[str]) -> str:
@@ -157,21 +160,18 @@ def _routing_line(names: set[str] | None) -> str:
     )
 
 
-def _tools_body(names: set[str] | None = None) -> str:
-    """The `# Tools` body, optionally limited to the tools a session has."""
-    bullets = [text for tool, text in _TOOL_LINES if names is None or tool in names]
-    body = "\n".join(bullets)
-    return f"{_TOOLS_INTRO}\n\n{body}\n\n{_routing_line(names)}\n\n{_TOOLS_FOOTER}"
-
-
-def _tools_body_lite(names: set[str] | None = None) -> str:
-    bullets = [text for tool, text in _TOOL_LINES_LITE if names is None or tool in names]
-    return (
-        "The request's tool schemas carry the arguments.\n\n"
-        + "\n".join(bullets)
-        + "\n\nIssue independent calls together; wait only when one call's arguments\n"
-        "depend on another's output."
-    )
+def _tools_body(names: set[str] | None = None, *, lite: bool = False) -> str:
+    """The `# Tools` body, limited to the tools a session has when it says."""
+    present = [line for line in _TOOL_LINES if names is None or line[0] in names]
+    bullets = "\n".join(line[2] if lite else line[1] for line in present)
+    if lite:
+        return (
+            "The request's tool schemas carry the arguments.\n\n"
+            f"{bullets}\n\nIssue independent calls together; wait only when one call's\n"
+            "arguments depend on another's output."
+        )
+    intro = "The request's tool schemas carry the exact arguments; this is which to reach for."
+    return f"{intro}\n\n{bullets}\n\n{_routing_line(names)}\n\n{_CALLING_TOOLS}"
 
 
 VX_CORE: tuple[PromptBlock, ...] = (
@@ -471,7 +471,7 @@ text on style, commands and tests. `<git-status>` is a snapshot from the start
 of the session; run git again if it matters. `# Env` lists the working
 directory, OS and versions; read it rather than guessing.""",
     ),
-    PromptBlock(name="tools", heading="# Tools", body=_tools_body_lite()),
+    PromptBlock(name="tools", heading="# Tools", body=_tools_body(lite=True)),
     PromptBlock(
         name="loop",
         heading="# Work loop",
@@ -596,9 +596,8 @@ def vx_prompt(env: PromptEnv | None = None) -> str:
     if names is not None:
         # An agent profile can allow or deny tools; a bullet naming one the
         # session does not have reads as an instruction to call a missing tool.
-        build = _tools_body_lite if lite else _tools_body
         blocks = tuple(
-            replace(block, body=build(names)) if block.name == "tools" else block
+            replace(block, body=_tools_body(names, lite=lite)) if block.name == "tools" else block
             for block in blocks
         )
     text = render_blocks(blocks, env.tools if env is not None else None)
@@ -625,7 +624,7 @@ def register() -> None:
 
 
 #: Every tool the `# Tools` block can name, in render order.
-ALL_TOOL_LINE_NAMES: tuple[str, ...] = tuple(tool for tool, _ in _TOOL_LINES)
+ALL_TOOL_LINE_NAMES: tuple[str, ...] = tuple(tool for tool, _, _ in _TOOL_LINES)
 
 __all__ = [
     "ALL_TOOL_LINE_NAMES",

@@ -53,5 +53,5 @@ def test_oauth_provider_menu_filters_as_you_type(monkeypatch):
     assert menu["filterable"] is True
     assert [item.value for item in app._menu_view()] == ["github-copilot", "codex"]
 
-    app._menu["query"] = "codex"
+    menu["query"] = "codex"
     assert [item.value for item in app._menu_view()] == ["codex"]

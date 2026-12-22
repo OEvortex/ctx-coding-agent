@@ -8,14 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from .shared import (
-    _GLOB_ALIASES,
-    _PATH_ALIASES,
-    _PATTERN_ALIASES,
-    DEFAULT_RESULTS,
-    _ext_alias_glob,
-    _first_str,
-)
+from .shared import _GLOB_ALIASES, _PATH_ALIASES, _PATTERN_ALIASES, _ext_alias_glob, _first_str
 
 
 class SearchParams(BaseModel):
@@ -120,20 +113,6 @@ class SearchParams(BaseModel):
 
     def scope(self) -> Path:
         return Path(self.path).expanduser() if self.path else Path.cwd()
-
-    @property
-    def case_sensitive(self) -> bool:
-        return False
-
-    @property
-    def no_ignore(self) -> bool:
-        return False
-
-    def limit(self) -> int:
-        return DEFAULT_RESULTS
-
-    def context(self) -> int:
-        return 0
 
     def alternatives(self) -> list[str]:
         """The top-level alternatives of the pattern, or [] if it is one thing.

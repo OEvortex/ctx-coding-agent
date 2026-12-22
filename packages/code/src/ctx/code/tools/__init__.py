@@ -1,138 +1,85 @@
 """Built-in tools for the vx agent.
 
-Each tool is a self-contained implementation inspired by the ctx.code.tools
-versions but owned by ctx.code. Tools use the ctx harness infrastructure
-(BaseTool, ToolResult) and register via the plugin system.
-
-Importing this module registers nothing. Use :func:`get_tools` or
-:func:`register_all` to access the tool instances.
+Each tool is a self-contained implementation owned by ``ctx.code``; the harness
+infrastructure (``BaseTool``, ``ToolResult``, the registry) comes from
+``ctx.agent``. Nothing here is imported until someone asks for the catalog:
+``vx --help`` and a bare tool list should not pay for pydantic and aiofiles.
 """
 
 from __future__ import annotations
 
+import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from ctx.agent.tools.base import BaseTool
 
-    all_tools: list[BaseTool]
-    tools_by_name: dict[str, BaseTool]
+    ALL_TOOLS: tuple[BaseTool, ...]
     DEFAULT_TOOLS: list[str]
 
-    def get_tools(names: list[str] | None = None) -> list[BaseTool]: ...
+#: The catalog: module and the tool class it ships, in the order a request sees
+#: it. One table, so the module list, the class list and ``DEFAULT_TOOLS``
+#: cannot drift apart.
+_TOOL_CLASSES: tuple[tuple[str, str], ...] = (
+    (".read", "ReadTool"),
+    (".apply_patch", "ApplyPatchTool"),
+    (".bash", "BashTool"),
+    (".web", "WebTool"),
+    (".skill", "SkillTool"),
+    (".ask_user", "AskUserTool"),
+    (".todo", "TodoTool"),
+    (".search", "SearchTool"),
+    (".index", "IndexTool"),
+    (".swarm", "SwarmTool"),
+    (".swarm", "BoardTool"),
+    (".run_python", "RunPythonTool"),
+)
+
+#: Tools only the top-level agent gets: the board belongs to a conversation's
+#: swarm, not to a sub-agent.
+PARENT_ONLY: frozenset[str] = frozenset({"swarm", "board"})
+
+_CATALOG: dict[str, BaseTool] | None = None
 
 
-_TOOL_MODULES = {
-    "ApplyPatchTool": ".apply_patch",
-    "AskUserTool": ".ask_user",
-    "BashTool": ".bash",
-    "BoardTool": ".swarm",
-    "ReadTool": ".read",
-    "RunPythonTool": ".run_python",
-    "SearchTool": ".search",
-    "SkillTool": ".skill",
-    "SwarmTool": ".swarm",
-    "TodoTool": ".todo",
-    "WebTool": ".web",
-}
-
-#: Tools only the top-level agent gets. The board tools belong to a
-#: conversation's swarm, not to a sub-agent.
-PARENT_ONLY = frozenset({"swarm", "board"})
+def _catalog() -> dict[str, BaseTool]:
+    """Build the tool instances once, on first use."""
+    global _CATALOG
+    if _CATALOG is None:
+        catalog: dict[str, BaseTool] = {}
+        for module, class_name in _TOOL_CLASSES:
+            instance = getattr(importlib.import_module(module, __name__), class_name)()
+            catalog[instance.name] = instance
+        _CATALOG = catalog
+    return _CATALOG
 
 
-def _build_catalog() -> None:
-    """Populate module globals with the tool catalog on first access."""
-    global all_tools, tools_by_name, DEFAULT_TOOLS, get_tools
-    import importlib
-
-    modules = [
-        importlib.import_module(".read", __name__),
-        importlib.import_module(".apply_patch", __name__),
-        importlib.import_module(".bash", __name__),
-        importlib.import_module(".web", __name__),
-        importlib.import_module(".skill", __name__),
-        importlib.import_module(".ask_user", __name__),
-        importlib.import_module(".todo", __name__),
-        importlib.import_module(".search", __name__),
-        importlib.import_module(".swarm", __name__),
-        importlib.import_module(".run_python", __name__),
-    ]
-    all_tools = [
-        modules[0].ReadTool(),
-        modules[1].ApplyPatchTool(),
-        modules[2].BashTool(),
-        modules[3].WebTool(),
-        modules[4].SkillTool(),
-        modules[5].AskUserTool(),
-        modules[6].TodoTool(),
-        modules[7].SearchTool(),
-        modules[8].SwarmTool(),
-        modules[8].BoardTool(),
-        modules[9].RunPythonTool(),
-    ]
-    tools_by_name = {tool.name: tool for tool in all_tools}
-    DEFAULT_TOOLS = [
-        "read",
-        "apply_patch",
-        "bash",
-        "web",
-        "skill",
-        "search",
-        "ask_user",
-        "todo",
-        "run_python",
-        "swarm",
-        "board",
-    ]
-
-    def get_tools(names: list[str] | None = None):
-        if names is None:
-            return list(all_tools)
-        return [tool for tool in all_tools if tool.name in names]
-
-    globals()["get_tools"] = get_tools
+def get_tools(names: list[str] | None = None) -> list[BaseTool]:
+    """Every built-in tool, or the named ones in catalog order."""
+    tools = list(_catalog().values())
+    if names is None:
+        return tools
+    wanted = set(names)
+    return [tool for tool in tools if tool.name in wanted]
 
 
 def register_all() -> list[BaseTool]:
-    """Register all vx tools in the harness tool registry and return the instances."""
-    if "all_tools" not in globals():
-        _build_catalog()
+    """Register the vx tools in the harness registry and return the instances."""
     from ctx.agent.tools import register_tools
 
-    top_level = [tool for tool in all_tools if tool.name in PARENT_ONLY]
-    rest = [tool for tool in all_tools if tool.name not in PARENT_ONLY]
-    register_tools(rest, is_default=True)
-    register_tools(top_level, is_default=True, parent_only=True)
-    return all_tools
-
-
-def _catalog_getattr(name: str) -> Any | None:
-    catalog_names = {"all_tools", "tools_by_name", "DEFAULT_TOOLS", "get_tools"}
-    if name in catalog_names:
-        if "all_tools" not in globals():
-            _build_catalog()
-        return globals().get(name)
-    if name in _TOOL_MODULES:
-        import importlib
-
-        module = importlib.import_module(_TOOL_MODULES[name], __name__)
-        return getattr(module, name)
-    return None
+    tools = list(_catalog().values())
+    register_tools([t for t in tools if t.name not in PARENT_ONLY], is_default=True)
+    register_tools([t for t in tools if t.name in PARENT_ONLY], is_default=True, parent_only=True)
+    return tools
 
 
 def __getattr__(name: str) -> Any:
-    result = _catalog_getattr(name)
-    if result is not None:
-        return result
+    """``ALL_TOOLS`` and ``DEFAULT_TOOLS`` are the catalog, built on demand."""
+    if name == "ALL_TOOLS":
+        return tuple(_catalog().values())
+    if name == "DEFAULT_TOOLS":
+        return list(_catalog())
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ = [
-    "DEFAULT_TOOLS",
-    "PARENT_ONLY",
-    "all_tools",
-    "get_tools",
-    "register_all",
-    "tools_by_name",
-]
+__all__ = ["ALL_TOOLS", "DEFAULT_TOOLS", "PARENT_ONLY", "get_tools", "register_all"]

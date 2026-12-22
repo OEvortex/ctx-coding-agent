@@ -498,7 +498,7 @@ class TestMarkdownFence:
 
     def test_registering_non_callable_raises(self):
         try:
-            markdown.register_fence("bad", 123)  # type: ignore[arg-type]
+            markdown.register_fence("bad", 123)  # ty: ignore[invalid-argument-type]
         except TypeError:
             pass
         else:  # pragma: no cover - the assert is the test

@@ -18,12 +18,6 @@ from typing import Any
 
 from pydantic import BaseModel, Field, create_model
 
-# JSON Schema keywords kept on the generated model's fields via
-# ``json_schema_extra``. Note that ``_slim_schema`` in ``ctx.agent.tools``
-# drops the length/bound keys before a request, so ``enum`` is the only one
-# the provider actually sees: the rest are validated on the way in.
-_CONSTRAINT_KEYS = ("enum", "minLength", "maxLength", "minimum", "maximum", "pattern")
-
 
 def json_type_to_python(prop_schema: Any) -> Any:
     """Map a single property's JSON Schema to a Python type annotation."""
@@ -40,11 +34,10 @@ def json_type_to_python(prop_schema: Any) -> Any:
                 break
 
     if json_type == "string":
-        # ``enum`` is not translated into a ``Literal``: it round-trips to the
-        # provider through ``json_schema_extra``, which is what steers the
-        # model. Pydantic itself would not enforce it either way, so a value
-        # outside the enum still reaches the tool body — the tool must keep its
-        # own check when the distinction matters.
+        # ``enum`` is not translated into a ``Literal``: the provider is sent
+        # the tool's own ``parameters`` dict, which carries the enum, and a
+        # ``Literal`` here would only add a validation failure the tool could
+        # report more clearly itself.
         return str
     if json_type == "integer":
         return int
@@ -102,15 +95,15 @@ def json_schema_to_pydantic(tool_name: str, schema: dict[str, Any]) -> type[Base
     fields: dict[str, Any] = {}
     for prop_name, prop_schema in properties.items():
         py_type = json_type_to_python(prop_schema)
-        description = prop_schema.get("description") if isinstance(prop_schema, dict) else None
-        extra: dict[str, Any] = {}
-        if isinstance(prop_schema, dict):
-            for key in _CONSTRAINT_KEYS:
-                if key in prop_schema:
-                    extra[key] = prop_schema[key]
-        field_kwargs: dict[str, Any] = {"description": description}
-        if extra:
-            field_kwargs["json_schema_extra"] = extra
+        # Only the type, the description and required-ness matter here: the
+        # provider is sent the tool's own ``parameters`` dict, so copying its
+        # ``enum``/bounds onto this model would change nothing a model or a
+        # request ever sees. Shape is this function's job; the values are.
+        field_kwargs: dict[str, Any] = {
+            "description": prop_schema.get("description")
+            if isinstance(prop_schema, dict)
+            else None
+        }
         if prop_name in required:
             fields[prop_name] = (py_type, Field(..., **field_kwargs))
         else:
@@ -158,10 +151,6 @@ def sanitize_tool_name(name: str) -> str:
 def truncate_tool_name(name: str, limit: int = MAX_TOOL_NAME_LENGTH) -> str:
     return name if len(name) <= limit else name[:limit]
 
-
-#: The historical private spelling. Callers that predate the public name use
-#: this; it is the same function object, not a copy.
-_json_schema_to_pydantic = json_schema_to_pydantic
 
 __all__ = [
     "MAX_TOOL_NAME_LENGTH",

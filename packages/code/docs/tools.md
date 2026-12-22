@@ -9,6 +9,7 @@ The built-in tools vx gives the model, from `DEFAULT_TOOLS` in `packages/code/sr
 | `bash` | Run shell commands; a run outliving `wait_ms` continues as a job managed by `status`/`list`/`send_input`/`kill` actions |
 | `web` | `mode="search"` queries the web; `mode="fetch"` reads a URL as markdown |
 | `search` | Find text (`mode="content"`), filenames (`mode="files"`), or code structure (`mode="ast"`) — ripgrep, falling back through `git grep` to a Python walk, so it always answers |
+| `index` | Show what a file or directory defines without reading it: types, functions and constants with line spans and compressed signatures; `focus` finds a definition by name, `at` prints the body of the item containing a line, `budget` caps the answer |
 | `skill` | `action="load"` reads a skill's `SKILL.md` into context by name; `action="list"` names every loadable skill |
 | `ask_user` | Stop mid-turn and ask the user 1-4 questions with options |
 | `todo` | Publish the plan the sidebar draws |

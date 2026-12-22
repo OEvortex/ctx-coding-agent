@@ -119,7 +119,7 @@ def _result(params: SearchParams, outcome: Outcome, elapsed: float) -> ToolResul
         single = params.scope().is_file()
         where = params.scope().name if single else _files_word(outcome.scanned)
         hint = ""
-        if not params.no_ignore and not single:
+        if not single:
             # No "pass no_ignore=true": that field is deliberately not in the
             # schema (see SearchParams), so a hint naming it is a dead end.
             hint = " Ignored files were skipped."

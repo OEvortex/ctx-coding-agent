@@ -69,7 +69,9 @@ class TestFraming:
         out = "\n".join(rows)
         assert max(ansi.width(row) for row in rows) <= 40
         assert "fan out" in out
-        folded = int(re.search(r"│\+(\d+)│", out).group(1))
+        match = re.search(r"│\+(\d+)│", out)
+        assert match is not None
+        folded = int(match.group(1))
         assert folded > 0
         assert rows[0].count("┌") - 1 + folded == 8
 

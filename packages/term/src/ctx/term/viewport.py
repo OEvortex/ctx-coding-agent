@@ -1158,9 +1158,11 @@ class Viewport:
             return None
         doc, local_col = point
         entry = self._row_at(doc)
-        if entry is None or entry[0] is None:
+        if entry is None:
             return None
         block, local_row = entry
+        if block is None:
+            return None
         return block, local_row, local_col
 
     def _nearest_point(self, row: int, col: int) -> tuple[int, int] | None:
@@ -1173,7 +1175,9 @@ class Viewport:
         order = sorted(range(len(self._window)), key=lambda index: abs(index - row))
         for index in order:
             doc = self._window[index]
-            entry = None if doc is None else self._row_at(doc)
+            if doc is None:
+                continue
+            entry = self._row_at(doc)
             if entry is None or entry[0] is None:
                 continue
             line_width = ansi.width(self._rows[doc])

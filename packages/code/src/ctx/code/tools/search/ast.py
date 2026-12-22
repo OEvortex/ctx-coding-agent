@@ -11,7 +11,7 @@ from . import shared
 from .backends import _candidates, _clip, _rel, _trim
 from .params import SearchParams
 from .results import Hit, Outcome, _run, _text, _whole_lines
-from .shared import MAX_RESULTS
+from .shared import DEFAULT_RESULTS, MAX_RESULTS
 
 # =================================================================================================
 # Rungs: ast
@@ -165,7 +165,7 @@ def _python_ast_outcome(params: SearchParams, files: list[Path], cwd: Path) -> O
 
 def _combine_ast(params: SearchParams, outcomes: list[Outcome]) -> Outcome:
     """Union per-language results, then apply the caller's limit once."""
-    cap = params.limit()
+    cap = DEFAULT_RESULTS
     hits: list[Hit] = []
     total = scanned = 0
     backends: list[str] = []

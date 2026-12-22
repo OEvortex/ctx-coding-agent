@@ -20,16 +20,6 @@ from ctx.protocol.types import FileChanges
 MAX_PATCH_BYTES = 200 * 1024
 
 
-def generate_diff(old: str, new: str) -> tuple[str, int, int]:
-    """Generate a unified diff between old and new content."""
-    old_lines = old.splitlines(keepends=True)
-    new_lines = new.splitlines(keepends=True)
-    diff = list(difflib.unified_diff(old_lines, new_lines, n=3))
-    added = sum(1 for line in diff if line.startswith("+") and not line.startswith("+++"))
-    removed = sum(1 for line in diff if line.startswith("-") and not line.startswith("---"))
-    return "".join(diff), added, removed
-
-
 #: Context lines kept around each change; longer runs collapse to a marker.
 DIFF_CONTEXT = 3
 
@@ -131,23 +121,6 @@ def _collapse_context(
     if skipped:
         out.append(("~", str(skipped), ""))
     return out
-
-
-def format_diff_display(diff: str) -> str:
-    """Format a diff for display in the TUI."""
-    lines = []
-    for line in diff.split("\n"):
-        if line.startswith("@@"):
-            lines.append(f"[dim]{line}[/dim]")
-        elif line.startswith("+"):
-            lines.append(f"[green]{line}[/green]")
-        elif line.startswith("-"):
-            lines.append(f"[red]{line}[/red]")
-        elif line.startswith("==="):
-            lines.append(f"[dim]{line}[/dim]")
-        else:
-            lines.append(f" {line}")
-    return "\n".join(lines)
 
 
 class _PatchOpBase(BaseModel):

@@ -127,7 +127,6 @@ class _SwarmTool(BaseTool):
 class SwarmTool(_SwarmTool):
     name = "swarm"
     params = SwarmParams
-    tool_icon = "⬡"
     description = (
         "Run a swarm: several real agents working in parallel, each in its own "
         "conversation, on a shared board you own. Use it when the user asks for several "

@@ -13,7 +13,15 @@ from pathlib import Path
 from . import shared
 from .params import SearchParams
 from .results import Hit, Outcome, _run, _text, _whole_lines
-from .shared import _BINARY, COUNT_CAP, IGNORED_DIRS, MAX_HIT_TEXT, WIDE_ROOTS, _git_root
+from .shared import (
+    _BINARY,
+    COUNT_CAP,
+    DEFAULT_RESULTS,
+    IGNORED_DIRS,
+    MAX_HIT_TEXT,
+    WIDE_ROOTS,
+    _git_root,
+)
 
 # =================================================================================================
 # Scope
@@ -159,7 +167,6 @@ def _wanted(name: str, params: SearchParams) -> bool:
 def _walk(scope: Path, params: SearchParams) -> list[Path]:
     """The floor: every rung above may be missing, `os.scandir` is always there."""
     files: list[Path] = []
-    skip = frozenset() if params.no_ignore else IGNORED_DIRS
     stack = [scope]
     while stack:
         current = stack.pop()
@@ -170,7 +177,7 @@ def _walk(scope: Path, params: SearchParams) -> list[Path]:
         for entry in entries:
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    if entry.name not in skip:
+                    if entry.name not in IGNORED_DIRS:
                         stack.append(Path(entry.path))
                 elif entry.is_file(follow_symlinks=False) and _wanted(entry.name, params):
                     files.append(Path(entry.path))
@@ -180,14 +187,10 @@ def _walk(scope: Path, params: SearchParams) -> list[Path]:
 
 
 def _candidates(scope: Path, params: SearchParams) -> list[Path]:
-    files = _git_files(scope) if not params.no_ignore else None
+    files = _git_files(scope)
     if files is None:
         return _walk(scope, params)
-    return [
-        path
-        for path in files
-        if _wanted(path.name, params) and (params.no_ignore or not _is_ignored(path, scope))
-    ]
+    return [path for path in files if _wanted(path.name, params) and not _is_ignored(path, scope)]
 
 
 # =================================================================================================
@@ -206,16 +209,10 @@ def _rg_args(params: SearchParams) -> list[str]:
     args = [rg, "--line-number", "--no-heading", "--color=never", "--no-messages", "--hidden"]
     if params.literal_single():
         args.append("--fixed-strings")
-    if not params.case_sensitive:
-        args.append("--ignore-case")
-    if params.no_ignore:
-        args.append("--no-ignore")
+    args.append("--ignore-case")
     if params.glob:
         args += ["--glob", params.glob]
-    if not params.no_ignore:
-        args += ["--glob", _ignore_glob(params)]
-    if params.context():
-        args += ["--context", str(params.context())]
+    args += ["--glob", _ignore_glob(params)]
     return args
 
 
@@ -310,9 +307,8 @@ async def _git_grep(params: SearchParams, scope: Path, cwd: Path) -> Outcome | N
     args = [git, "-C", str(root), "grep", "--line-number", "--color=never", "--untracked"]
     args.append("-F" if params.literal_single() else "-E")
     args.append("-I")
-    if not params.case_sensitive:
-        args.append("--ignore-case")
-    excludes = [] if params.no_ignore else [f":(exclude){name}" for name in sorted(IGNORED_DIRS)]
+    args.append("--ignore-case")
+    excludes = [f":(exclude){name}" for name in sorted(IGNORED_DIRS)]
     pathspec = [str(prefix) if prefix.parts else ".", *excludes]
     args += ["-e", params.query(), "--", *pathspec]
     run = await _run(args, scope)
@@ -332,7 +328,7 @@ async def _git_grep(params: SearchParams, scope: Path, cwd: Path) -> Outcome | N
 
 def _scan(params: SearchParams, files: list[Path], cwd: Path, backend: str) -> Outcome:
     """The Python rung: also the third rung, given git's file list."""
-    flags = 0 if params.case_sensitive else re.IGNORECASE
+    flags = re.IGNORECASE
     if params.literal:
         items = params.pattern_list()
         source = (
@@ -345,7 +341,7 @@ def _scan(params: SearchParams, files: list[Path], cwd: Path, backend: str) -> O
     except re.error as exc:
         return Outcome(backend=backend, error=f"bad pattern: {exc}")
     hits: list[Hit] = []
-    limit = params.limit()
+    limit = DEFAULT_RESULTS
     counted = 0
     for path in files:
         try:
@@ -373,7 +369,7 @@ def _scan(params: SearchParams, files: list[Path], cwd: Path, backend: str) -> O
 
 
 def _trim(params: SearchParams, outcome: Outcome, limit: int | None = None) -> Outcome:
-    limit = params.limit() if limit is None else limit
+    limit = DEFAULT_RESULTS if limit is None else limit
     outcome.total = len(outcome.hits) or len(outcome.files)
     if len(outcome.hits) > limit:
         outcome.hits = outcome.hits[:limit]
@@ -398,7 +394,7 @@ def _count_alternatives(params: SearchParams, outcome: Outcome) -> None:
             alternative: outcome.counts.get(alternative, 0) for alternative in alternatives
         }
         return
-    flags = 0 if params.case_sensitive else re.IGNORECASE
+    flags = re.IGNORECASE
     outcome.counts = {
         alternative: sum(1 for hit in outcome.hits if re.search(alternative, hit.text, flags))
         for alternative in alternatives
