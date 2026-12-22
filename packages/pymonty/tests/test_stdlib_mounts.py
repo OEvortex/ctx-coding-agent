@@ -334,6 +334,127 @@ def test_pathlib_open_matches_open(mounted: Any) -> None:
     assert exc_info.value.exc_type == "ValueError"
 
 
+def test_path_walk_yields_each_directory_once_top_down(mounted: Any) -> None:
+    assert mounted.feed_run("[(str(path), dirs, files) for path, dirs, files in root.walk()]") == [
+        ("/mnt", ["subdir"], ["data.bin", "empty.txt", "hello.txt", "readonly.txt"]),
+        ("/mnt/subdir", ["deep"], ["nested.txt"]),
+        ("/mnt/subdir/deep", [], ["file.txt"]),
+    ]
+
+
+def test_path_walk_is_a_generator_of_paths(mounted: Any) -> None:
+    """The iterator is its own ``__iter__``, is typed ``generator``, and stops once."""
+    assert mounted.feed_run(
+        "walker = root.walk()\n"
+        "first = walker.__next__()\n"
+        "rest = list(walker)\n"
+        "(walker.__iter__() is walker, type(walker).__name__, "
+        "repr(walker).startswith('<generator object Path.walk at 0x'), "
+        "isinstance(first[0], Path), str(first[0]), len(rest), next(walker, None) is None)"
+    ) == (True, "generator", True, True, "/mnt", 2, True)
+
+
+def test_path_walk_bottom_up_yields_children_before_their_parent(mounted: Any) -> None:
+    assert mounted.feed_run("[str(path) for path, _, _ in root.walk(top_down=False)]") == [
+        "/mnt/subdir/deep",
+        "/mnt/subdir",
+        "/mnt",
+    ]
+
+
+def test_path_walk_pruning_reads_dirnames_back(mounted: Any) -> None:
+    """Pruning the yielded ``dirnames`` is what the next step descends into, as in CPython."""
+    assert mounted.feed_run(
+        "seen = []\n"
+        "for path, dirs, files in root.walk():\n"
+        "    seen.append(str(path))\n"
+        "    dirs.remove('subdir')\n"
+        "seen"
+    ) == ["/mnt"]
+    assert mounted.feed_run(
+        "seen = []\n"
+        "for path, dirs, files in root.walk():\n"
+        "    seen.append(str(path))\n"
+        "    if str(path) == '/mnt':\n"
+        "        dirs.clear()\n"
+        "        dirs.append('./subdir')\n"
+        "seen"
+    ) == ["/mnt", "/mnt/subdir", "/mnt/subdir/deep"]
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("for path, dirs, files in root.walk():\n    dirs[:] = [1]")
+    assert exc_info.value.exc_type == "TypeError"
+    assert str(exc_info.value) == 'TypeError: can only concatenate str (not "int") to str'
+
+
+def test_path_walk_reports_listing_errors_to_on_error(mounted: Any) -> None:
+    assert mounted.feed_run(
+        "seen = []\n"
+        "list((root / 'nope').walk(on_error=seen.append))\n"
+        "[(type(e).__name__, str(e)) for e in seen]"
+    ) == [("FileNotFoundError", "[Errno 2] No such file or directory: '/mnt/nope'")]
+    # A name added to `dirnames` is looked up in the scan; one that is not a directory there
+    # is reported with the spelling the walk would have yielded.
+    assert mounted.feed_run(
+        "seen = []\n"
+        "for path, dirs, files in root.walk(on_error=seen.append):\n"
+        "    if str(path) == '/mnt':\n"
+        "        dirs[:] = ['subdir', 'hello.txt', 'nope']\n"
+        "[(type(e).__name__, str(e)) for e in seen]"
+    ) == [
+        ("NotADirectoryError", "[Errno 20] Not a directory: '/mnt/hello.txt'"),
+        ("FileNotFoundError", "[Errno 2] No such file or directory: '/mnt/nope'"),
+    ]
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("list((root / 'nope').walk())")
+    assert exc_info.value.exc_type == "FileNotFoundError"
+
+
+def test_path_walk_refuses_reentry_from_on_error(mounted: Any) -> None:
+    """A step is in progress while ``on_error`` runs, as on a running generator."""
+    assert mounted.feed_run(
+        "seen = []\n"
+        "def err(error):\n"
+        "    seen.append(type(error).__name__)\n"
+        "    try:\n"
+        "        next(walker)\n"
+        "    except ValueError as reentry:\n"
+        "        seen.append(str(reentry))\n"
+        "walker = root.walk(on_error=err)\n"
+        "first = next(walker)\n"
+        "first[1][:] = ['nope']\n"
+        "next(walker, None)\n"
+        "seen"
+    ) == ["FileNotFoundError", "generator already executing"]
+
+
+def test_path_walk_names_its_arguments_as_the_reference_does(mounted: Any) -> None:
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("root.walk(foo=1)")
+    assert str(exc_info.value) == "TypeError: Path.walk() got an unexpected keyword argument 'foo'"
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("root.walk(1, 2, 3, 4)")
+    assert (
+        str(exc_info.value)
+        == "TypeError: Path.walk() takes from 1 to 4 positional arguments but 5 were given"
+    )
+
+
+def test_os_walk_yields_the_callers_spelling(mounted: Any) -> None:
+    """``os.walk`` keeps ``os.path.join`` spellings and yields strings, not ``Path`` objects."""
+    assert mounted.feed_run("import os\n[(top, dirs) for top, dirs, _ in os.walk('.')]") == [
+        (".", ["subdir"]),
+        ("./subdir", ["deep"]),
+        ("./subdir/deep", []),
+    ]
+    assert mounted.feed_run(
+        "import os\nwalker = os.walk('/mnt')\n"
+        "(walker.__iter__() is walker, repr(walker).startswith('<generator object walk at 0x'))"
+    ) == (True, True)
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("import os\nos.walk('/mnt', foo=1)")
+    assert str(exc_info.value) == "TypeError: walk() got an unexpected keyword argument 'foo'"
+
+
 def test_read_only_mounts_refuse_writes_through_the_modules(mounted_read_only: Any) -> None:
     for call in (
         "import io\nio.open('/ro/x.txt', 'w')",

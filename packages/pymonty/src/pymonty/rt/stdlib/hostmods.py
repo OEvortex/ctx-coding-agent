@@ -918,11 +918,18 @@ def build_os(interp: Any) -> SandboxModule:
     def chdir(path: Any) -> None:
         filesystem().chdir(path)
 
-    def walk(
-        top: Any = ".", topdown: Any = True, onerror: Any = None, followlinks: Any = False
-    ) -> Any:
-        del onerror, followlinks
-        return _walk(filesystem(), top, bool(topdown))
+    def walk(top: Any, topdown: Any = True, onerror: Any = None, followlinks: Any = False) -> Any:
+        return _start_walk(
+            interp,
+            filesystem(),
+            _walk_top(top),
+            topdown=bool(topdown),
+            onerror=onerror,
+            followlinks=bool(followlinks),
+        )
+
+    # CPython's binding error text spells the function this way, not as this closure.
+    walk.__qualname__ = "walk"
 
     attrs: dict[str, Any] = {
         "path": _path_alias(interp),
@@ -964,31 +971,260 @@ def _stat_result(report: Any) -> _Struct:
     return _struct_type("StatResult")("StatResult", vfs.STAT_FIELDS, report.values())
 
 
-def _walk(filesystem: Any, top: Any, topdown: bool) -> list[tuple[str, list[str], list[str]]]:
-    """``os.walk``: every directory under ``top`` with its file and directory names."""
-    root = filesystem.normalize(top)
-    entries = filesystem.scan(root)
-    directories = [path for path, is_dir, _file, _link in entries if is_dir]
-    result: list[tuple[str, list[str], list[str]]] = []
-    for directory in directories:
-        prefix = f"{root.rstrip('/')}/{directory}" if directory else root
-        files = sorted(
-            path[len(directory) + 1 :]
-            for path, is_dir, _file, _link in entries
-            if not is_dir
-            and (directory == "" or path.startswith(directory + "/"))
-            and "/" not in path[len(directory) + 1 :]
+def _walk_top(top: Any) -> str:
+    """``os.walk``'s ``top``: a ``str`` or the sandbox's path type, never ``bytes``."""
+    if isinstance(top, bytes):
+        raise EXCEPTION_CLASSES["TypeError"]("expected str or os.PathLike object, not bytes")
+    return _fspath(top)
+
+
+def _start_walk(
+    interp: Any,
+    filesystem: Any,
+    top: str,
+    *,
+    topdown: bool,
+    onerror: Any,
+    followlinks: bool,
+    path_type: Any = None,
+) -> Any:
+    """``os.walk()`` / ``Path.walk()``: one full scan of ``top``, answered by an iterator.
+
+    The scan happens here, so a bad ``top`` type raises at the call as the reference's does, and a
+    scan the host refused is held for the first step, where ``onerror`` can absorb it.
+    """
+    entries: Any = []
+    error: BaseException | None = None
+    if top:
+        try:
+            entries = filesystem.scan(top)
+        except Exception as failure:  # the reference defers every scan failure
+            error = failure
+    else:
+        error = EXCEPTION_CLASSES["FileNotFoundError"](2, "No such file or directory: ''")
+    return _WalkIterator(
+        interp,
+        entries,
+        top=top,
+        topdown=topdown,
+        onerror=onerror,
+        followlinks=followlinks,
+        path_type=path_type,
+        error=error,
+    )
+
+
+def _walk_entries(entries: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """One scan as a parent -> children map and a path -> kind map, both keyed by tree path."""
+    children: dict[str, Any] = {}
+    kinds: dict[str, Any] = {}
+    for relative, is_dir, is_file, is_symlink in entries:
+        kinds[relative] = (is_dir, is_file, is_symlink)
+        if relative:
+            head, _sep, name = relative.rpartition("/")
+            children.setdefault(head, []).append((name, is_dir, is_file, is_symlink))
+    return children, kinds
+
+
+def _walk_child(relative: str, name: str) -> str | None:
+    """A ``dirnames`` entry below ``relative``, normalized lexically; ``None`` leaves the tree."""
+    if name.startswith("/"):
+        return None
+    pieces = relative.split("/") if relative else []
+    for piece in name.split("/"):
+        if piece in ("", "."):
+            continue
+        if piece == "..":
+            if not pieces:
+                return None
+            pieces.pop()
+            continue
+        pieces.append(piece)
+    return "/".join(pieces)
+
+
+def _walk_join(spelled: str, name: str, path_flavor: bool) -> str:
+    """A subdirectory as the walk spells it: ``Path`` joining, or ``os.path.join``.
+
+    ``pathlib`` drops ``.`` parts, so a ``dirnames`` entry spelled ``./sub`` is yielded as
+    ``sub``, while ``..`` survives in the spelling and is only normalized for the lookup.
+    """
+    if path_flavor:
+        return _path_join(
+            [spelled, *(piece for piece in name.split("/") if piece not in ("", "."))]
         )
-        children = sorted(
-            path[len(directory) + 1 :]
-            for path, is_dir, _file, _link in entries
-            if is_dir
-            and path
-            and (directory == "" or path.startswith(directory + "/"))
-            and "/" not in path[len(directory) + 1 :]
-        )
-        result.append((prefix, children, files))
-    return result if topdown else result[::-1]
+    return f"{spelled.rstrip('/')}/{name}" if spelled else name
+
+
+def _unlistable_error(kind: Any, spelled: str) -> BaseException:
+    """The error listing an entry that is not a directory raises, as ``os.scandir`` words it."""
+    is_dir, is_file, is_symlink = kind
+    if is_symlink and not is_dir and not is_file:
+        return EXCEPTION_CLASSES["FileNotFoundError"](2, f"No such file or directory: {spelled!r}")
+    return EXCEPTION_CLASSES["NotADirectoryError"](20, f"Not a directory: {spelled!r}")
+
+
+#: What :meth:`_WalkIterator._step` answers once the walk is over.
+_WALK_DONE = object()
+
+
+class _WalkIterator:
+    """``os.walk()`` / ``Path.walk()``: CPython's walk loop run over one prefetched scan.
+
+    Every directory under ``top`` was read when the walk started, so iteration only walks that
+    snapshot: files created or removed while iterating are not seen. A top-down walk keeps the
+    ``dirnames`` list it yielded and reads it back on the next step, so pruning it
+    (``dirnames.remove(...)``, ``dirnames.clear()``) skips subdirectories, and a name added to it
+    is looked up in the snapshot normalized.
+    """
+
+    __slots__ = (
+        "_children",
+        "_error",
+        "_followlinks",
+        "_interp",
+        "_kinds",
+        "_onerror",
+        "_path_type",
+        "_pending",
+        "_running",
+        "_stack",
+        "_topdown",
+    )
+
+    def __init__(
+        self,
+        interp: Any,
+        entries: Any,
+        *,
+        top: str,
+        topdown: bool,
+        onerror: Any,
+        followlinks: bool,
+        path_type: Any,
+        error: BaseException | None,
+    ) -> None:
+        self._interp = interp
+        self._topdown = topdown
+        self._onerror = onerror
+        self._followlinks = followlinks
+        self._path_type = path_type
+        self._error = error
+        self._pending: tuple[str, str, list[str]] | None = None
+        self._running = False
+        self._children, self._kinds = _walk_entries(entries)
+        self._stack: list[tuple[Any, ...]] = [] if error is not None else [("visit", "", top)]
+
+    def __iter__(self) -> Any:
+        return self
+
+    def __repr__(self) -> str:
+        qualname = "walk" if self._path_type is None else "Path.walk"
+        return f"<generator object {qualname} at {hex(id(self))}>"
+
+    def __next__(self) -> Any:
+        if self._running:
+            raise EXCEPTION_CLASSES["ValueError"]("generator already executing")
+        self._running = True
+        try:
+            result = self._step()
+        except BaseException:
+            # An exception escaping a generator ends it, so a caught one must not leave
+            # directories for a later `next()`.
+            self._stack.clear()
+            self._pending = None
+            raise
+        finally:
+            self._running = False
+        if result is _WALK_DONE:
+            raise StopIteration
+        return result
+
+    def _step(self) -> Any:
+        while True:
+            if self._pending is not None:
+                pending, self._pending = self._pending, None
+                self._descend(pending)
+            if self._error is not None:
+                error, self._error = self._error, None
+                self._report(error)
+                continue
+            if not self._stack:
+                return _WALK_DONE
+            step = self._stack.pop()
+            if step[0] == "yield":
+                return self._yielded(step[1], step[2], step[3])
+            _kind, relative, spelled = step
+            if relative is None or relative not in self._kinds:
+                self._report(
+                    EXCEPTION_CLASSES["FileNotFoundError"](
+                        2, f"No such file or directory: {spelled!r}"
+                    )
+                )
+                continue
+            kind = self._kinds[relative]
+            if not kind[0]:
+                self._report(_unlistable_error(kind, spelled))
+                continue
+            dirnames: list[str] = []
+            filenames: list[str] = []
+            descend: list[str] = []
+            for name, is_dir, _is_file, is_symlink in self._children.get(relative, ()):
+                # `Path.walk` without `follow_symlinks` lists links to directories as files.
+                as_directory = is_dir and not (
+                    self._path_type is not None and not self._followlinks and is_symlink
+                )
+                if as_directory:
+                    dirnames.append(name)
+                    if not self._topdown and (self._followlinks or not is_symlink):
+                        descend.append(name)
+                else:
+                    filenames.append(name)
+            if self._topdown:
+                self._pending = (relative, spelled, dirnames)
+                return self._yielded(spelled, dirnames, filenames)
+            # Bottom-up: yield this directory once its subdirectories are done.
+            self._stack.append(("yield", spelled, dirnames, filenames))
+            for name in reversed(descend):
+                self._stack.append(
+                    (
+                        "visit",
+                        _walk_child(relative, name),
+                        _walk_join(spelled, name, self._path_type is not None),
+                    )
+                )
+
+    def _descend(self, pending: tuple[str, str, list[str]]) -> None:
+        """Queues the subdirectories still named in the ``dirnames`` a top-down step yielded."""
+        relative, spelled, dirnames = pending
+        names: list[str] = []
+        for item in dirnames:
+            if not isinstance(item, str):
+                raise EXCEPTION_CLASSES["TypeError"](
+                    f'can only concatenate str (not "{_type_name(item)}") to str'
+                )
+            names.append(item)
+        for name in reversed(names):
+            child = _walk_child(relative, name)
+            kind = self._kinds.get(child) if child is not None else None
+            if kind is not None and kind[2] and not self._followlinks:
+                continue
+            self._stack.append(
+                ("visit", child, _walk_join(spelled, name, self._path_type is not None))
+            )
+
+    def _yielded(self, spelled: str, dirnames: list[str], filenames: list[str]) -> Any:
+        directory = spelled if self._path_type is None else self._path_type(spelled)
+        return (directory, dirnames, filenames)
+
+    def _report(self, error: BaseException) -> None:
+        """Hands one listing error to ``onerror``, or raises it when the walk has none."""
+        if self._onerror is None:
+            raise error
+        self._interp.call(self._onerror, (error,), {}, None)
+
+
+_qualify(_WalkIterator, "builtins", "generator")
 
 
 def _fspath(path: Any) -> Any:
@@ -1374,6 +1610,19 @@ class _PathBase:
     def iterdir(self) -> list[Any]:
         return [type(self)(self.spelling, name) for name in self._fs().iterdir(self.spelling)]
 
+    def walk(
+        self, top_down: Any = True, on_error: Any = None, follow_symlinks: Any = False
+    ) -> Any:
+        return _start_walk(
+            self._interp,
+            self._fs(),
+            self.spelling,
+            topdown=bool(top_down),
+            onerror=on_error,
+            followlinks=bool(follow_symlinks),
+            path_type=type(self),
+        )
+
     def mkdir(self, mode: Any = 0o777, parents: Any = False, exist_ok: Any = False) -> None:
         del mode
         self._fs().mkdir(self.spelling, parents=bool(parents), exist_ok=bool(exist_ok))
@@ -1411,6 +1660,10 @@ class _PathBase:
                 )
             )
         self._fs().create(self.spelling, truncate=False)
+
+
+#: Arity and keyword errors name the sandbox's class, not this file's base.
+_PathBase.walk.__qualname__ = "Path.walk"
 
 
 def _path_join(parts: Any) -> str:
