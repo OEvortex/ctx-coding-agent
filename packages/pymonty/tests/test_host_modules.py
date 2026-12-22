@@ -273,7 +273,7 @@ def test_a_class_attribute_becomes_a_host_function(mode: str) -> None:
             self.x = x
 
     def make(x: int) -> Any:
-        return ClassInstance(Point(x))
+        return ClassInstance(Point(x), eager_attrs=["x"])
 
     entries = modules(tools=ExternalModule({"Point": Point, "make": make}))
     assert both("import tools\ntype(tools.Point).__name__", mode, entries) == "function"
