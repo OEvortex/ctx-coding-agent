@@ -3952,11 +3952,11 @@ def _sleep(interp: Any, *args: Any, **kwargs: Any) -> None:
 def build_datetime(interp: Any) -> SandboxModule:
     _adopt_session_zone(interp)
     attrs = {
-        "date": klass(interp, "date", _Date),
-        "datetime": klass(interp, "datetime", _DateTime),
-        "time": klass(interp, "time", _Time),
-        "timedelta": klass(interp, "timedelta", _Delta),
-        "timezone": klass(interp, "timezone", _TimeZone),
+        "date": klass(interp, "date", _Date, "datetime.date"),
+        "datetime": klass(interp, "datetime", _DateTime, "datetime.datetime"),
+        "time": klass(interp, "time", _Time, "datetime.time"),
+        "timedelta": klass(interp, "timedelta", _Delta, "datetime.timedelta"),
+        "timezone": klass(interp, "timezone", _TimeZone, "datetime.timezone"),
         "UTC": _TimeZone.utc,
         "__name__": "datetime",
     }

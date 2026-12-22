@@ -48,6 +48,10 @@ def klass(interp: Any, name: str, cls: type, display: str | None = None) -> Nati
     """
     wrapper = NativeClass(name, cls, display, interp)
     interp.native_classes.setdefault(cls, wrapper)
+    if display is not None:
+        from pymonty.rt.classes import register_type_display
+
+        register_type_display(cls, display)
     return wrapper
 
 

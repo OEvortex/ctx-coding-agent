@@ -561,6 +561,15 @@ def bare_type_name(cls: Any) -> str:
     return getattr(cls, "__name__", str(cls))
 
 
+#: The qualified spelling a stdlib class reports, for a message that only holds the host type.
+_TYPE_DISPLAYS: dict[type, str] = {}
+
+
+def register_type_display(cls: type, display: str) -> None:
+    """Record the name ``repr()`` gives a stdlib host class, e.g. ``datetime.date``."""
+    _TYPE_DISPLAYS[cls] = display
+
+
 def type_display(cls: Any) -> str:
     """CPython's ``tp_name`` for a class: bare under ``builtins``, dotted for a module's type."""
     if isinstance(cls, SandboxClass):
@@ -569,6 +578,8 @@ def type_display(cls: Any) -> str:
         return cls.qualified()
     if isinstance(cls, TypeObject):
         return cls.name
+    if isinstance(cls, type) and cls in _TYPE_DISPLAYS:
+        return _TYPE_DISPLAYS[cls]
     module = getattr(cls, "__module__", "") or ""
     qualname = getattr(cls, "__qualname__", "") or bare_type_name(cls)
     if module in ("", "builtins") or module.startswith("pymonty"):

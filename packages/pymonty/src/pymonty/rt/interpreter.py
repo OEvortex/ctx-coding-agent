@@ -2469,11 +2469,7 @@ class Interpreter:
                     f"{cls.bare_name()}.{name}", lambda *a, **k: hook(cls, *a, **k)
                 )
             return NativeFunction(name, fallback(self), qualname=f"object.{name}")
-        raise MontyExit(
-            EXCEPTION_CLASSES["AttributeError"](
-                f"type object '{cls.name}' has no attribute '{name}'"
-            )
-        )
+        raise type_attribute_error(cls, name)
 
     def getattr_super_proxy(self, proxy: SuperProxy, name: str) -> Any:
         # CPython's ``super.__getattribute__`` searches the receiver's MRO first and only then
