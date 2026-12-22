@@ -3817,21 +3817,13 @@ def _is_stat_name(name: str) -> bool:
 
 def build_token(interp: Any) -> SandboxModule:
     del interp
-    names = [name for name in globals() if _is_token_name(name)]
-    attrs = {name: globals()[name] for name in names}
+    # Exactly the vendored module's own names: this file also holds `stat`'s and `errno`'s
+    # constants, and a name test loose enough to catch them would leak both modules.
+    attrs = {name: globals()[name] for name in __all__}
     attrs["__all__"] = list(__all__)
     attrs["__name__"] = "token"
     attrs["__file__"] = "<stdlib>/token.py"
     return module("token", attrs)
-
-
-def _is_token_name(name: str) -> bool:
-    return (
-        name in __all__
-        or name in ("tok_name", "ISTERMINAL", "ISNONTERMINAL", "ISEOF", "EXACT_TOKEN_TYPES")
-        or name.isupper()
-        or name in ("LPAR", "RPAR")
-    )
 
 
 # --- ``errno`` -----------------------------------------------------------------------------
@@ -3853,25 +3845,26 @@ def build_errno(interp: Any) -> SandboxModule:
 
 
 def build_types(interp: Any) -> SandboxModule:
-    from pymonty.rt.classes import NativeClass, NativeFunction, SandboxFunction
-    from pymonty.rt.generators import SandboxGenerator
+    from pymonty.rt import builtins as _builtins
 
-    function_type = NativeClass("FunctionType", SandboxFunction)
-    builtin_type = NativeClass("BuiltinFunctionType", NativeFunction)
+    # The interpreter's own type objects, so `type(x) is types.Y` holds for each: a fresh
+    # wrapper would compare unequal to what `type()` answers.
+    function_type = _builtins._FUNCTION_TYPE
+    builtin_type = _builtins._BUILTIN_FUNCTION_TYPE
     return module(
         "types",
         {
             "FunctionType": function_type,
             "LambdaType": function_type,
-            "GeneratorType": NativeClass("GeneratorType", SandboxGenerator),
+            "GeneratorType": _builtins._GENERATOR_TYPE,
             "BuiltinFunctionType": builtin_type,
             "BuiltinMethodType": builtin_type,
-            "ModuleType": NativeClass("ModuleType", SandboxModule),
-            "NoneType": NativeClass("NoneType", type(None)),
-            "EllipsisType": NativeClass("EllipsisType", type(Ellipsis)),
-            "NotImplementedType": NativeClass("NotImplementedType", type(NotImplemented)),
-            "UnionType": NativeClass("UnionType", type(int | str)),
-            "GenericAlias": NativeClass("GenericAlias", type(list[int])),
+            "ModuleType": klass(interp, "ModuleType", SandboxModule),
+            "NoneType": klass(interp, "NoneType", type(None)),
+            "EllipsisType": klass(interp, "EllipsisType", type(Ellipsis)),
+            "NotImplementedType": klass(interp, "NotImplementedType", type(NotImplemented)),
+            "UnionType": klass(interp, "UnionType", type(int | str)),
+            "GenericAlias": klass(interp, "GenericAlias", type(list[int])),
             "resolve_bases": fn("resolve_bases", _resolve_bases(interp)),
             "prepare_class": fn("prepare_class", _prepare_class(interp)),
             "new_class": fn("new_class", _new_class(interp)),

@@ -678,6 +678,47 @@ child = new_class('Child', bases, exec_body=body)
     assert monty_run(code) == (True, True, True, True, True, True, True)
 
 
+def test_token_module_exports_only_its_own_names(monty_run: RunMonty):
+    """token.md: the vendored table, and nothing from the ``stat``/``errno`` tables beside it."""
+    code = """
+import token
+ns = {}
+exec('from token import *', ns)
+(
+    sorted(k for k in ns if k != '__builtins__') == sorted(token.__all__),
+    len(token.__all__),
+    token.N_TOKENS,
+    hasattr(token, 'S_IFREG'),
+    hasattr(token, 'ENOENT'),
+)
+"""
+    assert monty_run(code) == (True, 76, 69, False, False)
+
+
+def test_types_reports_the_interpreter_type_objects(monty_run: RunMonty):
+    """types.md: each exposed type is the object ``type()`` answers, not a second wrapper."""
+    code = """
+import types
+
+
+def generate():
+    yield 1
+
+
+(
+    types.FunctionType is type(generate),
+    types.GeneratorType is type(generate()),
+    types.BuiltinFunctionType is type(len),
+    types.BuiltinMethodType is types.BuiltinFunctionType,
+    types.ModuleType is type(types),
+    types.NoneType is type(None),
+    types.EllipsisType is type(...),
+    types.NotImplementedType is type(NotImplemented),
+)
+"""
+    assert monty_run(code) == (True, True, True, True, True, True, True, True)
+
+
 # --- time ----------------------------------------------------------------------------------
 
 
