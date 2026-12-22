@@ -1250,18 +1250,25 @@ class Interpreter:
         return result
 
     def eval_Compare(self, node: Node, frame: Frame) -> Any:
+        # A comparison yields its hook's own answer; a chain stops at the first falsy link, which
+        # CPython leaves on the stack as the chain's value.
         left = self.eval(node["left"], frame)
         operator_names = node["ops"]
         comparators = node["comparators"]
         if len(operator_names) == 1:
             # A single comparison is the operator's own result, not a coerced truth value.
             return ops.compare_op(self, operator_names[0], left, self.eval(comparators[0], frame))
-        for operator_name, comparator in zip(operator_names, comparators, strict=True):
+        result: Any = True
+        links = len(operator_names)
+        for index, (operator_name, comparator) in enumerate(
+            zip(operator_names, comparators, strict=True)
+        ):
             right = self.eval(comparator, frame)
-            if not ops.compare_op(self, operator_name, left, right):
-                return False
+            result = ops.compare_op(self, operator_name, left, right)
+            if index < links - 1 and not ops.truth(self, result):
+                return result
             left = right
-        return True
+        return result
 
     def eval_IfExp(self, node: Node, frame: Frame) -> Any:
         if ops.truth(self, self.eval(node["test"], frame)):
@@ -1513,7 +1520,7 @@ class Interpreter:
     def eval_SetComp(self, node: Node, frame: Frame) -> set[Any]:
         out: set[Any] = set()
         for value in self._comp_iter(node, frame):
-            out.add(value)
+            ops.set_add(self, out, value)
         return out
 
     def eval_DictComp(self, node: Node, frame: Frame) -> dict[Any, Any]:
@@ -1521,7 +1528,9 @@ class Interpreter:
         scope = node.scope
         comp_frame = Frame("<dictcomp>", scope, {}, frame.globals, frame, self)
         for _ in self._comp_loop(node, 0, comp_frame, frame):
-            out[self.eval(node["key"], comp_frame)] = self.eval(node["value"], comp_frame)
+            ops.dict_insert(
+                self, out, self.eval(node["key"], comp_frame), self.eval(node["value"], comp_frame)
+            )
         return out
 
     def eval_GeneratorExp(self, node: Node, frame: Frame) -> Any:
@@ -1561,7 +1570,7 @@ class Interpreter:
         kind = pattern.kind
         if kind == "MatchValue":
             value = self.eval(pattern["value"], frame)
-            return ops.compare(self, "Eq", subject, value)
+            return ops.compare_bool(self, "Eq", subject, value)
         if kind == "MatchSingleton":
             value = pattern["value"]
             if value is None:
@@ -1909,9 +1918,10 @@ class Interpreter:
                     ),
                     [] if frame is None else [frame.entry()],
                 ) from None
+            error = ops.reword_bound_hash_error(func, exc)
             if frame is not None:
-                raise MontyExit(_modernise(exc), [frame.entry()]) from None
-            raise MontyExit(_modernise(exc)) from None
+                raise MontyExit(_modernise(error), [frame.entry()]) from None
+            raise MontyExit(_modernise(error)) from None
         finally:
             _CURRENT.interp = previous
 
@@ -3409,6 +3419,30 @@ class Interpreter:
                 EXCEPTION_CLASSES["TypeError"]("super() argument 2 must be a type or an instance")
             )
         return SuperProxy(owner, obj, objtype, self)
+
+
+class _IndexedSequence:
+    """A host sequence read by index, so a pattern match never materializes it."""
+
+    __slots__ = ("interp", "length", "subject")
+
+    def __init__(self, interp: Any, subject: Any, length: int) -> None:
+        self.interp = interp
+        self.subject = subject
+        self.length = length
+
+    def __len__(self) -> int:
+        return self.length
+
+    def __getitem__(self, index: Any) -> Any:
+        if isinstance(index, slice):
+            return [self.position(item) for item in range(*index.indices(self.length))]
+        return self.position(index)
+
+    def position(self, index: int) -> Any:
+        from pymonty.rt.ops import getitem
+
+        return getitem(self.interp, self.subject, index)
 
 
 class _GeneratorIterator:

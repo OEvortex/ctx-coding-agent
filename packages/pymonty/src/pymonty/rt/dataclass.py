@@ -554,6 +554,8 @@ def _make_repr(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
 
 
 def _make_eq(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
+    from pymonty.rt.ops import truth
+
     namespace: dict[str, Any] = {}
 
     def dc_eq(instance: Any, other: Any) -> Any:
@@ -567,11 +569,16 @@ def _make_eq(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
             return True
         if not isinstance(other, SandboxInstance) or other.cls is not cls:
             return NotImplemented
+        # An instance compared with itself is equal without reading a field: that is what
+        # resolves a cyclic dataclass against itself instead of recursing, and it leaves two
+        # distinct instances sharing a field object to that field's own `__eq__`.
+        if instance is other:
+            return True
         for item in fields:
             # Read through the attribute protocol: a field the constructor never set raises.
             left = interp.getattr(instance, item.name)
             right = interp.getattr(other, item.name)
-            if not interp.rich_eq(left, right):
+            if not truth(interp, interp.rich_eq(left, right)):
                 return False
         return True
 
