@@ -1636,7 +1636,7 @@ class Interpreter:
             return cls.__name__
         return self.type_name(cls)
 
-    def _sequence_items(self, subject: Any) -> list[Any] | None:
+    def _sequence_items(self, subject: Any) -> Any:
         """The items a sequence pattern matches against, or None for a non-sequence."""
         if isinstance(subject, str | bytes | bytearray | dict | set | frozenset):
             return None
@@ -1651,7 +1651,9 @@ class Interpreter:
             return None
         if hasattr(subject, "__len__") and hasattr(subject, "__getitem__"):
             # ``range``, ``deque`` and the other host sequence types CPython's match accepts.
-            return self.to_list(subject)
+            # The length is read first and the items are fetched one by one, so a range too
+            # wide for ``ssize_t`` is refused rather than walked (``class__truthiness``).
+            return _IndexedSequence(self, subject, self.length(subject))
         return None
 
     def _match_sequence(
@@ -3197,6 +3199,30 @@ class Interpreter:
                 EXCEPTION_CLASSES["TypeError"]("super() argument 2 must be a type or an instance")
             )
         return SuperProxy(owner, obj, objtype, self)
+
+
+class _IndexedSequence:
+    """A host sequence read by index, so a pattern match never materializes it."""
+
+    __slots__ = ("interp", "length", "subject")
+
+    def __init__(self, interp: Any, subject: Any, length: int) -> None:
+        self.interp = interp
+        self.subject = subject
+        self.length = length
+
+    def __len__(self) -> int:
+        return self.length
+
+    def __getitem__(self, index: Any) -> Any:
+        if isinstance(index, slice):
+            return [self.position(item) for item in range(*index.indices(self.length))]
+        return self.position(index)
+
+    def position(self, index: int) -> Any:
+        from pymonty.rt.ops import getitem
+
+        return getitem(self.interp, self.subject, index)
 
 
 class _GeneratorIterator:
