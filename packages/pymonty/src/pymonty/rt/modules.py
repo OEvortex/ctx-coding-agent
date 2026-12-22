@@ -34,8 +34,13 @@ __all__ = [
 
 def build_dataclasses(interp: Any) -> SandboxModule:
     from pymonty.rt.dataclass import build_module
+    from pymonty.rt.stdlib.all_names import all_names
 
-    return build_module(interp, SandboxModule)
+    built = build_module(interp, SandboxModule)
+    names = all_names("dataclasses")
+    if names is not None:
+        built.attrs["__all__"] = list(names)
+    return built
 
 
 _REGISTRY: dict[str, Any] = {**BUILDERS, "dataclasses": build_dataclasses}

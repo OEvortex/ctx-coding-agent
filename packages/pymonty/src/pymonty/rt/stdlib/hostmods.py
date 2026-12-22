@@ -1168,6 +1168,8 @@ def build_os(interp: Any) -> SandboxModule:
         "pardir": "..",
         "extsep": ".",
         "devnull": "/dev/null",
+        # POSIX's default executable search path, which the sandbox never walks.
+        "defpath": "/bin:/usr/bin",
         "name": "posix",
         # A plain dict copy of the session's environment, not an `_Environ`: mutating it goes
         # nowhere, and the host is not asked again after the import (docs/limitations/os.md).
@@ -1966,9 +1968,40 @@ def build_posixpath(interp: Any) -> SandboxModule:
             "abspath": fn("abspath", lambda path: filesystem().normalize(path)),
             "relpath": fn("relpath", _relpath(interp)),
             "supports_unicode_filenames": False,
+            "altsep": None,
+            "devnull": "/dev/null",
+            "isjunction": fn("isjunction", lambda path: _fspath_then(interp, path, False)),
+            "isdevdrive": fn("isdevdrive", lambda path: _fspath_then(interp, path, False)),
+            "splitroot": fn("splitroot", _splitroot(interp)),
         }
     )
     return module("posixpath", attrs)
+
+
+def _fspath_then(interp: Any, path: Any, answer: Any) -> Any:
+    """Validate a path argument with ``os.fspath`` and then answer a Windows-only predicate.
+
+    ``isjunction`` and ``isdevdrive`` are Windows concepts, so the answer is always the constant;
+    the argument is still checked, because CPython's shape check runs first.
+    """
+    del interp
+    _fspath(path)
+    return answer
+
+
+def _splitroot(interp: Any) -> Any:
+    """``os.path.splitroot``: ``('', root, tail)``, where the root is ``/``, ``//`` or empty."""
+    del interp
+
+    def splitroot(path: Any) -> Any:
+        text = _fspath(path)
+        if not text.startswith("/"):
+            return ("", "", text)
+        if len(text) > 1 and text[1] == "/" and (len(text) == 2 or text[2] != "/"):
+            return ("", "//", text[2:])
+        return ("", "/", text[1:])
+
+    return splitroot
 
 
 def _relpath(interp: Any) -> Any:
