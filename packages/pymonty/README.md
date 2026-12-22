@@ -51,9 +51,10 @@ The host computes whatever is pure computation (so results are CPython's own), w
 real machine is closed off: `os` filesystem calls, `pathlib` and `io.open` raise `NotImplementedError` naming phase P3
 (virtual mounts), and `asyncio` names phase P4.
 
-Later phases — mounts and the virtual filesystem, host-function pause/resume, resource-limit enforcement, async and
-type checking — raise `NotImplementedError` naming the phase that covers them, in line with `docs/limitations/` in the
-Monty repository.
+Host-function pause/resume is live: `feed_start` parks a feed at a host call or an undefined name, `resume`
+answers it, and `dump` / `load_session` / `load_snapshot` replay a session or a suspension into a fresh one.
+What remains — mounts and the virtual filesystem, resource-limit enforcement, async and type checking — raises
+`NotImplementedError` naming the phase that covers it, in line with `docs/limitations/` in the Monty repository.
 
 ## Behaviour notes
 
