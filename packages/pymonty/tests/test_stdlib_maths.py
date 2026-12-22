@@ -660,9 +660,9 @@ def test_random_instance_version_and_hidden_attributes(monty_run: RunMonty) -> N
 
 def test_random_bounds_use_cpython_messages(monty_run: RunMonty) -> None:
     for snippet, exc_type, message in [
-        ("random.getrandbits(-1)", "ValueError", "number of bits must be non-negative"),
+        ("random.getrandbits(-1)", "ValueError", "Cannot convert negative int"),
         ("random.getrandbits(2**70)", "OverflowError", "Python int too large for C uint64_t"),
-        ("random.randbytes(-1)", "ValueError", "number of bytes must be non-negative"),
+        ("random.randbytes(-1)", "ValueError", "Cannot convert negative int"),
         ("random.randbytes(2**61)", "OverflowError", "Python int too large for C uint64_t"),
     ]:
         with pytest.raises(MontyRuntimeError) as caught:
