@@ -1018,6 +1018,36 @@ except AttributeError:
     )
 
 
+def test_functools_omits_the_unimplemented_names(monty_run: RunMonty) -> None:
+    """``functools.md`` keeps only ``reduce``, ``partial``, ``lru_cache`` and ``cache``."""
+    run(
+        monty_run,
+        """
+import functools
+
+for name in [
+    'wraps',
+    'update_wrapper',
+    'partialmethod',
+    'total_ordering',
+    'singledispatch',
+    'singledispatchmethod',
+    'cmp_to_key',
+    'get_cache_token',
+    'WRAPPER_ASSIGNMENTS',
+    'WRAPPER_UPDATES',
+    'cached_property',
+    'Placeholder',
+]:
+    try:
+        getattr(functools, name)
+        assert False, name
+    except AttributeError:
+        pass
+""",
+    )
+
+
 def test_functools_refuses_an_oversized_maxsize(monty_run: RunMonty) -> None:
     raises(
         monty_run,

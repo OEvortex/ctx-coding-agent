@@ -280,8 +280,6 @@ def build_functools(interp: Any) -> SandboxModule:
         "partial": klass(interp, "partial", _partial_class(interp)),
         "cache": fn("cache", _cache(interp)),
         "lru_cache": fn("lru_cache", _lru_cache(interp)),
-        "wraps": fn("wraps", _wraps(interp)),
-        "cmp_to_key": fn("cmp_to_key", _cmp_to_key(interp)),
         "__name__": "functools",
     }
     return module("functools", attrs)
@@ -350,69 +348,6 @@ def _cache_size(maxsize: Any) -> int | None:
     if not _I64_MIN <= maxsize <= _I64_MAX:
         raise _error("TypeError", "maxsize must be a 64-bit integer")
     return int(maxsize)
-
-
-def _cmp_to_key(interp: Any) -> Any:
-    def cmp_to_key_(comparator: Any) -> Any:
-        def key(obj: Any) -> _CmpKey:
-            return _CmpKey(interp, comparator, obj)
-
-        return key
-
-    return cmp_to_key_
-
-
-class _CmpKey:
-    """``functools.cmp_to_key``: a key that orders through a sandbox comparator."""
-
-    __slots__ = ("comparator", "interp", "obj")
-
-    def __init__(self, interp: Any, comparator: Any, obj: Any) -> None:
-        self.interp = interp
-        self.comparator = comparator
-        self.obj = obj
-
-    def _compare(self, other: _CmpKey) -> Any:
-        return self.interp.call(self.comparator, (self.obj, other.obj), {}, None)
-
-    def __lt__(self, other: _CmpKey) -> bool:
-        return self._compare(other) < 0
-
-    def __le__(self, other: _CmpKey) -> bool:
-        return self._compare(other) <= 0
-
-    def __gt__(self, other: _CmpKey) -> bool:
-        return self._compare(other) > 0
-
-    def __ge__(self, other: _CmpKey) -> bool:
-        return self._compare(other) >= 0
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, _CmpKey) and bool(self._compare(other) == 0)
-
-    def __hash__(self) -> int:
-        return hash(self.obj)
-
-
-def _wraps(interp: Any) -> Any:
-    """``@functools.wraps(wrapped)``: copy the metadata a sandbox function exposes."""
-
-    def wraps_(wrapped: Any) -> Any:
-        def decorator(wrapper: Any) -> Any:
-            for name in ("__name__", "__qualname__", "__doc__", "__module__"):
-                try:
-                    value = interp.getattr(wrapped, name)
-                except MontyExit:
-                    continue
-                try:
-                    interp.setattr(wrapper, name, value)
-                except MontyExit:
-                    continue
-            return wrapper
-
-        return decorator
-
-    return wraps_
 
 
 # -- collections ---------------------------------------------------------------------------------
