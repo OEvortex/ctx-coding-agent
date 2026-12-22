@@ -354,6 +354,12 @@ def _type_name(value: Any) -> str:
     return type(value).__name__
 
 
+def _sandbox_type_name(interp: Any, value: Any) -> str:
+    """The bare class name CPython's own messages use, never the module-qualified one."""
+    native = interp.native_classes.get(type(value))
+    return native.name if native is not None else interp.type_name(value)
+
+
 class _Stream:
     """The part of ``io.IOBase`` the two in-memory streams share."""
 
@@ -876,8 +882,172 @@ _OS_MOUNT_CALLS = (
 )
 
 
+# -- scandir ----------------------------------------------------------------
+
+
+def _dir_entry_option(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+    """``DirEntry``'s ``follow_symlinks``: keyword-only, as the reference's clinic parses it."""
+    if args:
+        raise EXCEPTION_CLASSES["TypeError"](f"{name}() takes no positional arguments")
+    for key in kwargs:
+        if key != "follow_symlinks":
+            raise EXCEPTION_CLASSES["TypeError"](
+                f"{name}() got an unexpected keyword argument {key!r}"
+            )
+    return bool(kwargs.get("follow_symlinks", True))
+
+
+class _DirEntry:
+    """``os.DirEntry``: one entry of a scan, answering from it (``docs/limitations/os.md``).
+
+    ``is_dir``, ``is_file`` and ``is_symlink`` never reach the filesystem again; ``stat`` does.
+    ``inode()`` is not implemented, so the name is absent rather than answering a made-up number.
+    """
+
+    __slots__ = ("_fs", "_is_dir", "_is_file", "_is_symlink", "_name", "_path")
+
+    def __init__(
+        self, filesystem: Any, path: str, name: str, kind: tuple[bool, bool, bool]
+    ) -> None:
+        self._fs = filesystem
+        self._path = path
+        self._name = name
+        self._is_dir, self._is_file, self._is_symlink = kind
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def path(self) -> str:
+        return self._path
+
+    @property
+    def spelling(self) -> str:
+        """The path text, for this port's own path algebra (``Path(entry)``, ``os.fspath``)."""
+        return self._path
+
+    def is_dir(self, *args: Any, **kwargs: Any) -> bool:
+        follow = _dir_entry_option("is_dir", args, kwargs)
+        return self._is_dir and (follow or not self._is_symlink)
+
+    def is_file(self, *args: Any, **kwargs: Any) -> bool:
+        follow = _dir_entry_option("is_file", args, kwargs)
+        return self._is_file and (follow or not self._is_symlink)
+
+    def is_symlink(self) -> bool:
+        return self._is_symlink
+
+    def is_junction(self) -> bool:
+        return False
+
+    def stat(self, *args: Any, **kwargs: Any) -> Any:
+        follow = _dir_entry_option("stat", args, kwargs)
+        if not follow and self._is_symlink:
+            raise EXCEPTION_CLASSES["NotImplementedError"](
+                "stat: follow_symlinks unavailable on this platform"
+            )
+        return _stat_result(self._fs.stat(self._path))
+
+    def __fspath__(self) -> str:
+        return self._path
+
+    def __repr__(self) -> str:
+        return f"<DirEntry {self._name!r}>"
+
+
+class _ScandirIterator:
+    """``os.scandir``'s iterator: the listing read at the call, walked once, closable."""
+
+    __slots__ = ("_entries", "_position")
+
+    def __init__(self, entries: list[Any]) -> None:
+        self._entries = entries
+        self._position = 0
+
+    def __iter__(self) -> Any:
+        return self
+
+    def __next__(self) -> Any:
+        if self._position >= len(self._entries):
+            raise StopIteration
+        entry = self._entries[self._position]
+        self._position += 1
+        return entry
+
+    def close(self) -> None:
+        self._position = len(self._entries)
+
+    def __enter__(self) -> Any:
+        return self
+
+    def __exit__(self, *_exc_info: Any) -> bool:
+        self.close()
+        return False
+
+    def __repr__(self) -> str:
+        return f"<posix.ScandirIterator object at {hex(id(self))}>"
+
+
+def _scandir_argument(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    """``os.scandir``'s one argument, with CPython's own two argument errors."""
+    for key in kwargs:
+        if key != "path":
+            raise EXCEPTION_CLASSES["TypeError"](
+                f"scandir() got an unexpected keyword argument {key!r}"
+            )
+    given = len(args) + len(kwargs)
+    if given > 1:
+        raise EXCEPTION_CLASSES["TypeError"](f"scandir() takes at most 1 argument ({given} given)")
+    if args:
+        return args[0]
+    return kwargs.get("path")
+
+
+def _scandir_path(value: Any) -> str:
+    """``os.scandir``'s path: CPython's accepted types, minus ``bytes``, plus an fd refusal."""
+    if value is None:
+        return "."
+    if isinstance(value, bool | int):
+        raise EXCEPTION_CLASSES["OSError"](9, "Bad file descriptor")
+    if isinstance(value, bytes):
+        raise EXCEPTION_CLASSES["TypeError"](
+            "scandir: path should be string, os.PathLike, integer or None, not bytes"
+        )
+    try:
+        return _fspath(value)
+    except MontyExit:
+        raise EXCEPTION_CLASSES["TypeError"](
+            "scandir: path should be string, bytes, os.PathLike, integer or None, not "
+            f"{_type_name(value)}"
+        ) from None
+
+
+def _scandir(interp: Any, filesystem: Any, spelled: str) -> Any:
+    """One depth-one scan, answered by an iterator of ``DirEntry``s that need no further calls."""
+    if not spelled:
+        raise EXCEPTION_CLASSES["FileNotFoundError"](2, "No such file or directory: ''")
+    entries: list[Any] = []
+    for relative, is_dir, is_file, is_symlink in filesystem.scan(spelled, max_depth=1):
+        if not relative:
+            continue
+        entries.append(
+            _DirEntry(
+                filesystem,
+                _walk_join(spelled, relative, False),
+                relative,
+                (is_dir, is_file, is_symlink),
+            )
+        )
+    return _ScandirIterator(entries)
+
+
 def build_os(interp: Any) -> SandboxModule:
     """:func:`os` over the session's virtual filesystem; nothing here can reach the host disk."""
+
+    klass(interp, "DirEntry", _DirEntry, display="posix.DirEntry")
+    interp.mark_readonly(_DirEntry)
+    klass(interp, "ScandirIterator", _ScandirIterator, display="posix.ScandirIterator")
 
     def filesystem() -> Any:
         return vfs.session_fs(interp)
@@ -918,6 +1088,9 @@ def build_os(interp: Any) -> SandboxModule:
     def chdir(path: Any) -> None:
         filesystem().chdir(path)
 
+    def scandir(*args: Any, **kwargs: Any) -> Any:
+        return _scandir(interp, filesystem(), _scandir_path(_scandir_argument(args, kwargs)))
+
     def walk(top: Any, topdown: Any = True, onerror: Any = None, followlinks: Any = False) -> Any:
         return _start_walk(
             interp,
@@ -950,6 +1123,7 @@ def build_os(interp: Any) -> SandboxModule:
         "getcwd": fn("getcwd", lambda: filesystem().getcwd()),
         "getcwdb": fn("getcwdb", lambda: filesystem().getcwd().encode()),
         "listdir": fn("listdir", listdir),
+        "scandir": fn("scandir", scandir),
         "stat": fn("stat", stat),
         "mkdir": fn("mkdir", mkdir),
         "makedirs": fn("makedirs", makedirs),
@@ -1201,7 +1375,8 @@ class _WalkIterator:
         for item in dirnames:
             if not isinstance(item, str):
                 raise EXCEPTION_CLASSES["TypeError"](
-                    f'can only concatenate str (not "{self._interp.type_name(item)}") to str'
+                    "can only concatenate str (not "
+                    f'"{_sandbox_type_name(self._interp, item)}") to str'
                 )
             names.append(item)
         for name in reversed(names):
@@ -1584,7 +1759,7 @@ def _fspath(path: Any) -> Any:
     if isinstance(path, str | bytes):
         return path
     base = globals().get("_PathBase")
-    if base is not None and isinstance(path, base):
+    if base is not None and isinstance(path, base | _DirEntry):
         return path.spelling
     raise MontyExit(
         EXCEPTION_CLASSES["TypeError"](
@@ -1943,7 +2118,9 @@ class _PathBase:
     ) -> int:
         del encoding, errors
         if not isinstance(data, str):
-            raise EXCEPTION_CLASSES["TypeError"](f"data must be str, not {_type_name(data)}")
+            raise EXCEPTION_CLASSES["TypeError"](
+                f"data must be str, not {_sandbox_type_name(self._interp, data)}"
+            )
         handle = self.open("w", newline=newline)
         written = handle.write(data)
         handle.close()
@@ -1952,7 +2129,8 @@ class _PathBase:
     def write_bytes(self, data: Any) -> int:
         if not isinstance(data, bytes | bytearray | memoryview):
             raise EXCEPTION_CLASSES["TypeError"](
-                f"memoryview: a bytes-like object is required, not {_type_name(data)!r}"
+                "memoryview: a bytes-like object is required, not "
+                f"{_sandbox_type_name(self._interp, data)!r}"
             )
         return self._fs().write_bytes(self.spelling, bytes(data))
 
@@ -2050,7 +2228,9 @@ def _path_join(parts: Any) -> str:
     """CPython's ``Path(*parts)`` spelling: backslashes are separators, ``''`` is ``'.'``."""
     text = ""
     for part in parts:
-        piece = str(part.spelling if isinstance(part, _PathBase) else part).replace("\\", "/")
+        piece = str(part.spelling if isinstance(part, _PathBase | _DirEntry) else part).replace(
+            "\\", "/"
+        )
         if not piece or piece == ".":
             continue
         text = piece if not text or piece.startswith("/") else text.rstrip("/") + "/" + piece

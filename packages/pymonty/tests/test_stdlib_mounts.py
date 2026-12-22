@@ -635,6 +635,160 @@ def test_path_write_and_rename_name_the_argument_or_both_paths(mounted: Any) -> 
     )
 
 
+def test_os_scandir_lists_one_directory(mounted: Any) -> None:
+    assert mounted.feed_run(
+        "import os\n[(entry.name, entry.path) for entry in os.scandir(root / 'subdir')]"
+    ) == [("deep", "/mnt/subdir/deep"), ("nested.txt", "/mnt/subdir/nested.txt")]
+    assert mounted.feed_run(
+        "import os\nsorted(entry.path for entry in os.scandir('/mnt/subdir/'))"
+    ) == ["/mnt/subdir/deep", "/mnt/subdir/nested.txt"]
+
+
+def test_os_scandir_is_a_one_pass_closable_iterator(mounted: Any) -> None:
+    assert (
+        mounted.feed_run(
+            "import os\n"
+            "it = os.scandir(root)\n"
+            "first = next(it).name\n"
+            "type(it).__name__\n"
+            "it.__iter__() is it"
+        )
+        is True
+    )
+    assert mounted.feed_run(
+        "import os\n"
+        "it = os.scandir(root)\n"
+        "next(it)\n"
+        "it.close()\n"
+        "(list(it), os.scandir('/mnt/subdir').__iter__() is not None)"
+    ) == ([], True)
+    # The listing was read when the call ran, so a file made while iterating is not seen.
+    assert mounted.feed_run(
+        "import os\n"
+        "it = os.scandir(root)\n"
+        "(root / 'during.txt').write_text('x')\n"
+        "sorted(entry.name for entry in it)"
+    ) == ["data.bin", "empty.txt", "hello.txt", "readonly.txt", "subdir"]
+    assert mounted.feed_run(
+        "import os\n"
+        "with os.scandir('/mnt/subdir') as it:\n"
+        "    inside = sorted(entry.name for entry in it)\n"
+        "(inside, list(it))"
+    ) == (["deep", "nested.txt"], [])
+
+
+def test_dir_entry_answers_from_the_scan(mounted: Any) -> None:
+    assert mounted.feed_run(
+        "import os\n"
+        "entries = {entry.name: entry for entry in os.scandir(root)}\n"
+        "hello = entries['hello.txt']\n"
+        "(type(hello).__name__, repr(hello), hello.path, hello.is_file(), hello.is_dir(), "
+        "hello.is_symlink(), hello.is_junction(), hello.is_file(follow_symlinks=False), "
+        "entries['subdir'].is_dir(), entries['subdir'].is_file())"
+    ) == (
+        "DirEntry",
+        "<DirEntry 'hello.txt'>",
+        "/mnt/hello.txt",
+        True,
+        False,
+        False,
+        False,
+        True,
+        True,
+        False,
+    )
+    assert mounted.feed_run(
+        "import os\n"
+        "entries = {entry.name: entry for entry in os.scandir(root)}\n"
+        "hello = entries['hello.txt']\n"
+        "(hello.stat().st_size, {hello: 1}[hello], len({hello, entries['subdir'], hello}))"
+    ) == (12, 1, 2)
+
+
+def test_dir_entry_is_read_only_and_path_like(mounted: Any) -> None:
+    assert mounted.feed_run(
+        "import os\n"
+        "hello = next(entry for entry in os.scandir(root) if entry.name == 'hello.txt')\n"
+        "(os.fspath(hello), Path(hello) == root / 'hello.txt', "
+        "str((root / 'subdir' / 'nested.txt').relative_to("
+        "[entry for entry in os.scandir(root) if entry.name == 'subdir'][0])))"
+    ) == ("/mnt/hello.txt", True, "nested.txt")
+    for call, expected in (
+        ("hello.name = 'x'", "AttributeError: readonly attribute"),
+        ("hello.foo", "AttributeError: 'posix.DirEntry' object has no attribute 'foo'"),
+        ("hello.inode()", "AttributeError: 'posix.DirEntry' object has no attribute 'inode'"),
+        ("(root / 'new.txt').write_text(hello)", "TypeError: data must be str, not DirEntry"),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            mounted.feed_run(
+                "import os\n"
+                "hello = next(entry for entry in os.scandir(root) if entry.name == 'hello.txt')\n"
+                f"{call}"
+            )
+        assert str(exc_info.value) == expected, call
+
+
+def test_os_scandir_argument_and_listing_errors(mounted: Any) -> None:
+    for call, expected in (
+        (
+            "os.scandir(1.5)",
+            "TypeError: scandir: path should be string, bytes, os.PathLike, integer or None, "
+            "not float",
+        ),
+        ("os.scandir('a', 'b')", "TypeError: scandir() takes at most 1 argument (2 given)"),
+        ("hello.is_dir(True)", "TypeError: is_dir() takes no positional arguments"),
+        ("hello.is_dir(x=1)", "TypeError: is_dir() got an unexpected keyword argument 'x'"),
+        (
+            "os.scandir(root / 'hello.txt')",
+            "NotADirectoryError: [Errno 20] Not a directory: '/mnt/hello.txt'",
+        ),
+        (
+            "os.scandir(root / 'nope')",
+            "FileNotFoundError: [Errno 2] No such file or directory: '/mnt/nope'",
+        ),
+        ("os.scandir('')", "FileNotFoundError: [Errno 2] No such file or directory: ''"),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            mounted.feed_run(
+                "import os\n"
+                "hello = next(entry for entry in os.scandir(root) if entry.name == 'hello.txt')\n"
+                f"{call}"
+            )
+        assert str(exc_info.value) == expected, call
+
+
+def test_os_scandir_stops_at_the_mount_it_lists() -> None:
+    """A scan lists only the directory it was given, and only through the mounts."""
+    with Monty() as pool, pool.checkout() as session:
+        session.feed_run("pass")
+        session._interp.fs = vfs.VirtualFS(
+            [
+                vfs.Mount("/mnt", vfs.OVERLAY, tree=_mnt_tree()),
+                vfs.Mount("/data", vfs.OVERLAY, tree=_virtual_tree()),
+            ],
+            cwd="/mnt",
+        )
+        session.feed_run("import os\nfrom pathlib import Path\nroot = Path('/mnt')")
+        assert session.feed_run("sorted(entry.name for entry in os.scandir('/mnt'))") == [
+            "data.bin",
+            "empty.txt",
+            "hello.txt",
+            "readonly.txt",
+            "subdir",
+        ]
+        # The second mount lists its own tree, never the first's.
+        assert session.feed_run("sorted(entry.name for entry in os.scandir('/data'))") == [
+            "data.bin",
+            "empty.txt",
+            "file.txt",
+            "readonly.txt",
+            "subdir",
+        ]
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            session.feed_run("list(os.scandir('/nope'))")
+        assert exc_info.value.exc_type == "PermissionError"
+
+
 def test_os_walk_yields_the_callers_spelling(mounted: Any) -> None:
     """``os.walk`` keeps ``os.path.join`` spellings and yields strings, not ``Path`` objects."""
     assert mounted.feed_run("import os\n[(top, dirs) for top, dirs, _ in os.walk('.')]") == [
