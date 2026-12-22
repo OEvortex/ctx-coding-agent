@@ -222,3 +222,59 @@ except AttributeError as exc:
 message
 """
     assert monty_run(code) == "'generator' object has no attribute 'close'"
+
+
+def test_generator_repr_names_the_function(monty_run: RunMonty):
+    code = """
+def generate(start):
+    yield start
+
+
+def outer():
+    def inner():
+        yield 1
+
+    return inner()
+
+
+class C:
+    def gen(self):
+        yield 1
+
+
+(
+    repr(generate(1)).startswith('<generator object generate at 0x'),
+    repr(outer()).startswith('<generator object outer.<locals>.inner at 0x'),
+    repr(C().gen()).startswith('<generator object C.gen at 0x'),
+)
+"""
+    assert monty_run(code) == (True, True, True)
+
+
+def test_exhaustion_without_a_return_has_no_arguments(monty_run: RunMonty):
+    code = """
+def generate(start):
+    yield start
+
+
+def returns_value():
+    yield 1
+    return 7
+
+
+g = generate(1)
+next(g)
+returned = []
+try:
+    next(g)
+except StopIteration as exc:
+    returned.append(exc.args)
+r = returns_value()
+next(r)
+try:
+    next(r)
+except StopIteration as exc:
+    returned.append(exc.args)
+returned
+"""
+    assert monty_run(code) == [(), (7,)]

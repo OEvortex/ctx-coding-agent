@@ -98,7 +98,10 @@ class SandboxGenerator:
             return self.send_value(None)
         except MontyExit as exc:
             if isinstance(exc.value, StopIteration):
-                raise StopIteration(exc.value.value) from None
+                # A body that fell off its end raises `StopIteration()`; one that returned a
+                # value carries it, which is what `yield from` reads back.
+                value = exc.value.value
+                raise (StopIteration() if value is None else StopIteration(value)) from None
             raise
 
     def send_value(self, value: Any) -> Any:
@@ -157,4 +160,4 @@ class SandboxGenerator:
         self.close_from_outside()
 
     def __repr__(self) -> str:
-        return f"<generator object {self.func.name}>"
+        return f"<generator object {self.func.qualname} at {hex(id(self))}>"
