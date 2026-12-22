@@ -962,8 +962,9 @@ class Interpreter:
         return NativeFunction(name, hook)
 
     def _apply_decorators(self, node: Node, value: Any, frame: Frame) -> Any:
-        for decorator in reversed(node.get("decorator_list") or ()):
-            func = self.eval(decorator, frame)
+        # CPython evaluates the decorator expressions top-down and applies them bottom-up.
+        decorators = [self.eval(item, frame) for item in node.get("decorator_list") or ()]
+        for func in reversed(decorators):
             value = self.call(func, (value,), {}, frame)
         return value
 
@@ -1855,6 +1856,9 @@ class Interpreter:
     def call_display_name(self, func: Any) -> str:
         """How a call-site error names ``func``: ``module.qualname``, as CPython's does."""
         if isinstance(func, BoundMethod):
+            if isinstance(func.func, NativeFunction):
+                # A bound native method is named for its receiver: ``list.sort()``.
+                return f"{self.type_name(func.self_obj)}.{func.func.name}"
             return self.call_display_name(func.func)
         if isinstance(func, SandboxFunction):
             module = function_module(func) or "__main__"
