@@ -675,16 +675,13 @@ def test_re_backtrack_limit(monty_run: RunMonty):
     """``re.md``: "When the backtracking engine exceeds its limit of 1,000,000 backtracks in one
     search, Monty raises `re.PatternError`." The host engine has no limit, so this port meters the
     patterns that can blow up and raises the message itself.
-
-    ``exc_type`` reads ``ValueError`` here because ``rt/exceptions.py``, which names exceptions for
-    the error surface, has no entry for this class — see the core change in the report.
     """
     for pattern in (r"(?=(a+)+b)", r"(a+)+b"):
         fails(
             monty_run,
             "re",
             f"re.match(r'{pattern}', 'a' * 18)",
-            "ValueError",
+            "PatternError",
             "backtrack limit exceeded",
         )
 
@@ -698,7 +695,7 @@ def test_re_backtrack_boundary(monty_run: RunMonty):
     it immediately gives the reference's answer: the search never explores alternatives.
     """
     fails(
-        monty_run, "re", "re.match(r'(a+)+b', 'a' * 40)", "ValueError", "backtrack limit exceeded"
+        monty_run, "re", "re.match(r'(a+)+b', 'a' * 40)", "PatternError", "backtrack limit exceeded"
     )
     assert run(monty_run, "re", "re.match(r'(a+)+b', 'aaaab').span()") == (0, 5)
 
