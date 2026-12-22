@@ -246,7 +246,12 @@ pow(Peer(), Peer(), 2)
     assert str(exc_info.value) == (
         "TypeError: pow() 3rd argument not allowed unless all arguments are integers"
     )
-    assert str(monty_run("from decimal import Decimal\npow(2, Decimal(10), 1000)")) == "24"
+    # Host ``decimal.Decimal`` keeps CPython's refusal of a non-int modulus.
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("from decimal import Decimal\npow(2, Decimal(10), 1000)")
+    assert str(exc_info.value).startswith(
+        "TypeError: unsupported operand type(s) for ** or pow(): 'int'"
+    )
 
 
 def test_augmented_assignment_keeps_a_module_subclass_s_own_dunder(monty_run: RunMonty):

@@ -14,16 +14,19 @@ from typing import Any
 class Surface:
     """What a checked snippet may import, and what each module exports."""
 
-    def __init__(self) -> None:
+    def __init__(self, allow_host_modules: bool = False) -> None:
         from sandbox.rt.interpreter import Interpreter
         from sandbox.rt.modules import available
-        from sandbox.rt.stdlib import BLOCKED, UNSUPPORTED
+        from sandbox.rt.stdlib import BLOCKED, UNSAFE_HOST_MODULES, UNSUPPORTED
 
         self.modules: set[str] = set(available())
+        if allow_host_modules:
+            self.modules |= set(UNSAFE_HOST_MODULES)
         self.unavailable: dict[str, str] = dict(UNSUPPORTED)
         self.blocked: frozenset[str] = BLOCKED
         # A throwaway session builds the modules once, so their export lists are the real ones.
         self._interp: Any = Interpreter(None, None, {})
+        self._interp.allow_host_modules = allow_host_modules
         self._exports: dict[str, dict[str, Any]] = {}
         self.builtins: dict[str, Any] = dict(self._interp.builtins)
 

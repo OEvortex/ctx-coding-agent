@@ -114,13 +114,6 @@ def module(name: str, attrs: dict[str, Any]) -> SandboxModule:
         )
     # Every module answers ``__name__`` with the name it was imported under, as CPython's does.
     attrs.setdefault("__name__", name)
-    from sandbox.rt.stdlib.all_names import all_names
-
-    names = all_names(name)
-    if names is not None:
-        # A star import binds `__all__` when the module has one, so a bundled module publishes the
-        # reference's cut of CPython's list rather than whatever a builder happened to set.
-        attrs["__all__"] = list(names)
     return SandboxModule(name, attrs)
 
 

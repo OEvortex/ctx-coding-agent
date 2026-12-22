@@ -108,6 +108,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   now prints every row of every file and no longer reacts to `ctrl+o`;
   `DIFF_PREVIEW_ROWS` and the per-block `preview_rows` budget are gone.
   `ctrl+o` still expands `!cmd` output and search hits.
+- **Faster TUI frames** — the streaming settled-boundary scan resumes from the
+  previous frame's boundary instead of rescanning the whole reply, per-block
+  row layouts are memoized per width so resizing back to a width already drawn
+  is a lookup, the swarm board and sidebar carry posts and finished calls
+  forward instead of rebuilding every view, and the sidebar's terminals
+  section renders once per frame instead of twice. Streaming rows and
+  transcript resizes cost roughly 80% less, and swarm board frames about half.
 
 ### Removed
 - **`/undo` and `/redo`** — both stepped the transcript back and forward, but
@@ -200,6 +207,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was not captured, so the final UI diff could show only the last operation.
   Missing files now use an empty baseline, and the diff reflects the final file
   content.
+- **A narrow pane no longer wraps the frame** — the `Thinking` header was
+  never clipped, so in a pane narrower than it the header drew past the edge
+  and the whole frame wrapped under the composer; it is clipped now, and the
+  sidebar's `N more…` rows line up with the item column instead of sitting a
+  cell off.
 
 ### Removed
 - **The sponsor banner row** — `ctx.code.tui.ad` drew a FreePi card whose gate

@@ -128,6 +128,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dim style and the rule glyph's measured width (cleared when a fence renderer
   is registered or unregistered). A benchmark suite with performance budgets
   covers the hot paths.
+- **Flowchart renderer rebuilt** — mermaid flowcharts now give every rank an
+  equal-height band, reduce crossings before placing boxes and route edges
+  orthogonally: bends are packed into one track per rank gap, arrowheads appear
+  only at the target, back edges run up a dedicated channel to the right of the
+  content and self-loops turn in a column reserved beside their box, labels
+  wrap inside the box, and the diagram is centred. A width ladder (shrinking
+  gaps, then tighter label wraps, then compact padding, then a single-cell
+  widening so whole words survive) means any parseable graph now renders
+  instead of returning `None`, which is reserved for unparseable source or
+  `cols < 5`. The documented behaviour changed in `docs/mermaid.md`.
+- **Sequence diagram fixes** — participants and lifelines stay inside `cols`
+  (tiered gaps, `…` clipping, then a `+N` fold) instead of painting past the
+  edge; `A->>B: label`-style self messages render instead of dropping the whole
+  diagram; message labels wrap and centre inside their gap; `┼` is restored
+  where a solid shaft crosses a lifeline; multi-line note boxes close on the
+  right row; `Note over A,B` resolves aliases; `autonumber` honours its start
+  and step.
+- **Faster transcript rendering** — `ansi.wrap_cached` resumes a wrap from a
+  saved prefix-boundary state, so a long unbroken reply re-lays only its new
+  tail; `code_panel` memoizes per-line highlighting and row layout keyed by
+  language, theme, box width and grammar version, so a growing open fence costs
+  only its new lines; `html` caches merged styles per (matched rules, inline
+  style) instead of rebuilding them per node; `chrome.Log.rows`,
+  `viewport.visible` and selection painting, and `table` got the same
+  treatment.
 
 ### Fixed
 - **Syntax highlighting was effectively invisible** — both built-in themes
@@ -182,6 +207,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Ellipsis width** — `clip_ellipsis` measures the ellipsis at its rendered
   width, and streaming parse tolerates partial strings and trailing commas in
   list/call arguments.
+- **Blank rows, open styles and diff overflow** — a wide glyph in a one-cell
+  column no longer emits a blank row (`wrap("漢字", 1)`), canvas rows no
+  longer leave a style or OSC 8 link open past their last row, and
+  `diff.render_rows` and the diff renderers clip to `cols` below about 12
+  columns instead of overflowing and wrapping the pane.
 
 ## [2.0.1] - 2026-12-10
 

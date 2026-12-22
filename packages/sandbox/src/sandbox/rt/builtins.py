@@ -946,9 +946,9 @@ def _print_target(interp: Any, file: Any) -> Any:
     """
     if file is None:
         return "stdout"
-    from sandbox.rt.stdlib.hostmods import _BytesIO as _BinaryBuffer
-    from sandbox.rt.stdlib.hostmods import _Stderr, _Stdout
-    from sandbox.rt.stdlib.hostmods import _StringIO as _TextBuffer
+    from sandbox.rt.stdlib.builtin_mods import _BytesIO as _BinaryBuffer
+    from sandbox.rt.stdlib.builtin_mods import _Stderr, _Stdout
+    from sandbox.rt.stdlib.builtin_mods import _StringIO as _TextBuffer
 
     if isinstance(file, _Stderr):
         return "stderr"
@@ -1485,7 +1485,7 @@ def _any(interp: Any) -> Any:
 def _open(interp: Any) -> Any:
     def open_(*args: Any, **kwargs: Any) -> Any:
         from sandbox.rt.fs import open_file
-        from sandbox.rt.stdlib.hostmods import _STREAM_CLASSES
+        from sandbox.rt.stdlib.builtin_mods import _STREAM_CLASSES
 
         # One matrix for both entry points, so ``open()`` and ``io.open()`` agree on the stream
         # an argument list builds and on the type it reports.

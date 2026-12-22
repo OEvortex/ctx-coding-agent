@@ -646,9 +646,9 @@ def test_unsupported_module_is_refused_before_running(type_checked: MontySession
 
 def test_unsupported_attribute_is_refused(type_checked: MontySession) -> None:
     with pytest.raises(MontyTypingError) as exc_info:
-        type_checked.feed_run("import os\nos.fork()")
+        type_checked.feed_run("import json\njson.nope()")
     assert str(exc_info.value).startswith(
-        "error[unresolved-attribute]: Module `os` has no attribute `fork`"
+        "error[unresolved-attribute]: Module `json` has no attribute `nope`"
     )
 
 

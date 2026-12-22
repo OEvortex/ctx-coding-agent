@@ -34,13 +34,8 @@ __all__ = [
 
 def build_dataclasses(interp: Any) -> SandboxModule:
     from sandbox.rt.dataclass import build_module
-    from sandbox.rt.stdlib.all_names import all_names
 
-    built = build_module(interp, SandboxModule)
-    names = all_names("dataclasses")
-    if names is not None:
-        built.attrs["__all__"] = list(names)
-    return built
+    return build_module(interp, SandboxModule)
 
 
 _REGISTRY: dict[str, Any] = {**BUILDERS, "dataclasses": build_dataclasses}
@@ -52,6 +47,8 @@ def import_module(interp: Any, dotted: str) -> SandboxModule:
     module = interp._modules.get(canonical)
     if module is None:
         factory = _REGISTRY.get(canonical)
+        if factory is None:
+            factory = _opt_in_host_builder(interp, canonical)
         if factory is None:
             return _import_host(interp, dotted)
         module = factory(interp)
@@ -250,10 +247,26 @@ def available() -> list[str]:
     return sorted(_REGISTRY)
 
 
+def _opt_in_host_builder(interp: Any, canonical: str) -> Any:
+    """A machine-facing host module, built only when the session opted into host access."""
+    if not getattr(interp, "allow_host_modules", False):
+        return None
+    from sandbox.rt.stdlib import UNSAFE_HOST_MODULES, build_unsafe_host
+
+    if canonical not in UNSAFE_HOST_MODULES:
+        return None
+    return build_unsafe_host(canonical)
+
+
 def _attach_children(interp: Any, canonical: str, module: SandboxModule) -> None:
     """A parent module exposes the children this port implements, as CPython's import does."""
     prefix = f"{canonical}."
-    for name in list(_REGISTRY):
+    names = list(_REGISTRY)
+    if getattr(interp, "allow_host_modules", False):
+        from sandbox.rt.stdlib import UNSAFE_HOST_MODULES
+
+        names.extend(name for name in sorted(UNSAFE_HOST_MODULES) if name not in _REGISTRY)
+    for name in names:
         if name.startswith(prefix):
             child = import_module(interp, name)
             module.attrs.setdefault(name[len(prefix) :], child)
@@ -267,7 +280,7 @@ def _attach(interp: Any, canonical: str, module: SandboxModule) -> None:
     child = canonical.rsplit(".", 1)[1]
     parent = interp._modules.get(parent_name)
     if parent is None:
-        factory = _REGISTRY.get(parent_name)
+        factory = _REGISTRY.get(parent_name) or _opt_in_host_builder(interp, parent_name)
         if factory is None:
             return
         parent = factory(interp)

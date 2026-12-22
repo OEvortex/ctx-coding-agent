@@ -70,6 +70,7 @@ class Monty:
         os_policy: Any = None,
         external_modules: Any = None,
         timezone: Any = None,
+        allow_host_modules: bool = False,
     ) -> MontySession:
         del import_prelude, print_flush_interval
         extra = type_check_stubs is not None or type_check_format is not None or type_check_color
@@ -84,12 +85,20 @@ class Monty:
         module_store = import_module_store(external_modules)
         del assert_message_annotations
         session = MontySession(
-            script_name=script_name, limits=LimitConfig.from_mapping(limits), timezone=zone
+            script_name=script_name,
+            limits=LimitConfig.from_mapping(limits),
+            timezone=zone,
+            allow_host_modules=bool(allow_host_modules),
         )
         session.host_modules = module_store
         session.environment = environment
         if type_check:
-            session.type_checker = _make_checker(script_name, type_check_format, type_check_color)
+            session.type_checker = _make_checker(
+                script_name,
+                type_check_format,
+                type_check_color,
+                allow_host_modules=bool(allow_host_modules),
+            )
             session.type_check_stubs = type_check_stubs
         return session
 
@@ -116,10 +125,17 @@ def _checkout_format(value: Any) -> str:
     return value
 
 
-def _make_checker(script_name: str, format: Any, color: Any) -> Any:
+def _make_checker(
+    script_name: str, format: Any, color: Any, *, allow_host_modules: bool = False
+) -> Any:
     from sandbox.checking import TypeChecker
 
-    return TypeChecker(script_name, format=_checkout_format(format), color=bool(color))
+    return TypeChecker(
+        script_name,
+        format=_checkout_format(format),
+        color=bool(color),
+        allow_host_modules=allow_host_modules,
+    )
 
 
 #: The ``os_policy`` keys this port honours; the rest still belong to phase P3.
@@ -160,8 +176,6 @@ def _checkout_timezone(timezone: Any, os_policy: Any) -> Any:
     ``datetime.md`` refuses an unknown name when the session is checked out, so the resolution
     happens here, before a session exists.
     """
-    from sandbox.rt.stdlib.times import resolve_session_zone
-
     if os_policy is not None:
         if not isinstance(os_policy, dict):
             raise TypeError("os_policy must be a mapping")
@@ -173,7 +187,44 @@ def _checkout_timezone(timezone: Any, os_policy: Any) -> Any:
             )
         if timezone is None:
             timezone = os_policy.get("timezone")
-    return resolve_session_zone(timezone)
+    return _resolve_session_zone(timezone)
+
+
+#: Largest allowed fixed-offset timezone, in seconds (24h - 1s).
+_MAX_TIMEZONE_OFFSET = 86_399
+
+
+def _resolve_session_zone(value: Any) -> Any:
+    """Validate ``checkout(timezone=...)``: ``None`` for UTC, an IANA name, or an offset pair."""
+    if value is None or value == "utc" or value == "UTC":
+        return None
+    if isinstance(value, str):
+        try:
+            import zoneinfo
+
+            zoneinfo.ZoneInfo(value)
+        except (KeyError, ValueError, OSError) as exc:
+            raise ValueError(f"unknown timezone {value!r}") from exc
+        return value
+    if isinstance(value, dict):
+        offset = value.get("offset_seconds")
+        name = value.get("name")
+        if not isinstance(offset, int) or isinstance(offset, bool):
+            raise TypeError("timezone offset_seconds must be an int")
+        if name is not None and not isinstance(name, str):
+            raise TypeError("timezone name must be a str")
+        if not -_MAX_TIMEZONE_OFFSET <= offset <= _MAX_TIMEZONE_OFFSET:
+            raise ValueError(
+                f"timezone offset_seconds must be within {-_MAX_TIMEZONE_OFFSET}..="
+                f"{_MAX_TIMEZONE_OFFSET}, got {offset}"
+            )
+        extra = set(value) - {"offset_seconds", "name"}
+        if extra:
+            raise TypeError(f"timezone has no key {sorted(extra)[0]!r}")
+        return (offset, name)
+    raise TypeError(
+        "timezone must be 'utc', an IANA zone name or {'offset_seconds': int, 'name': str}"
+    )
 
 
 #: Host Python frames a nested sandbox call costs, measured against the walker (see tests).
@@ -211,12 +262,14 @@ class MontySession:
         script_name: str = "main.py",
         limits: LimitConfig | None = None,
         timezone: Any = None,
+        allow_host_modules: bool = False,
     ) -> None:
         from sandbox.snapshots import SessionState
 
         self.script_name = script_name
         self.limits = limits or LimitConfig()
         self.timezone = timezone
+        self.allow_host_modules = allow_host_modules
         self._globals: dict[str, Any] = {"__name__": "__main__"}
         self._interp: Any = None
         self._sink: Any = None
@@ -411,6 +464,7 @@ class MontySession:
         else:
             self._interp.sink = sink
             self._interp.external_lookup = externals
+        setattr(self._interp, "allow_host_modules", self.allow_host_modules)  # noqa: B010
         self._sink = sink
         return self._interp
 

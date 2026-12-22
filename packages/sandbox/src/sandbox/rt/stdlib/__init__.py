@@ -1,32 +1,76 @@
-"""The reimplemented standard library: one builder per importable module.
+"""The importable standard library: host CPython modules plus the sandbox-native runtime ones.
 
-``BUILDERS`` is the single table the import gate consults; ``UNSUPPORTED`` names the reference
-modules this port leaves out on purpose, with the reason, so ``test_modules.py`` can walk Monty's
-registry and hold every name to one answer or the other.
+Pure-computation modules (``math``, ``json``, ``datetime``, ``re``, ...) are imported from the host
+interpreter and wrapped for the sandbox by :func:`_host_builder`. The modules that must stay
+sandbox-native because they touch the machine or the sandbox's own identity — ``sys``, ``io``,
+``typing``, ``builtins``, ``asyncio`` and ``gc`` — come from :mod:`builtin_mods` and
+:mod:`aio`.
 """
 
 from __future__ import annotations
 
+import importlib
 from typing import Any
 
-from sandbox.rt.classes import NativeClass, NativeFunction, SandboxClass
+from sandbox.rt.classes import SandboxClass
 from sandbox.rt.exceptions import EXCEPTION_CLASSES, MontyExit
-from sandbox.rt.stdlib import algos, data, hostmods, maths, pydantic_rt, texts, times
-from sandbox.rt.stdlib._facade import SandboxModule
+from sandbox.rt.stdlib import aio, builtin_mods
+from sandbox.rt.stdlib._facade import SandboxModule, fn, klass, module
+
+#: Machine-facing host modules that stay closed by default and open only when a session is
+#: checked out with ``allow_host_modules=True``.
+UNSAFE_HOST_MODULES: frozenset[str] = frozenset({"os", "os.path", "pathlib", "posixpath"})
+
+#: Host CPython modules a snippet may import. Everything here is pure computation; modules that
+#: reach the filesystem, process, network or host interpreter (`os`, `sys`, `io`, `importlib`,
+#: `subprocess`, `socket`, ...) are deliberately absent and handled by ``BLOCKED`` below.
+HOST_MODULES: frozenset[str] = frozenset(
+    {
+        "ast",
+        "base64",
+        "binascii",
+        "bisect",
+        "collections",
+        "colorsys",
+        "copy",
+        "csv",
+        "datetime",
+        "decimal",
+        "difflib",
+        "errno",
+        "fnmatch",
+        "functools",
+        "hashlib",
+        "heapq",
+        "html",
+        "itertools",
+        "json",
+        "keyword",
+        "math",
+        "operator",
+        "quopri",
+        "random",
+        "re",
+        "shlex",
+        "stat",
+        "statistics",
+        "string",
+        "textwrap",
+        "this",
+        "time",
+        "token",
+        "tomllib",
+        "types",
+        "unicodedata",
+    }
+)
+
+#: Submodules of a host package that may be imported by their dotted name.
+HOST_SUBMODULES: frozenset[str] = frozenset({"html.entities", "html.parser"})
 
 
 def build_gc(interp: Any) -> SandboxModule:
-    """``gc``: the reference's test-hook collector surface over a heap this port does not own.
-
-    The reference compiles ``gc`` in only under its ``test-hooks`` feature so its own suite can
-    script a collection; the surface is ``collect()``, ``disable()``, ``enable()`` and nothing
-    else, with no observation or threshold API (those would expose heap internals). Everything a
-    snippet allocates here is a host object, which the host's collector already reclaims, so
-    ``collect()`` reports 0 instead of reaching the host heap: calling the host collector would
-    both suppress the host's own schedule and leak how many host objects it found. The enable
-    flag is session state that ``isenabled()`` reads, which is why ``disable()`` is observable
-    without changing anything.
-    """
+    """``gc``: the reference's test-hook collector surface over a heap this port does not own."""
     del interp
     state = {"enabled": True}
 
@@ -57,103 +101,134 @@ def build_gc(interp: Any) -> SandboxModule:
     return SandboxModule(
         "gc",
         {
-            "collect": NativeFunction("collect", collect),
-            "disable": NativeFunction("disable", disable),
-            "enable": NativeFunction("enable", enable),
-            "isenabled": NativeFunction("isenabled", isenabled),
+            "collect": fn("collect", collect),
+            "disable": fn("disable", disable),
+            "enable": fn("enable", enable),
+            "isenabled": fn("isenabled", isenabled),
         },
     )
 
 
+def _wrap_host(interp: Any, name: str, value: Any) -> Any:
+    """A host module attribute as the sandbox sees it: types wrapped once, callables as
+    module functions, constants as themselves."""
+    import types as host_types
+
+    if isinstance(value, host_types.ModuleType):
+        allowed = HOST_MODULES | HOST_SUBMODULES | UNSAFE_HOST_MODULES
+        if value.__name__ not in allowed:
+            return SandboxModule(value.__name__, {})
+        try:
+            return _build_host(interp, value.__name__)
+        except MontyExit:
+            return SandboxModule(value.__name__, {})
+    if isinstance(value, type):
+        if issubclass(value, BaseException):
+            from sandbox.rt.exceptions import register_exception_class
+
+            register_exception_class(name, value)
+        existing = interp.native_classes.get(value)
+        if existing is not None:
+            return existing
+        return klass(interp, name, value)
+    if callable(value):
+        return fn(name, value)
+    return value
+
+
+def _read_attr(host: Any, attr: str) -> tuple[bool, Any]:
+    try:
+        return True, getattr(host, attr)
+    except Exception:
+        return False, None
+
+
+def _build_host(interp: Any, name: str) -> SandboxModule:
+    """Import ``name`` from the host and expose its public attributes to the sandbox."""
+    building = getattr(interp, "_host_building", None)
+    if building is None:
+        building = set()
+        interp._host_building = building  # dynamic attribute
+    if name in building:
+        return SandboxModule(name, {})
+    try:
+        host = importlib.import_module(name)
+    except ImportError:
+        raise MontyExit(
+            EXCEPTION_CLASSES["ModuleNotFoundError"](f"No module named '{name}'")
+        ) from None
+    building.add(name)
+    try:
+        attrs: dict[str, Any] = {}
+        for attr in dir(host):
+            if attr.startswith("_"):
+                continue
+            ok, value = _read_attr(host, attr)
+            if not ok:
+                continue
+            attrs[attr] = _wrap_host(interp, attr, value)
+        all_ = getattr(host, "__all__", None)
+        if isinstance(all_, list | tuple) and all(isinstance(item, str) for item in all_):
+            attrs["__all__"] = list(all_)
+    finally:
+        building.discard(name)
+    return module(name, attrs)
+
+
+def _host_builder(name: str) -> Any:
+    def build(interp: Any) -> SandboxModule:
+        return _build_host(interp, name)
+
+    return build
+
+
+def build_types(interp: Any) -> SandboxModule:
+    """``types``: host CPython's module, with the port's own value types kept in place."""
+    from sandbox.rt import builtins as sandbox_builtins
+
+    built = _host_builder("types")(interp)
+    built.attrs["GeneratorType"] = sandbox_builtins._GENERATOR_TYPE
+    built.attrs["FunctionType"] = sandbox_builtins._FUNCTION_TYPE
+    built.attrs["BuiltinFunctionType"] = sandbox_builtins._BUILTIN_FUNCTION_TYPE
+    built.attrs["BuiltinMethodType"] = sandbox_builtins._BUILTIN_FUNCTION_TYPE
+    return built
+
+
 BUILDERS: dict[str, Any] = {
-    "_io": hostmods.build_under_io,
-    "_markupbase": texts.build_markupbase,
-    "annotationlib": hostmods.build_annotationlib,
-    "ast": times.build_ast,
-    "asyncio": hostmods.build_asyncio,
-    "base64": data.build_base64,
-    "binascii": data.build_binascii,
-    "bisect": algos.build_bisect,
-    "builtins": hostmods.build_builtins_module,
-    "collections": algos.build_collections,
-    "colorsys": texts.build_colorsys,
-    "copy": algos.build_copy,
-    "csv": data.build_csv,
-    "datetime": times.build_datetime,
-    "decimal": maths.build_decimal,
-    "difflib": texts.build_difflib,
-    "errno": times.build_errno,
-    "fnmatch": texts.build_fnmatch,
-    "functools": algos.build_functools,
+    "annotationlib": builtin_mods.build_annotationlib,
+    "asyncio": aio.build_asyncio,
+    "builtins": builtin_mods.build_builtins_module,
     "gc": build_gc,
-    "hashlib": data.build_hashlib,
-    "heapq": algos.build_heapq,
-    "html": texts.build_html,
-    "html.entities": texts.build_html_entities,
-    "html.parser": texts.build_html_parser,
-    "io": hostmods.build_io,
-    "itertools": algos.build_itertools,
-    "json": data.build_json,
-    "keyword": texts.build_keyword,
-    "math": maths.build_math,
-    "operator": algos.build_operator,
-    "os": hostmods.build_os,
-    "os.path": hostmods.build_posixpath,
-    "pathlib": hostmods.build_pathlib,
-    "posixpath": hostmods.build_posixpath,
-    "pydantic": pydantic_rt.build_pydantic,
-    "quopri": texts.build_quopri,
-    "random": maths.build_random,
-    "re": texts.build_re,
-    "shlex": texts.build_shlex,
-    "stat": times.build_stat,
-    "statistics": maths.build_statistics,
-    "string": texts.build_string,
-    "sys": hostmods.build_sys,
-    "textwrap": texts.build_textwrap,
-    "this": texts.build_this,
-    "time": times.build_time,
-    "token": times.build_token,
-    "tomllib": data.build_tomllib,
-    "types": times.build_types,
-    "typing": hostmods.build_typing,
-    "unicodedata": texts.build_unicodedata,
+    "io": builtin_mods.build_io,
+    "_io": builtin_mods.build_under_io,
+    "sys": builtin_mods.build_sys,
+    "types": build_types,
+    "typing": builtin_mods.build_typing,
 }
+for _name in sorted(HOST_MODULES | HOST_SUBMODULES):
+    BUILDERS.setdefault(_name, _host_builder(_name))
+
+
+def build_unsafe_host(name: str) -> Any:
+    """The builder for an opt-in machine module, kept separate from the safe allowlist."""
+    return _host_builder(name)
 
 
 def _declare_module(builder: Any) -> Any:
-    """Wrap a builder so each class it exports reports the module that defines it.
+    """Wrap a builder so each sandbox class it exports reports the module that defines it.
 
-    ``datetime.date.__module__`` is ``datetime`` even though this port builds the class in
-    ``sandbox.rt.stdlib.times``. A builder that already names a module — ``_csv`` for
-    ``csv.Error``, ``_io`` for ``io.StringIO`` — keeps its own answer.
+    ``datetime.date.__module__`` is ``datetime`` even though a sandbox-native builder creates the
+    class in ``sandbox.rt.stdlib``. A builder that already names a module keeps its own answer.
     """
 
     def build(interp: Any) -> SandboxModule:
-        module = builder(interp)
-        for value in module.attrs.values():
+        module_obj = builder(interp)
+        for value in module_obj.attrs.values():
             if isinstance(value, SandboxClass):
                 existing = value.namespace.get("__module__")
                 if not isinstance(existing, str) or existing.startswith("sandbox"):
-                    # ``__module__`` keeps the host module other seams read; the name a
-                    # snippet sees is recorded beside it.
-                    value.namespace["__sandbox_module__"] = module.name
-            elif isinstance(value, NativeClass | type) and interp is not None:
-                # A native class, and a host class a builder exports as its own, answer the
-                # module a snippet imports them from. A host class the port did not define (a
-                # re-exported builtin such as ``io.BlockingIOError``) keeps its own answer.
-                key = value.cls if isinstance(value, NativeClass) else value
-                host_module = getattr(key, "__module__", "") or ""
-                if not host_module.startswith("sandbox"):
-                    continue
-                display = value.display if isinstance(value, NativeClass) else None
-                # A qualified display already names its module: ``_io.StringIO`` stays ``_io``
-                # even though the ``io`` module re-exports it.
-                if isinstance(display, str) and "." in display:
-                    interp.native_modules.setdefault(key, display.rsplit(".", 1)[0])
-                else:
-                    interp.native_modules.setdefault(key, module.name)
-        return module
+                    value.namespace["__sandbox_module__"] = module_obj.name
+        return module_obj
 
     return build
 

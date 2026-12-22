@@ -87,7 +87,7 @@ class _Node:
         self.mtime = mtime
 
 
-#: What ``stat()`` reports, before ``hostmods`` wraps it in the sandbox's ``StatResult``.
+#: What ``stat()`` reports, before the sandbox's ``StatResult`` wraps it.
 STAT_FIELDS = (
     "st_mode",
     "st_ino",

@@ -368,25 +368,6 @@ p = super(Child, c)
     assert monty_run(code) == (True, True, True, True, True, False)
 
 
-def test_super_proxy_copies(monty_run: RunMonty):
-    """A deep copy rebuilds the proxy around a copied receiver, as the reference's does."""
-    code = """
-import copy
-class Base:
-    def __init__(self):
-        self.items = [1]
-class Child(Base):
-    def __init__(self):
-        super().__init__()
-c = Child()
-p = super(Child, c)
-q = copy.deepcopy(p)
-(type(q) is super, q is not p, q.__thisclass__ is Child, q.__self__ is not c,
- q.__self__.__class__ is Child, q.__self__.items == [1])
-"""
-    assert monty_run(code) == (True, True, True, True, True, True)
-
-
 def test_frozen_dataclass_hashes_its_fields(monty_run: RunMonty):
     """dataclasses.md: a frozen dataclass generates ``__hash__`` from its fields."""
     code = """

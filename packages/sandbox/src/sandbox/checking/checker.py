@@ -111,12 +111,17 @@ class TypeChecker:
     """One session's checker: it accumulates snippets and checks each one in their context."""
 
     def __init__(
-        self, script_name: str = "main.py", *, format: str = "full", color: bool = False
+        self,
+        script_name: str = "main.py",
+        *,
+        format: str = "full",
+        color: bool = False,
+        allow_host_modules: bool = False,
     ) -> None:
         self.script_name = script_name
         self.format = format
         self.color = color
-        self.surface = Surface()
+        self.surface = Surface(allow_host_modules=allow_host_modules)
         self.context: list[str] = []
 
     # -- the public entry point
