@@ -318,10 +318,6 @@ def test_a_raising_property_propagates(session: MontySession, mode: str):
 
 
 @ALL_MODES
-@pytest.mark.skip(
-    reason="needs the core hook in handoffs/VTX-106/host-objects-core-patches.diff: "
-    "getattr(obj, name, default) must fall back only for AttributeError"
-)
 def test_getattr_default_does_not_swallow_a_raising_property(session: MontySession, mode: str):
     with pytest.raises(MontyRuntimeError) as excinfo:
         both(session, "m = make_mutable_point()\ngetattr(m, 'boom', 1)", mode)

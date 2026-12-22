@@ -28,6 +28,7 @@ from pymonty.rt.classes import (
     make_super_type,
 )
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
+from pymonty.rt.externals import HostFunction
 from pymonty.rt.generators import SandboxGenerator
 from pymonty.rt.ops import _NOT_IMPLEMENTED as _NOT_IMPLEMENTED_DUNDER
 
@@ -363,6 +364,9 @@ def _type_of(interp: Any, value: Any) -> Any:
         return interp.builtins["type"]
     if isinstance(value, BoundMethod | SandboxFunction):
         return _FUNCTION_TYPE
+    if isinstance(value, HostFunction):
+        # A host function is a plain function to a snippet, as the reference's own functions are.
+        return _FUNCTION_TYPE
     if isinstance(value, NativeFunction):
         return _BUILTIN_FUNCTION_TYPE
     if isinstance(value, SandboxGenerator):
@@ -488,7 +492,9 @@ def _getattr(interp: Any) -> Any:
         try:
             return interp.getattr(obj, name)
         except MontyExit as exc:
-            if default:
+            # The default stands in for an attribute that is not there, nothing else: a property
+            # of a host object that raises keeps raising, as it does in CPython.
+            if default and isinstance(exc.value, AttributeError):
                 return default[0]
             raise exc from None
 
