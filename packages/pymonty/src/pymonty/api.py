@@ -89,12 +89,15 @@ class MontySession:
     """One sandbox: globals persist across ``feed_run`` calls, like a REPL."""
 
     def __init__(self, *, script_name: str = "main.py", limits: LimitConfig | None = None) -> None:
+        from pymonty.snapshots import SessionState
+
         self.script_name = script_name
         self.limits = limits or LimitConfig()
         self._globals: dict[str, Any] = {"__name__": "__main__"}
         self._interp: Any = None
         self._sink: Any = None
         self._used = False
+        self._state = SessionState(script_name)
 
     def __enter__(self) -> MontySession:
         return self
@@ -105,9 +108,15 @@ class MontySession:
         return False
 
     def close(self) -> None:
-        """Release the session: a live generator parks its thread until it is closed."""
-        if self._interp is not None:
-            self._interp.close_generators()
+        """Release the session: a parked generator or feed thread is unparked so it can unwind."""
+        try:
+            from pymonty.snapshots import close
+
+            close(self)
+            if self._interp is not None:
+                self._interp.close_generators()
+        except ImportError:  # pragma: no cover - interpreter shutdown, nothing left to release
+            pass
 
     def __del__(self) -> None:
         self.close()
@@ -127,6 +136,15 @@ class MontySession:
     ) -> Any:
         """Run one snippet and return its final value."""
         del skip_type_check
+        from pymonty.snapshots import (
+            attach_journal,
+            begin_run,
+            end_run,
+            ensure_idle,
+            suspension_limit,
+        )
+
+        ensure_idle(self)
         self._reject_unsupported(mount, cwd, os)
         provided = import_inputs(inputs)
         externals = import_external_table(external_lookup)
@@ -135,33 +153,47 @@ class MontySession:
         interp = self._interpreter(make_sink(print_callback), externals)
         interp.program = program
         interp.max_depth = self.limits.max_recursion_depth
+        interp.suspensions_allowed = suspension_limit(self)
+        interp.suspension_count = self._state.suspension_count
         frame = self._module_frame(program, interp)
+        record = begin_run(self, code, provided, program)
+        attach_journal(self, record)
         self._used = True
         try:
             value = interp.run_module(frame)
         except MontyRuntimeError:
+            end_run(self, None)
             raise
         except BaseException as exc:
+            end_run(self, exc)
             raise _runtime_error(exc) from None
+        end_run(self, None)
         return export_value(value)
 
     def feed_start(self, code: str, **kwargs: Any) -> Any:
-        del code, kwargs
-        raise NotImplementedError(
-            "feed_start and the suspend/resume snapshot protocol are phase P3 "
-            "(sandbox boundaries: host pause/resume); feed_run works today"
-        )
+        """Run one snippet until it suspends on the host, then return that suspension."""
+        from pymonty.snapshots import feed_start
 
-    def load_session(self, state: bytes) -> None:
-        del state
-        raise NotImplementedError("restoring a session dump is phase P3")
+        return feed_start(self, code, **kwargs)
+
+    def load_session(self, state: bytes, **kwargs: Any) -> None:
+        from pymonty.snapshots import load_session
+
+        if kwargs:
+            raise TypeError(
+                f"load_session() got an unexpected keyword argument {next(iter(kwargs))!r}"
+            )
+        load_session(self, state)
 
     def load_snapshot(self, state: bytes, **kwargs: Any) -> Any:
-        del state, kwargs
-        raise NotImplementedError("restoring a suspended snapshot is phase P3")
+        from pymonty.snapshots import load_snapshot
+
+        return load_snapshot(self, state, **kwargs)
 
     def dump(self) -> bytes:
-        raise NotImplementedError("dumping session state is phase P3")
+        from pymonty.snapshots import session_dump
+
+        return session_dump(self)
 
     def install_dependencies(self, requirements: list[str]) -> None:
         del requirements
