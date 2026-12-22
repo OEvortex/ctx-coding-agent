@@ -1894,7 +1894,8 @@ class Interpreter:
             if isinstance(exc, TypeError) and "unhashable" in str(exc):
                 receiver = getattr(func, "__self__", None)
                 if isinstance(receiver, dict) and args:
-                    raise MontyExit(self.dict_key_error(args[0], exc), [frame.entry()]) from None
+                    entries = [] if frame is None else [frame.entry()]
+                    raise MontyExit(self.dict_key_error(args[0], exc), entries) from None
             if (
                 isinstance(exc, ValueError)
                 and getattr(func, "__name__", "") == "index"
@@ -1906,7 +1907,7 @@ class Interpreter:
                     EXCEPTION_CLASSES["ValueError"](
                         f"{interp_type_name(receiver)}.index(x): x not in list"
                     ),
-                    [frame.entry()],
+                    [] if frame is None else [frame.entry()],
                 ) from None
             if frame is not None:
                 raise MontyExit(_modernise(exc), [frame.entry()]) from None

@@ -20,6 +20,7 @@ from __future__ import annotations
 import ast
 import builtins
 import sys as host_sys
+from typing import cast
 
 import pytest
 from conftest import RunMonty
@@ -124,7 +125,7 @@ def test_sys_carries_no_host_identity() -> None:
 
 def test_sys_builtin_module_names_lists_the_native_modules() -> None:
     """``import__sys_monty.py``: the reference's native set, minus ``gc`` outside a test build."""
-    names = _run("sys.builtin_module_names")
+    names = cast("tuple[str, ...]", _run("sys.builtin_module_names"))
     expected = (
         "_io",
         "annotationlib",
