@@ -12,6 +12,7 @@ from typing import Any
 from pymonty.rt.stdlib._facade import klass, module
 from pymonty.rt.stdlib.pydantic_rt import build as _build
 from pymonty.rt.stdlib.pydantic_rt import errors as _errors
+from pymonty.rt.stdlib.pydantic_rt import serialize as _serialize
 from pymonty.rt.stdlib.pydantic_rt.validate import State, ValidationFailure, _MultiFailure
 
 #: The pydantic version whose messages, URLs and API the module follows.
@@ -42,6 +43,17 @@ class _TypeAdapter:
         """Validate a JSON document, as the reference's JSON-input path does."""
         value = _parse_json(self.title, data)
         return self.validate_python(value, strict=strict)
+
+    def dump_python(
+        self, value: Any, *, mode: Any = "python", exclude_none: Any = False, **_kwargs: Any
+    ) -> Any:
+        """``dump_python``: the value as Python objects, or JSON-compatible ones."""
+        del exclude_none
+        return _serialize.dump_python(self.interp, self.hint, value, mode=mode)
+
+    def dump_json(self, value: Any, *, indent: Any = None, **_kwargs: Any) -> Any:
+        """``dump_json``: the value as a JSON document, in bytes."""
+        return _serialize.dump_json(self.interp, self.hint, value, indent=indent)
 
     def __repr__(self) -> str:
         return f"TypeAdapter({self.hint!r})"
