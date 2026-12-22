@@ -14,6 +14,7 @@ only.
 from __future__ import annotations
 
 import ast
+import threading
 import time as _host_time
 from typing import Any
 
@@ -30,6 +31,8 @@ _US_PER_SECOND = 1_000_000
 _US_PER_DAY = 86_400 * _US_PER_SECOND
 _SECONDS_PER_DAY = 86_400
 _C_INT_MAX = 2**31 - 1
+_INT64_MAX = 2**63 - 1
+_INT64_MIN = -(2**63)
 _DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _MONTH_NAMES = (
     "January",
@@ -911,7 +914,9 @@ class _Date:
         if len(args) != 1:
             raise TypeError(f"date.fromtimestamp() takes exactly one argument ({len(args)} given)")
         value = _real_number(_clock_value(args[0]))
-        return _Date._from_ordinal(_epoch_of_number(value) // _SECONDS_PER_DAY + _EPOCH_ORDINAL)
+        seconds = _epoch_of_number(value)
+        offset = _instant_offset(_clamp_to_civil(seconds))
+        return _Date._from_ordinal((seconds + offset) // _SECONDS_PER_DAY + _EPOCH_ORDINAL)
 
     @classmethod
     def fromordinal(cls, *args: Any, **kwargs: Any) -> _Date:
@@ -984,20 +989,15 @@ def _int_field(value: Any) -> int:
 
 def _from_iso_calendar(year: int, week: int, day: int) -> _Date:
     _check_year(year)
-    if week < 1:
+    # December 28 always belongs to its year's last ISO week, so it counts the weeks.
+    if week < 1 or week > _iso_week(year, 12, 28)[1]:
         raise ValueError(f"Invalid week: {week}")
     if day < 1 or day > 7:
         raise ValueError(f"Invalid weekday: {day} (range is [1, 7])")
-    if week < 1 or week > 53:
-        raise ValueError(f"Invalid week: {week}")
     jan4 = _ordinal_from_ymd(year, 1, 4)
-    weekday = (jan4 - 1) % 7
-    ordinal = jan4 - weekday + (week - 1) * 7 + day - 1
+    ordinal = jan4 - (jan4 - 1) % 7 + (week - 1) * 7 + day - 1
     if ordinal < 1 or ordinal > _MAXORDINAL:
         _check_year(_ymd_from_ordinal(ordinal)[0])
-        raise ValueError(f"Invalid week: {week}")
-    if week == 53 and _iso_week(*_ymd_from_ordinal(ordinal))[0] != year:
-        raise ValueError(f"Invalid week: {week}")
     return _Date._from_ordinal(ordinal)
 
 
@@ -1479,19 +1479,24 @@ class _DateTime(_Date):
 
     def timestamp(self, *args: Any, **kwargs: Any) -> float:
         _no_args("datetime.timestamp", args, kwargs)
-        total_us = self._key() if self._tzinfo is not None else self._naive_key()
-        return total_us / _US_PER_SECOND
+        if self._tzinfo is None:
+            _probe_timestamp_range(self)
+            return _local_epoch_us(self) / _US_PER_SECOND
+        return self._key() / _US_PER_SECOND
 
     def astimezone(self, *args: Any, **kwargs: Any) -> _DateTime:
         target = _bind_c_method("astimezone", args, kwargs)[0]
         _check_tzinfo("astimezone", target)
-        if target is None:
-            target = _session_zone()
-        absolute = self._key() if self._tzinfo is not None else self._naive_key()
-        if self._tzinfo is not None:
+        if self._tzinfo is None:
+            _probe_astimezone_range(self._ordinal)
+            absolute = _local_epoch_us(self)
+        else:
+            absolute = self._key()
             days = absolute // _US_PER_DAY + _EPOCH_ORDINAL
             if days < 1 or days > _MAXORDINAL:
                 raise OverflowError("date value out of range")
+        if target is None:
+            target = _session_zone(absolute)
         shift = target._offset_seconds() * _US_PER_SECOND
         days, rest = divmod(absolute + shift, _US_PER_DAY)
         hour, rest = divmod(rest, 3600 * _US_PER_SECOND)
@@ -1699,9 +1704,147 @@ class _DateTime(_Date):
         return _strptime(bound["date_string"], bound["format"])
 
 
-def _session_zone() -> _TimeZone:
-    """The session zone: UTC, as the default ``timezone`` setting of the session clock."""
-    return _UTC_SESSION
+# --- the session zone ----------------------------------------------------------------------
+
+
+class _Zone:
+    """One zone of the tz database, resolved through the host's IANA data.
+
+    ``docs/limitations/datetime.md``: Monty resolves a session zone in the worker against the
+    tz database under ``TZDIR``/``/usr/share/zoneinfo`` (or the copy bundled into its binary),
+    so offsets, abbreviations and DST rules follow the same database CPython reads.
+    ``zoneinfo`` is that lookup kernel here and the only host call besides the clocks: epoch
+    seconds and wall-clock fields go in, plain ints and strings come out, and no host object
+    reaches a snippet.
+    """
+
+    __slots__ = ("_info", "name")
+
+    def __init__(self, name: str) -> None:
+        import zoneinfo
+
+        self._info = zoneinfo.ZoneInfo(name)
+        self.name = name
+
+    def at(self, epoch: int) -> tuple[int, str]:
+        """The offset and abbreviation in force at the UTC instant ``epoch``."""
+        import datetime as host_datetime
+
+        when = host_datetime.datetime.fromtimestamp(epoch, tz=self._info)
+        return _host_offset(when), when.tzname() or ""
+
+    def offset_for_local(self, ordinal: int, hour: int, minute: int, second: int) -> int:
+        """The offset a naive wall clock reads at, at its fold=0 reading.
+
+        An ambiguous wall clock (a DST fold) takes its first occurrence and a skipped one (a
+        gap) the offset from before the gap — CPython's ``fold=0``.
+        """
+        import datetime as host_datetime
+
+        year, month, day = _ymd_from_ordinal(ordinal)
+        when = host_datetime.datetime(year, month, day, hour, minute, second, tzinfo=self._info)
+        return _host_offset(when)
+
+    def constants(self, year: int) -> tuple[int, int, bool, tuple[str, str]]:
+        """``time.timezone``, ``altzone``, ``daylight`` and ``tzname``, as CPython reads them.
+
+        Standard time is the one further west, which swaps the halves in the southern
+        hemisphere; the four values are read off 1 January and 1 July of ``year``.
+        """
+        january = self.at((_ordinal_from_ymd(year, 1, 1) - _EPOCH_ORDINAL) * _SECONDS_PER_DAY)
+        july = self.at((_ordinal_from_ymd(year, 7, 1) - _EPOCH_ORDINAL) * _SECONDS_PER_DAY)
+        standard, daylight_zone = (january, july) if january[0] < july[0] else (july, january)
+        return (
+            -standard[0],
+            -daylight_zone[0],
+            standard[0] != daylight_zone[0],
+            (standard[1], daylight_zone[1]),
+        )
+
+
+def _host_offset(when: Any) -> int:
+    """A zone-aware host datetime's offset in seconds; its ``tzinfo`` always answers."""
+    offset = when.utcoffset()
+    return 0 if offset is None else int(offset.total_seconds())
+
+
+#: The building thread's session zone; ``None`` is the default fixed UTC.
+_SESSION_ZONE = threading.local()
+
+
+def _current_zone() -> _Zone | None:
+    return getattr(_SESSION_ZONE, "zone", None)
+
+
+def _install_session_zone(interp: Any) -> None:
+    """Resolve the session's ``timezone`` setting for the thread that imports the module.
+
+    The session clock owns the setting; until the checkout hands it over, this reads the
+    ``session_zone`` attribute the interpreter will carry and falls back to UTC.
+    """
+    name = getattr(interp, "session_zone", None)
+    _SESSION_ZONE.zone = None if name is None or name == "UTC" else _Zone(name)
+
+
+def _local_offset(ordinal: int, hour: int, minute: int, second: int) -> int:
+    """The session zone's offset for a naive wall clock, or 0 in the default UTC."""
+    zone = _current_zone()
+    if zone is None:
+        return 0
+    return zone.offset_for_local(ordinal, hour, minute, second)
+
+
+def _instant_offset(epoch: int) -> int:
+    """The session zone's offset at the UTC instant ``epoch``, or 0 in the default UTC."""
+    zone = _current_zone()
+    return 0 if zone is None else zone.at(epoch)[0]
+
+
+def _zone_names() -> tuple[str, ...]:
+    """The ``%Z`` names ``strptime`` accepts: UTC, GMT and the session zone's own."""
+    zone = _current_zone()
+    if zone is None:
+        return _ZONE_NAMES
+    year = _ymd_from_ordinal(_epoch_seconds() // _SECONDS_PER_DAY + _EPOCH_ORDINAL)[0]
+    standard, daylight_zone = zone.constants(year)[3]
+    return (*_ZONE_NAMES, standard, daylight_zone)
+
+
+def _session_zone(absolute_us: int) -> _TimeZone:
+    """The session zone as the ``timezone`` a value is attached to at ``absolute_us``."""
+    zone = _current_zone()
+    if zone is None:
+        return _UTC_SESSION
+    offset, name = zone.at(absolute_us // _US_PER_SECOND)
+    return _TimeZone(_Delta._from_us(offset * _US_PER_SECOND), name)
+
+
+def _year_error(year: int) -> ValueError:
+    return ValueError(f"year must be in 1..9999, not {year}")
+
+
+def _local_epoch_us(when: _DateTime) -> int:
+    """The UTC instant a naive value's wall clock names in the session zone."""
+    offset = _local_offset(when._ordinal, when._hour, when._minute, when._second)
+    return when._naive_key() - offset * _US_PER_SECOND
+
+
+def _probe_timestamp_range(when: _DateTime) -> None:
+    """``datetime.timestamp()``'s range probes for a naive value."""
+    offset = _local_offset(when._ordinal, when._hour, when._minute, when._second)
+    if when._ordinal == 1:
+        raise _year_error(0)
+    shifted = _ymd_from_ordinal(when._ordinal - offset // _SECONDS_PER_DAY)
+    if shifted[0] < _MINYEAR or shifted[0] > _MAXYEAR:
+        raise _year_error(shifted[0])
+
+
+def _probe_astimezone_range(ordinal: int) -> None:
+    """``datetime.astimezone()``'s probes for a naive value, which ignore the offset."""
+    if ordinal == 1:
+        raise _year_error(0)
+    if ordinal == _MAXORDINAL:
+        raise _year_error(_MAXYEAR + 1)
 
 
 # --- the clock -----------------------------------------------------------------------------
@@ -1716,7 +1859,10 @@ def _epoch_us() -> int:
 
 
 def _today_ordinal() -> int:
-    return _epoch_us() // _US_PER_DAY + _EPOCH_ORDINAL
+    seconds = _epoch_seconds()
+    return (
+        seconds + _instant_offset(_clamp_to_civil(seconds))
+    ) // _SECONDS_PER_DAY + _EPOCH_ORDINAL
 
 
 def _epoch_of_number(value: Any) -> int:
@@ -1742,7 +1888,7 @@ def _naive_from_timestamp(value: Any) -> tuple[int, int, int, int, int, int]:
         raise TypeError(f"fromtimestamp() argument must be a number, not {_type_label(value)}")
     ordinal = seconds // _SECONDS_PER_DAY + _EPOCH_ORDINAL
     if ordinal < 1 or ordinal > _MAXORDINAL:
-        raise OverflowError("timestamp out of range for platform time_t")
+        raise _beyond_civil_range(seconds)
     rest = seconds % _SECONDS_PER_DAY
     hour, rest = divmod(rest, 3600)
     minute, rest = divmod(rest, 60)
@@ -1770,14 +1916,42 @@ def _datetime_from_timestamp(value: Any, tzinfo: Any, *, name: str) -> _DateTime
         total_us = value * _US_PER_SECOND
     else:
         raise TypeError(f"{name}() argument must be a number, not {_type_label(value)}")
-    utc_days = total_us // _US_PER_DAY
-    _check_year(_ymd_from_ordinal(utc_days + _EPOCH_ORDINAL)[0])
-    offset = 0 if tzinfo is None else tzinfo._offset_seconds()
-    local_us = total_us + offset * _US_PER_SECOND
-    days, rest = divmod(local_us, _US_PER_DAY)
+    utc_ordinal = total_us // _US_PER_DAY + _EPOCH_ORDINAL
+    if utc_ordinal < 1 or utc_ordinal > _MAXORDINAL:
+        raise _beyond_civil_range(total_us // _US_PER_SECOND)
+    if tzinfo is not None:
+        return _wall_at_offset(total_us, tzinfo._offset_seconds(), tzinfo, strict=True)
+    seconds = total_us // _US_PER_SECOND
+    offset = _instant_offset(_clamp_to_civil(seconds))
+    wall = _wall_at_offset(total_us, offset, None, strict=False)
+    # CPython probes a day earlier to detect a DST fold, which can raise at year 1.
+    _wall_at_offset(total_us - _US_PER_DAY, offset, None, strict=False)
+    return wall
+
+
+def _clamp_to_civil(seconds: int) -> int:
+    """``seconds`` clamped into years 1..9999, so a zone lookup always resolves.
+
+    ``docs/limitations/datetime.md``: a named zone's rules are looked up at the instant, and
+    an instant outside the civil range only reaches the rules through its nearest end.
+    """
+    low = (_ordinal_from_ymd(_MINYEAR, 1, 1) - _EPOCH_ORDINAL) * _SECONDS_PER_DAY
+    high = (_ordinal_from_ymd(_MAXYEAR, 12, 31) + 1 - _EPOCH_ORDINAL) * _SECONDS_PER_DAY - 1
+    return min(max(seconds, low), high)
+
+
+def _wall_at_offset(total_us: int, offset: int, tzinfo: Any, *, strict: bool) -> _DateTime:
+    """The wall clock ``offset`` seconds east of the instant, as CPython builds it.
+
+    With an explicit ``tzinfo`` the shifted value is ``fromutc()``'s, so leaving the range is
+    an overflow; a naive value's shifted days raise the year error the civil range uses.
+    """
+    days, rest = divmod(total_us + offset * _US_PER_SECOND, _US_PER_DAY)
     ordinal = days + _EPOCH_ORDINAL
     if ordinal < 1 or ordinal > _MAXORDINAL:
-        raise OverflowError("date value out of range")
+        if strict:
+            raise OverflowError("date value out of range")
+        raise _year_error(_ymd_from_ordinal(ordinal)[0])
     hour, rest = divmod(rest, 3600 * _US_PER_SECOND)
     minute, rest = divmod(rest, 60 * _US_PER_SECOND)
     second, microsecond = divmod(rest, _US_PER_SECOND)
@@ -1789,16 +1963,29 @@ def _real_number(value: Any) -> Any:
     if isinstance(value, bool):
         return int(value)
     if isinstance(value, int):
-        if value > 10**15 or value < -(10**15):
+        if value > _INT64_MAX or value < _INT64_MIN:
             raise OverflowError("timestamp out of range for platform time_t")
         return value
     if isinstance(value, float):
         if value != value:
             raise ValueError("Invalid value NaN (not a number)")
-        if value in (float("inf"), float("-inf")) or abs(value) > 1e15:
+        if value in (float("inf"), float("-inf")) or abs(value) >= 2.0**63:
             raise OverflowError("timestamp out of range for platform time_t")
         return value
     raise TypeError(f"must be real number, not {_type_label(value)}")
+
+
+def _beyond_civil_range(seconds: int) -> Exception:
+    """The error an instant outside years 1..9999 raises.
+
+    ``datetime.md``: CPython's ``localtime()`` still holds the year while ``year - 1900``
+    fits a C ``int``, where it raises the year error; past that the C ``time_t`` overflow
+    escapes instead.
+    """
+    year = _ymd_from_ordinal(seconds // _SECONDS_PER_DAY + _EPOCH_ORDINAL)[0]
+    if -_C_INT_MAX - 1 <= year - 1900 <= _C_INT_MAX:
+        return _year_error(year)
+    return OverflowError("timestamp out of range for platform time_t")
 
 
 def _clock_value(value: Any) -> Any:
@@ -3064,7 +3251,7 @@ def _match_format(
                     return result
         return None
     if payload == "Z":
-        for name in _ZONE_NAMES:
+        for name in _zone_names():
             if data[position : position + len(name)].lower() == name.lower():
                 updated = dict(fields)
                 updated["zone"] = name
@@ -3398,6 +3585,30 @@ def _time_from_epoch(seconds: int) -> dict[str, Any]:
     }
 
 
+def _time_constants() -> tuple[int, int, bool, tuple[str, str]]:
+    """``time``'s zone constants: seconds west of UTC, and the two names."""
+    zone = _current_zone()
+    if zone is None:
+        return 0, 0, False, ("UTC", "UTC")
+    year = _ymd_from_ordinal(_epoch_seconds() // _SECONDS_PER_DAY + _EPOCH_ORDINAL)[0]
+    west, altzone_west, daylight, names = zone.constants(year)
+    return west, altzone_west, daylight, names
+
+
+def _local_from_epoch(seconds: int) -> dict[str, Any]:
+    """One instant's session-local wall clock, as ``localtime`` reports it."""
+    zone = _current_zone()
+    if zone is None:
+        return _time_from_epoch(seconds)
+    offset, name = zone.at(_clamp_to_civil(seconds))
+    fields = _time_from_epoch(seconds + offset)
+    standard = zone.constants(fields["year"])[0]
+    fields["isdst"] = 0 if -standard == offset else 1
+    fields["offset"] = offset
+    fields["zone"] = name
+    return fields
+
+
 def _gmtime(interp: Any, *args: Any, **kwargs: Any) -> _StructTime:
     _no_kwargs("gmtime", kwargs)
     _at_most("gmtime", args, 1)
@@ -3409,7 +3620,7 @@ def _localtime(interp: Any, *args: Any, **kwargs: Any) -> _StructTime:
     _no_kwargs("localtime", kwargs)
     _at_most("localtime", args, 1)
     seconds = _epoch_seconds() if not args else _epoch_of(interp, args[0])
-    return _struct_time_from_wall(_time_from_epoch(seconds))
+    return _struct_time_from_wall(_local_from_epoch(seconds))
 
 
 def _mktime(interp: Any, *args: Any, **kwargs: Any) -> float:
@@ -3420,6 +3631,13 @@ def _mktime(interp: Any, *args: Any, **kwargs: Any) -> float:
     fields = _tuple_fields(args[0], "mktime", check_calendar=False)
     if fields["year"] > _MAXYEAR:
         raise OverflowError("mktime argument out of range")
+    if fields["offset"] is None:
+        fields["offset"] = _local_offset(
+            _ordinal_from_ymd(fields["year"], fields["month"], fields["day"]),
+            fields["hour"],
+            fields["minute"],
+            fields["second"],
+        )
     return float(_epoch_from_wall(fields))
 
 
@@ -3429,7 +3647,7 @@ def _asctime(interp: Any, *args: Any, **kwargs: Any) -> str:
     if len(args) > 1:
         raise TypeError(f"asctime expected at most 1 argument, got {len(args)}")
     if not args:
-        return _format_asctime(_time_from_epoch(_epoch_seconds()))
+        return _format_asctime(_local_from_epoch(_epoch_seconds()))
     return _format_asctime(_tuple_fields(args[0], "asctime"))
 
 
@@ -3437,7 +3655,7 @@ def _ctime(interp: Any, *args: Any, **kwargs: Any) -> str:
     _no_kwargs("ctime", kwargs)
     _at_most("ctime", args, 1)
     seconds = _epoch_seconds() if not args else _epoch_of(interp, args[0])
-    return _format_asctime(_time_from_epoch(seconds))
+    return _format_asctime(_local_from_epoch(seconds))
 
 
 def _time_strftime(interp: Any, *args: Any, **kwargs: Any) -> str:
@@ -3451,7 +3669,7 @@ def _time_strftime(interp: Any, *args: Any, **kwargs: Any) -> str:
     if not isinstance(fmt, str):
         raise TypeError(f"strftime() argument 1 must be str, not {_arg_name(fmt)}")
     if len(args) == 1:
-        fields = _time_from_epoch(_epoch_seconds())
+        fields = _local_from_epoch(_epoch_seconds())
     else:
         fields = _tuple_fields(args[1], "strftime")
     return _format_wall(fields, fmt)
@@ -3492,6 +3710,7 @@ def _sleep(interp: Any, *args: Any, **kwargs: Any) -> None:
 
 
 def build_datetime(interp: Any) -> SandboxModule:
+    _install_session_zone(interp)
     attrs = {
         "date": klass(interp, "date", _Date),
         "datetime": klass(interp, "datetime", _DateTime),
@@ -3527,7 +3746,14 @@ def _register_named_tuple(interp: Any) -> None:
 
 def build_time(interp: Any) -> SandboxModule:
     _register_named_tuple(interp)
-    attrs: dict[str, Any] = {"timezone": 0, "altzone": 0, "daylight": 0, "tzname": ("UTC", "UTC")}
+    _install_session_zone(interp)
+    timezone_west, altzone_west, daylight, tzname = _time_constants()
+    attrs: dict[str, Any] = {
+        "timezone": timezone_west,
+        "altzone": altzone_west,
+        "daylight": int(daylight),
+        "tzname": tzname,
+    }
     for name, value in (
         ("time", _host_time.time),
         ("time_ns", _host_time.time_ns),
