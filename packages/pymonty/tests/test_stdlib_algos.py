@@ -800,6 +800,9 @@ assert updated == c.Counter({'a': 0, 'b': 2})
 assert type(updated.copy()) is c.Counter
 del updated['a']
 assert 'a' not in updated
+# CPython's Counter.__delitem__ ignores an element it does not hold.
+del updated['nope']
+assert updated == c.Counter({'b': 2})
 """,
     )
 
