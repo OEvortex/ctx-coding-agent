@@ -1,6 +1,6 @@
 """HTTP transport for the DeepAI Code upstream.
 
-One request shape, mirrored from the desktop client: ``Api-Key`` plus the lane
+One request shape, mirrored from the 0.3.61 CLI: ``Api-Key`` plus the lane
 headers, no redirect following, and 3xx normalized to an auth error.
 """
 
@@ -15,9 +15,12 @@ from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .constants import (
+    ALTERNATE_ORIGIN,
     CODE_AUTH_REQUIRED,
     CODE_NOT_AVAILABLE,
     DESKTOP_INFERENCE_HEADERS,
+    ENV_API2_DISABLE,
+    ENV_API_ORIGIN,
     HEADER_INSTANCE,
     HEADER_KEY_NAME,
     HEADER_LANE,
@@ -33,23 +36,26 @@ from .machine import get_machine_id
 
 
 def get_origin() -> str:
-    """Upstream base URL, overridable with ``DEEPAI_API_ORIGIN``.
+    """Upstream API origin.
 
-    Only absolute http/HTTPS URLs are accepted; anything else falls back to the
-    production origin rather than sending requests somewhere unparseable.
+    Mirrors the CLI: ``https://api2.deepai.org`` by default, or
+    ``https://api.deepai.org`` when ``T3CODE_DEEPAI_API2=false``. ctx's own
+    ``DEEPAI_API_ORIGIN`` override wins when it holds an absolute http/https URL.
     """
-    raw = os.environ.get("DEEPAI_API_ORIGIN", "").strip().rstrip("/")
-    if not raw:
+    raw = os.environ.get(ENV_API_ORIGIN, "").strip().rstrip("/")
+    if raw:
+        parsed = urlparse(raw)
+        if parsed.scheme in ("http", "https") and parsed.netloc:
+            return raw
         return ORIGIN
-    parsed = urlparse(raw)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return ORIGIN
-    return raw
+    if os.environ.get(ENV_API2_DISABLE, "").strip().lower() == "false":
+        return ALTERNATE_ORIGIN
+    return ORIGIN
 
 
 # ── Process-scoped state ─────────────────────────────────────────────────────
 
-#: Sent as ``X-DeepAI-Code-Instance``. The desktop generates one per process and
+#: Sent as ``X-DeepAI-Code-Instance``. The CLI generates one per process and
 #: reuses it for every request; a fresh value per request is a fingerprintable
 #: anomaly and defeats the header's purpose.
 _INSTANCE_ID = os.urandom(16).hex()
@@ -139,7 +145,7 @@ def _request(
             return resp.status, resp.read(MAX_JSON_BYTES)
     except HTTPError as exc:
         raw = exc.read(MAX_JSON_BYTES)
-        # The country block answers 401 with one plain sentence. The desktop
+        # The country block answers 401 with one plain sentence. The CLI
         # surfaces it as an ``error`` object with code ``not_available``; do the
         # same so callers see the reason instead of an opaque status.
         content_type = (exc.headers.get("Content-Type") or "") if exc.headers else ""
@@ -155,8 +161,8 @@ def _request(
                 }
             ).encode()
         if 300 <= exc.code < 400:
-            # Mirror the Go gateway: 3xx means the key is invalid; surface a
-            # recognizable auth_required 401 instead of a bare redirect.
+            # 3xx means the key is invalid; surface a recognizable
+            # auth_required 401 instead of a bare redirect.
             synthetic = json.dumps(
                 {
                     "error": {
@@ -211,14 +217,14 @@ def build_headers(
 ) -> dict[str, str]:
     """Build the headers for a DeepAI Code inference request.
 
-    Mirrors the desktop app, which sends ``Api-Key`` plus the lane headers on
-    every JSON request and lets Node's ``fetch`` supply the User-Agent family.
+    Mirrors the CLI, which sends ``Api-Key`` plus the lane headers on every
+    JSON request and lets Node's ``fetch`` supply the User-Agent family.
 
     - ``X-DeepAI-Code-Machine`` is sha256 of the OS machine id (recomputed from
       the OS, never a stored random value) and is omitted when unreadable.
     - ``X-DeepAI-Code-Instance`` is process-scoped, not per request.
     - ``X-DeepAI-Code-Check-In`` / ``-Beacon`` / ``-Proof`` are **not** sent here:
-      the desktop only attaches them to ``/theos`` (see
+      the CLI only attaches them to ``/theos`` (see
       :func:`build_theos_headers`) or to model calls via
       :func:`build_call_proof`.
     """

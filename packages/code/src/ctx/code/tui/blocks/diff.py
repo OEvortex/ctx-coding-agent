@@ -68,9 +68,19 @@ class DiffOutput(Block):
     def rows(self, width: int) -> list[str]:
         if not self.lines:
             return []
+        # The style is module state, not a field, so it rides in the memo key
+        # beside the revision the viewport validates with.
+        style = _LIBRARY_STYLES[diff_style()]
+        # Row count too: a streamed patch appends to ``lines`` in place.
+        memo = self._recall(width, style, len(self.lines))
+        if memo is not None:
+            return memo
         lines = self._with_caret() if self.streaming else self.lines
-        return _diff.render_rows(
-            lines, width, path=self.path or None, style=_LIBRARY_STYLES[diff_style()]
+        return self._remember(
+            width,
+            _diff.render_rows(lines, width, path=self.path or None, style=style),
+            style,
+            len(self.lines),
         )
 
     def _with_caret(self) -> list[tuple[str, str, str]]:

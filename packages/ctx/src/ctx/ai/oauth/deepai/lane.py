@@ -1,9 +1,9 @@
-"""Lane detection.
+"""Lane detection for the CLI 0.3.61 wire protocol (compiled lane 10).
 
 The lane gate is a server-side window, so the client probes ``/models`` with
-candidate lanes on startup and remembers the first one that answers 2xx. The
-lane the upstream actually bills on is only observable from ``/theos``
-``lane_version`` (recorded by :mod:`ctx.ai.oauth.deepai.checkin`).
+candidate lanes and remembers the first one that answers 2xx. The lane the
+upstream actually bills on is observable from ``/theos`` ``lane_version``
+(recorded by :mod:`ctx.ai.oauth.deepai.checkin`).
 """
 
 from __future__ import annotations
@@ -18,11 +18,7 @@ _UPSTREAM_LANE_VERSION: int = 0
 
 
 def _lane_candidates() -> list[str]:
-    """Probe order: compiled lane first, then newer guesses, then older ones.
-
-    Must start at the compiled lane — probing old lanes first pins the client
-    to a stale lane (the 0.3.37-era ``/models`` accepted everything).
-    """
+    """Probe order: compiled lane first (10), then newer, then older."""
     try:
         base = int(LANE_VERSION)
     except ValueError:
@@ -33,12 +29,7 @@ def _lane_candidates() -> list[str]:
 
 
 def detect_lane(creds: DeepAICredentials, timeout: float = MODELS_TIMEOUT) -> str:
-    """Probe ``/models`` with candidate lanes; first 2xx wins.
-
-    Since 2026-11-19 the upstream accepts every lane ≤ current, so this answers
-    "which lane works", not "which lane is current" — the latter is only
-    observable via ``/theos`` ``lane_version`` (:func:`upstream_lane_version`).
-    """
+    """Probe ``/models`` with candidate lanes; first 2xx wins."""
     last_err: Exception | None = None
     for lane in _lane_candidates():
         try:

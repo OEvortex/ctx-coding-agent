@@ -19,7 +19,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sequence diagrams through `ctx.term.mermaid` (registered as a markdown fence
   renderer by `ctx.term.markdown`), instead of showing the raw source. A
   streaming reply matches the finished render prefix by prefix, and a reply
-  that mixes a ```` ```genui ```` fence with mermaid renders both.
+  that mixes a ```` ```genui ```` fence with mermaid renders both. The system
+  prompt (`# Output`, both tiers) now tells the model that these fences are
+  drawn and which diagram types are supported, so it reaches for them instead
+  of ASCII art.
 
 ### Changed
 - **The TUI renders through `ctx.term`'s public API** — transcript diffs, boxes

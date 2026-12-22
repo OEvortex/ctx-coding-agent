@@ -78,7 +78,7 @@ def render(
         return []
 
     vertical, across, junction = _BORDERS[style]
-    grid = [row + [""] * (ncols - len(row)) for row in cells]
+    grid = [row if len(row) == ncols else row + [""] * (ncols - len(row)) for row in cells]
     # A box-drawing glyph is East-Asian-Ambiguous: one cell here, two in a
     # terminal set to draw them wide. Measure it, do not assume.
     separator = ansi.width(vertical)
@@ -119,6 +119,10 @@ def _column_widths(grid: list[list[str]], index: int) -> list[int]:
 def _cell_text(cell: object) -> str:
     """One cell's text, sanitized, with a newline kept as a hard break."""
     text = cell if isinstance(cell, str) else ("" if cell is None else str(cell))
+    if text.isprintable():
+        # No escape, no control character, no tab and no newline: sanitizing
+        # and re-joining it would hand back the string it already is.
+        return text
     return "\n".join(_expand_tabs(part) for part in ansi.sanitize_text(text).split("\n"))
 
 

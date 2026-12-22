@@ -258,7 +258,7 @@ def _fence_panel(
     rows = renderer(list(body), cols)
     if not rows:
         return None
-    return tuple(_framed(language, rows, cols))
+    return tuple(_framed(language, rows, cols, center=language.strip().lower() == "mermaid"))
 
 
 def register_fence(name: str, renderer: FenceRenderer) -> None:
@@ -288,7 +288,13 @@ def fence_renderers() -> tuple[str, ...]:
 def _mermaid_fence(body: list[str], cols: int) -> list[str] | None:
     from ctx.term.mermaid import render as render_mermaid
 
-    return render_mermaid("\n".join(body), cols)
+    rows = render_mermaid("\n".join(body), cols)
+    if rows is None:
+        return None
+    # The diagram arrives centred inside ``cols``; the panel centres the whole
+    # block (rules included), so hand it the tight rows.
+    margin = min((len(row) - len(row.lstrip()) for row in rows if row.strip()), default=0)
+    return [row[margin:] for row in rows] if margin else rows
 
 
 def set_highlighter(highlighter: Highlighter | None) -> None:
@@ -374,15 +380,19 @@ def _panel_header(language: str, panel: int) -> str:
     return f"{ansi.dim()}─ {label} {ansi.repeat('─', fill)}{ansi.RESET}"
 
 
-def _framed(language: str, rows: list[str], cols: int) -> list[str]:
+def _framed(language: str, rows: list[str], cols: int, *, center: bool = False) -> list[str]:
     content = max((ansi.width(row) for row in rows), default=0)
     label_width = min(ansi.width(language), max(0, cols - 4)) if language else 0
     panel = min(cols, max(6, content, label_width + 4))
-    return [
+    framed = [
         _panel_header(language, panel),
         *rows,
         f"{ansi.dim()}{ansi.repeat('─', panel)}{ansi.RESET}",
     ]
+    if not center:
+        return framed
+    margin = max(0, (cols - panel) // 2)
+    return [" " * margin + row for row in framed]
 
 
 def _render_code(body: list[str], cols: int) -> list[str]:

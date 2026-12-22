@@ -95,10 +95,58 @@ def _fit(row: str, cols: int) -> str:
     # Both of these are the result of the clip+pad pair below, without
     # measuring the row a second time to fill it.
     if cells == cols:
-        return row
+        return _sealed(row)
     if cells < cols:
-        return row + " " * (cols - cells)
+        return _sealed(row) + " " * (cols - cells)
     return ansi.pad(ansi.clip(row, cols), cols)
+
+
+_LINK_CLOSE = "\x1b]8;;\x1b\\"
+
+#: The sequences a renderer writes to close what it opened. Checking the tail
+#: against these is how a row that is already closed skips the seal.
+_CLOSED_TAILS = (
+    "\x1b[0m",
+    "\x1b[m",
+    "\x1b[22m",
+    "\x1b[23m",
+    "\x1b[24m",
+    "\x1b[25m",
+    "\x1b[27m",
+    "\x1b[28m",
+    "\x1b[29m",
+    "\x1b[39m",
+    "\x1b[49m",
+)
+
+
+def _sealed(row: str) -> str:
+    """``row`` with the styling or hyperlink it leaves open closed off.
+
+    A row is written at an absolute position, so an unterminated style does
+    not stay on its own row: it lights every cell written after it, and an
+    unterminated OSC 8 makes the rows below clickable. Only the last escape
+    has to be read -- a renderer that ends its styling ends it by closing
+    something -- so this is one scan from the tail, on the fitted row, once
+    per distinct row rather than once per frame.
+    """
+    at = row.rfind("\x1b")
+    if at < 0:
+        return row
+    if row.startswith(_CLOSED_TAILS, at):
+        return row
+    if row.startswith("\x1b\\", at):
+        # The string terminator of an OSC, not the start of a sequence: step
+        # back to the ``ESC ]`` that opened it.
+        at = row.rfind("\x1b", 0, at)
+        if at < 0:
+            return row
+    if row.startswith("\x1b]8;;", at):
+        # An OSC 8 with an empty URL closes the link; anything else opens one.
+        if row.startswith((_LINK_CLOSE, "\x1b]8;;\x07"), at):
+            return row
+        return row + _LINK_CLOSE + ansi.RESET
+    return row + ansi.RESET
 
 
 class Painter:

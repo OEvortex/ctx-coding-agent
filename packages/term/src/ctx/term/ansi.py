@@ -23,6 +23,9 @@ UNDERLINE_OFF = "\x1b[24m"
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]")
 _OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+#: Both kinds of sequence in one pass, for the paths that only want the text
+#: out: one alternation over a row costs about half what two subs cost.
+_ANY_ESCAPE_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
 # -- palette accessors -------------------------------------------------------
@@ -120,7 +123,7 @@ def strip_ansi(text: str) -> str:
 
 @lru_cache(maxsize=2048)
 def _strip_ansi_cached(text: str) -> str:
-    return _ANSI_RE.sub("", _OSC_RE.sub("", text))
+    return _ANY_ESCAPE_RE.sub("", text)
 
 
 def sanitize_text(text: str) -> str:
@@ -781,21 +784,37 @@ def wrap(text: str, limit: int) -> list[str]:
         if not width(paragraph):
             rows.append("")
             continue
-        rows.extend(_wrap_paragraph(paragraph, limit))
+        rows.extend(_wrap_paragraph(paragraph, limit)[0])
     return rows
 
 
-def _wrap_plain_ascii(paragraph: str, limit: int) -> list[str]:
+def _wrap_plain_ascii(
+    paragraph: str, limit: int, rows: list[str] | None = None, state: tuple | None = None
+) -> tuple[list[str], tuple | None]:
     """One row per word boundary, for prose where one byte is one cell.
 
     The general path walks the paragraph a character at a time to track
     escapes, tabs and wide glyphs; a streamed prose paragraph has none of
     them, and word lengths give the same answer without the walk.
+
+    *state* is where an earlier run stopped (see :func:`_wrap_state`): the
+    words before it are already in *rows*, and the run picks up at the word
+    it stopped in front of, which is the only one a grown text can change.
     """
-    rows: list[str] = []
-    cur = ""
-    cur_w = 0
-    for word in paragraph.split():
+    words = paragraph.split()
+    if state is None:
+        rows = []
+        index, cur, cur_w = 0, "", 0
+    else:
+        _, index, cur, cur_w, laid = state
+        if rows is None:
+            rows = []
+        del rows[laid:]
+    snap: tuple | None = None
+    while index < len(words):
+        snap = ("plain", index, cur, cur_w, len(rows))
+        word = words[index]
+        index += 1
         size = len(word)
         if cur_w:
             if cur_w + 1 + size <= limit:
@@ -811,23 +830,57 @@ def _wrap_plain_ascii(paragraph: str, limit: int) -> list[str]:
                 size -= limit
         cur, cur_w = word, size
     rows.append(cur)
-    return rows
+    return rows, snap
 
 
-def _wrap_paragraph(paragraph: str, limit: int) -> list[str]:
-    if paragraph.isascii() and paragraph.isprintable() and "\t" not in paragraph:
-        return _wrap_plain_ascii(paragraph, limit)
-    rows: list[str] = []
-    cur: list[str] = []
-    cur_w = 0
-    word: list[str] = []
-    word_w = 0
-    active: list[str] = []
+def _wrap_paragraph(
+    paragraph: str, limit: int, rows: list[str] | None = None, state: tuple | None = None
+) -> tuple[list[str], tuple | None]:
+    """``wrap`` of one paragraph, with the state a grown paragraph resumes from."""
+    plain = paragraph.isascii() and paragraph.isprintable() and "\t" not in paragraph
+    if state is not None and (state[0] == "plain") != plain:
+        # The text grew into (or out of) the plain path, whose loop keeps a
+        # different state: lay it out again rather than guess.
+        state = None
+        rows = None
+    if plain:
+        return _wrap_plain_ascii(paragraph, limit, rows, state)
+    return _wrap_rich(paragraph, limit, rows, state)
 
-    def flush() -> None:
-        nonlocal cur, cur_w, word, word_w
+
+def _wrap_rich(
+    paragraph: str, limit: int, rows: list[str] | None = None, state: tuple | None = None
+) -> tuple[list[str], tuple | None]:
+    """The escape-, tab- and wide-glyph-aware wrap, resumable like the plain one."""
+    if state is None:
+        rows = []
+        cur: list[str] = []
+        cur_w = 0
+        word: list[str] = []
+        word_w = 0
+        active: list[str] = []
+        i = 0
+    else:
+        _, i, cur, cur_w, word, word_w, active, laid = state
+        cur, word, active = list(cur), list(word), list(active)
+        if rows is None:
+            rows = []
+        del rows[laid:]
+    snap: tuple | None = None
+    snap_rows = len(rows) - 1
+
+    def flush(at: int) -> None:
+        nonlocal cur, cur_w, word, word_w, snap, snap_rows
         if not word:
             return
+        # Recorded before the word is placed: resuming from here replays this
+        # exact flush, which is a word boundary or the end of the text, so the
+        # rows in front of it cannot move when more text arrives. Once per row
+        # is enough -- the state is copied, and a word no row starts on would
+        # only make the resume cheaper to do and costlier to record.
+        if len(rows) != snap_rows:
+            snap = ("rich", at, tuple(cur), cur_w, tuple(word), word_w, tuple(active), len(rows))
+            snap_rows = len(rows)
         if cur_w and cur_w + 1 + word_w > limit:
             rows.append("".join(cur))
             cur = list(active)
@@ -844,7 +897,11 @@ def _wrap_paragraph(paragraph: str, limit: int) -> list[str]:
                     continue
                 for unit in piece:
                     cw = char_width(unit)
-                    if cw and cur_w + cw > limit:
+                    if cw and cur_w and cur_w + cw > limit:
+                        # Break only a row that holds a cell. A glyph wider
+                        # than the whole row has to ride it out, because
+                        # breaking first would emit an empty row in front of
+                        # it -- a blank line no caller can explain.
                         rows.append("".join(cur))
                         cur = list(active)
                         cur_w = 0
@@ -861,7 +918,6 @@ def _wrap_paragraph(paragraph: str, limit: int) -> list[str]:
         word.clear()
         word_w = 0
 
-    i = 0
     n = len(paragraph)
     while i < n:
         ch = paragraph[i]
@@ -877,7 +933,7 @@ def _wrap_paragraph(paragraph: str, limit: int) -> list[str]:
                 i = m.end()
                 continue
         if ch == " ":
-            flush()
+            flush(i)
             i += 1
             continue
         if " " < ch < "\x7f":
@@ -891,7 +947,7 @@ def _wrap_paragraph(paragraph: str, limit: int) -> list[str]:
                     break
                 end += 1
             if word_w == 0 and cur_w and cur_w + 1 > limit:
-                flush()
+                flush(i)
             word.append(paragraph[i:end])
             word_w += end - i
             i = end
@@ -899,13 +955,43 @@ def _wrap_paragraph(paragraph: str, limit: int) -> list[str]:
         cw = TAB_CELLS - ((cur_w + word_w) % TAB_CELLS) if ch == "\t" else char_width(ch)
         if cw and cur_w + word_w + cw > limit and word_w == 0 and cur_w:
             # No room left on this row for the first unit of a word.
-            flush()
+            flush(i)
         word.append(ch)
         word_w += cw
         i += 1
-    flush()
+    flush(n)
     rows.append("".join(cur))
-    return rows
+    return rows, snap
+
+
+def _wrap_state(text: str, limit: int) -> tuple[tuple[str, ...], tuple | None]:
+    """``wrap`` of *text*, and where a grown version of it can resume from.
+
+    No state comes back for text that is not one paragraph, or that is empty:
+    a caller growing such a text lays it out in full, which is what it costs
+    today anyway.
+    """
+    if limit <= 0:
+        return (text,), None
+    if "\n" in text:
+        return tuple(wrap(text, limit)), None
+    if not width(text):
+        return ("",), None
+    rows, state = _wrap_paragraph(text, limit)
+    if state is not None and _ends_mid_escape(text):
+        # The tail is the start of a sequence the wrap could only read in
+        # part; the rest of it arrives next frame and changes how the tail is
+        # measured, so there is nothing safe to resume from.
+        state = None
+    return tuple(rows), state
+
+
+def _ends_mid_escape(text: str) -> bool:
+    """Whether *text* ends inside an escape sequence."""
+    at = text.rfind("\x1b")
+    if at < 0:
+        return False
+    return _ANSI_RE.match(text, at) is None and _OSC_RE.match(text, at) is None
 
 
 def hard_wrap(text: str, limit: int) -> list[str]:
@@ -963,7 +1049,11 @@ def hard_wrap(text: str, limit: int) -> list[str]:
             cw = 0 if joined else char_width(ch)
             next_previous = cw if cw else previous
             next_joined = False
-        if cw and cur_w + cw > limit:
+        if cw and cur_w and cur_w + cw > limit:
+            # A row with no cell on it cannot be broken: a wide glyph in a
+            # one-cell row would otherwise be pushed onto its own row behind
+            # an empty one. It overflows by a cell instead and the caller's
+            # clip trims it.
             flush()
             previous, joined = 1, False
             if ch == "\t":
@@ -984,8 +1074,9 @@ def hard_wrap(text: str, limit: int) -> list[str]:
 
 
 @lru_cache(maxsize=16384)
-def _wrap_cached(text: str, limit: int) -> tuple[str, ...]:
-    return tuple(wrap(text, limit))
+def _wrap_cached(text: str, limit: int) -> tuple[tuple[str, ...], tuple | None]:
+    """``wrap`` of one text, memoized, with the state a grown text resumes from."""
+    return _wrap_state(text, limit)
 
 
 @lru_cache(maxsize=16384)
@@ -993,9 +1084,58 @@ def _hard_wrap_cached(text: str, limit: int) -> tuple[str, ...]:
     return tuple(hard_wrap(text, limit))
 
 
+#: The paragraph a stream is still growing, and where its layout stopped:
+#: ``(limit, text laid out, rows, state)``. One lane, because only the last
+#: paragraph of a streaming reply changes between frames. It is handed to a
+#: text that ``_wrap_cached`` had not seen before -- the one that just arrived
+#: -- so the paragraphs already settled in that cache cannot take it over.
+_lane: tuple[int, str, tuple[str, ...], tuple | None] | None = None
+
+
+def _resume(
+    text: str, limit: int, rows: tuple[str, ...], state: tuple
+) -> tuple[tuple[str, ...], tuple | None] | None:
+    """The layout of *text* picked up from *state*, or ``None`` if it cannot be."""
+    if state[0] == "plain":
+        if not (text.isascii() and text.isprintable() and "\t" not in text):
+            return None
+        grown, resumed = _wrap_plain_ascii(text, limit, list(rows), state)
+        return tuple(grown), resumed
+    grown, resumed = _wrap_rich(text, limit, list(rows), state)
+    return tuple(grown), resumed
+
+
 def wrap_cached(text: str, limit: int) -> tuple[str, ...]:
-    """``wrap`` memoized; callers treat the result as read-only."""
-    return _wrap_cached(text, limit)
+    """``wrap`` memoized; callers treat the result as read-only.
+
+    A paragraph that only *grows* -- the reply being streamed, a few characters
+    appended per frame -- is not laid out end to end on every frame. The layout
+    of the part that has settled is kept, along with the point in the text it
+    settled at, and only the tail past that point is laid out again: word
+    wrapping decides a break from the text in front of it, so the rows before
+    that point cannot move.
+
+    The result is the one a full wrap gives, which
+    ``test_ansi.TestWrap.test_a_grown_paragraph_wraps_like_a_full_one`` pins.
+    """
+    global _lane
+    lane = _lane
+    if lane is not None and lane[0] == limit and text.startswith(lane[1]):
+        if text == lane[1]:
+            return lane[2]
+        if lane[3] is not None:
+            resumed = _resume(text, limit, lane[2], lane[3])
+            if resumed is not None:
+                _lane = (limit, text, resumed[0], None if _ends_mid_escape(text) else resumed[1])
+                return resumed[0]
+    laid = _wrap_cached.cache_info().hits
+    rows, state = _wrap_cached(text, limit)
+    if state is not None and _wrap_cached.cache_info().hits == laid:
+        # Laid out for the first time, so this is the text that just arrived:
+        # the lane follows it. A paragraph the cache already knew is settled,
+        # and must not take the lane from the one that is still growing.
+        _lane = (limit, text, rows, state)
+    return rows
 
 
 def hard_wrap_cached(text: str, limit: int) -> tuple[str, ...]:

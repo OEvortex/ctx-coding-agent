@@ -439,7 +439,6 @@ class QuestionOption:
 
 
 @dataclass
-@dataclass
 class PermissionsView:
     mode_name: str
     description: str

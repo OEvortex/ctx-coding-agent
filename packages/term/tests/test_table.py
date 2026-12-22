@@ -129,8 +129,10 @@ class TestWidths:
     def test_a_one_cell_column_cuts_a_wide_glyph_with_an_ellipsis(self):
         # A two-cell glyph cannot fit a one-cell column, so wrapping cannot
         # help: the cell is cut with the mark rather than the glyph halved.
+        # One row per glyph, with no blank row in front: a row that holds no
+        # cell is not a break point, so the glyph is not pushed behind one.
         out = table.render([["你好", "ab", "cd"]], 5, style="ascii")
-        assert plain(out) == [" |a|c", "…|b|d", "…| | "]
+        assert plain(out) == ["…|a|c", "…|b|d"]
         assert all(ansi.width(row) == 5 for row in out)
 
     def test_a_wide_glyph_is_never_halved(self):

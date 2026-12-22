@@ -69,7 +69,7 @@ class TestFlowchartTD:
         src = "flowchart TD\n  A --> B --> C\n  A --> C\n"
         rows = plain(mermaid.render(src, 60) or [])
         assert any("C" in r for r in rows)
-        assert any("├" in r or "┴" in r or "┬" in r for r in rows)
+        assert any(set(r) & set("├┤┬┴┼") for r in rows)
 
     def test_edge_heads(self):
         src = "flowchart TD\n  A --o B\n  A --x C\n  A --- D\n"
@@ -100,6 +100,172 @@ class TestFlowchartTD:
         out = joined(mermaid.render(src, 60))
         assert "A" in out and "B" in out and "C" in out
         assert "subgraph" not in out and "classDef" not in out
+
+
+_TOP = set("─╱╭┌║(<")
+_SIDE = set("│()║<>")
+_BOTTOM = set("─╲╰└║)>")
+_ARROWS = {"▼": (1, 0, _TOP), "▲": (-1, 0, _BOTTOM), "◀": (0, -1, _SIDE), "▶": (0, 1, _SIDE)}
+
+
+_CORNERS = {"┌": "└", "╭": "╰", "╱": "╲"}
+_RIGHT = set("┐╮╲")
+
+
+def boxes(rows: list[str]) -> list[tuple[int, int, int, int]]:
+    """(top, bottom, left, right) for every box, matched by its corners."""
+    found = []
+    for y, row in enumerate(rows):
+        for x, ch in enumerate(row):
+            close = _CORNERS.get(ch)
+            if close is None:
+                continue
+            bottom = next(
+                (
+                    y2
+                    for y2 in range(y + 1, len(rows))
+                    if x < len(rows[y2]) and rows[y2][x] == close
+                ),
+                None,
+            )
+            right = next((x2 for x2 in range(x + 1, len(row)) if row[x2] in _RIGHT), None)
+            if bottom is not None and right is not None:
+                found.append((y, bottom, x, right))
+    return found
+
+
+def box_of(rows: list[str], label: str) -> tuple[int, int, int, int]:
+    y = next(i for i, r in enumerate(rows) if label in r)
+    for box in boxes(rows):
+        if box[0] < y < box[1]:
+            return box
+    raise AssertionError(f"no box around {label!r}")
+
+
+class TestLayoutQuality:
+    """The layered layout: bands, centres, orthogonal routes, width budget."""
+
+    HUB = (
+        "flowchart TD\n"
+        "  Root[User request] --> A[Auth middleware]\n"
+        "  Root --> B[Rate limiter]\n"
+        "  Root --> C[Request router]\n"
+        "  Root --> D[Session store]\n"
+        "  Root --> E[Tool registry]\n"
+        "  Root --> F[Provider pool]\n"
+        "  Root --> G[Telemetry sink]\n"
+        "  Root --> H[Config loader]\n"
+        "  Root --> I[Plugin loader]\n"
+        "  A --> Sink[Transcript sink]\n"
+        "  B --> Sink\n"
+        "  C --> Sink\n"
+        "  D --> Sink\n"
+        "  E --> Sink\n"
+        "  F --> Sink\n"
+        "  G --> Sink\n"
+        "  H --> Sink\n"
+        "  I --> Sink\n"
+    )
+
+    def test_wide_rank_falls_back_instead_of_returning_none(self):
+        # A rank this wide used to make _plan give up: no wrap width fit.
+        for cols in (96, 90, 80):
+            rows = mermaid.render(self.HUB, cols)
+            assert rows, f"no render at {cols} columns"
+            assert all(ansi.width(row) <= cols for row in rows)
+        out = joined(mermaid.render(self.HUB, 96))
+        for label in ("User", "Auth", "sink"):
+            assert label in out
+
+    def test_boxes_of_one_rank_share_a_band(self):
+        src = "flowchart TD\n  R[Root] --> A[one long label that wraps]\n  R --> B[x]\n"
+        rows = plain(mermaid.render(src, 40) or [])
+        tall = box_of(rows, "one long label")
+        short = box_of(rows, "x")
+        assert abs((tall[0] + tall[1]) - (short[0] + short[1])) <= 2
+        assert abs(tall[0] - short[0]) <= 2
+
+    def test_arrowheads_land_on_the_box_they_point_at(self):
+        src = (
+            "flowchart TD\n"
+            "  A([start]) --> B{decide}\n"
+            "  B -->|yes| C[done]\n"
+            "  B -->|no| D[next step]\n"
+            "  D --> C\n"
+        )
+        rows = plain(mermaid.render(src, 60) or [])
+        hits = 0
+        for y, row in enumerate(rows):
+            for x, ch in enumerate(row):
+                spot = _ARROWS.get(ch)
+                if spot is None:
+                    continue
+                dy, dx, want = spot
+                ty, tx = y + dy, x + dx
+                assert 0 <= ty < len(rows) and 0 <= tx < len(rows[ty]), (ch, x, y)
+                assert rows[ty][tx] in want, f"{ch} at {(y, x)} points at {rows[ty][tx]!r}"
+                hits += 1
+        assert hits >= 4
+
+    def test_a_skipped_rank_gets_a_lane_beside_the_box(self):
+        src = "flowchart TD\n  A[Top] --> B[Mid]\n  A --> C[Bottom]\n  B --> C\n"
+        rows = plain(mermaid.render(src, 60) or [])
+        top = box_of(rows, "Top")
+        mid = box_of(rows, "Mid")
+        bottom = box_of(rows, "Bottom")
+        lanes = [
+            x
+            for x in range(max(len(row) for row in rows))
+            if not mid[2] <= x <= mid[3]
+            and all(
+                x < len(rows[y]) and rows[y][x] in "│├┤┌┐└┘▼" for y in range(mid[0], mid[1] + 1)
+            )
+        ]
+        assert lanes, "the A --> C edge has no vertical lane beside the Mid box"
+        assert top[1] < bottom[0] and bottom[0] - top[0] > 3
+
+    def test_a_back_edge_runs_up_a_channel_beside_the_diagram(self):
+        src = "flowchart TD\n  A[Retry loop] --> B[Work]\n  B --> C{ok?}\n  C --> A\n"
+        rows = plain(mermaid.render(src, 60) or [])
+        right = max(box_of(rows, label)[3] for label in ("Retry loop", "Work", "ok?"))
+        channels = [
+            x
+            for x in range(right + 1, max(len(r) for r in rows))
+            if sum(1 for y in range(len(rows)) if x < len(rows[y]) and rows[y][x] == "│") >= 4
+        ]
+        assert channels, "no channel column to the right of the boxes"
+        # nothing but the channel lives out there: no box reaches past it
+        assert all(box[3] <= right for box in boxes(rows))
+
+    def test_wide_labels_wrap_inside_their_box(self):
+        src = "flowchart TD\n  A[the configuration loader for every profile] --> B[ok]\n"
+        rows = plain(mermaid.render(src, 40) or [])
+        assert all(ansi.width(row) <= 40 for row in rows)
+        top, bottom, left, right = box_of(rows, "the configuration")
+        assert right - left <= 26  # a sensible max node width, not the terminal
+        assert bottom - top > 2  # wrapped onto more than one row
+        for row in rows[top + 1 : bottom]:
+            assert row[left] == "│" and row[right] == "│"
+
+    def test_narrow_columns_still_render(self):
+        src = "flowchart TD\n  A[first stage] --> B[second stage] --> C[third stage]\n"
+        for cols in (30, 24, 16, 12, 8, 5):
+            rows = mermaid.render(src, cols)
+            assert rows, f"no render at {cols} columns"
+            assert all(ansi.width(row) <= cols for row in rows)
+
+    def test_the_diagram_is_centred(self):
+        src = "flowchart TD\n  A[One] --> B[Two]\n"
+        rows = plain(mermaid.render(src, 80) or [])
+        left = min(len(row) - len(row.lstrip()) for row in rows if row.strip())
+        right = max(len(row.rstrip()) for row in rows)
+        assert abs(left - (80 - right)) <= 1
+
+    def test_rendering_is_deterministic(self):
+        for src in (self.HUB, "flowchart LR\n  A --> B --> C\n  A --> C\n"):
+            first = plain(mermaid.render(src, 72) or [])
+            again = plain(mermaid.render(src, 72) or [])
+            assert first == again
 
 
 class TestFlowchartLR:

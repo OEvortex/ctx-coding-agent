@@ -1,14 +1,13 @@
-"""``X-DeepAI-Code-Proof`` generation — no native helper involved.
+"""``X-DeepAI-Code-Proof`` generation — in-process only, no CLI helper.
 
-The installed desktop signs check-ins and model calls with a bundled
-``t3-resource-monitor --attest`` helper that holds that build's signing key.
-This client never executes or reads anything from a DeepAI Code installation,
-so the header is produced in one of two explicit modes (``DEEPAI_PROOF``):
+The installed CLI signs check-ins and model calls with a bundled
+``t3-resource-monitor --attest`` helper holding that build's signing key. This
+client never executes or reads anything from the CLI install, so the header is
+produced in one of two explicit modes (``DEEPAI_PROOF``):
 
 ``off`` (default)
-    Omit the header. The upstream does not validate it (measured 2026-11-28:
-    missing / random / real helper all answer 200), and the desktop itself
-    omits the header whenever its helper is unavailable.
+    Omit the header. The upstream answers 200 without it (measured 2026-12),
+    and the CLI itself omits the header whenever its helper is unavailable.
 
 ``random``
     Emit a protocol-shaped 32-hex value. This claims "protocol-compatible",
@@ -43,7 +42,7 @@ def proof_mode() -> str:
     if raw not in _WARNED_MODES:
         _WARNED_MODES.add(raw)
         logger.warning(
-            "%s=%s is not supported (the native attest helper is never used); falling back to %s",
+            "%s=%s is not supported (the CLI attest helper is never used); falling back to %s",
             PROOF_ENV,
             raw,
             PROOF_OFF,
@@ -52,19 +51,18 @@ def proof_mode() -> str:
 
 
 def _proof_value(_request: dict[str, Any]) -> str:
-    """The header value for this request, or ``""`` when the mode omits it."""
     if proof_mode() == PROOF_RANDOM:
         return os.urandom(16).hex()
     return ""
 
 
 def _account_id(api_key: str) -> str:
-    """``sha256`` of the API key, hex (the desktop's account id)."""
+    """``sha256`` of the API key, hex (the CLI's account id)."""
     return hashlib.sha256(api_key.encode()).hexdigest()
 
 
 def check_in_proof_request(creds: DeepAICredentials, nonce: str | None = None) -> dict[str, Any]:
-    """The proof payload for ``/theos``."""
+    """The proof payload for ``/theos``: ``{n, a, m, i, v}``."""
     return {
         "n": nonce or "",
         "a": _account_id(creds.api_key),
@@ -75,7 +73,7 @@ def check_in_proof_request(creds: DeepAICredentials, nonce: str | None = None) -
 
 
 def call_proof_request(nonce: str, body: bytes) -> dict[str, Any]:
-    """The tag payload for a model call."""
+    """The tag payload for a model call: ``{n, b}``."""
     return {"n": nonce, "b": hashlib.sha256(body).hexdigest()}
 
 
@@ -85,11 +83,7 @@ def build_check_in_proof(creds: DeepAICredentials, nonce: str | None = None) -> 
 
 
 def build_call_proof(creds: DeepAICredentials, payload: dict[str, Any]) -> str:
-    """``X-DeepAI-Code-Proof`` for a model call, or ``""`` before any check-in.
-
-    The digest is taken over ``json.dumps(payload)``, which is what the SDK
-    serializes when it sends ``json=payload``.
-    """
+    """``X-DeepAI-Code-Proof`` for a model call, or ``""`` before any check-in."""
     if proof_mode() != PROOF_RANDOM:
         return ""
 

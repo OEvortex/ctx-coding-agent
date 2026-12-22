@@ -35,6 +35,27 @@ _BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _HR_HTML_RE = re.compile(r"^<hr\s*/?>$", re.IGNORECASE)
 _BR_LINE = "\x00br\x00"
 
+
+def _fence_match(line: str) -> re.Match | None:
+    """``_FENCE_RE`` on *line*, without running the regex when it cannot match.
+
+    A fence opens with a backtick or a tilde within three columns of the
+    margin. The render walks every line of the document through this several
+    times, so the common line -- no marker anywhere near the start -- is
+    answered by looking at its first character instead of by the regex.
+    """
+    if not line:
+        return None
+    first = line[0]
+    if first not in "`~":
+        if first != " ":
+            return None
+        stripped = line.lstrip(" ")
+        if len(line) - len(stripped) > 3 or stripped[:1] not in ("`", "~"):
+            return None
+    return _FENCE_RE.match(line)
+
+
 #: How an inline image reads on the render in progress: a dim
 #: ``[image: alt]`` placeholder (``"text"``) or nothing at all (``"hide"``).
 #: A context variable keeps one render's choice out of another's, and the
@@ -233,6 +254,10 @@ def _inline_impl(text: str) -> str:
     i = 0
     n = len(text)
     brackets = _bracket_matches(text) if "[" in text else {}
+    #: The two sentinels this pass recognises both start with NUL, and a
+    #: paragraph carries neither (both are split out before it gets here), so
+    #: one scan answers for every character in the loop.
+    sentinels = "\x00" in text
     #: Emphasis markers with no eligible closer left in *text*: closers are
     #: opener-independent, so a marker that failed once fails for every later
     #: opener too, and rescanning the rest of the paragraph for each ``*``
@@ -251,16 +276,17 @@ def _inline_impl(text: str) -> str:
             m = ansi._OSC_RE.match(text, i) or ansi._ANSI_RE.match(text, i)
             i = m.end() if m else i + 1
             continue
-        if text.startswith(_BR_LINE, i):
-            out.append("\n")
-            i += len(_BR_LINE)
-            continue
-        if text.startswith(_FOOT_MARK, i):
-            end = text.find("\x00", i + len(_FOOT_MARK))
-            if end != -1:
-                out.append(f"{t.dim_style}[{text[i + len(_FOOT_MARK) : end]}]{ansi.RESET}")
-                i = end + 1
+        if sentinels:
+            if text.startswith(_BR_LINE, i):
+                out.append("\n")
+                i += len(_BR_LINE)
                 continue
+            if text.startswith(_FOOT_MARK, i):
+                end = text.find("\x00", i + len(_FOOT_MARK))
+                if end != -1:
+                    out.append(f"{t.dim_style}[{text[i + len(_FOOT_MARK) : end]}]{ansi.RESET}")
+                    i = end + 1
+                    continue
         if ch == "\\" and i + 1 < n and text[i + 1] in "\\`*_{}[]()#+-.!|>~":
             out.append(text[i + 1])
             i += 2
@@ -324,19 +350,20 @@ def _inline_impl(text: str) -> str:
                 # Raw HTML passes through as its inner text, tags dropped.
                 i = tag_end
                 continue
-        if text.startswith("**", i) or text.startswith("__", i):
-            mark = text[i : i + 2]
-            end = text.find(mark, i + 2)
-            if end > i + 2:
-                out.append(f"{ansi.BOLD}{_inline(text[i + 2 : end])}{ansi.DIM_OFF}")
-                i = end + 2
-                continue
-        if text.startswith("~~", i):
-            end = text.find("~~", i + 2)
-            if end > i + 2:
-                out.append(f"\x1b[9m{_inline(text[i + 2 : end])}\x1b[29m")
-                i = end + 2
-                continue
+        if ch in "*_~":
+            if text.startswith("**", i) or text.startswith("__", i):
+                mark = text[i : i + 2]
+                end = text.find(mark, i + 2)
+                if end > i + 2:
+                    out.append(f"{ansi.BOLD}{_inline(text[i + 2 : end])}{ansi.DIM_OFF}")
+                    i = end + 2
+                    continue
+            if ch == "~" and text.startswith("~~", i):
+                end = text.find("~~", i + 2)
+                if end > i + 2:
+                    out.append(f"\x1b[9m{_inline(text[i + 2 : end])}\x1b[29m")
+                    i = end + 2
+                    continue
         if (
             (ch == "*" or ch == "_")
             and ch not in dead_emphasis
@@ -417,7 +444,7 @@ def _collect_definitions(lines: list[str]) -> tuple[dict[str, str], dict[str, st
     fence_char = ""
     fence_len = 0
     for index, raw in enumerate(lines):
-        fm = _FENCE_RE.match(raw)
+        fm = _fence_match(raw)
         if in_fence:
             if (
                 fm
@@ -514,7 +541,7 @@ def _apply_references(
     fence_char = ""
     fence_len = 0
     for index, raw in enumerate(lines):
-        fm = _FENCE_RE.match(raw)
+        fm = _fence_match(raw)
         if in_fence:
             if (
                 fm
@@ -897,12 +924,21 @@ def _protect_pipes(text: str) -> str:
     splitting ever sees the line. Fenced code and code spans are left
     alone.
     """
+    if "|" not in text:
+        # No cell separator anywhere: nothing can be protected, and a prose
+        # document should not be walked line by line or copied out again.
+        return text
     out: list[str] = []
     in_fence = False
     fence_char = ""
     fence_len = 0
     for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        fm = _FENCE_RE.match(raw)
+        if "|" not in raw or ("$" not in raw and "`" not in raw and "\\(" not in raw):
+            # A pipe is only a divisor inside math or a code span, and a line
+            # with neither holds none of those.
+            out.append(raw)
+            continue
+        fm = _fence_match(raw)
         if in_fence:
             out.append(raw)
             if (
@@ -1008,7 +1044,7 @@ def _render(
     fence_char = ""
     fence_len = 0
     for raw in raw_lines:
-        fm = _FENCE_RE.match(raw)
+        fm = _fence_match(raw)
         if in_fence:
             lines.append(raw)
             if (
@@ -1123,17 +1159,26 @@ def _render(
             continue
 
         stripped = line.strip()
-        is_table_sep = bool(stripped and _TABLE_SEP_RE.match(line))
+        # Every block-level construct this loop recognises starts with one of
+        # these characters once its indentation is skipped. Prose does not,
+        # so the eight regexes below are skipped for the common line instead
+        # of being tried and missed one after another.
+        special = stripped.lstrip("#`~-=*+_>|:<0123456789") != stripped
+        is_table_sep = bool(special and stripped and _TABLE_SEP_RE.match(line))
         # A table is broken by the beginning of another block-level
         # structure, even when that line happens to contain a pipe; and
         # it only starts at a header whose delimiter row matches its
         # cell count -- a lone ``|``-prefixed line is prose, not a table.
-        starts_block = "|" in line and bool(
-            _FENCE_RE.match(line)
-            or _HEADING_RE.match(line)
-            or _QUOTE_RE.match(line)
-            or _BULLET_RE.match(line)
-            or _ORDERED_RE.match(line)
+        starts_block = (
+            "|" in line
+            and special
+            and bool(
+                _FENCE_RE.match(line)
+                or _HEADING_RE.match(line)
+                or _QUOTE_RE.match(line)
+                or _BULLET_RE.match(line)
+                or _ORDERED_RE.match(line)
+            )
         )
         is_table_row = (
             not starts_block
@@ -1159,7 +1204,7 @@ def _render(
             continue
         flush_table()
 
-        m = _FENCE_RE.match(line)
+        m = _fence_match(line)
         if m:
             flush_paragraph()
             fence_marker = m.group("marker")
@@ -1167,14 +1212,21 @@ def _render(
             fence_rows = [f"\x00lang:{lang}"] if lang else []
             continue
 
-        if not line.strip():
+        if not stripped:
             flush_paragraph()
             if rows and rows[-1] != "":
                 rows.append("")
             continue
-        if line.strip() == _BR_LINE:
+        if stripped == _BR_LINE:
             flush_paragraph()
             rows.append("")
+            continue
+
+        if not special and not (not paragraph and line.startswith("    ")):
+            # Prose: no block marker starts on this line, so none of the
+            # regexes below can match it. An indented line is still checked,
+            # because four spaces open a code block when no paragraph is open.
+            paragraph.append(line)
             continue
 
         hm = _HEADING_RE.match(line)
@@ -1220,7 +1272,7 @@ def _render(
                 nxt = lines[i]
                 if not nxt.strip():
                     break
-                if _FENCE_RE.match(nxt) or _HEADING_RE.match(nxt) or _RULE_RE.match(nxt):
+                if _fence_match(nxt) or _HEADING_RE.match(nxt) or _RULE_RE.match(nxt):
                     break
                 if _BULLET_RE.match(nxt) or _ORDERED_RE.match(nxt):
                     break

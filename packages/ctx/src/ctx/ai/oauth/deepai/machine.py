@@ -1,8 +1,8 @@
-"""Machine fingerprint: ``sha256`` of an OS-level machine id.
+"""Machine fingerprint: ``sha256`` of an OS-level machine id (CLI 0.3.61).
 
 The upstream grants a daily free-Theos allowance per machine, so the header
 must be stable across restarts. Only OS identifiers are read (SMBIOS UUID /
-``/etc/machine-id``) — never anything installed by the DeepAI Code app.
+``/etc/machine-id``) — never anything installed by the DeepAI Code CLI.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -97,13 +98,16 @@ def machine_fingerprint(raw: str) -> str:
 
 
 def new_machine_uuid() -> str:
-    """Generate a fresh random UUIDv4 for a per-account machine fingerprint."""
+    """Generate a fresh random UUIDv4 for a per-account machine identity."""
     return str(uuid.uuid4())
 
 
-#: The OS probe, memoized. On Windows it runs PowerShell and the registry, on
-#: macOS ``ioreg``; it used to run on every request that built headers.
 _RAW_MACHINE_ID: str | None = None
+
+
+def os_env_machine_id() -> str:
+    """Explicit ``DEEPAI_MACHINE_ID`` override (raw id, not the digest)."""
+    return os.environ.get("DEEPAI_MACHINE_ID", "").strip()
 
 
 def _detected_fingerprint() -> str:
@@ -121,34 +125,17 @@ def _detected_fingerprint() -> str:
     return machine_fingerprint(raw) if raw else ""
 
 
-def os_env_machine_id() -> str:
-    """Explicit ``DEEPAI_MACHINE_ID`` override (raw id, not the digest)."""
-    import os
-
-    return os.environ.get("DEEPAI_MACHINE_ID", "").strip()
-
-
 def get_machine_id() -> str:
     """Return sha256(OS machine id), or ``""`` when no id is readable.
 
-    Mirrors the desktop: there is no fallback value. A build that cannot read
-    the id omits ``X-DeepAI-Code-Machine``, and the upstream answers metered
-    calls with ``machine_required`` rather than silently binding an unrelated
-    (per-install) fingerprint, which would also forfeit the daily per-machine
-    Theos grant.
+    Mirrors the CLI: there is no fallback value. A build that cannot read the
+    id omits ``X-DeepAI-Code-Machine``, and the upstream answers metered calls
+    with ``machine_required``.
     """
     return _detected_fingerprint()
 
 
-# ── Machine identity (persisted) ─────────────────────────────────────────────
-#
-# Two values, written once to ``~/.ctx/deepai_machine.json``:
-#
-#   machine_id   sha256(/etc/machine-id) — empty when the OS id is unreadable
-#   machine_uuid legacy per-install UUID (older builds); no longer used for any
-#                wire header, kept only so existing auth files keep parsing.
-#
-# The machine header itself is recomputed from the OS id on every load.
+# ── Machine identity (persisted in ~/.ctx/deepai_machine.json) ────────────────
 
 _MACHINE_IDENTITY: tuple[str, str] | None = None
 
@@ -190,8 +177,6 @@ def _load_machine_identity() -> tuple[str, str]:
     stored_id = str(data.get("machine_id") or "").strip()
     machine_uuid = str(data.get("machine_uuid") or "").strip()
 
-    # Always recompute: an auth file written by an older CTX may hold a
-    # fingerprint of a random UUID, which is not the value the server expects.
     machine_id = _detected_fingerprint()
     changed = machine_id != stored_id
     if not _is_uuid(machine_uuid):
@@ -203,11 +188,7 @@ def _load_machine_identity() -> tuple[str, str]:
 
 
 def get_machine_identity() -> tuple[str, str]:
-    """Return the memoized ``(machine_id, machine_uuid)`` pair.
-
-    ``machine_id`` is the current OS fingerprint (possibly ``""``);
-    ``machine_uuid`` is legacy state and is not sent upstream.
-    """
+    """Return the memoized ``(machine_id, machine_uuid)`` pair."""
     global _MACHINE_IDENTITY
     if _MACHINE_IDENTITY is None:
         _MACHINE_IDENTITY = _load_machine_identity()

@@ -976,14 +976,32 @@ def _mark(old: str, new: str) -> tuple[str, str]:
 # -- styles ------------------------------------------------------------------
 
 
+#: Below this width a style's pinned cells -- the gutter, the marker column,
+#: a box edge -- can reach the pane's edge before the text column does, so
+#: each row is measured and cut. Above it every shape fits by construction.
+_NARROW = 32
+
+
+def _fit(row: str, cols: int) -> str:
+    """``row`` cut to ``cols`` cells: the pane's width, whatever size it is."""
+    return row if ansi.width(row) <= cols else ansi.clip(row, cols)
+
+
 def _render(
     section: _Section, cols: int, style: str, palette: Mapping[str, str], emphasis: bool
 ) -> list[str]:
     if style == "card":
-        return _card(section, cols, palette, emphasis)
-    if style == "split":
-        return _split(section, cols, palette, emphasis)
-    return _unified(section, cols, palette, emphasis, style)
+        rows = _card(section, cols, palette, emphasis)
+    elif style == "split":
+        rows = _split(section, cols, palette, emphasis)
+    else:
+        rows = _unified(section, cols, palette, emphasis, style)
+    if cols < _NARROW:
+        # A row is pinned to a gutter and a marker before any text fits, so in
+        # a pane narrower than those (a diff in a split sidebar) the row keeps
+        # its shape and is cut here instead of wrapping and tearing the pane.
+        return [_fit(row, cols) for row in rows]
+    return rows
 
 
 def _rows_of(section: _Section, emphasis: bool) -> list[tuple[_Hunk, Sequence[_Row]]]:

@@ -1,9 +1,8 @@
-"""The ``/theos`` check-in channel and quota probes.
+"""The ``/theos`` check-in channel and quota probes (CLI 0.3.61, lane 10).
 
 ``/theos`` is the check-in channel: success *and* refusal bodies carry the next
-``check_in`` challenge. Only a returned nonce earns the real model branch — an
-unchecked-in client is served a substitute — so inference is gated on
-:func:`ensure_check_in`.
+``check_in`` challenge. The next call echoes it back with
+``X-DeepAI-Code-Check-In`` plus a ``X-DeepAI-Code-Beacon`` heartbeat.
 """
 
 from __future__ import annotations
@@ -39,7 +38,7 @@ CHECK_IN_MIN_INTERVAL = 30.0
 CHECK_IN_RETRY_INTERVAL = 5.0
 
 #: Silent lock after ``check_in_refused`` when the refusal carries no new
-#: challenge. Retained for the legacy helper API; the desktop does not lock.
+#: challenge. Retained for the legacy helper API; the CLI does not lock.
 CHECK_IN_REFUSED_LOCK = 6 * 3600.0
 
 
@@ -70,17 +69,17 @@ class CheckInOutcome:
 
 @dataclass
 class _CheckInState:
-    """Per-account check-in state (keyed by API key, like the desktop)."""
+    """Per-account check-in state (keyed by API key, like the CLI)."""
 
     check_in: CheckIn | None = None
-    noted_at: float = 0.0  # when the challenge was captured
-    sent_at: float = 0.0  # when the /theos that produced it was sent
-    attempt_at: float = 0.0  # last proactive check-in attempt
-    retry_at: float = 0.0  # earliest retry after a transient failure
-    legacy_at: float = 0.0  # last /theos answer without a challenge (current lane)
-    acked_nonce: str = ""  # nonce already echoed back to upstream (legacy view)
+    noted_at: float = 0.0
+    sent_at: float = 0.0
+    attempt_at: float = 0.0
+    retry_at: float = 0.0
+    legacy_at: float = 0.0
+    acked_nonce: str = ""
     acked_at: float = 0.0
-    refused_until: float = 0.0  # check_in_refused silent lock expiry
+    refused_until: float = 0.0
 
 
 _CHECK_IN_STORE: dict[str, _CheckInState] = {}
@@ -99,7 +98,6 @@ def current_nonce(creds: DeepAICredentials) -> str:
 
 
 def _mark_check_in_acked(api_key: str, nonce: str) -> None:
-    """Record that ``nonce`` was echoed back (legacy per-credentials view)."""
     if not nonce:
         return
     st = _check_in_state(api_key)
@@ -188,16 +186,8 @@ class Allowance:
 
 
 def theos(creds: DeepAICredentials, timeout: float = THEOS_TIMEOUT) -> Allowance:
-    """Query the account's free quota / balance — and run the check-in handshake.
-
-    ``/theos`` is the check-in channel: success *and* refusal bodies carry the
-    next ``check_in`` challenge. The cadence is anchored to when this request
-    was *sent* (desktop ``lastCheckInAt = sentAt``), not to a client-side ack.
-    A 2xx without a fresh challenge on the current lane marks a legacy server
-    for 30s so the client does not re-check-in in a loop.
-    """
+    """Query the account's free quota / balance and run the check-in handshake."""
     st = _check_in_state(creds.api_key)
-    # The nonce we are about to echo (per-object override wins, then the store).
     sent_nonce = current_nonce(creds)
     headers = build_theos_headers(creds, nonce=sent_nonce)
     sent_at = time.time()
@@ -239,7 +229,7 @@ def theos(creds: DeepAICredentials, timeout: float = THEOS_TIMEOUT) -> Allowance
 
 
 def _check_in_due(st: _CheckInState, now: float) -> bool:
-    """Desktop cadence: half-life, transient retry window, legacy window."""
+    """CLI cadence: half-life, transient retry window, legacy window."""
     if st.legacy_at and now - st.legacy_at < CHECK_IN_MIN_INTERVAL:
         return False
     ci = st.check_in
@@ -253,19 +243,7 @@ def _check_in_due(st: _CheckInState, now: float) -> bool:
 
 
 def ensure_check_in(creds: DeepAICredentials, budget: float | None = None) -> CheckInOutcome:
-    """Complete the check-in before inference (desktop ``ensureCheckedIn``).
-
-    Cadence mirrors the installed app:
-
-    - after a challenge, re-check-in at ``seconds/2`` measured from when the
-      /theos request that produced it was *sent*;
-    - while the challenge is still fresh, a transient failure (5xx) is
-      retried after 5s instead of surfacing;
-    - a 2xx without a challenge on the current lane marks a legacy server for
-      30s (no re-check-in loop);
-    - failures are returned in :class:`CheckInOutcome` rather than raised, so
-      the caller keeps its existing contract.
-    """
+    """Complete the check-in before inference (CLI ``ensureCheckedIn``)."""
     out = CheckInOutcome()
     if creds is None or not creds.api_key:
         return out
@@ -284,8 +262,6 @@ def ensure_check_in(creds: DeepAICredentials, budget: float | None = None) -> Ch
     except Exception as exc:  # noqa: BLE001
         out.err = exc
         out.timed_out = _is_timeout(exc)
-        # The previous challenge is still usable: a server error, or a refusal
-        # that carries a fresh challenge, is context — not admission failure.
         ci = st.check_in
         valid_mark = ci is not None and ci.valid and st.sent_at and now - st.sent_at < ci.seconds
         renewable = isinstance(exc, DeepAIHTTPError) and _captured_check_in(exc.body) is not None
@@ -295,12 +271,6 @@ def ensure_check_in(creds: DeepAICredentials, budget: float | None = None) -> Ch
             out.err = None
     out.waited = time.time() - start
     return out
-
-
-# ── Check-in helpers (legacy per-credentials view) ───────────────────────────
-#
-# These operate on the per-key store but keep the ``DeepAICredentials`` fields
-# in sync so one-shot callers (and tests) can drive the state by hand.
 
 
 def _sync_creds_check_in(creds: DeepAICredentials) -> None:
@@ -315,7 +285,7 @@ def _sync_creds_check_in(creds: DeepAICredentials) -> None:
 
 
 def needs_check_in(creds: DeepAICredentials) -> bool:
-    """True when the account should attempt a check-in now (desktop cadence)."""
+    """True when the account should attempt a check-in now (CLI cadence)."""
     st = _check_in_state(creds.api_key)
     now = time.time()
     if st.refused_until and now < st.refused_until:
@@ -353,11 +323,8 @@ def build_theos_headers(
 ) -> dict[str, str]:
     """Build headers for a /theos request (check-in nonce, beacon, proof).
 
-    The beacon is ``v=<version>;up=<uptime>;pi=<0|1>``, where ``up`` is process
-    uptime (the desktop's ``process.uptime()``) and ``pi`` reports whether this
-    process forwarded an inference request within the current check-in window
-    (``seconds``, default 600). ``focus`` is omitted: the CLI has no window
-    focus to report, and the desktop leaves unknown facts out too.
+    The beacon is ``v=<version>;up=<uptime>;pi=<0|1>``; ``focus`` is omitted
+    because there is no window focus to report.
     """
     headers = build_headers(creds, lane_version, instance_id)
 

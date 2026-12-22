@@ -52,34 +52,46 @@ Fixtures (`packages/term/benchmarks/corpus.py`) are generated from fixed seeds:
 whole-suite medians), Linux x86_64, CPython 3.13.14, 8 CPUs. µs per call,
 lower is better. "Before" is the harness's first measurement at `34ec5015`,
 before any optimisation; "now" is the branch with its v1.4.0 work in place.
+The `markdown`, `table` and `viewport` rows were re-measured on the same
+harness once the ansi/table/viewport/markdown/latex pass landed
+them.
 
 | case | before | now | |
 | --- | ---: | ---: | --- |
-| markdown.cold | 63641.6 | 23046.2 | 2.8x faster |
-| markdown.warm | 26779.0 | 9828.1 | 2.7x faster |
+| markdown.cold | 63641.6 | 20602.1 | 3.1x faster |
+| markdown.warm | 26779.0 | 6507.7 | 4.1x faster |
 | canvas.quiet | 10.7 | 3.1 | 3.5x faster |
 | canvas.one_dirty_row | 11.7 | 4.1 | 2.9x faster |
 | canvas.all_new_rows | 31.5 | 30.7 | unchanged (nothing to reuse) |
-| table.200x8@100 | 5222.7 | 4153.2 | 20% faster |
+| table.200x8@100 | 5222.7 | 3137.1 | 66% faster |
 | diff.400_lines | 64930.3 | 5294.5 | 12.3x faster |
 | diff.5000_lines | 2133280 | 39513.5 | 54x faster |
 | latex.mixed | 377.9 | 3.2 | 650x faster, a memo hit (the first call is ~650 µs) |
 | genui.parse+render | 3203.5 | 3470.7 | unchanged (noise, and not this package's code) |
-| viewport.selected_text | 60.1 | 45.7 | 24% faster |
-| viewport.hit_test | 1.3 | 1.3 | unchanged |
+| viewport.selected_text | 60.1 | 45.0 | 25% faster |
+| viewport.hit_test | 1.3 | 1.9 | +0.37 µs, deliberate (one bisect per mouse event) |
 
 Three caveats on that table. The checkout was shared while most of it was
 measured — two sibling threads were running their own suites on the same 8
 cores, load average ≈ 4.5 — so the p95 column ran 1.1–1.4x the median even
-though the five medians agreed to within ~4%. `markdown/`, `latex/`, `genui/`
-and `viewport/` belong to other owners who were editing the same tree; only
-`canvas`, `table`, `diff` and the `ansi` layer under them are attributable to
-the v1.4.0 optimisation pass. And the two diff rows come from a later sweep of
+though the five medians agreed to within ~4%; re-measure on a quiet machine
+before reading a 5% difference as a regression. `canvas` and `diff` are
+attributable to the first v1.4.0 pass; `markdown/`, `table/`, `viewport/`,
+`latex/` and the `ansi` layer under them moved again with the later
+ansi/table/viewport/markdown/latex pass, and `genui/` is not this package's
+code. And the two diff rows come from a later sweep of
 the same machine and harness (`--suite diff --repeat 5`) rather than from that
 first whole-suite run: their "before" for 400 lines is the first sweep's
 64 930.3 µs at `34ec5015`, while the 5 000-line case did not exist at
 `34ec5015` and its 2 133 280 µs is the `difflib`-based `diff.py` measured just
 before the change landed.
+
+Two paths the harness does not cover moved further than anything in that table:
+`chrome.Log.rows` on a full 1 000-line pane went 17.47 ms → 0.22 ms, and
+`viewport.visible` on a 10 000-row block went 1.85 ms → 0.057 ms (the viewport's
+row map is now one entry per block instead of one per row). A drag highlight
+over 200 styled rows went 6.88 ms → 0.12 ms. The one deliberate cost is
+`viewport.hit_test` above.
 
 ### The `TERM=dumb` path
 

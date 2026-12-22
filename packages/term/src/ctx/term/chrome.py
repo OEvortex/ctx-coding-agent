@@ -752,13 +752,19 @@ class Log:
         self._follow = True
 
     def _flat(self, width: int) -> tuple[list[str], list[int]]:
-        """Every line hard-wrapped to ``width``, and each line's first row."""
+        """Every line hard-wrapped to ``width``, and each line's first row.
+
+        The wrap is memoized per line: a pane is painted again on every frame
+        and every token, while the lines above the tail have not changed since
+        the paint before. Re-wrapping the whole ring each time made a full
+        thousand-line pane cost milliseconds a frame.
+        """
         rows: list[str] = []
         starts: list[int] = []
         pending = [self._partial] if self._partial else []
         for line in (*self._lines, *pending):
             starts.append(len(rows))
-            rows.extend(ansi.hard_wrap(line, width))
+            rows.extend(ansi.hard_wrap_cached(line, width))
         return rows, starts
 
     def rows(self, cols: int, *, follow: bool = True) -> list[str]:

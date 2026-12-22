@@ -1,4 +1,4 @@
-"""Model catalog: fetch, free/metered classification, context-limit registration."""
+"""Model catalog (CLI 0.3.61): fetch, free/metered classification, context limits."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from .http import _request
 _last_models_error: str = ""
 
 _THEOS_AMOUNT = re.compile(r"^\d+(?:\.\d+)?$")
+_MODEL_ID = re.compile(r"[a-zA-Z0-9_.-]{1,128}")
 
 
 def get_last_models_error() -> str:
@@ -30,12 +31,19 @@ def _is_theos_amount(value: Any) -> bool:
     return isinstance(value, str) and bool(_THEOS_AMOUNT.fullmatch(value))
 
 
+def _amount_is_nonzero(value: Any) -> bool:
+    """``"0"``, ``"0.00"`` and numeric ``0`` are free; anything else costs."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value) != 0.0
+    return bool(re.search(r"[1-9]", str(value)))
+
+
 def is_deepai_model_metered(model: dict[str, Any], premier: bool) -> bool:
-    """Desktop ``hasMeteredRate`` / ``isDeepAIModelMetered``.
+    """CLI ``isDeepAIModelMetered`` rule.
 
     An explicit per-request price wins; otherwise per-second rates decide;
-    when neither is a valid amount the bundled ``premier`` flag is all we know.
-    A price is metered when it contains a non-zero digit (``"0"`` is free).
+    when neither is a valid amount the catalog's ``premier`` flag is all we
+    know. A price is metered when it contains a non-zero digit (``"0"`` free).
     """
     amount = model.get("theosPerRequest")
     if _is_theos_amount(amount):
@@ -48,28 +56,20 @@ def is_deepai_model_metered(model: dict[str, Any], premier: bool) -> bool:
     return premier
 
 
-def _amount_is_nonzero(value: Any) -> bool:
-    """``"0"``, ``"0.00"`` and numeric ``0`` are free; anything else costs."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value) != 0.0
-    return bool(re.search(r"[1-9]", str(value)))
-
-
 def list_deepai_models_sync() -> list[dict[str, Any]]:
-    """Fetch the model list from DeepAI Code using the proper lane headers.
+    """Fetch the model list from DeepAI Code with the lane headers.
 
-    Returns a list of dicts with ``id``, ``name``, ``context_length``,
-    ``max_tokens``, ``supports_images``, ``supports_thinking``, ``api`` and
-    ``is_free``. The upstream returns ``contextWindow``, ``maxTokens``,
-    ``reasoning``, ``input`` (list), ``premier`` (bool), ``theosPerRequest``
-    (string cost), ``theosPerSecond`` (per-thinking-level rates) and ``api``
-    (per-model endpoint, e.g. ``openai-responses``).
+    Returns dicts with ``id``, ``name``, ``context_length``, ``max_tokens``,
+    ``supports_images``, ``supports_thinking``, ``api`` and ``is_free``. The
+    upstream returns ``contextWindow``, ``maxTokens``, ``reasoning``, ``input``
+    (list), ``premier`` (bool), ``theosPerRequest`` (string cost),
+    ``theosPerSecond`` (per-thinking-level rates) and ``api`` (per-model
+    endpoint, e.g. ``openai-responses``).
 
-    Free-model rule mirrors the desktop ``isDeepAIModelMetered``: a per-request
-    price decides, else any per-second rate, else ``premier``. A price is
-    metered when it contains a non-zero digit (``"0"``, ``"0.00"`` are free).
-    ``gpt-oss-120b`` is filtered and the current DeepSeek name is normalized,
-    exactly as the installed app does.
+    Mirrors the CLI's catalog validation: ``gpt-oss-120b`` is filtered, ids
+    must match ``[a-zA-Z0-9_.-]{1,128}``, context/max-token bounds are
+    validated, only ``api: openai-responses`` may carry ``api``, and the
+    ``deepseek-v4.1-flash`` name is normalized.
     """
     global _last_models_error
 
@@ -99,7 +99,6 @@ def list_deepai_models_sync() -> list[dict[str, Any]]:
         return []
     _last_models_error = ""
 
-    # DeepAI returns {"models": [...], "default": "..."}
     raw_models: list[dict[str, Any]] = []
     if isinstance(payload, dict):
         val = payload.get("models")
@@ -116,7 +115,7 @@ def list_deepai_models_sync() -> list[dict[str, Any]]:
             not model_id
             or model_id in seen
             or model_id == "gpt-oss-120b"
-            or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", model_id)
+            or not _MODEL_ID.fullmatch(model_id)
         ):
             continue
         seen.add(model_id)
@@ -133,7 +132,6 @@ def list_deepai_models_sync() -> list[dict[str, Any]]:
         if context_length <= 0 or max_tokens <= 0 or max_tokens > context_length:
             continue
 
-        # Desktop decodeDeepAIModels: only /responses models carry `api`.
         api = m.get("api")
         if api is not None and api != "openai-responses":
             continue
@@ -152,9 +150,6 @@ def list_deepai_models_sync() -> list[dict[str, Any]]:
                 "context_length": context_length,
                 "supports_images": "image" in input_mods,
                 "supports_thinking": bool(m.get("reasoning", False)),
-                # Per-model endpoint: the upstream only serves
-                # `api: openai-responses` models on /responses; everything
-                # else 400s with model_not_found there.
                 "api": str(api or ""),
                 "is_free": is_free,
             }
@@ -163,11 +158,7 @@ def list_deepai_models_sync() -> list[dict[str, Any]]:
 
 
 def register_deepai_model_limits() -> None:
-    """Register DeepAI model context limits with the ContextLengthManager.
-
-    Fetches models from the DeepAI API and registers each model's context
-    window and output limits so they override the generic models.dev catalog.
-    """
+    """Register DeepAI model context limits with the ContextLengthManager."""
     raw = list_deepai_models_sync()
     if not raw:
         return
@@ -178,24 +169,15 @@ def register_deepai_model_limits() -> None:
         model_id = m.get("id")
         if not model_id:
             continue
-        context = int(m.get("context_length") or 0)
-        output = int(m.get("max_tokens") or 0)
-        supports_images = bool(m.get("supports_images", False))
-        supports_thinking = bool(m.get("supports_thinking", False))
-
         limits = TokenLimits(
-            context=context,
-            output=output,
-            supports_reasoning=supports_thinking,
-            supports_vision=supports_images,
-            # The upstream models are tool-capable; registering False here
-            # dropped tool calling for every DeepAI model.
+            context=int(m.get("context_length") or 0),
+            output=int(m.get("max_tokens") or 0),
+            supports_reasoning=bool(m.get("supports_thinking", False)),
+            supports_vision=bool(m.get("supports_images", False)),
             supports_tools=True,
             supports_audio=False,
         )
-        # Register under provider scope so get_limits("model_id", provider="deepai") finds it
         context_length_manager._provider_limits.setdefault("deepai", {})[model_id] = limits
         context_length_manager._provider_limits["deepai"][model_id.lower()] = limits
-        # Also register globally
         context_length_manager._limits[model_id] = limits
         context_length_manager._limits[model_id.lower()] = limits
