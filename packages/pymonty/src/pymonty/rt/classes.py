@@ -105,6 +105,10 @@ class SandboxClass:
 
         return union_or(self, other, reflected=True)
 
+    def __getitem__(self, key: Any) -> Any:
+        """``Cls[key]``: the class subscription hook, an implicit classmethod on the class."""
+        return self.interp.getitem_class(self, key)
+
 
 class SandboxInstance:
     """An instance of a sandbox class; holds ``__dict__``-style attributes."""

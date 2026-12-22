@@ -891,6 +891,12 @@ class Interpreter:
             hook = self._descriptor_hook(value, "__set_name__")
             if hook is not None:
                 self.call(hook, (cls, name), {}, None)
+        for name in _IMPLICIT_CLASSMETHODS:
+            member = cls.namespace.get(name)
+            if isinstance(member, SandboxFunction):
+                # ``type.__new__`` wraps these two hooks in a classmethod, so a body's plain
+                # ``def`` binds the class; assigning one after creation does not.
+                cls.namespace[name] = classmethod(member)
         found, hook = False, None
         for klass in cls.mro[1:]:
             if "__init_subclass__" in klass.namespace:
@@ -2911,6 +2917,19 @@ class Interpreter:
             return False
         self.call(hook, (instance,), {}, None)
         return True
+
+    def getitem_class(self, cls: SandboxClass, key: Any) -> Any:
+        """``Cls[key]``: ``__class_getitem__`` bound to the class, as CPython's implicit hook."""
+        found, member = cls.lookup("__class_getitem__")
+        if not found:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"type '{cls.bare_name()}' is not subscriptable")
+            )
+        if isinstance(member, classmethod):
+            # Only the hook ``type.__new__`` wrapped binds the class; a plain function assigned
+            # after creation takes the key alone, as CPython's does.
+            member = self.bind_descriptor(member, cls, cls)
+        return self.call(member, (key,), {}, None)
 
     def object_setattr(self, instance: SandboxInstance, name: str, value: Any) -> None:
         """``object.__setattr__``: a data descriptor on the class takes the value, else the dict.
