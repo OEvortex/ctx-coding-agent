@@ -6476,7 +6476,7 @@ class _Random:
         self._ensure_seeded()
         if k < 0:
             raise _error("ValueError", "Cannot convert negative int")
-        if k >= 2**64:
+        if k >= 2**63:
             raise _error("OverflowError", "Python int too large for C uint64_t")
         bits = 0
         shift = 0
@@ -6541,6 +6541,9 @@ class _Random:
     def randint(self, a: Any, b: Any) -> int:
         start = _random_index(self.interp, a)
         stop = _random_index(self.interp, b)
+        for bound in (start, stop):
+            if not -(2**63) <= bound < 2**63:
+                raise _error("OverflowError", "Python int too large to convert to C ssize_t")
         if stop < start:
             raise _error("ValueError", f"empty range in randint({start}, {stop})")
         return start + self._randbelow(stop - start + 1)

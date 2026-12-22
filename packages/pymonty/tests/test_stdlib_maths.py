@@ -566,9 +566,11 @@ def test_random_bounds_use_cpython_messages(monty_run: RunMonty) -> None:
             monty_run(f"import random\nrandom.seed(1)\n{snippet}")
         assert type(caught.value.exception()).__name__ == exc_type
         assert str(caught.value.exception()) == message
-    assert (
-        monty_run("import random\nrandom.seed(1)\n0 <= random.randint(1, 2**80) <= 2**80") is True
-    )
+    # `randint` bounds are limited to a signed 64-bit integer, unlike `randrange`
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run("import random\nrandom.seed(1)\nrandom.randint(1, 2**63)")
+    assert type(caught.value.exception()).__name__ == "OverflowError"
+    assert str(caught.value.exception()) == "Python int too large to convert to C ssize_t"
     assert monty_run("import random\nrandom.seed(1)\nrandom.randrange(2**200) < 2**200") is True
 
 
