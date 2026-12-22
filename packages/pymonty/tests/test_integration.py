@@ -283,6 +283,46 @@ def test_checkout_refuses_an_unknown_timezone() -> None:
             pool.checkout(os_policy={"datetime": "system"})
 
 
+def test_checkout_grants_the_session_environment() -> None:
+    """`os.environ` reads the `os_policy['environ']` grant the reference asks the host for."""
+    with Monty() as pool:
+        with pool.checkout(
+            os_policy={"environ": {"VIRTUAL_HOME": "/virtual/home", "VIRTUAL_EMPTY": ""}}
+        ) as session:
+            assert session.feed_run("import os\ndict(os.environ)") == {
+                "VIRTUAL_HOME": "/virtual/home",
+                "VIRTUAL_EMPTY": "",
+            }
+            assert session.feed_run("import os\nos.getenv('VIRTUAL_HOME')") == "/virtual/home"
+        with pool.checkout() as session:
+            assert session.feed_run("import os\ndict(os.environ)") == {}
+
+
+def test_feed_run_grants_one_feeds_environment() -> None:
+    """`feed_run(os=…)` is the per-feed twin: it applies to that feed and then reverts."""
+    with Monty() as pool, pool.checkout(os_policy={"environ": {"A": "session"}}) as session:
+        assert session.feed_run("import os\ndict(os.environ)") == {"A": "session"}
+        assert session.feed_run("import os\ndict(os.environ)", os={"environ": {"A": "feed"}}) == {
+            "A": "feed"
+        }
+        assert session.feed_run("import os\ndict(os.environ)") == {"A": "session"}
+
+
+def test_environment_grants_refuse_what_they_cannot_honour() -> None:
+    with Monty() as pool:
+        with pytest.raises(NotImplementedError) as exc_info:
+            pool.checkout(os_policy={"clock": 1})
+        assert "only 'environ' and 'timezone' are honoured so far" in str(exc_info.value)
+        with pytest.raises(TypeError):
+            pool.checkout(os_policy={"environ": ["A"]})
+        with pool.checkout() as session:
+            with pytest.raises(NotImplementedError) as exc_info:
+                session.feed_run("pass", os={"clock": 1})
+            assert "arrives in phase P3" in str(exc_info.value)
+            with pytest.raises(TypeError):
+                session.feed_run("pass", os=5)
+
+
 def test_two_sessions_on_one_thread_keep_their_zones() -> None:
     """Each feed re-installs its own session's zone, so interleaved sessions stay exact."""
     code = "import datetime\ndatetime.datetime(2024, 6, 15, 12).astimezone().tzname()"

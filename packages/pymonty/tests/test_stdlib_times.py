@@ -1056,3 +1056,71 @@ def test_time_sleep_is_charged_to_the_session_budget(monkeypatch: pytest.MonkeyP
             session.feed_run("import time\ntime.sleep(1)")
     assert exc_info.value.exc_type == "ValueError"
     assert "max_total_sleep_secs exceeded" in str(exc_info.value)
+
+
+def test_class_methods_are_native_descriptors(monty_run: RunMonty):
+    """builtin__saved_methods: a stdlib class's method reprs as a C method descriptor."""
+    code = """
+import datetime
+from datetime import date, datetime, time, timedelta, timezone
+replace = date.replace
+(
+    repr(replace),
+    str(replace(datetime(2024, 2, 3), year=2025)),
+    date(2024, 1, 1).replace(year=2025).isoformat(),
+    repr(datetime.isoformat),
+    repr(time.strftime),
+    repr(timedelta.total_seconds),
+    repr(timezone.utcoffset),
+)
+"""
+    assert monty_run(code) == (
+        "<method 'replace' of 'datetime.date' objects>",
+        "2025-02-03 00:00:00",
+        "2025-01-01",
+        "<method 'isoformat' of 'datetime.datetime' objects>",
+        "<method 'strftime' of 'datetime.time' objects>",
+        "<method 'total_seconds' of 'datetime.timedelta' objects>",
+        "<method 'utcoffset' of 'datetime.timezone' objects>",
+    )
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        (
+            "date.isoformat(None)",
+            "descriptor 'isoformat' for 'datetime.date' objects doesn't apply to a "
+            "'NoneType' object",
+        ),
+        (
+            "date.isoformat(1)",
+            "descriptor 'isoformat' for 'datetime.date' objects doesn't apply to a 'int' object",
+        ),
+        (
+            "datetime.isoformat(1)",
+            "descriptor 'isoformat' for 'datetime.datetime' objects doesn't apply to a "
+            "'int' object",
+        ),
+        (
+            "time.strftime(1)",
+            "descriptor 'strftime' for 'datetime.time' objects doesn't apply to a 'int' object",
+        ),
+        ("date.replace()", "unbound method date.replace() needs an argument"),
+    ],
+)
+def test_unbound_method_descriptor_refusals(monty_run: RunMonty, call: str, message: str):
+    """builtin__method_calls: a descriptor rejects a receiver of the wrong type."""
+    exc_type, text = error(
+        monty_run, f"import datetime\nfrom datetime import date, datetime, time\n{call}"
+    )
+    assert (exc_type, text) == ("TypeError", f"TypeError: {message}")
+
+
+def test_a_datetime_receiver_suits_the_date_descriptor(monty_run: RunMonty):
+    """datetime subclasses date, so ``date.isoformat(dt)`` reads the datetime's own value."""
+    code = """
+import datetime
+datetime.date.isoformat(datetime.datetime(2024, 1, 1, 12, 0))
+"""
+    assert monty_run(code) == "2024-01-01"

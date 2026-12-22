@@ -241,8 +241,12 @@ ERROR_CASES = [
     ("eval()", "TypeError", "eval() takes at least 1 positional argument (0 given)"),
     ("eval(1)", "TypeError", "eval() arg 1 must be a string, bytes or code object"),
     ("exec(1)", "TypeError", "exec() arg 1 must be a string, bytes or code object"),
-    ("exec('1', {}, {}, 1)", "TypeError", "exec() takes 1 to 3 positional arguments"),
-    ("exec('1', {}, {}, closure=1)", "TypeError", "exec() closure must be None"),
+    ("exec('1', {}, {}, 1)", "TypeError", "exec() takes at most 3 positional arguments (4 given)"),
+    (
+        "exec('1', {}, {}, closure=1)",
+        "TypeError",
+        "closure can only be used when source is a code object",
+    ),
     ("locals(1)", "TypeError", "locals() takes no arguments (1 given)"),
     ("callable()", "TypeError", "callable() takes exactly one argument (0 given)"),
     ("callable(1, 2)", "TypeError", "callable() takes exactly one argument (2 given)"),
@@ -516,3 +520,71 @@ import types
 )
 """
     assert monty_run(code) == (True, True, "builtin_function_or_method")
+
+
+def test_native_descriptors_name_their_class(monty_run: RunMonty) -> None:
+    """A host descriptor answers ``__objclass__``/``__qualname__`` as the sandbox knows them."""
+    code = """
+real = complex.real
+unbound = list.append
+(
+    real.__objclass__ is complex,
+    real.__qualname__,
+    unbound.__objclass__ is list,
+    unbound.__qualname__,
+    real.__name__,
+)
+"""
+    assert monty_run(code) == (True, "complex.real", True, "list.append", "real")
+
+
+def test_native_descriptors_run_their_protocol(monty_run: RunMonty) -> None:
+    """A native descriptor keeps its receiver; a bound C method has no function."""
+    code = """
+real = complex.real
+z = 2 + 3j
+(
+    real.__get__(None, complex) is real,
+    real.__get__(z),
+    hasattr(['a'].append, '__func__'),
+)
+"""
+    assert monty_run(code) == (True, 2.0, False)
+
+
+def test_native_member_on_a_python_class_checks_the_receiver(monty_run: RunMonty) -> None:
+    """Assigning through a native member descriptor names the sandbox class that holds it."""
+    code = """
+class Holder:
+    part = complex.real
+
+
+try:
+    Holder().part = 1
+except TypeError as exc:
+    message = str(exc)
+message
+"""
+    assert (
+        monty_run(code)
+        == "descriptor 'real' for 'complex' objects doesn't apply to a 'Holder' object"
+    )
+
+
+def test_snippet_syntax_errors_carry_their_location(monty_run: RunMonty) -> None:
+    """A parse error from ``eval`` names ``<string>`` and the line; bad bytes get PEP 263."""
+    code = """
+results = []
+for source in ['\\n)', b'\\xff']:
+    try:
+        eval(source)
+    except SyntaxError as exc:
+        results.append(str(exc))
+results
+"""
+    expected = [
+        "unmatched ')' (<string>, line 2)",
+        "Non-UTF-8 code starting with '\\xff' on line 1, but no encoding declared; "
+        "see https://peps.python.org/pep-0263/ for details (<string>, line 1)",
+    ]
+    assert monty_run(code) == expected

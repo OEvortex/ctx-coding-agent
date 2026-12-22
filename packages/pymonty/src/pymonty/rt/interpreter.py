@@ -16,7 +16,16 @@ from __future__ import annotations
 
 import threading
 import weakref
-from types import BuiltinMethodType, MethodType, MethodWrapperType
+from types import (
+    BuiltinMethodType,
+    ClassMethodDescriptorType,
+    GetSetDescriptorType,
+    MemberDescriptorType,
+    MethodDescriptorType,
+    MethodType,
+    MethodWrapperType,
+    WrapperDescriptorType,
+)
 from typing import Any
 
 from pymonty.errors import MontySyntaxError
@@ -34,6 +43,7 @@ from pymonty.rt.classes import (
     TypeObject,
     bare_type_name,
     make_object_class,
+    sandbox_type_value,
     type_attribute_error,
     type_object_member,
 )
@@ -185,7 +195,18 @@ _ALLOWED_PRIVATE = frozenset(
 
 #: The descriptor protocol a `property`/`classmethod`/`staticmethod` exposes for explicit calls.
 _DESCRIPTOR_SPECIALS = frozenset({"__get__", "__set__", "__delete__", "__set_name__"})
-_DESCRIPTOR_TYPES = (property, classmethod, staticmethod)
+_DESCRIPTOR_TYPES = (
+    property,
+    classmethod,
+    staticmethod,
+    # The native descriptors a snippet reaches through a class: ``list.append``,
+    # ``complex.real``, ``decimal.Context.prec``.
+    MemberDescriptorType,
+    GetSetDescriptorType,
+    MethodDescriptorType,
+    WrapperDescriptorType,
+    ClassMethodDescriptorType,
+)
 
 #: Messages a host older than the targeted CPython 3.15 words differently, and their 3.15 text.
 #: The sandbox promises one wording whatever interpreter it happens to run on.
@@ -197,6 +218,22 @@ _LEGACY_MESSAGES = {
 
 def _host_type(cls: Any) -> Any:
     return cls.cls if isinstance(cls, NativeClass | TypeObject) else cls
+
+
+def _decode_snippet(source: bytes, filename: str) -> str:
+    """Decode snippet bytes, wording a bad start byte as CPython's tokenizer does."""
+    try:
+        return source.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        line = source.count(b"\n", 0, exc.start) + 1
+        octet = f"\\x{source[exc.start]:02x}"
+        raise MontyExit(
+            EXCEPTION_CLASSES["SyntaxError"](
+                f"Non-UTF-8 code starting with '{octet}' on line {line}, but no encoding "
+                "declared; see https://peps.python.org/pep-0263/ for details",
+                (filename, line, 1, None),
+            )
+        ) from None
 
 
 def _modernise(exc: BaseException) -> BaseException:
@@ -1217,7 +1254,12 @@ class Interpreter:
 
     def eval_Compare(self, node: Node, frame: Frame) -> Any:
         left = self.eval(node["left"], frame)
-        for operator_name, comparator in zip(node["ops"], node["comparators"], strict=True):
+        operator_names = node["ops"]
+        comparators = node["comparators"]
+        if len(operator_names) == 1:
+            # A single comparison is the operator's own result, not a coerced truth value.
+            return ops.compare_op(self, operator_names[0], left, self.eval(comparators[0], frame))
+        for operator_name, comparator in zip(operator_names, comparators, strict=True):
             right = self.eval(comparator, frame)
             if not ops.compare_op(self, operator_name, left, right):
                 return False
@@ -1264,7 +1306,25 @@ class Interpreter:
                 items.extend(self.star_items(value, set_display=factory is set))
             else:
                 items.append(self.eval(elt, frame))
+        if factory is set:
+            return self._build_set(items)
         return factory(items)
+
+    def _build_set(self, items: list[Any]) -> set[Any]:
+        """A set display or comprehension, wording an unhashable element CPython's way."""
+        result: set[Any] = set()
+        for item in items:
+            try:
+                result.add(item)
+            except MontyExit as exc:
+                if isinstance(exc.value, TypeError) and "unhashable" in str(exc.value):
+                    raise MontyExit(self.set_element_error(item, exc.value), exc.entries) from None
+                raise
+            except TypeError as exc:
+                if "unhashable" in str(exc):
+                    raise MontyExit(self.set_element_error(item, exc), []) from None
+                raise MontyExit(_modernise(exc), []) from None
+        return result
 
     def eval_Dict(self, node: Node, frame: Frame) -> Any:
         result: dict[Any, Any] = {}
@@ -1273,11 +1333,36 @@ class Interpreter:
                 mapping = self.eval(value, frame)
                 if isinstance(mapping, dict):
                     result.update(mapping)
-                else:
+                elif isinstance(mapping, SandboxInstance) and mapping.cls.lookup("keys")[0]:
                     for pair_key in self.iterate(mapping):
                         result[pair_key] = ops.getitem(self, mapping, pair_key)
+                elif hasattr(mapping, "keys") and not isinstance(mapping, SandboxInstance):
+                    # A host mapping other than ``dict`` (a ``Mapping``-shaped type).
+                    for pair_key in list(mapping.keys()):
+                        result[pair_key] = mapping[pair_key]
+                else:
+                    # ``{**value}`` needs a mapping, and CPython names the operand it refused.
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["TypeError"](
+                            f"'{self.type_name(mapping)}' object is not a mapping"
+                        ),
+                        [frame.entry()],
+                    )
                 continue
-            result[self.eval(key, frame)] = self.eval(value, frame)
+            item_key = self.eval(key, frame)
+            try:
+                result[item_key] = self.eval(value, frame)
+            except MontyExit as exc:
+                # A sandbox key whose ``__hash__`` refuses reports as a dict key here.
+                if isinstance(exc.value, TypeError) and "unhashable" in str(exc.value):
+                    raise MontyExit(
+                        self.dict_key_error(item_key, exc.value), exc.entries or [frame.entry()]
+                    ) from None
+                raise
+            except TypeError as exc:
+                if "unhashable" in str(exc):
+                    raise MontyExit(self.dict_key_error(item_key, exc), [frame.entry()]) from None
+                raise MontyExit(_modernise(exc), [frame.entry()]) from None
         return result
 
     def eval_Lambda(self, node: Node, frame: Frame) -> Any:
@@ -1591,6 +1676,28 @@ class Interpreter:
             EXCEPTION_CLASSES["NotImplementedError"](f"pattern {kind} is not supported")
         )
 
+    def set_element_error(self, item: Any, exc: BaseException | None = None) -> BaseException:
+        """CPython's wording for an element a set cannot hash."""
+        inner = self.type_name(item)
+        text = str(exc) if exc is not None else ""
+        marker = "unhashable type: "
+        if marker in text:
+            inner = text.split(marker, 1)[1].strip("'\"")
+        return EXCEPTION_CLASSES["TypeError"](
+            f"cannot use '{self.type_name(item)}' as a set element (unhashable type: '{inner}')"
+        )
+
+    def dict_key_error(self, key: Any, exc: BaseException | None = None) -> BaseException:
+        """CPython's wording for a key a dict cannot hash."""
+        inner = self.type_name(key)
+        text = str(exc) if exc is not None else ""
+        marker = "unhashable type: "
+        if marker in text:
+            inner = text.split(marker, 1)[1].strip("'\"")
+        return EXCEPTION_CLASSES["TypeError"](
+            f"cannot use '{self.type_name(key)}' as a dict key (unhashable type: '{inner}')"
+        )
+
     def _unhashable_key_error(self, key: Any, exc: TypeError) -> BaseException:
         """Monty's set-element wording for a mapping-pattern key it cannot hash."""
         text = str(exc)
@@ -1787,6 +1894,23 @@ class Interpreter:
         except BaseException as exc:
             if isinstance(exc, BreakSignal | ContinueSignal | ReturnSignal | GeneratorExitSignal):
                 raise
+            if isinstance(exc, TypeError) and "unhashable" in str(exc):
+                receiver = getattr(func, "__self__", None)
+                if isinstance(receiver, dict) and args:
+                    raise MontyExit(self.dict_key_error(args[0], exc), [frame.entry()]) from None
+            if (
+                isinstance(exc, ValueError)
+                and getattr(func, "__name__", "") == "index"
+                and isinstance(getattr(func, "__self__", None), list | tuple)
+            ):
+                # The reference keeps the older ``list.index(x): x not in list`` wording.
+                receiver = func.__self__
+                raise MontyExit(
+                    EXCEPTION_CLASSES["ValueError"](
+                        f"{interp_type_name(receiver)}.index(x): x not in list"
+                    ),
+                    [frame.entry()],
+                ) from None
             if frame is not None:
                 raise MontyExit(_modernise(exc), [frame.entry()]) from None
             raise MontyExit(_modernise(exc)) from None
@@ -1887,9 +2011,9 @@ class Interpreter:
         from pymonty.parser import parse, parse_expression
 
         if isinstance(source, bytes):
-            source = source.decode("utf-8")
+            source = _decode_snippet(source, "<string>")
         elif isinstance(source, bytearray):
-            source = bytes(source).decode("utf-8")
+            source = _decode_snippet(bytes(source), "<string>")
         if not isinstance(source, str):
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
@@ -1927,11 +2051,18 @@ class Interpreter:
                 else parse(source, "<string>")
             )
         except MontySyntaxError as exc:
-            # ``exec``/``eval`` of unparseable source raises a *catchable* SyntaxError.
+            # ``exec``/``eval`` of unparseable source raises a *catchable* SyntaxError, its
+            # location carried the way CPython's ``<msg> (<string>, line N)`` text shows it.
             message = str(exc) or "invalid syntax"
-            raise MontyExit(
-                EXCEPTION_CLASSES["SyntaxError"](message), self._frame_for(caller)
-            ) from None
+            blamed = exc.traceback()
+            if blamed:
+                first = blamed[0]
+                value: BaseException = EXCEPTION_CLASSES["SyntaxError"](
+                    message, (first.filename, first.line, first.column, first.source_line)
+                )
+            else:
+                value = EXCEPTION_CLASSES["SyntaxError"](message)
+            raise MontyExit(value, self._frame_for(caller)) from None
         saved = self.program
         saved_frame = getattr(self._local, "frame", None)
         self.program = program
@@ -2570,6 +2701,26 @@ class Interpreter:
                     return getattr(obj, name)
                 except AttributeError:
                     raise type_attribute_error(obj, name) from None
+        if name == "__objclass__":
+            # A host descriptor names the class it is defined on, as the sandbox knows that class.
+            owner = getattr(obj, "__objclass__", None)
+            if owner is None:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '__objclass__'"
+                    )
+                )
+            return sandbox_type_value(self, owner)
+        if name == "__qualname__" and not isinstance(obj, type):
+            # A host descriptor carries the qualified name of the class member it was written as.
+            qualified = getattr(obj, "__qualname__", None)
+            if qualified is None:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '__qualname__'"
+                    )
+                )
+            return qualified
         if name == "__class__":
             # A native value reports the type the sandbox knows it by, never the host class.
             return self.native_classes.get(type(obj), type(obj))
@@ -2577,7 +2728,15 @@ class Interpreter:
             obj, MethodType | BuiltinMethodType | MethodWrapperType
         ):
             # A host method keeps its receiver and function: ``[].__iter__.__self__`` is the list.
-            value = getattr(obj, name)
+            # A bound C method has only the receiver: ``[].append`` has no ``__func__``.
+            try:
+                value = getattr(obj, name)
+            except AttributeError:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '{name}'"
+                    )
+                ) from None
             if name == "__self__" and isinstance(value, type):
                 # A classmethod's receiver is a host type: a snippet knows it as its wrapper.
                 return self.native_classes.get(value, value)
@@ -2765,7 +2924,29 @@ class Interpreter:
             if self._descriptor_hook(attr, "__delete__") is not None:
                 # CPython names the missing slot, not the attribute, for a mutation-only member.
                 raise MontyExit(EXCEPTION_CLASSES["AttributeError"]("__set__"))
+        if found:
+            hook = self._descriptor_hook(attr, "__set__")
+            if hook is not None:
+                self.store_native_descriptor(hook, instance, value)
+                return
         instance.attrs[name] = value
+
+    def store_native_descriptor(self, hook: Any, instance: SandboxInstance, value: Any) -> None:
+        """Store through a native data descriptor, naming the sandbox class in its refusal."""
+        try:
+            self.call(hook, (instance, value), {}, None)
+        except MontyExit as exc:
+            message = str(exc.value.args[0]) if getattr(exc.value, "args", ()) else ""
+            if "a 'SandboxInstance' object" in message:
+                # The host descriptor saw our internal value, not the class the snippet knows.
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        message.replace(
+                            "a 'SandboxInstance' object", f"a '{instance.cls.name}' object"
+                        )
+                    )
+                ) from None
+            raise
 
     def delattr(self, obj: Any, name: str) -> None:
         if isinstance(obj, SandboxInstance):
@@ -3127,6 +3308,14 @@ class Interpreter:
         if isinstance(value, SandboxInstance):
             result = self.call_dunder(value, "__index__", ())
             if result is not _NOT_IMPLEMENTED:
+                if not isinstance(result, int):
+                    # CPython names the hook that broke the contract.
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["TypeError"](
+                            f"{value.cls.bare_name()}.__index__() must return an int, "
+                            f"not {self.type_name(result)}"
+                        )
+                    )
                 return int(result)
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
@@ -3640,6 +3829,11 @@ class _ObjectNew:
 
 _OBJECT_NEW = _ObjectNew()
 _OBJECT_INIT = _ObjectNew()
+
+
+def interp_type_name(value: Any) -> str:
+    """The bare type name a reference message quotes."""
+    return "tuple" if isinstance(value, tuple) else "list"
 
 
 #: CPython's ``PY_SSIZE_T_MAX``: the widest value ``__len__`` may return.
