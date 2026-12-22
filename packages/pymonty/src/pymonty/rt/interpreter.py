@@ -2187,9 +2187,10 @@ class Interpreter:
         if get is not None and obj is not None:
             # A host descriptor (a bound method kept on a native class) binds to the instance.
             return get(attr, obj, owner)
-        if callable(attr) and obj is not None:
+        if callable(attr) and obj is not None and not isinstance(attr, SandboxClass | NativeClass):
             # CPython passes the receiver to a class member that is callable but not itself a
-            # descriptor, such as a ``functools.partial`` standing in for a hook.
+            # descriptor, such as a ``functools.partial`` standing in for a hook. A class member
+            # is callable too, but stays unbound, so ``instance.Nested(...)`` builds a plain one.
             return NativeFunction(
                 getattr(attr, "__name__", "call"), lambda *a, **k: attr(obj, *a, **k)
             )
@@ -2667,7 +2668,15 @@ class Interpreter:
             return _GeneratorIterator(self, value)
         if isinstance(value, SandboxInstance):
             found, member = value.cls.lookup("__iter__")
-            if found and member is not None:
+            if found and member is None:
+                # ``__iter__ = None`` disables iteration outright, including the
+                # ``__getitem__`` fallback CPython would otherwise reach.
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"'{self.type_name(value)}' object is not iterable"
+                    )
+                )
+            if found:
                 result = self.call_dunder(value, "__iter__", ())
                 if result is value:
                     # ``__iter__`` returning ``self`` makes the instance its own iterator, as
