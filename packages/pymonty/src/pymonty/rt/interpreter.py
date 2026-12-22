@@ -30,7 +30,10 @@ from pymonty.rt.classes import (
     SandboxFunction,
     SandboxInstance,
     SuperProxy,
+    TypeObject,
     make_object_class,
+    type_attribute_error,
+    type_object_member,
 )
 from pymonty.rt.exceptions import (
     EXCEPTION_CLASSES,
@@ -2023,16 +2026,18 @@ class Interpreter:
 
     # -- attributes
     def getattr(self, obj: Any, name: str) -> Any:
+        if isinstance(obj, SuperProxy):
+            return self.getattr_super_proxy(obj, name)
         if isinstance(obj, SandboxInstance):
             return self.getattr_instance(obj, name)
         if isinstance(obj, SandboxClass):
             return self.getattr_class(obj, name)
-        if isinstance(obj, SuperProxy):
-            return self.getattr_super(obj, name)
         if isinstance(obj, SandboxFunction):
             return self.getattr_function(obj, name)
         if isinstance(obj, SandboxGenerator):
             return self.getattr_generator(obj, name)
+        if isinstance(obj, TypeObject):
+            return self.getattr_type_object(obj, name)
         if isinstance(obj, NativeFunction):
             return self.getattr_native_function(obj, name)
         if isinstance(obj, BoundMethod):
@@ -2147,6 +2152,14 @@ class Interpreter:
         namespace["__annotations__"] = evaluated
         return evaluated
 
+    def unbind_descriptor(self, attr: Any, owner: Any) -> Any:
+        """The member a ``super(cls, Klass)`` read answers, with no instance to bind to."""
+        if isinstance(attr, classmethod):
+            return BoundMethod(attr.__func__, owner, self)
+        if isinstance(attr, staticmethod):
+            return attr.__func__
+        return attr
+
     def bind_descriptor(self, attr: Any, obj: Any, owner: Any) -> Any:
         if isinstance(attr, SandboxFunction):
             return BoundMethod(attr, obj, self)
@@ -2175,18 +2188,11 @@ class Interpreter:
             return cls.namespace.get("__module__", "__main__")
         if name == "__doc__":
             return cls.namespace.get("__doc__")
-        if name == "__bases__":
-            return tuple(cls.bases)
-        if name == "__mro__":
-            return tuple(cls.mro)
+        found_member, member = type_object_member(self, cls, name)
+        if found_member:
+            return member
         if name == "__dict__":
-            raise MontyExit(
-                EXCEPTION_CLASSES["AttributeError"](
-                    f"type object '{cls.name}' has no attribute '__dict__'"
-                )
-            )
-        if name == "mro":
-            return NativeFunction("mro", lambda: list(cls.mro))
+            raise type_attribute_error(cls, "__dict__")
         if name == "__annotations__":
             from pymonty.rt import typing_rt
 
@@ -2216,6 +2222,20 @@ class Interpreter:
             )
         )
 
+    def getattr_super_proxy(self, proxy: SuperProxy, name: str) -> Any:
+        # CPython's ``super.__getattribute__`` searches the receiver's MRO first and only then
+        # the proxy's own type, so ``super().__init__`` is the receiver's and ``__thisclass__``
+        # still comes from ``super``.
+        try:
+            return self.getattr_super(proxy, name)
+        except MontyExit as exc:
+            if not isinstance(exc.value, AttributeError):
+                raise
+            try:
+                return self.getattr_instance(proxy, name)
+            except MontyExit:
+                raise exc from None
+
     def getattr_super(self, proxy: SuperProxy, name: str) -> Any:
         mro = proxy.objtype.mro
         try:
@@ -2225,6 +2245,9 @@ class Interpreter:
         for klass in mro[start:]:
             namespace = klass.namespace
             if name in namespace:
+                if isinstance(proxy.obj, SandboxClass):
+                    # CPython hands a class receiver the member unbound.
+                    return self.unbind_descriptor(namespace[name], proxy.objtype)
                 return self.bind_descriptor(namespace[name], proxy.obj, proxy.objtype)
         fallback = _OBJECT_METHODS.get(name)
         if fallback is not None:
@@ -2281,6 +2304,16 @@ class Interpreter:
             EXCEPTION_CLASSES["AttributeError"](f"'generator' object has no attribute '{name}'")
         )
 
+    def getattr_type_object(self, obj: TypeObject, name: str) -> Any:
+        if name in ("__name__", "__qualname__"):
+            return obj.name
+        if name == "__doc__":
+            return obj.doc
+        found, value = type_object_member(self, obj, name)
+        if found:
+            return value
+        raise type_attribute_error(obj, name)
+
     def getattr_native_function(self, function: NativeFunction, name: str) -> Any:
         if name == "__name__":
             return function.name
@@ -2324,21 +2357,17 @@ class Interpreter:
                         f"'{self.type_name(obj)}' object has no attribute '{name}'"
                     )
                 ) from None
-        if isinstance(obj, type) and name in _CLASS_ATTRIBUTES:
-            # classes.md lets a class decorator read these; the type object carries them.
-            try:
-                if name in ("__bases__", "__base__"):
-                    # The bases are sandbox values, so a host type maps to the wrapper that
-                    # names it: ``Point.__bases__ == (tuple,)``.
-                    mapped = tuple(self.native_classes.get(base, base) for base in obj.__bases__)
-                    return mapped if name == "__bases__" else mapped[0]
-                return getattr(obj, name)
-            except AttributeError:
-                raise MontyExit(
-                    EXCEPTION_CLASSES["AttributeError"](
-                        f"type object '{self.type_name(obj)}' has no attribute '{name}'"
-                    )
-                ) from None
+        if isinstance(obj, type):
+            # classes.md lets a class decorator read these; the type object carries them, and
+            # the bases and MRO map to the sandbox values that name them.
+            found, value = type_object_member(self, obj, name)
+            if found:
+                return value
+            if name in _CLASS_ATTRIBUTES:
+                try:
+                    return getattr(obj, name)
+                except AttributeError:
+                    raise type_attribute_error(obj, name) from None
         if name == "__class__":
             # A native value reports the type the sandbox knows it by, never the host class.
             return self.native_classes.get(type(obj), type(obj))
@@ -2352,6 +2381,8 @@ class Interpreter:
                 )
             )
         if name.startswith("_") and name not in _ALLOWED_DUNDERS and name not in _ALLOWED_PRIVATE:
+            if isinstance(obj, type):
+                raise type_attribute_error(obj, name)
             raise MontyExit(
                 EXCEPTION_CLASSES["AttributeError"](
                     f"'{self.type_name(obj)}' object has no attribute '{name}'"
@@ -2366,6 +2397,8 @@ class Interpreter:
         except MontyExit:
             raise
         except AttributeError:
+            if isinstance(obj, type):
+                raise type_attribute_error(obj, name) from None
             raise MontyExit(
                 EXCEPTION_CLASSES["AttributeError"](
                     f"'{self.type_name(obj)}' object has no attribute '{name}'"

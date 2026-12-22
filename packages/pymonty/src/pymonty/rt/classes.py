@@ -410,6 +410,179 @@ class NativeClass:
         return union_or(self, other, reflected=True)
 
 
+class TypeObject(NativeFunction):
+    """``type`` itself: a builtin function that is also the metaclass of every class.
+
+    A snippet reads a type-object surface off it (``type.__name__``, ``type.__mro__`` and the
+    unbound ``type.mro(cls)``), joins it to unions and subscriptions (``type | int``), and calls
+    it for both the 1- and 3-argument forms, so it has to be a callable that a snippet sees as a
+    class with ``type`` as its own class.
+    """
+
+    __slots__ = ("cls", "interp")
+
+    def __init__(self, name: str, func: Any, cls: type, interp: Any = None) -> None:
+        NativeFunction.__init__(self, name, func)
+        self.cls = cls
+        self.interp = interp
+
+    def display_repr(self) -> str:
+        return "<class 'type'>"
+
+    def __getitem__(self, key: Any) -> Any:
+        from pymonty.rt.typing_rt import subscript_type
+
+        return subscript_type(self.interp, self, key)
+
+
+def sandbox_type_value(interp: Any, cls: type) -> Any:
+    """The object a snippet knows for a host type: its wrapper, ``object`` or ``type``."""
+    if cls is object:
+        return interp.object_class
+    if cls is type:
+        return interp.builtins.get("type", cls)
+    return interp.native_classes.get(cls, cls)
+
+
+def _hidden(interp: Any, cls: type) -> bool:
+    """A host class a snippet never sees in a class tree: the port's own implementation only.
+
+    A type the sandbox has a wrapper for stays visible, so ``datetime`` keeps ``date`` as its
+    base even though both are written as host classes, and an exception class is the value a
+    module hands out, so ``decimal.DecimalException`` stays in the tree.
+    """
+    if cls in interp.native_classes or issubclass(cls, BaseException):
+        return False
+    return getattr(cls, "__module__", "").startswith("pymonty")
+
+
+def native_mro(interp: Any, cls: type) -> list[Any]:
+    return [
+        sandbox_type_value(interp, klass) for klass in cls.__mro__ if not _hidden(interp, klass)
+    ]
+
+
+def native_bases(interp: Any, cls: type) -> tuple[Any, ...]:
+    visible: list[Any] = []
+    for base in cls.__bases__:
+        if _hidden(interp, base):
+            visible.extend(native_bases(interp, base))
+        else:
+            visible.append(sandbox_type_value(interp, base))
+    return tuple(visible)
+
+
+def mro_of(interp: Any, cls: Any) -> list[Any]:
+    """``cls.mro()`` for a sandbox class, a native wrapper or a bare host type."""
+    if isinstance(cls, SandboxClass):
+        return list(cls.mro)
+    if isinstance(cls, (NativeClass, TypeObject)):
+        return native_mro(interp, cls.cls)
+    return native_mro(interp, cls)
+
+
+def bases_of(interp: Any, cls: Any) -> tuple[Any, ...]:
+    if isinstance(cls, SandboxClass):
+        return tuple(cls.bases)
+    if isinstance(cls, (NativeClass, TypeObject)):
+        return native_bases(interp, cls.cls)
+    return native_bases(interp, cls)
+
+
+def bare_type_name(cls: Any) -> str:
+    """``__name__``: what a bound ``mro()`` refusal spells before its parentheses."""
+    if isinstance(cls, SandboxClass):
+        return cls.bare_name()
+    if isinstance(cls, NativeClass):
+        return cls.name
+    if isinstance(cls, TypeObject):
+        return cls.name
+    return getattr(cls, "__name__", str(cls))
+
+
+def type_display(cls: Any) -> str:
+    """CPython's ``tp_name`` for a class: bare under ``builtins``, dotted for a module's type."""
+    if isinstance(cls, SandboxClass):
+        return cls.bare_name()
+    if isinstance(cls, NativeClass):
+        return cls.qualified()
+    if isinstance(cls, TypeObject):
+        return cls.name
+    module = getattr(cls, "__module__", "") or ""
+    qualname = getattr(cls, "__qualname__", "") or bare_type_name(cls)
+    if module in ("", "builtins") or module.startswith("pymonty"):
+        return qualname
+    return f"{module}.{qualname}"
+
+
+def type_attribute_error(cls: Any, name: str) -> MontyExit:
+    """A missing type-object attribute names the class, never the metaclass."""
+    return MontyExit(
+        EXCEPTION_CLASSES["AttributeError"](
+            f"type object '{type_display(cls)}' has no attribute '{name}'"
+        )
+    )
+
+
+def bound_mro(interp: Any, cls: Any) -> NativeFunction:
+    """``Cls.mro()``: CPython's no-argument form, named for the class it was read off."""
+
+    def mro(*args: Any) -> list[Any]:
+        if args:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{bare_type_name(cls)}.mro() takes no arguments ({len(args)} given)"
+                )
+            )
+        return mro_of(interp, cls)
+
+    return NativeFunction("mro", mro)
+
+
+def unbound_mro(interp: Any) -> NativeFunction:
+    """``type.mro(cls)``: the unbound descriptor and its refusals, in CPython's order."""
+
+    def mro(*args: Any, **kwargs: Any) -> list[Any]:
+        if not args:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("unbound method type.mro() needs an argument")
+            )
+        if not isinstance(args[0], SandboxClass | NativeClass | TypeObject | type):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    "descriptor 'mro' for 'type' objects doesn't apply to a "
+                    f"'{interp.type_name(args[0])}' object"
+                )
+            )
+        if kwargs:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("type.mro() takes no keyword arguments")
+            )
+        if len(args) > 1:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"mro() takes exactly one argument ({len(args)} given)"
+                )
+            )
+        return mro_of(interp, args[0])
+
+    return NativeFunction("mro", mro)
+
+
+def type_object_member(interp: Any, cls: Any, name: str) -> tuple[bool, Any]:
+    """The members every type object answers itself: ``mro``, ``__mro__`` and ``__bases__``."""
+    if name == "mro":
+        if cls is interp.builtins.get("type"):
+            return True, unbound_mro(interp)
+        return True, bound_mro(interp, cls)
+    if name == "__mro__":
+        return True, tuple(mro_of(interp, cls))
+    if name in ("__bases__", "__base__"):
+        bases = bases_of(interp, cls)
+        return True, bases if name == "__bases__" else (bases[0] if bases else None)
+    return False, None
+
+
 class SuperProxy(SandboxInstance):
     """The object ``super()`` returns: an instance of ``super`` that reads along the MRO.
 
@@ -464,30 +637,18 @@ class _UnboundMro:
 
 
 class _SuperInit:
-    """``super.__init__``: building the proxy, then standing in for the receiver's ``__init__``.
+    """``super.__init__``: the no-op construction member that ``__new__`` has already satisfied.
 
-    ``instantiate`` runs ``__new__`` and then calls the class's ``__init__`` with the instance it
-    got back, so construction finishes here. Reading ``proxy.__init__`` runs ``__get__`` instead,
-    which answers from the receiver's MRO — the whole point of the proxy.
+    ``__new__`` builds the proxy, so ``instantiate`` then calls this member with the constructor's
+    own arguments and there is nothing left to do. Reading ``super().__init__`` on a proxy means
+    the receiver's MRO method instead, which :meth:`Interpreter.getattr` routes to
+    :meth:`Interpreter.getattr_super`.
     """
 
-    __slots__ = ("interp",)
+    __slots__ = ()
 
-    #: Construction calls this member with the new instance; a receiver reading ``super().__init__``
-    #: must get the MRO's method instead, so the descriptor never binds during instantiation.
-    construction_only = True
-
-    def __init__(self, interp: Any) -> None:
-        self.interp = interp
-
-    def __call__(self, proxy: Any, *args: Any, **kwargs: Any) -> None:
-        del proxy, args, kwargs
-
-    def __get__(self, proxy: Any, owner: Any = None) -> Any:
-        del owner
-        if proxy is None:
-            return self
-        return self.interp.getattr_super(proxy, "__init__")
+    def __call__(self, *args: Any, **kwargs: Any) -> None:
+        del args, kwargs
 
 
 def make_super_type(interp: Any) -> SandboxClass:
@@ -515,7 +676,7 @@ def make_super_type(interp: Any) -> SandboxClass:
         (interp.object_class,),
         {
             "__getattr__": NativeFunction("__getattr__", getattr_),
-            "__init__": _SuperInit(interp),
+            "__init__": _SuperInit(),
             "__new__": NativeFunction("__new__", new),
             "__repr__": NativeFunction("__repr__", repr_),
             # Properties, not instance attributes: a deep copy rebuilds the slots, and the

@@ -571,3 +571,54 @@ b = B()
 (isinstance(b, B), isinstance(b, A), issubclass(B, A), issubclass(B, int))
 """
     assert monty_run(code) == (True, True, True, False)
+
+
+def test_type_object_introspection(monty_run: RunMonty):
+    """``mro``/``__mro__``/``__bases__`` read the same on sandbox and native type objects."""
+    code = """
+from collections import defaultdict
+from datetime import date, datetime
+
+
+class A:
+    pass
+
+
+class B(A):
+    pass
+
+
+try:
+    B.mro(1)
+except TypeError as exc:
+    refusal = str(exc)
+
+(
+    type.mro(type) == [type, object],
+    type.mro(B) == [B, A, object],
+    B.__mro__ == (B, A, object),
+    A.__bases__ == (object,),
+    int.__bases__ == (object,),
+    int.mro() == [int, object],
+    object.__bases__ == (),
+    object.__mro__ == (object,),
+    defaultdict.__bases__ == (dict,),
+    [klass.__name__ for klass in defaultdict.__mro__],
+    datetime.__bases__ == (date,),
+    refusal,
+)
+"""
+    assert monty_run(code) == (
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
+        ["defaultdict", "dict", "object"],
+        True,
+        "B.mro() takes no arguments (1 given)",
+    )
