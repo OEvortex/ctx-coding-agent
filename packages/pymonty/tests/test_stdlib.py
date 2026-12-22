@@ -250,11 +250,8 @@ CPYTHON_CASES: list[tuple[str, str]] = [
     case("types", r"types.SimpleNamespace(a=1).a, types.SimpleNamespace(a=1)"),
     case("ast", r"""ast.literal_eval('[1, {"a": 2}]'), ast.literal_eval('(1, 2)')"""),
     # typing
-    case(
-        "typing",
-        r"len(typing.get_args(typing.Optional[int])), len(typing.get_args(typing.Dict[str, int]))",
-    ),
-    case("typing", r"typing.cast(int, 'x'), typing.get_args(typing.Union[int, str])"),
+    case("typing", r"typing.cast(int, 'x'), typing.TYPE_CHECKING"),
+    case("typing", r"typing.List[int], typing.Dict[str, int]"),
     # os / posixpath / tomllib
     case(
         "os.path",
@@ -281,8 +278,10 @@ SANDBOX_CASES: list[tuple[str, str, object]] = [
     ("sys", "sys.platform", "pymonty"),
     ("sys", "sys.maxsize > 0, sys.byteorder, sys.version_info[0]", (True, "little", 3)),
     ("sys", "sys.float_info.dig, sys.maxunicode", (15, 0x10FFFF)),
-    ("sys", "sys.argv, sys.prefix, sys.executable", ([], "", "")),
-    ("sys", "sys.modules", {}),
+    ("sys", "sys.argv, sys.prefix, sys.executable", (["main.py"], "", "")),
+    ("sys", "sorted(sys.modules), sys.modules['sys'] is sys", (["sys"], True)),
+    # a union of typing forms prints as its members joined by "|", as the reference's does
+    ("typing", "repr(typing.Optional[int]), repr(typing.Union[int, str])", ("int | None", "int | str")),
     (
         "this",
         "this.s.splitlines()[0], len(this.s) > 100",
@@ -307,7 +306,8 @@ ERROR_CASES: list[tuple[str, str, str]] = [
     ("import pathlib\npathlib.Path('x')", "NotImplementedError", "phase P3"),
     ("import os\nos.getcwd()", "NotImplementedError", "phase P3"),
     ("import os\nos.listdir('.')", "NotImplementedError", "phase P3"),
-    ("import os\nos.system('true')", "NotImplementedError", "phase P3"),
+    ("import os\nos.system", "AttributeError", "no attribute 'system'"),
+    ("import typing\ntyping.get_args(typing.Optional[int])", "AttributeError", "no attribute"),
     ("import os\nos.urandom(4)", "NotImplementedError", "phase P3"),
     ("import asyncio\nasyncio.run(1)", "NotImplementedError", "phase P4"),
     ("import io\nio.open('x')", "NotImplementedError", "phase P3"),

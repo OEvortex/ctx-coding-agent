@@ -125,7 +125,6 @@ def test_os_cannot_reach_the_host() -> None:
             "os.mkdir('x')",
             "os.remove('x')",
             "os.rename('a', 'b')",
-            "os.system('true')",
             "os.urandom(2)",
         ):
             with pytest.raises(MontyRuntimeError) as exc_info:
@@ -133,6 +132,10 @@ def test_os_cannot_reach_the_host() -> None:
             assert exc_info.value.exc_type == "NotImplementedError", call
             assert "phase P3" in str(exc_info.value), call
         assert session.feed_run("import os\nos.getenv('PATH', 'missing')") == "missing"
+        # `os.system` is not even a stub: the reference has no such name, so it stays unreachable.
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            session.feed_run("import os\nos.system")
+        assert exc_info.value.exc_type == "AttributeError"
 
 
 def test_dotted_import_attaches_the_child(monty_run: RunMonty) -> None:
