@@ -78,16 +78,23 @@ class Monty:
         if not type_check and type_check_format is not None:
             raise TypeError("type_check_* options require type_check=True")
         zone = _checkout_timezone(timezone, os_policy)
-        if external_modules is not None:
-            raise NotImplementedError("external_modules is part of phase P3 (host modules)")
+        module_store = None if external_modules is None else import_module_store(external_modules)
         del assert_message_annotations
         session = MontySession(
             script_name=script_name, limits=LimitConfig.from_mapping(limits), timezone=zone
         )
+        session.host_modules = module_store
         if type_check:
             session.type_checker = _make_checker(script_name, type_check_format, type_check_color)
             session.type_check_stubs = type_check_stubs
         return session
+
+
+def import_module_store(entries: Any) -> Any:
+    """``external_modules`` as the store the import gate reads."""
+    from pymonty.rt.hostmodules import ModuleStore
+
+    return ModuleStore(entries)
 
 
 def _checkout_format(value: Any) -> str:
@@ -186,6 +193,9 @@ class MontySession:
         # ``checkout(type_check=True)`` installs a checker; every other session has none.
         self.type_checker: Any = None
         self.type_check_stubs: Any = None
+        # ``checkout(external_modules=...)`` installs the session's host modules; a session
+        # without them answers every unknown import itself.
+        self.host_modules: Any = None
 
     def __enter__(self) -> MontySession:
         return self
@@ -242,6 +252,7 @@ class MontySession:
         self._globals.update(provided)
         program = parse(code, self.script_name)
         interp = self._interpreter(make_sink(print_callback), externals)
+        interp.host_modules = self.host_modules
         # A mount belongs to the feed it was passed to, so the session's own table comes back
         # afterwards; a feed with neither mount nor cwd runs on the session's table.
         mounted = mount is not None or cwd is not None
