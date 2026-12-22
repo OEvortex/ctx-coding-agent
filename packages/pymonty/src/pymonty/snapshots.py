@@ -718,6 +718,7 @@ def feed_start(session: Any, code: str, **kwargs: Any) -> Any:
     session._globals.update(provided)
     program = parse(code, session.script_name)
     interp = session._interpreter(make_sink(kwargs.get("print_callback")), externals)
+    interp.host_modules = session.host_modules
     filesystem.begin_feed()
     interp.fs = filesystem
     interp.program = program

@@ -1,9 +1,9 @@
-"""The import gate: only modules the sandbox itself implements are reachable.
+"""The import gate: the modules the sandbox implements, then the host's, then nothing.
 
 Real ``os``, ``sys``, ``socket``, ``subprocess`` and ``importlib`` never exist here, so the gate
-resolves names only against the table in :mod:`pymonty.rt.stdlib`. A module the reference has but
-this port does not, and a host module that arrives in phase P3, get different errors: the first
-says why it is missing, the second names the phase that will add it.
+resolves names against the table in :mod:`pymonty.rt.stdlib` first, then against the session's
+``external_modules`` and the working directory's module files (:mod:`pymonty.rt.hostmodules`). A
+module the reference has but this port leaves out says why it is missing.
 
 Dotted names work the way CPython's do: ``import html.entities`` binds ``html`` and attaches the
 child to it, ``os.path`` is the same object as ``posixpath``, and a resolved module is created once
@@ -31,13 +31,13 @@ _REGISTRY: dict[str, Any] = {**BUILDERS, "dataclasses": build_dataclasses}
 
 
 def import_module(interp: Any, dotted: str) -> SandboxModule:
-    """Resolve ``import dotted`` against the allowlist."""
+    """Resolve ``import dotted``: the sandbox's own modules first, then the host's."""
     canonical = ALIASES.get(dotted, dotted)
     module = interp._modules.get(canonical)
     if module is None:
         factory = _REGISTRY.get(canonical)
         if factory is None:
-            raise _missing(dotted)
+            return _import_host(interp, dotted)
         module = factory(interp)
         module.name = canonical
         interp._modules[canonical] = module
@@ -94,6 +94,16 @@ def _attach(interp: Any, canonical: str, module: SandboxModule) -> None:
         parent.attrs.setdefault(child, module)
 
 
+def _import_host(interp: Any, dotted: str) -> SandboxModule:
+    """A module no builder implements: the host's answer, its file, or ``ModuleNotFoundError``."""
+    from pymonty.rt.hostmodules import import_host_module
+
+    hosted = import_host_module(interp, dotted)
+    if hosted is None:
+        raise _missing(dotted)
+    return hosted
+
+
 def _missing(dotted: str) -> MontyExit:
     top = dotted.split(".")[0]
     if dotted == "gc" or top in BLOCKED:
@@ -118,8 +128,4 @@ def _missing(dotted: str) -> MontyExit:
                 f"No module named '{dotted}'; '{top}' is not a package"
             )
         )
-    return MontyExit(
-        EXCEPTION_CLASSES["ModuleNotFoundError"](
-            f"No module named '{dotted}' (host modules arrive in phase P3)"
-        )
-    )
+    return MontyExit(EXCEPTION_CLASSES["ModuleNotFoundError"](f"No module named '{dotted}'"))
