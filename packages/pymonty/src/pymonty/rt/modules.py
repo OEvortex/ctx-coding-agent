@@ -16,7 +16,7 @@ from typing import Any
 
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 from pymonty.rt.stdlib import ALIASES, BLOCKED, BUILDERS, UNSUPPORTED
-from pymonty.rt.stdlib._facade import SandboxModule
+from pymonty.rt.stdlib._facade import SandboxModule, stamp_module
 
 __all__ = ["SandboxModule", "available", "build_dataclasses", "import_from", "import_module"]
 
@@ -40,6 +40,7 @@ def import_module(interp: Any, dotted: str) -> SandboxModule:
             return _import_host(interp, dotted)
         module = factory(interp)
         module.name = canonical
+        stamp_module(canonical, module.attrs)
         interp._modules[canonical] = module
         if canonical == "dataclasses":
             builtins = getattr(interp, "builtins", None)
