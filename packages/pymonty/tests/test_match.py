@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
 from conftest import RunMonty
+from pymonty import MontyRuntimeError
 
 
 def test_literal_and_singleton_patterns(monty_run: RunMonty):
@@ -111,6 +113,43 @@ def describe(value):
 describe(Point(0, 0)), describe(Point(0, 4)), describe(Point(1, 2)), describe(3)
 """
     assert monty_run(code) == ("origin", "y axis 4", "point 1,2", "other")
+
+
+def test_class_pattern_arity_without_match_args(monty_run: RunMonty):
+    """A class with no ``__match_args__`` accepts no positional sub-patterns."""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("class Plain:\n    pass\nmatch Plain():\n    case Plain(x):\n        pass")
+    assert str(exc_info.value) == "TypeError: Plain() accepts 0 positional sub-patterns (1 given)"
+    assert (
+        monty_run(
+            "class Plain:\n    pass\nmatch Plain():\n    case Plain():\n        ok = True\nok"
+        )
+        is True
+    )
+
+
+def test_sequence_pattern_takes_the_length_first(monty_run: RunMonty):
+    """An empty sequence pattern asks for the length, so a huge ``range`` overflows."""
+    code = """
+import sys
+try:
+    match range(-sys.maxsize - 1, sys.maxsize):
+        case []:
+            result = 'empty'
+except OverflowError as exc:
+    result = str(exc)
+result
+"""
+    import time
+
+    started = time.monotonic()
+    assert monty_run(code) == "Python int too large to convert to C ssize_t"
+    assert time.monotonic() - started < 5
+    assert monty_run("match range(3):\n    case [a, b, c]:\n        ok = (a, b, c)\nok") == (
+        0,
+        1,
+        2,
+    )
 
 
 def test_guard(monty_run: RunMonty):

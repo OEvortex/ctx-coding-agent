@@ -124,6 +124,21 @@ _FIELD_REFUSED = {
 }
 
 
+_HASH_MISSING = object()
+
+
+def _declared(value: Any) -> bool:
+    """Did the class body itself write a usable ``__eq__``?
+
+    A sandbox function is not host-callable, so ``callable()`` alone would miss it.
+    """
+    from pymonty.rt.classes import BoundMethod, NativeFunction, SandboxFunction
+
+    if isinstance(value, SandboxFunction | NativeFunction | BoundMethod):
+        return True
+    return callable(value)
+
+
 def field_marker(**kwargs: Any) -> SandboxField:
     """``dataclasses.field(...)``: ``default``/``default_factory``, everything else refused."""
     for name in _FIELD_REFUSED:
@@ -186,7 +201,7 @@ def make_dataclass_decorator(interp: Any) -> Any:
         key = (bool(eq), bool(frozen), cls is None)
         if cls is not None and key in wrappers:
             return apply_dataclass(interp, cls, eq=bool(eq), frozen=bool(frozen))
-        wrap = _wrap(interp, bool(eq), bool(frozen))
+        wrap = _decorator_wrap(interp, bool(eq), bool(frozen))
         wrappers[key] = wrap
         if cls is None:
             # ``dataclass(frozen=True) is dataclass(frozen=True)``: one wrapper per option set.
@@ -196,9 +211,17 @@ def make_dataclass_decorator(interp: Any) -> Any:
     return dataclass
 
 
-def _wrap(interp: Any, eq: bool, frozen: bool) -> Any:
-    def wrap(klass: Any) -> Any:
-        return apply_dataclass(interp, klass, eq=eq, frozen=frozen)
+def _decorator_wrap(interp: Any, eq: bool, frozen: bool) -> Any:
+    """The wrapper ``dataclass(...)`` returns, spelled as CPython's is.
+
+    The parameter is ``cls`` so ``dataclass(frozen=True)(cls=C)`` works, and the qualname is
+    ``dataclass.<locals>.wrap`` because the binder's argument error quotes it.
+    """
+
+    def wrap(cls: Any) -> Any:
+        return apply_dataclass(interp, cls, eq=eq, frozen=frozen)
+
+    wrap.__qualname__ = "dataclass.<locals>.wrap"
 
     return NativeFunction("dataclass", wrap)
 
@@ -258,7 +281,7 @@ def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
     # The mapping a snippet reads: ``name -> Field``, in definition order.
     cls.namespace["__dataclass_fields__"] = {item.name: item for item in fields}
     cls.is_dataclass = True
-    cls.dataclass_params = _Params(eq=eq, frozen=frozen)
+    cls.dataclass_params = _DataclassParams(eq=eq, frozen=frozen)
     cls.namespace["__dataclass_params__"] = cls.dataclass_params
     # The generated methods keep this snapshot, taken as each field was adopted: a shared
     # ``field()`` object may be adopted again (even twice by one class) and change its name.
@@ -285,17 +308,20 @@ def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
         )
     if not callable(written.get("__repr__")):
         cls.namespace["__repr__"] = _make_repr(interp, cls, specs)
-    body_eq = callable(written.get("__eq__"))
+    body_eq = _declared(written.get("__eq__"))
+    body_hash = written.get("__hash__") if "__hash__" in written else _HASH_MISSING
     if eq and not body_eq:
         cls.namespace["__eq__"] = _make_eq(interp, cls, specs)
-        if "__hash__" in written:
-            # A ``__hash__`` the body declares is kept: only the ``None`` that pairs with a
-            # body ``__eq__`` is the class machinery's own opt-out for the decorator to replace.
-            pass
-        elif frozen:
-            cls.namespace["__hash__"] = _make_hash(interp, cls, specs)
-        else:
-            cls.namespace["__hash__"] = None
+    if eq:
+        # CPython's ``has_explicit_hash``: a body ``None`` beside a body ``__eq__`` is the
+        # opt-out ``type`` inserted, not something the author wrote, so the decorator replaces
+        # it. A ``None`` with no ``__eq__`` beside it survives.
+        explicit = body_hash is not _HASH_MISSING and (body_hash is not None or not body_eq)
+        if not explicit:
+            if frozen:
+                cls.namespace["__hash__"] = _make_hash(interp, cls, specs)
+            else:
+                cls.namespace["__hash__"] = None
     if frozen:
         setattr_fn, delattr_fn = _frozen_setattr(interp, cls, specs)
         cls.namespace["__setattr__"] = setattr_fn
@@ -305,7 +331,7 @@ def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
     return cls
 
 
-class _Params:
+class _DataclassParams:
     """``__dataclass_params__``: CPython's ten flags, normalised to what the decorator acted on."""
 
     __slots__ = (
@@ -526,8 +552,10 @@ def _make_repr(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
             return "..."
         active.add(id(instance))
         try:
+            # Ordinary attribute access, as CPython's generated ``__repr__`` uses: an unset
+            # field raises, and ``__class__`` answers the class object.
             parts = [
-                f"{item.name}={interp.repr_value(instance.attrs.get(item.name))}"
+                f"{item.name}={interp.repr_value(interp.getattr(instance, item.name))}"
                 for item in fields
             ]
         finally:
@@ -542,11 +570,15 @@ def _make_eq(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
     namespace: dict[str, Any] = {}
 
     def dc_eq(instance: Any, other: Any) -> Any:
+        if instance is other:
+            # CPython compares the field tuples, and a tuple of identical items is equal
+            # without recursing, which is what keeps ``cyc == cyc`` from overflowing.
+            return True
         if not isinstance(other, SandboxInstance) or other.cls is not cls:
             return NotImplemented
         for item in fields:
-            left = instance.attrs.get(item.name)
-            right = other.attrs.get(item.name)
+            left = interp.getattr(instance, item.name)
+            right = interp.getattr(other, item.name)
             if not interp.rich_eq(left, right):
                 return False
         return True
