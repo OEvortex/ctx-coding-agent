@@ -616,7 +616,26 @@ def compare_op(interp: Any, op: str, left: Any, right: Any) -> Any:
     return compare(interp, op, left, right, raw=True)
 
 
+_DICT_ITEMS = type({}.items())
+
+
 def contains(interp: Any, needle: Any, haystack: Any) -> bool:
+    if isinstance(haystack, _DICT_ITEMS) and isinstance(needle, tuple) and len(needle) == 2:
+        # ``(key, value) in d.items()`` hashes the key, so an unhashable one is refused.
+        from pymonty.rt.exceptions import EXCEPTION_CLASSES
+
+        try:
+            hash(needle[0])
+        except MontyExit as exc:
+            raise interp.fail(interp.dict_key_error(needle[0], exc.value)) from None
+        except TypeError as exc:
+            raise interp.fail(interp.dict_key_error(needle[0], exc)) from None
+        except Exception:  # pragma: no cover - defensive: no other hash failure is expected
+            raise interp.fail(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"cannot use '{interp.type_name(needle[0])}' as a dict key"
+                )
+            ) from None
     if _is_instance(interp, haystack):
         result = interp.call_dunder(haystack, "__contains__", (needle,))
         if result is not _NOT_IMPLEMENTED:

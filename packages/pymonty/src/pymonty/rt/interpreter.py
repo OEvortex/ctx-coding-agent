@@ -1293,9 +1293,21 @@ class Interpreter:
                 mapping = self.eval(value, frame)
                 if isinstance(mapping, dict):
                     result.update(mapping)
-                else:
+                elif isinstance(mapping, SandboxInstance) and mapping.cls.lookup("keys")[0]:
                     for pair_key in self.iterate(mapping):
                         result[pair_key] = ops.getitem(self, mapping, pair_key)
+                elif hasattr(mapping, "keys") and not isinstance(mapping, SandboxInstance):
+                    # A host mapping other than ``dict`` (a ``Mapping``-shaped type).
+                    for pair_key in list(mapping.keys()):
+                        result[pair_key] = mapping[pair_key]
+                else:
+                    # ``{**value}`` needs a mapping, and CPython names the operand it refused.
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["TypeError"](
+                            f"'{self.type_name(mapping)}' object is not a mapping"
+                        ),
+                        [frame.entry()],
+                    )
                 continue
             item_key = self.eval(key, frame)
             try:
