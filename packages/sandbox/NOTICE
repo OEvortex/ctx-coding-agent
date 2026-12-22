@@ -1,0 +1,112 @@
+ctx-sandbox NOTICE
+==================
+
+This package is released under the Apache License 2.0 (see the repository's `LICENSE`). It also
+contains code derived from CPython, which the Python Software Foundation licenses under the PSF
+License Version 2 — not under the Apache License 2.0.
+
+Files containing CPython-derived code
+-------------------------------------
+
+- `src/sandbox/rt/stdlib/maths.py`
+  - `decimal` — the `Decimal` arithmetic, context, signal, rounding and format mini-language
+    algorithms are ported from CPython 3.14's `Lib/_pydecimal.py`.
+  - `random` — the MT19937 core, its seeding rules and the distribution method bodies are ported
+    from CPython 3.14's `Lib/random.py` (and the seeding behaviour of its C `_random` module).
+  - `statistics` — `mean`, `median`, `mode`, `quantiles`, `variance`/`stdev` and the exact
+    `Fraction` internals are ported from CPython 3.14's `Lib/statistics.py`.
+
+  Each ported section carries a docstring credit naming the source module. The CPython version
+  the ports were taken from and verified against is 3.14; the recorded expectations in
+  `tests/data/maths_parity.jsonl` were produced with that interpreter.
+
+Every other module in this package is an independent implementation that matches CPython's
+observable behaviour (messages, reprs, divergences the reference documents own); matching
+behaviour is not derived code. Any future file that ports CPython source must be added to the
+list above.
+
+Python Software Foundation License
+----------------------------------
+
+The PSF License Version 2 text is published with the CPython documentation at
+<https://docs.python.org/3.14/license.html>, and CPython ships it as `LICENSE` in every source
+distribution (<https://github.com/python/cpython/blob/3.14/LICENSE>). That licence, not the
+Apache License 2.0, governs the ported sections listed above.
+
+Licence text
+------------
+
+The PSF License Version 2, which covers the CPython-derived code listed above, is reproduced
+below.
+
+    PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2
+
+    1. This LICENSE AGREEMENT is between the Python Software Foundation ("PSF"), and
+       the Individual or Organization ("Licensee") accessing and otherwise using this
+       software ("Python") in source or binary form and its associated documentation.
+
+    2. Subject to the terms and conditions of this License Agreement, PSF hereby
+       grants Licensee a nonexclusive, royalty-free, world-wide license to reproduce,
+       analyze, test, perform and/or display publicly, prepare derivative works,
+       distribute, and otherwise use Python alone or in any derivative version,
+       provided, however, that PSF's License Agreement and PSF's notice of copyright,
+       i.e., "Copyright (c) 2001 Python Software Foundation; All Rights Reserved" are
+       retained in Python alone or in any derivative version prepared by Licensee.
+
+    3. In the event Licensee prepares a derivative work that is based on or
+       incorporates Python or any part thereof, and wants to make the derivative work
+       available to others as provided herein, then Licensee hereby agrees to include
+       in any such work a brief summary of the changes made to Python.
+
+    4. PSF is making Python available to Licensee on an "AS IS" basis. PSF MAKES NO
+       REPRESENTATIONS OR WARRANTIES, EXPRESS OR IMPLIED. BY WAY OF EXAMPLE, BUT NOT
+       LIMITATION, PSF MAKES NO AND DISCLAIMS ANY REPRESENTATION OR WARRANTY OF
+       MERCHANTABILITY OR FITNESS FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF PYTHON
+       WILL NOT INFRINGE ANY THIRD PARTY RIGHTS.
+
+    5. PSF SHALL NOT BE LIABLE TO LICENSEE OR ANY OTHER USERS OF PYTHON FOR ANY
+       INCIDENTAL, SPECIAL, OR CONSEQUENTIAL DAMAGES OR LOSS AS A RESULT OF MODIFYING,
+       DISTRIBUTING, OR OTHERWISE USING PYTHON, OR ANY DERIVATIVE THEREOF, EVEN IF
+       ADVISED OF THE POSSIBILITY THEREOF.
+
+    6. This License Agreement will automatically terminate upon a material breach of
+       its terms and conditions.
+
+    7. Nothing in this License Agreement shall be deemed to create any relationship of
+       agency, partnership, or joint venture between PSF and Licensee. This License
+       Agreement does not grant permission to use PSF trademarks or trade name in a
+       trademark sense to endorse or promote products or services of Licensee, or any
+       third party.
+
+    8. By copying, installing or otherwise using Python, Licensee agrees to be bound by
+       the terms and conditions of this License Agreement.
+
+Changes from CPython's versions: the modules are restructured as sandbox-native
+implementations over this package's own object model (`rt/classes.py`), typed with `sandbox`
+refresh rules, and reduced to the surface the reference sandbox documents. The algorithms and
+their results, including `Decimal` arithmetic and a seeded `random` stream, are unchanged.
+
+The `string`, `textwrap`, `difflib`, `fnmatch`, `html`, `html.parser` and `_markupbase` modules
+of `sandbox` are CPython 3.15's own standard-library source, the copies the reference vendors
+under `crates/monty/stdlib/Lib` (with the patches in its `stdlib/patches`). They are embedded in
+`rt/stdlib/texts.py` and compiled and run by the sandbox on first import, so they carry the PSF
+licence above. Changes from CPython's versions: only the ones the reference's patches make
+(`difflib` never colours its output, since there is no `_colorize` module in the sandbox).
+
+Parts of the `times` seam in `rt/stdlib/times.py` are ports of CPython sources and carry the
+same licence: `token.py` and `stat.py` are the reference sandbox's vendored copies embedded
+verbatim; the `strptime` week arithmetic, its `%z` grammar and its directive table follow
+`Lib/_strptime.py`; `ast.literal_eval` walks CPython's literal grammar in the order
+`Lib/ast.py` does; and `types.resolve_bases`, `prepare_class` and `new_class` are
+`Lib/types.py`'s pure-Python versions over this package's object model.
+
+`tomllib` in `rt/stdlib/data.py` is a port of CPython 3.14's `Lib/tomllib/_parser.py` (the
+version the reference vendors), rewritten over this package's object model: the grammar, the
+error messages with their positions and the value types follow it, so it carries the PSF licence
+above. `json` and `csv` in the same file are sandbox-native implementations with the same
+provenance: their surface follows CPython's `Lib/json` and `Modules/_csv.c` behaviour, message
+for message.
+
+The `re`, `string`, `textwrap`, `unicodedata`, `keyword`, `shlex`, `quopri`, `colorsys`, `this`,
+`base64`, `binascii` and `hashlib` modules in `rt/stdlib/` are not copies: they are facades over
+the CPython standard library the interpreter runs on, which is itself PSF licensed.

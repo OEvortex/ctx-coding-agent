@@ -57,12 +57,12 @@ select = [
 "packages/ctx/src/ctx/ai/_httpcore_patch.py" = ["N806", "N812", "SIM117", "RUF002", "RUF003", "B009", "E501"]
 "packages/code/**" = ["RUF001", "RUF003"]
 "packages/term/**" = ["RUF001", "RUF003"]
-# pymonty's evaluator dispatches on grammar production names (`exec_Assign`, `eval_BinOp`,
+# sandbox's evaluator dispatches on grammar production names (`exec_Assign`, `eval_BinOp`,
 # `__init__` closures that become sandbox methods) and so does the checker's `ast` handler table
 # (`_stmt_AsyncFor`), and it bridges host exceptions out of native operations on purpose, which is
 # what BLE001 demands be deliberate. N818 is `MontyShutdown`, which must keep pydantic_monty's
 # name.
-"packages/pymonty/**" = ["N802", "N807", "N815", "BLE001", "N818"]
+"packages/sandbox/**" = ["N802", "N807", "N815", "BLE001", "N818"]
 
 [tool.ruff.lint.isort]
 split-on-trailing-comma = false

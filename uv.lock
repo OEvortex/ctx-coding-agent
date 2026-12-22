@@ -13,7 +13,7 @@ resolution-markers = [
 [manifest]
 members = [
     "ctx-agent",
-    "ctx-pymonty",
+    "ctx-sandbox",
     "ctx-sdk",
     "ctx-term",
 ]
@@ -480,9 +480,9 @@ requires-dist = [
 ]
 
 [[package]]
-name = "ctx-pymonty"
+name = "ctx-sandbox"
 version = "0.1.0"
-source = { editable = "packages/pymonty" }
+source = { editable = "packages/sandbox" }
 
 [[package]]
 name = "ctx-sdk"
