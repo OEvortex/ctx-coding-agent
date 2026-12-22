@@ -86,8 +86,18 @@ def expose_public(interp: Any, host: Any, *, skip: tuple[str, ...] = ()) -> dict
     }
 
 
+def stamp_module(name: str, attrs: dict[str, Any]) -> None:
+    """Give every function of a module its ``__module__``, as CPython's own do."""
+    from pymonty.rt.classes import ModuleFunction
+
+    for value in attrs.values():
+        if isinstance(value, ModuleFunction) and value.module is None:
+            value.module = name
+
+
 def module(name: str, attrs: dict[str, Any]) -> SandboxModule:
     """Assemble a module, giving every type it exports the qualified name CPython would show."""
+    stamp_module(name, attrs)
     for key, attribute in attrs.items():
         if not isinstance(attribute, NativeClass) or attribute.display is not None:
             continue

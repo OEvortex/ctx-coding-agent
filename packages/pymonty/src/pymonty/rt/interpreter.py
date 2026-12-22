@@ -2613,6 +2613,13 @@ class Interpreter:
     def getattr_native_function(self, function: NativeFunction, name: str) -> Any:
         if name == "__name__":
             return function.name
+        if name == "__qualname__":
+            # A builtin has no nested spelling: its qualname is its name.
+            return getattr(function, "qualname", None) or function.name
+        if name == "__module__":
+            # A reimplemented module's function belongs to that module, a port builtin to
+            # ``builtins``.
+            return getattr(function, "module", None) or "builtins"
         if name == "__doc__":
             return function.doc
         raise MontyExit(

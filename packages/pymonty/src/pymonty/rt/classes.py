@@ -379,7 +379,14 @@ class BoundNativeCall:
 class ModuleFunction(NativeFunction):
     """A reimplemented module's function; CPython's pure-Python modules repr these as functions."""
 
-    __slots__ = ()
+    __slots__ = ("module",)
+
+    def __init__(
+        self, name: str, func: Any, doc: str | None = None, no_receiver: bool = False
+    ) -> None:
+        super().__init__(name, func, doc, no_receiver)
+        #: The module that owns it, filled in when the module is built (``__module__``).
+        self.module: str | None = None
 
     def display_repr(self) -> str:
         return f"<function {self.name} at {hex(id(self))}>"
