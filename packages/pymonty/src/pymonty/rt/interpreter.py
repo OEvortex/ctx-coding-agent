@@ -1676,7 +1676,7 @@ class Interpreter:
             )
         )
 
-    def bind_descriptor(self, attr: Any, obj: Any, owner: SandboxClass) -> Any:
+    def bind_descriptor(self, attr: Any, obj: Any, owner: Any) -> Any:
         if isinstance(attr, SandboxFunction):
             return BoundMethod(attr, obj, self)
         if isinstance(attr, NativeFunction):
