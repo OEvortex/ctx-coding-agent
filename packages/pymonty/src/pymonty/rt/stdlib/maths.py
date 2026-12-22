@@ -435,9 +435,9 @@ def _trap(ctx: _Context, *conditions: type[DecimalException]) -> None:
     listed = [item for item in _MESSAGE_ORDER if item in trapped]
     message = "[" + ", ".join(f"<class 'decimal.{item.__name__}'>" for item in listed) + "]"
     signals = {_CONDITIONS.get(item, item) for item in trapped}
-    first = next(item for item in _SIGNAL_ORDER if item in signals)
-    # The class names the first trapped condition, as `_pydecimal` raises per condition.
-    raise next(item for item in trapped if _CONDITIONS.get(item, item) is first)(message)
+    # The class is the first trapped signal, so a `DivisionUndefined` raises `InvalidOperation`
+    # (and never a `ZeroDivisionError`); only the message names the condition itself.
+    raise next(item for item in _SIGNAL_ORDER if item in signals)(message)
 
 
 #: C ``_decimal``'s ``signal_map`` order: the class a trapped operation raises.

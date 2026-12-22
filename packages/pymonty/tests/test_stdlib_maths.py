@@ -363,10 +363,9 @@ DECIMAL_ERRORS = [
         "InvalidOperation",
         "[<class 'decimal.InvalidOperation'>]",
     ),
-    # `str(exc)` carries the reference's condition name; `type(exc).__name__` is this port's
-    # class for it, which the display maps onto the sandbox exception table
-    ("decimal.Decimal('abc')", "ConversionSyntax", "[<class 'decimal.ConversionSyntax'>]"),
-    ("decimal.Decimal('')", "ConversionSyntax", "[<class 'decimal.ConversionSyntax'>]"),
+    # the trapped signal names the class; only the message carries the condition's own name
+    ("decimal.Decimal('abc')", "InvalidOperation", "[<class 'decimal.ConversionSyntax'>]"),
+    ("decimal.Decimal('')", "InvalidOperation", "[<class 'decimal.ConversionSyntax'>]"),
     ("decimal.Decimal(None)", "TypeError", "conversion from NoneType to Decimal is not supported"),
     ("decimal.Decimal([1])", "ValueError", "argument must be a sequence of length 3"),
     (
@@ -381,7 +380,7 @@ DECIMAL_ERRORS = [
     ),
     (
         "decimal.Decimal(0) / decimal.Decimal(0)",
-        "DivisionUndefined",
+        "InvalidOperation",
         "[<class 'decimal.DivisionUndefined'>]",
     ),
     (
