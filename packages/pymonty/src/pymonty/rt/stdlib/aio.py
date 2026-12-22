@@ -26,6 +26,7 @@ has none.
 
 from __future__ import annotations
 
+import asyncio
 import collections
 import contextlib
 import inspect
@@ -1037,7 +1038,22 @@ def host_future(value: Any) -> Any:
         return value
     if inspect.iscoroutine(value):
         return Future(lambda: _drive_host_coroutine(value))
+    if isinstance(value, asyncio.Future):
+        # The reference's host hands back its own ``asyncio.Future`` for an async external call
+        # (``scripts/test_fixtures.py``), so one that is already settled crosses as a settled
+        # sandbox future and a pending one is read when the scheduler polls it.
+        if value.done() and value.exception() is None:
+            return Future(None, value.result())
+        return Future(lambda: _read_host_future(value))
     return None
+
+
+def _read_host_future(future: Any) -> Any:
+    """One host future's outcome, as the value a sandbox future resolves to or raises."""
+    error = future.exception()
+    if error is not None:
+        raise error
+    return future.result()
 
 
 def _drive_host_coroutine(coroutine: Any) -> Any:
