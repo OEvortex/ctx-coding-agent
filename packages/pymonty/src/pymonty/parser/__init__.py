@@ -166,6 +166,7 @@ class _Gate(ast.NodeVisitor):
         self.in_async_def = 0
         self.loop_depth = 0
         self.function_depth = 0
+        self.class_depth = 0
         self.match_subject_pending = False
 
     # -- annotations are their own scope
@@ -261,9 +262,10 @@ class _Gate(ast.NodeVisitor):
         self.generic_visit(node)
 
     def _awaiting_scope(self, kind: str, node: ast.AST) -> None:
+        """Visit an ``async def`` body: its own await scope, and a function scope of its own."""
         self.await_scope.append(kind)
         try:
-            self.generic_visit(node)
+            self._scoped(node)
         finally:
             self.await_scope.pop()
 
@@ -363,9 +365,11 @@ class _Gate(ast.NodeVisitor):
             if keyword.arg is None:
                 raise _reject("**kwargs in a class header", "not supported")
         self.await_scope.append("class")
+        self.class_depth += 1
         try:
             self._scoped(node, function=False)
         finally:
+            self.class_depth -= 1
             self.await_scope.pop()
 
     # -- loops
@@ -423,7 +427,9 @@ class _Gate(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if self.function_depth:
+        # A star import binds into the executing frame's globals, so CPython's compiler allows it
+        # only where a module body runs — not in a function or a class body nested anywhere.
+        if self.function_depth or self.class_depth:
             for alias in node.names:
                 if alias.name == "*":
                     raise self._syntax("import * only allowed at module level", node)

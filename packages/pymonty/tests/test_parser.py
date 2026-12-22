@@ -191,3 +191,38 @@ def test_an_undefined_future_feature_is_refused(pool: Monty, feature: str, line:
 )
 def test_a_well_placed_future_import_still_parses(pool: Monty, code: str) -> None:
     feed(pool, code)
+
+
+STAR = "import * only allowed at module level"
+
+
+@pytest.mark.parametrize(
+    ("code", "line"),
+    [
+        ("def f():\n    from math import *", 2),
+        ("class C:\n    from math import *", 2),
+        ("async def f():\n    from math import *", 2),
+        ("def f():\n    class C:\n        from math import *", 3),
+    ],
+)
+def test_a_star_import_is_refused_outside_a_module_body(pool: Monty, code: str, line: int) -> None:
+    assert blame(pool, code) == (STAR, line)
+
+
+@pytest.mark.parametrize(
+    ("expression", "line"),
+    [
+        ("exec('def h():\\n    from math import *')", 2),
+        ("exec('class C:\\n    from math import *')", 2),
+        ("exec('def f():\\n    class C:\\n        from math import *')", 3),
+    ],
+)
+def test_a_star_import_error_names_the_snippet_line(
+    pool: Monty, expression: str, line: int
+) -> None:
+    assert caught(pool, expression) == f"{STAR} (<string>, line {line})"
+
+
+def test_a_star_import_runs_where_a_module_body_does(pool: Monty) -> None:
+    assert feed(pool, "from math import *\nfloor(1.5)") == 1
+    assert feed(pool, "exec('from math import *')") is None
