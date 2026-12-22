@@ -164,10 +164,10 @@ _OPTIONS_REFUSED = {
 
 
 def make_dataclass_decorator(interp: Any) -> Any:
-    wrappers: dict[tuple[Any, ...], Any] = {}
+    wrappers: dict[tuple[bool, bool], Any] = {}
 
     def dataclass(
-        cls: Any = None, *, eq: bool = True, frozen: bool = False, **options: Any
+        cls: Any = None, /, *, eq: bool = True, frozen: bool = False, **options: Any
     ) -> Any:
         for name in _OPTIONS_REFUSED:
             if name in options and options[name] is not _OPTIONS_REFUSED[name]:
@@ -183,24 +183,19 @@ def make_dataclass_decorator(interp: Any) -> Any:
                     f"dataclass() got an unexpected keyword argument '{next(iter(options))}'"
                 )
             )
-        key = (bool(eq), bool(frozen), cls is None)
-        if cls is not None and key in wrappers:
-            return apply_dataclass(interp, cls, eq=bool(eq), frozen=bool(frozen))
-        wrap = _wrap(interp, bool(eq), bool(frozen))
-        wrappers[key] = wrap
-        if cls is None:
-            # ``dataclass(frozen=True) is dataclass(frozen=True)``: one wrapper per option set.
-            return wrap
-        return wrap(cls)
+        key = (bool(eq), bool(frozen))
+        if key not in wrappers:
+
+            def wrap(cls: Any) -> Any:
+                return apply_dataclass(interp, cls, eq=key[0], frozen=key[1])
+
+            wrap.__qualname__ = "dataclass.<locals>.wrap"
+
+            # One wrapper per option set, named as CPython's nested ``def wrap`` is.
+            wrappers[key] = NativeFunction("dataclass", wrap)
+        return wrappers[key] if cls is None else wrappers[key](cls)
 
     return dataclass
-
-
-def _wrap(interp: Any, eq: bool, frozen: bool) -> Any:
-    def wrap(klass: Any) -> Any:
-        return apply_dataclass(interp, klass, eq=eq, frozen=frozen)
-
-    return NativeFunction("dataclass", wrap)
 
 
 def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
@@ -286,15 +281,18 @@ def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
     if not callable(written.get("__repr__")):
         cls.namespace["__repr__"] = _make_repr(interp, cls, specs)
     body_eq = callable(written.get("__eq__"))
+    body_hash = "__hash__" in written
     if eq and not body_eq:
         cls.namespace["__eq__"] = _make_eq(interp, cls, specs)
-        if "__hash__" in written:
-            # A ``__hash__`` the body declares is kept: only the ``None`` that pairs with a
-            # body ``__eq__`` is the class machinery's own opt-out for the decorator to replace.
+    if eq:
+        if body_hash and not body_eq:
+            # A ``__hash__`` written without an ``__eq__`` beside it is the author's own.
             pass
         elif frozen:
+            # The decorator writes the hash after the body ran, so a ``None`` sitting beside a
+            # body ``__eq__`` is the opt-out ``type`` inserted and does not survive.
             cls.namespace["__hash__"] = _make_hash(interp, cls, specs)
-        else:
+        elif not body_eq:
             cls.namespace["__hash__"] = None
     if frozen:
         setattr_fn, delattr_fn = _frozen_setattr(interp, cls, specs)
@@ -527,7 +525,7 @@ def _make_repr(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
         active.add(id(instance))
         try:
             parts = [
-                f"{item.name}={interp.repr_value(instance.attrs.get(item.name))}"
+                f"{item.name}={interp.repr_value(interp.getattr(instance, item.name))}"
                 for item in fields
             ]
         finally:
@@ -542,11 +540,16 @@ def _make_eq(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
     namespace: dict[str, Any] = {}
 
     def dc_eq(instance: Any, other: Any) -> Any:
+        # A field may hold the class itself (``__class__``): a class is not an instance, so the
+        # generated equality refuses it and the operator falls back to identity.
+        if not isinstance(instance, SandboxInstance):
+            return NotImplemented
         if not isinstance(other, SandboxInstance) or other.cls is not cls:
             return NotImplemented
         for item in fields:
-            left = instance.attrs.get(item.name)
-            right = other.attrs.get(item.name)
+            # Read through the attribute protocol: a field the constructor never set raises.
+            left = interp.getattr(instance, item.name)
+            right = interp.getattr(other, item.name)
             if not interp.rich_eq(left, right):
                 return False
         return True
@@ -627,8 +630,10 @@ def frozen_error(name: str) -> MontyExit:
 def build_module(interp: Any, module_class: Any) -> Any:
     """The ``dataclasses`` module: the two helpers, the sentinel, ``Field`` and the error."""
     field_class = NativeClass("Field", SandboxField, None, interp)
+    params_class = NativeClass("_DataclassParams", _Params, None, interp)
     missing_class = NativeClass("_MISSING_TYPE", MissingType, "dataclasses._MISSING_TYPE", interp)
     interp.native_classes.setdefault(SandboxField, field_class)
+    interp.native_classes.setdefault(_Params, params_class)
     interp.native_classes.setdefault(MissingType, missing_class)
     return module_class(
         "dataclasses",
