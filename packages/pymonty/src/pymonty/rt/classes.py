@@ -302,10 +302,8 @@ class SandboxFunction:
         return self.name
 
     def __repr__(self) -> str:
-        if self.is_async:
-            return f"<function {self.qualname} at {hex(id(self))}>"
-        kind = "lambda" if self.is_lambda else "function"
-        return f"<{kind} {self.qualname} at {hex(id(self))}>"
+        # CPython names a lambda by its variable, so the type word stays ``function``.
+        return f"<function {self.qualname} at {hex(id(self))}>"
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.interp.call(self, args, kwargs, None)
