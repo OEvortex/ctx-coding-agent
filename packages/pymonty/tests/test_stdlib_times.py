@@ -6,6 +6,8 @@ check that no host ``date``/``datetime``/``timedelta`` instance is reachable fro
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from conftest import RunMonty
 from pymonty import MontyRuntimeError
@@ -666,16 +668,16 @@ def test_time_sleep_is_charged_to_the_session_budget(monkeypatch: pytest.MonkeyP
     class Observing:
         """The session's real tracker with the sleep it is charged recorded for the test."""
 
-        def __init__(self, inner: object, charged: list[float]) -> None:
+        def __init__(self, inner: Any, charged: list[float]) -> None:
             self.inner = inner
             self.charged = charged
 
-        def __getattr__(self, name: str) -> object:
+        def __getattr__(self, name: str) -> Any:
             return getattr(self.inner, name)
 
         def sandbox_sleep(self, seconds: float) -> None:
             self.charged.append(seconds)
-            self.inner.sandbox_sleep(seconds)  # type: ignore[attr-defined]
+            self.inner.sandbox_sleep(seconds)
 
     charged: list[float] = []
     with Monty() as pool, pool.checkout() as session:
@@ -687,10 +689,10 @@ def test_time_sleep_is_charged_to_the_session_budget(monkeypatch: pytest.MonkeyP
     assert charged == [0.01]
 
     class Capped:
-        def __init__(self, inner: object) -> None:
+        def __init__(self, inner: Any) -> None:
             self.inner = inner
 
-        def __getattr__(self, name: str) -> object:
+        def __getattr__(self, name: str) -> Any:
             return getattr(self.inner, name)
 
         def sandbox_sleep(self, seconds: float) -> None:

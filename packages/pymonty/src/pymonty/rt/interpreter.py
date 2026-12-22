@@ -115,6 +115,24 @@ _ALLOWED_DUNDERS = frozenset(
 #: Namedtuple attributes CPython documents; the private-name rule must not hide them.
 _ALLOWED_PRIVATE = frozenset({"_fields", "_field_defaults", "_make", "_asdict", "_replace"})
 
+#: Messages a host older than the targeted CPython 3.15 words differently, and their 3.15 text.
+#: The sandbox promises one wording whatever interpreter it happens to run on.
+_LEGACY_MESSAGES = {
+    "integer division or modulo by zero": "division by zero",
+    "integer modulo by zero": "division by zero",
+}
+
+
+def _modernise(exc: BaseException) -> BaseException:
+    """Rewrite an older host's message for the same failure into the 3.15 wording."""
+    newer = _LEGACY_MESSAGES.get(str(exc))
+    if newer is None:
+        return exc
+    try:
+        return type(exc)(newer)
+    except (TypeError, ValueError):
+        return exc
+
 
 class Interpreter:
     """One sandboxed session's evaluator."""
@@ -1230,8 +1248,8 @@ class Interpreter:
             if isinstance(exc, BreakSignal | ContinueSignal | ReturnSignal | GeneratorExitSignal):
                 raise
             if frame is not None:
-                raise MontyExit(exc, [frame.entry()]) from None
-            raise MontyExit(exc) from None
+                raise MontyExit(_modernise(exc), [frame.entry()]) from None
+            raise MontyExit(_modernise(exc)) from None
 
     def call_sandbox_function(
         self,
@@ -1936,7 +1954,7 @@ class Interpreter:
     def fail(self, exc: BaseException) -> MontyExit:
         """Wrap a native exception as a sandbox exception carrying this frame's position."""
         frame = self.current_frame
-        return MontyExit(exc, [frame.entry()] if frame is not None else [])
+        return MontyExit(_modernise(exc), [frame.entry()] if frame is not None else [])
 
     def is_sandbox_instance(self, value: Any) -> bool:
         return isinstance(value, SandboxInstance)

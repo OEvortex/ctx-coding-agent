@@ -170,7 +170,8 @@ ERROR_CASES = [
     ("chr('a')", "TypeError", "'str' object cannot be interpreted as an integer"),
     ("divmod(1)", "TypeError", "divmod expected 2 arguments, got 1"),
     ("divmod(1, 2, 3)", "TypeError", "divmod expected 2 arguments, got 3"),
-    ("divmod(7, 0)", "ZeroDivisionError", "integer division or modulo by zero"),
+    # CPython 3.15's wording: the sandbox reports one message whatever host it runs on.
+    ("divmod(7, 0)", "ZeroDivisionError", "division by zero"),
     ("divmod(1.0, 0)", "ZeroDivisionError", "float divmod()"),
     ("enumerate([], 'a')", "TypeError", "'str' object cannot be interpreted as an integer"),
     ("getattr(1, 'x')", "AttributeError", "'int' object has no attribute 'x'"),

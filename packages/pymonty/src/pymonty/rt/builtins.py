@@ -111,11 +111,36 @@ def make_builtins(interp: Any) -> dict[str, Any]:
     builtins["all"] = NativeFunction("all", _all(interp))
     builtins["any"] = NativeFunction("any", _any(interp))
 
-    for name in ("abs", "divmod", "round", "pow", "chr", "ord", "bin", "oct", "hex"):
+    for name in ("abs", "divmod", "pow", "chr", "ord", "bin", "oct", "hex"):
         builtins[name] = NativeFunction(name, getattr(_host_builtins, name))
+    builtins["round"] = NativeFunction("round", _round())
 
     builtins["open"] = NativeFunction("open", _open())
     return builtins
+
+
+def _round() -> Any:
+    """``round``, clamped so an enormous negative ``ndigits`` cannot materialise a huge power.
+
+    builtins.md documents the clamp: ``round(5, -(10**30))`` is ``0`` at once, where CPython tries
+    to build ``10**(10**30)`` and dies.
+    """
+
+    def round_(number: Any = _MISSING, ndigits: Any = _MISSING) -> Any:
+        big_ndigits = (
+            isinstance(number, int)
+            and not isinstance(number, bool)
+            and isinstance(ndigits, int)
+            and ndigits < 0
+            and -ndigits > number.bit_length() + 1
+        )
+        if big_ndigits:
+            return 0
+        if ndigits is _MISSING:
+            return _host_builtins.round(number)
+        return _host_builtins.round(number, ndigits)
+
+    return round_
 
 
 def _repr(interp: Any) -> Any:
