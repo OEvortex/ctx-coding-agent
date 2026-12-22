@@ -1335,18 +1335,47 @@ class Interpreter:
             if not self.isinstance_(subject, cls):
                 return False
             positional = pattern["patterns"]
-            attributes = self._match_args(cls, len(positional)) if positional else []
+            if positional and self._self_matching(cls):
+                # CPython's self-matching builtin types take one sub-pattern bound to the
+                # subject itself: `case str(text)` binds the whole string.
+                attributes: list[Any] = [_SELF_MATCH]
+            else:
+                attributes = self._match_args(cls, len(positional)) if positional else []
             for name, sub in zip(attributes, positional, strict=False):
-                if not isinstance(name, str):
+                if name is _SELF_MATCH:
+                    value = subject
+                else:
+                    if not isinstance(name, str):
+                        raise MontyExit(
+                            EXCEPTION_CLASSES["TypeError"](
+                                f"__match_args__ elements must be strings "
+                                f"(got {self.type_name(name)})"
+                            )
+                        )
+                    try:
+                        value = self.getattr(subject, name)
+                    except MontyExit as exc:
+                        if isinstance(exc.value, AttributeError):
+                            return False
+                        raise
+                if not self.match_pattern(sub, value, captures, frame):
+                    return False
+            used = [name for name in attributes[: len(positional)] if isinstance(name, str)]
+            for attr, sub in zip(pattern["kwd_attrs"], pattern["kwd_patterns"], strict=True):
+                if attr in used:
                     raise MontyExit(
                         EXCEPTION_CLASSES["TypeError"](
-                            f"__match_args__ elements must be strings (got {self.type_name(name)})"
+                            f"{self.pattern_class_name(cls)}() got multiple sub-patterns "
+                            f"for attribute '{attr}'"
                         )
                     )
-                if not self.match_pattern(sub, self.getattr(subject, name), captures, frame):
-                    return False
-            for attr, sub in zip(pattern["kwd_attrs"], pattern["kwd_patterns"], strict=True):
-                if not self.match_pattern(sub, self.getattr(subject, attr), captures, frame):
+                try:
+                    value: Any = self.getattr(subject, attr)
+                except MontyExit as exc:
+                    if isinstance(exc.value, AttributeError):
+                        return False
+                    raise
+                if not self.match_pattern(sub, value, captures, frame):
                     return False
             return True
         raise MontyExit(
@@ -1363,6 +1392,14 @@ class Interpreter:
         return EXCEPTION_CLASSES["TypeError"](
             f"cannot use '{self.type_name(key)}' as a set element (unhashable type: '{inner}')"
         )
+
+    def _self_matching(self, cls: Any) -> bool:
+        """Does this builtin type bind one positional sub-pattern to the subject itself?
+
+        A subclass inherits the flag, which is how ``collections.Counter`` matches ``case
+        Counter(c)``.
+        """
+        return isinstance(cls, NativeClass) and issubclass(cls.cls, _SELF_MATCH_TUPLE)
 
     def _match_args(self, cls: Any, wanted: int) -> list[Any]:
         """``cls.__match_args__``, validated the way CPython validates it for a class pattern."""
@@ -2814,6 +2851,13 @@ class _Sentinel:
     def __repr__(self) -> str:
         return "<no value>"
 
+
+#: CPython's self-matching builtin types: `case str(text)` binds the whole subject.
+_SELF_MATCH_TYPES = frozenset(
+    {bool, bytearray, bytes, dict, float, frozenset, int, list, set, str, tuple}
+)
+_SELF_MATCH_TUPLE = tuple(_SELF_MATCH_TYPES)
+_SELF_MATCH = object()
 
 _NO_VALUE = _Sentinel()
 _FUNCTION_TYPE = NativeClass("function", SandboxFunction)
