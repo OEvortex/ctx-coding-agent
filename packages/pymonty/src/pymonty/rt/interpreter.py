@@ -112,6 +112,7 @@ _CLASS_ATTRIBUTES = frozenset(
         "__module__",
         "__name__",
         "__annotations__",
+        "__match_args__",
         "_asdict",
         "_field_defaults",
         "_fields",
@@ -146,6 +147,7 @@ _ALLOWED_DUNDERS = frozenset(
         "__gt__",
         "__ge__",
         "__format__",
+        "__match_args__",
         "__missing__",
         "__bool__",
         "__cause__",
@@ -1073,7 +1075,7 @@ class Interpreter:
 
     def _unpack_items(self, value: Any, count: int, frame: Frame) -> list[Any]:
         """Exactly ``count`` items of ``value``, with CPython's two unpacking errors."""
-        if type(value) is tuple or type(value) is list:
+        if isinstance(value, tuple | list):
             if len(value) != count:
                 raise self._unpack_size_error(count, len(value), frame)
             return list(value)
