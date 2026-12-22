@@ -2423,7 +2423,14 @@ class Interpreter:
         get = getattr(type(attr), "__get__", None)
         if get is not None and obj is not None:
             # A host descriptor (a bound method kept on a native class) binds to the instance.
-            return get(attr, obj, owner)
+            try:
+                return get(attr, obj, owner)
+            except TypeError as exc:
+                # The host descriptor saw our internal value: name the sandbox class instead.
+                message = str(exc)
+                if isinstance(obj, SandboxInstance):
+                    message = message.replace("'SandboxInstance'", f"'{obj.cls.bare_name()}'")
+                raise MontyExit(EXCEPTION_CLASSES["TypeError"](message)) from None
         if isinstance(attr, MethodType | BuiltinMethodType | MethodWrapperType) and not hasattr(
             attr, "__get__"
         ):
@@ -2690,6 +2697,10 @@ class Interpreter:
                         f"'{self.type_name(obj)}' object has no attribute '{name}'"
                     )
                 ) from None
+        if name in _DESCRIPTOR_SPECIALS and obj in _DESCRIPTOR_TYPES:
+            # The type object behind a native descriptor answers its own slots unbound:
+            # ``type(list.append).__get__(list.append, items)`` is the bound method again.
+            return getattr(obj, name)
         if isinstance(obj, type):
             # classes.md lets a class decorator read these; the type object carries them, and
             # the bases and MRO map to the sandbox values that name them.
@@ -2942,7 +2953,7 @@ class Interpreter:
                 raise MontyExit(
                     EXCEPTION_CLASSES["TypeError"](
                         message.replace(
-                            "a 'SandboxInstance' object", f"a '{instance.cls.name}' object"
+                            "a 'SandboxInstance' object", f"a '{instance.cls.bare_name()}' object"
                         )
                     )
                 ) from None
