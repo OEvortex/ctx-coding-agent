@@ -411,26 +411,19 @@ def truth(interp: Any, value: Any) -> bool:
             )
         )
     if _is_instance(interp, value):
-        found, _ = value.cls.lookup("__bool__")
+        found, member = value.cls.lookup("__bool__")
         if found:
-            result = interp.call_dunder(value, "__bool__", ())
-            if result is _NOT_IMPLEMENTED:
-                result = NotImplemented
-            if not isinstance(result, bool):
-                raise interp.fail(
-                    EXCEPTION_CLASSES["TypeError"](
-                        f"{interp.type_name(value)}.__bool__() must return a bool, "
-                        f"not {interp.type_name(result)}"
-                    )
-                )
-            return result
-        # ``call_dunder`` reports a hook that returned ``NotImplemented`` the same way it reports
-        # an absent hook, so existence is decided from the class and the answer is validated as
-        # the value it was.
+            # truthiness.rs's bool frame swallows an AttributeError raised while binding a hook
+            # (a descriptor whose ``__get__`` refuses), so the hook counts as absent there.
+            try:
+                return _bool_result(interp, value, _bind_hook(interp, value, member))
+            except _HookAbsent:
+                return True
         found, _ = value.cls.lookup("__len__")
         if not found:
             return True
-        return length_result(interp, interp.call_dunder(value, "__len__", ())) != 0
+        # ``length`` binds and validates the hook, so `bool` and `len` agree on the answer.
+        return interp.length(value) != 0
     try:
         return bool(value)
     except MontyExit:
@@ -471,6 +464,85 @@ def ternary_pow(interp: Any, base: Any, exponent: Any, modulus: Any) -> Any:
 
 #: The largest length CPython accepts, ``ssize_t`` on a 64-bit host.
 _SSIZE_MAX = 2**63 - 1
+
+
+class _HookAbsent(Exception):
+    """A hook's descriptor refused to bind; the reference reads that as "no hook"."""
+
+    def __init__(self, exit_: MontyExit) -> None:
+        super().__init__()
+        self.exit = exit_
+
+
+def _bind_hook(interp: Any, instance: Any, member: Any) -> Any:
+    """The hook a class attribute binds to, running a sandbox descriptor's ``__get__``."""
+    from pymonty.rt.classes import SandboxInstance
+
+    if isinstance(member, SandboxInstance):
+        found, _ = member.cls.lookup("__get__")
+        if found:
+            try:
+                return interp.call_dunder(member, "__get__", (instance, instance.cls))
+            except MontyExit as exit_:
+                if isinstance(exit_.value, EXCEPTION_CLASSES["AttributeError"]):
+                    raise _HookAbsent(exit_) from None
+                raise
+    return interp.bind_descriptor(member, instance, instance.cls)
+
+
+def _bool_result(interp: Any, instance: Any, method: Any) -> bool:
+    """Calls ``__bool__``'s bound method and validates the answer."""
+    if not _is_callable_hook(interp, method):
+        raise interp.fail(
+            EXCEPTION_CLASSES["TypeError"](
+                f"'{interp.type_name(instance)}' cannot be interpreted as a boolean"
+            )
+        )
+    result = interp.call(method, (), {}, None)
+    if result is NotImplemented:
+        result = NotImplemented
+    if not isinstance(result, bool):
+        raise interp.fail(
+            EXCEPTION_CLASSES["TypeError"](
+                f"{interp.type_name(instance)}.__bool__() must return a bool, "
+                f"not {interp.type_name(result)}"
+            )
+        )
+    return result
+
+
+def _is_callable_hook(interp: Any, method: Any) -> bool:
+    from pymonty.rt.classes import (
+        BoundMethod,
+        NativeFunction,
+        SandboxClass,
+        SandboxFunction,
+        SandboxInstance,
+    )
+
+    if isinstance(method, SandboxFunction | BoundMethod | NativeFunction | SandboxClass):
+        return True
+    if isinstance(method, SandboxInstance):
+        found, _ = method.cls.lookup("__call__")
+        return found
+    return callable(method)
+
+
+def length_of(interp: Any, instance: Any) -> int:
+    """``len(instance)``: bind ``__len__``, call it, and validate the answer."""
+    found, member = instance.cls.lookup("__len__")
+    if not found:
+        raise interp.fail(
+            EXCEPTION_CLASSES["TypeError"](
+                f"object of type '{interp.type_name(instance)}' has no len()"
+            )
+        )
+    try:
+        method = _bind_hook(interp, instance, member)
+    except _HookAbsent as absent:
+        # `len()` never swallows a descriptor's refusal: only the bool frame has that filter.
+        raise absent.exit from None
+    return length_result(interp, interp.call(method, (), {}, None))
 
 
 def length_result(interp: Any, result: Any) -> int:

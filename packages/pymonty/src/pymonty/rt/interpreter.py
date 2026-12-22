@@ -2747,20 +2747,9 @@ class Interpreter:
 
     def length(self, value: Any) -> int:
         if isinstance(value, SandboxInstance):
-            result = self.call_dunder(value, "__len__", ())
-            if result is _NOT_IMPLEMENTED:
-                raise MontyExit(
-                    EXCEPTION_CLASSES["TypeError"](
-                        f"object of type '{self.type_name(value)}' has no len()"
-                    )
-                )
-            if not isinstance(result, int):
-                # CPython coerces the hook's result with ``__index__``; a non-indexable one
-                # is refused in the instance's own name.
-                result = self.index_of(result)
-            if result < 0:
-                raise MontyExit(EXCEPTION_CLASSES["ValueError"]("__len__() should return >= 0"))
-            return int(result)
+            from pymonty.rt.ops import length_of
+
+            return length_of(self, value)
         try:
             return len(value)
         except MontyExit:

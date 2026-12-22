@@ -674,3 +674,77 @@ def probe(raw):
         False,
         True,
     )
+
+
+def test_truth_hooks_bind_like_cpython(monty_run: RunMonty):
+    """truthiness.rs binds a hook before calling it and reads a binding's refusal as absent."""
+    code = """
+class MissingMethod:
+    def __get__(self, obj, owner):
+        raise AttributeError('lookup failed')
+
+class MissingLength:
+    __len__ = MissingMethod()
+
+class MissingBoth(MissingLength):
+    __bool__ = MissingMethod()
+
+class NoLength:
+    __len__ = None
+
+class NoBool:
+    __bool__ = None
+    def __len__(self):
+        return 0
+
+class BlockedBool:
+    @property
+    def __bool__(self):
+        return None
+
+def probe(fn):
+    try:
+        return fn()
+    except Exception as exc:
+        return type(exc).__name__ + ': ' + str(exc)
+
+(
+    bool(MissingBoth()),
+    probe(lambda: bool(MissingLength())),
+    probe(lambda: len(MissingBoth())),
+    probe(lambda: bool(NoLength())),
+    probe(lambda: bool(NoBool())),
+    probe(lambda: bool(BlockedBool())),
+    probe(lambda: len(NoBool())),
+)
+"""
+    assert monty_run(code) == (
+        True,
+        "AttributeError: lookup failed",
+        "AttributeError: lookup failed",
+        "TypeError: 'NoneType' object is not callable",
+        "TypeError: 'NoBool' cannot be interpreted as a boolean",
+        "TypeError: 'BlockedBool' cannot be interpreted as a boolean",
+        0,
+    )
+
+
+def test_instance_attributes_never_define_a_hook(monty_run: RunMonty):
+    """A special method is looked up on the class only, so `plain.__len__ = ...` is inert."""
+    code = """
+class Plain:
+    pass
+plain = Plain()
+plain.__len__ = lambda: 0
+plain.__bool__ = lambda: False
+(bool(plain), type(len(plain)).__name__)
+"""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(code)
+    assert str(exc_info.value) == "TypeError: object of type 'Plain' has no len()"
+    assert (
+        monty_run(
+            "class Plain:\n    pass\nplain = Plain()\nplain.__len__ = lambda: 0\nbool(plain)"
+        )
+        is True
+    )
