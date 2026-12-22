@@ -12,6 +12,7 @@ import sys
 from typing import Any
 
 from pymonty.rt.exceptions import MontyExit
+from pymonty.rt.formatting import percent_format
 from pymonty.rt.resources import ResourceError
 
 BINARY_OPS = {
@@ -154,6 +155,8 @@ _AUGASSIGN_BINARY = (bytearray, bytes, dict, frozenset, list, set, str, tuple)
 def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
     """``left <op>= right``: the in-place dunder first, then the binary operation."""
     host, dunder = AUG_OPS[op]
+    if op == "Mod" and isinstance(left, str | bytes | bytearray):
+        return percent_format(interp, left, right)
     if _is_instance(interp, left):
         # classes.md: a class a snippet defines never sees an in-place dunder — `x += y` is
         # `x = x + y`. A native type still mutates in place, as the host operator does.
@@ -185,6 +188,10 @@ def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
 def binop(interp: Any, op: str, left: Any, right: Any) -> Any:
     """``left <op> right``."""
     host, forward, reflected = BINARY_OPS[op]
+    if op == "Mod" and isinstance(left, str | bytes | bytearray):
+        # format.md: the template's own printf formatter, so the directives and every refusal
+        # carry Monty's wording ("%d requires a real number, not str").
+        return percent_format(interp, left, right)
     if not _is_instance(interp, left) and not _is_instance(interp, right):
         preflight(interp, op, left, right)
         try:
@@ -214,6 +221,8 @@ class _NotImplemented:
 
 
 _NOT_IMPLEMENTED = _NotImplemented()
+#: The same sentinel, for :mod:`pymonty.rt.formatting`, which cannot import it at module load.
+NOT_IMPLEMENTED = _NOT_IMPLEMENTED
 
 
 def _type_error(interp: Any, op: str, left: Any, right: Any) -> MontyExit:
