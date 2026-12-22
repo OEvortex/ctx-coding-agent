@@ -3153,6 +3153,14 @@ class Interpreter:
         if isinstance(value, SandboxInstance):
             result = self.call_dunder(value, "__index__", ())
             if result is not _NOT_IMPLEMENTED:
+                if not isinstance(result, int):
+                    # CPython names the hook that broke the contract.
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["TypeError"](
+                            f"{value.cls.bare_name()}.__index__() must return an int, "
+                            f"not {self.type_name(result)}"
+                        )
+                    )
                 return int(result)
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
