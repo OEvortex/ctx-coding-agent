@@ -2,12 +2,10 @@
 ``bisect``, ``copy`` and ``operator``.
 
 The reference keeps these modules on the sandbox side of the boundary, so nothing a snippet
-reaches through them may be a host module's class or method: the containers below are this port's
-own classes, and the functions follow ``reff/docs/limitations/{collections,functools,bisect}.md``
-and the ``heapq``/``operator`` sections of ``modules.md``, which is where they differ from
-CPython.
-``itertools`` is the one place still delegated to the host module (see the seam report): its
-adaptors are opaque values whose values, ``repr`` and errors already match.
+reaches through them may be a host module's class or method: the containers and the ``itertools``
+adaptors below are this port's own classes, and the functions follow
+``reff/docs/limitations/{collections,itertools,functools,bisect}.md`` and the
+``heapq``/``operator`` sections of ``modules.md``, which is where they differ from CPython.
 """
 
 from __future__ import annotations
@@ -22,6 +20,7 @@ from pymonty.rt.classes import (
     SandboxClass,
     SandboxFunction,
     SandboxInstance,
+    SuperProxy,
 )
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 from pymonty.rt.generators import SandboxGenerator
@@ -755,7 +754,7 @@ class _GroupBy(_IteratorBase):
     )
 
     type_name = "itertools.groupby"
-    grouper_cls: Any
+    grouper_cls: Any = None
 
     def __init__(self, interp: Any, source: Any, keyfunc: Any) -> None:
         super().__init__(interp)
@@ -980,7 +979,7 @@ def _new(cls: Any, **state: Any) -> Any:
 def build_itertools(interp: Any) -> SandboxModule:
     attrs: dict[str, Any] = {}
 
-    def expose(name: str, base: type, init: Any) -> Any:
+    def expose(name: str, base: Any, init: Any) -> Any:
         cls = type(
             name, (base,), {"__slots__": (), "__init__": init, "type_name": f"itertools.{name}"}
         )
@@ -1429,13 +1428,24 @@ def _tee_function(interp: Any, tee_type: type, block_type: type) -> Any:
 class _Partial:
     """``functools.partial`` over a sandbox callable, without a ``__dict__``."""
 
-    __slots__ = ("_args", "_func", "_interp", "_keywords")
+    __slots__ = ("_args", "_func", "_guard", "_interp", "_keywords")
 
-    def __init__(self, interp: Any, func: Any, args: tuple[Any, ...], keywords: Any) -> None:
+    def __init__(
+        self, interp: Any, func: Any, args: tuple[Any, ...], keywords: Any, guard: Any
+    ) -> None:
         self._interp = interp
-        self._func = func
-        self._args = args
-        self._keywords = dict(keywords or {})
+        self._guard = guard
+        inner = func if isinstance(func, _Partial) else None
+        if inner is None:
+            self._func = func
+            self._args = tuple(args)
+            self._keywords = dict(keywords or {})
+            return
+        self._func = inner._func
+        self._args = (*inner._args, *args)
+        merged = dict(inner._keywords)
+        merged.update(keywords or {})
+        self._keywords = merged
 
     @property
     def func(self) -> Any:
@@ -1443,7 +1453,7 @@ class _Partial:
 
     @property
     def args(self) -> tuple[Any, ...]:
-        return tuple(arg for arg in self._args)
+        return tuple(self._args)
 
     @property
     def keywords(self) -> dict[str, Any]:
@@ -1451,19 +1461,47 @@ class _Partial:
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         merged = {**self._keywords, **kwargs}
-        return self._interp.call(self._func, (*self._args, *args), merged, None)
+        guard = self._guard
+        guard.depth += 1
+        try:
+            if guard.depth > _MAX_REENTRY:
+                raise _error("RecursionError", "maximum recursion depth exceeded")
+            return self._interp.call(self._func, (*self._args, *args), merged, None)
+        finally:
+            guard.depth -= 1
 
     def __repr__(self) -> str:
-        parts = [self._interp.repr_value(self._func)]
-        parts.extend(self._interp.repr_value(arg) for arg in self._args)
-        parts.extend(
-            f"{key}={self._interp.repr_value(value)}" for key, value in self._keywords.items()
-        )
-        return f"functools.partial({', '.join(parts)})"
+        active = _REPR_ACTIVE
+        if id(self) in active:
+            return "..."
+        interp = self._interp
+        active.add(id(self))
+        try:
+            parts = [interp.repr_value(self._func)]
+            parts.extend(interp.repr_value(arg) for arg in self._args)
+            parts.extend(
+                f"{key}={interp.repr_value(value)}" for key, value in self._keywords.items()
+            )
+            return f"functools.partial({', '.join(parts)})"
+        finally:
+            active.discard(id(self))
+
+
+class _ReentryGuard:
+    """The native re-entry budget a chain of bound partials spends."""
+
+    __slots__ = ("depth",)
+
+    def __init__(self) -> None:
+        self.depth = 0
+
+
+_MAX_REENTRY = 12
+_REPR_ACTIVE: set[int] = set()
 
 
 class _CacheInfo:
-    """``functools.lru_cache``'s statistics record; Monty exposes no ``_CacheInfo`` class."""
+    """``functools.lru_cache``'s statistics record; the module exposes no ``_CacheInfo``."""
 
     __slots__ = ("currsize", "hits", "maxsize", "misses")
 
@@ -1487,21 +1525,33 @@ class _CacheInfo:
             self.currsize,
         ) == (other.hits, other.misses, other.maxsize, other.currsize)
 
-    def __hash__(self) -> int:
-        return hash((self.hits, self.misses, self.maxsize, self.currsize))
+    def __iter__(self) -> Any:
+        return iter((self.hits, self.misses, self.maxsize, self.currsize))
 
 
 class _Cached:
     """``functools.cache`` / ``functools.lru_cache`` over a sandbox callable."""
 
-    __slots__ = ("_cache", "_func", "_hits", "_interp", "_maxsize", "_misses", "_typed")
+    __slots__ = (
+        "_clock",
+        "_entries",
+        "_func",
+        "_hits",
+        "_interp",
+        "_maxsize",
+        "_misses",
+        "_typed",
+    )
+
+    info_type: Any = _CacheInfo
 
     def __init__(self, interp: Any, func: Any, maxsize: Any, typed: bool = False) -> None:
         self._interp = interp
         self._func = func
         self._maxsize = maxsize
         self._typed = typed
-        self._cache: dict[Any, Any] = {}
+        self._entries: list[list[Any]] = []
+        self._clock = 0
         self._hits = 0
         self._misses = 0
 
@@ -1509,122 +1559,258 @@ class _Cached:
     def __wrapped__(self) -> Any:
         return self._func
 
-    def _key(self, args: tuple[Any, ...], kwargs: Any) -> Any:
-        if not self._typed:
-            return (args, tuple(sorted(kwargs.items())))
-        marked = tuple((arg, type(arg)) for arg in args)
-        extra = tuple((key, value, type(value)) for key, value in sorted(kwargs.items()))
-        return (marked, extra)
-
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        key = self._key(args, kwargs)
-        try:
-            if key in self._cache:
+        if self._func is None:
+            return self._decorate(args, kwargs)
+        interp = self._interp
+        key: Any = None
+        if self._maxsize != 0:
+            key = self._key(args, kwargs)
+            found = self._lookup(key)
+            if found is not _MISSING:
                 self._hits += 1
-                value = self._cache.pop(key)
-                self._cache[key] = value
-                return value
-        except MontyExit:
-            raise
-        except TypeError:
-            raise _error(
-                "TypeError", "unhashable type: cannot cache a call with unhashable arguments"
-            ) from None
+                return found
         self._misses += 1
-        value = self._interp.call(self._func, args, kwargs, None)
-        if self._maxsize is None or self._maxsize > 0:
-            if self._maxsize is not None and len(self._cache) >= self._maxsize:
-                self._cache.pop(next(iter(self._cache)))
-            self._cache[key] = value
+        value = interp.call(self._func, args, kwargs, None)
+        if self._maxsize != 0:
+            self._store(key, value)
         return value
 
-    def cache_clear(self) -> None:
-        self._cache.clear()
+    def _decorate(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        name = "lru_cache.<locals>.decorating_function"
+        for key in kwargs:
+            if key != "user_function":
+                raise _error("TypeError", f"{name}() got an unexpected keyword argument '{key}'")
+        if len(args) > 1:
+            raise _error(
+                "TypeError", f"{name}() takes 1 positional argument but {len(args)} were given"
+            )
+        if args:
+            if "user_function" in kwargs:
+                raise _error(
+                    "TypeError", f"{name}() got multiple values for argument 'user_function'"
+                )
+            func = args[0]
+        elif "user_function" in kwargs:
+            func = kwargs["user_function"]
+        else:
+            raise _error(
+                "TypeError", f"{name}() missing 1 required positional argument: 'user_function'"
+            )
+        if not _is_sandbox_callable(func) and not callable(func):
+            raise _error("TypeError", "the first argument must be callable")
+        return type(self)(self._interp, func, self._maxsize, self._typed)
+
+    def _key(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        interp = self._interp
+        if not self._typed and not kwargs and len(args) == 1 and isinstance(args[0], int | str):
+            key: Any = args[0]
+        else:
+            items: list[Any] = [len(args), *args]
+            for key_name, value in kwargs.items():
+                items.extend([key_name, value])
+            if self._typed:
+                items.extend(_type_of(interp, value) for value in args)
+                items.extend(_type_of(interp, value) for value in kwargs.values())
+            key = tuple(items)
+        try:
+            hash(key)
+        except TypeError as exc:
+            raise _error("TypeError", str(exc)) from None
+        except MontyExit:
+            raise
+        except Exception as exc:
+            raise _error("TypeError", str(exc)) from None
+        return key
+
+    def _lookup(self, key: Any) -> Any:
+        for entry in list(self._entries):
+            if _key_equals(self._interp, entry[0], key):
+                self._clock += 1
+                entry[2] = self._clock
+                return entry[1]
+        return _MISSING
+
+    def _store(self, key: Any, value: Any) -> None:
+        for entry in list(self._entries):
+            if _key_equals(self._interp, entry[0], key):
+                if self._maxsize is None:
+                    entry[1] = value
+                return
+        self._clock += 1
+        if self._maxsize is not None and len(self._entries) >= self._maxsize:
+            oldest = min(range(len(self._entries)), key=lambda index: self._entries[index][2])
+            self._entries.pop(oldest)
+        self._entries.append([key, value, self._clock])
+
+    def cache_clear(self, *args: Any) -> None:
+        _no_arguments("_lru_cache_wrapper.cache_clear", args)
+        self._entries = []
         self._hits = 0
         self._misses = 0
 
-    def cache_info(self) -> _CacheInfo:
-        return _CacheInfo(self._hits, self._misses, self._maxsize, len(self._cache))
+    def cache_info(self, *args: Any) -> Any:
+        _no_arguments("_lru_cache_wrapper.cache_info", args)
+        return type(self).info_type(self._hits, self._misses, self._maxsize, len(self._entries))
 
-    def cache_parameters(self) -> dict[str, Any]:
+    def cache_parameters(self, *args: Any) -> Any:
+        _no_arguments("_lru_cache_wrapper.cache_parameters", args)
         return {"maxsize": self._maxsize, "typed": self._typed}
 
     def __repr__(self) -> str:
-        name = getattr(self._func, "name", None) or getattr(self._func, "__name__", "<callable>")
-        return f"<functools cache wrapping {name}>"
+        return f"<functools._lru_cache_wrapper object at {hex(id(self))}>"
 
 
-def build_functools(interp: Any) -> SandboxModule:
-    attrs = {
-        "reduce": fn("reduce", _reduce(interp)),
-        "partial": klass(interp, "partial", _partial_class(interp)),
-        "cache": fn("cache", _cache(interp)),
-        "lru_cache": fn("lru_cache", _lru_cache(interp)),
-        "__name__": "functools",
-    }
-    return module("functools", attrs)
+def _no_arguments(name: str, args: tuple[Any, ...]) -> None:
+    if args:
+        raise _error("TypeError", f"{name}() takes no arguments ({len(args)} given)")
+
+
+def _type_of(interp: Any, value: Any) -> Any:
+    if isinstance(value, SandboxInstance):
+        return value.cls
+    return interp.native_classes.get(type(value), type(value))
 
 
 def _reduce(interp: Any) -> Any:
-    def reduce_(function: Any, iterable: Any, initial: Any = _MISSING) -> Any:
-        iterator = _iter_once(interp, iterable)
-        if initial is _MISSING:
+    def reduce_(function: Any, iterable: Any, *rest: Any, **kwargs: Any) -> Any:
+        for key in kwargs:
+            if key != "initial":
+                raise _error("TypeError", f"reduce() got an unexpected keyword argument '{key}'")
+        if len(rest) > 1:
+            raise _error(
+                "TypeError",
+                f"reduce() takes at most 3 arguments ({2 + len(rest) + len(kwargs)} given)",
+            )
+        if rest:
+            first = rest[0]
+        elif "initial" in kwargs:
+            first = kwargs["initial"]
+        else:
+            first = _MISSING
+        iterator = _reduce_iterator(interp, iterable)
+        if first is _MISSING:
             found, accumulator = _step(interp, iterator)
             if not found:
                 raise _error("TypeError", "reduce() of empty iterable with no initial value")
         else:
-            accumulator = initial
+            accumulator = first
         while True:
             found, item = _step(interp, iterator)
             if not found:
                 return accumulator
-            accumulator = interp.call(function, (accumulator, item), {}, None)
+            accumulator = _invoke(interp, function, (accumulator, item))
 
-    return reduce_
-
-
-def _partial_class(interp: Any) -> type:
-    class partial(_Partial, metaclass=_MontyType):  # noqa: N801 - the sandbox name
-        def __init__(self, func: Any, /, *args: Any, **keywords: Any) -> None:
-            _Partial.__init__(self, interp, func, args, keywords)
-
-    return partial
+    return _named("reduce", reduce_)
 
 
-def _cache(interp: Any) -> Any:
-    def cache_(func: Any) -> Any:
-        return _Cached(interp, func, None)
+def _reduce_iterator(interp: Any, iterable: Any) -> Any:
+    try:
+        return _iter_once(interp, iterable)
+    except MontyExit as exc:
+        if isinstance(exc.value, TypeError):
+            raise _error("TypeError", "reduce() arg 2 must support iteration") from None
+        raise
 
-    return cache_
+
+def build_functools(interp: Any) -> SandboxModule:
+    guard = _ReentryGuard()
+
+    class partial(_Partial):  # noqa: N801 - the sandbox name
+        __slots__ = ()
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            if not args and not kwargs:
+                raise _error("TypeError", "type 'partial' takes at least one argument")
+            if not args:
+                raise _error("TypeError", "type 'partial' takes at least one argument")
+            func, *bound = args
+            if not _is_sandbox_callable(func) and not callable(func):
+                raise _error("TypeError", "the first argument must be callable")
+            _Partial.__init__(self, interp, func, tuple(bound), kwargs, guard)
+
+    class _lru_cache_wrapper(_Cached):  # noqa: N801 - the sandbox name
+        __slots__ = ()
+
+    _lru_cache_wrapper.info_type = _namedtuple_class(
+        "CacheInfo", ("hits", "misses", "maxsize", "currsize"), None
+    )
+    attrs = {
+        "reduce": fn("reduce", _reduce(interp)),
+        "partial": klass(interp, "partial", partial),
+        "cache": fn("cache", _cache(interp, _lru_cache_wrapper)),
+        "lru_cache": fn("lru_cache", _lru_cache(interp, _lru_cache_wrapper)),
+        "__name__": "functools",
+    }
+    # The wrapper type is reachable only through `type()`, never as a module attribute.
+    klass(interp, "_lru_cache_wrapper", _lru_cache_wrapper, display="functools._lru_cache_wrapper")
+    interp.mark_readonly(partial)
+    interp.mark_readonly(_lru_cache_wrapper)
+    return module("functools", attrs)
 
 
-def _lru_cache(interp: Any) -> Any:
-    def lru_cache_(maxsize: Any = 128, typed: bool = False) -> Any:
-        if _is_sandbox_callable(maxsize) or callable(maxsize):
-            return _Cached(interp, maxsize, 128, bool(typed))
+def _cache(interp: Any, wrapper: type) -> Any:
+    def cache_(*args: Any, **kwargs: Any) -> Any:
+        if kwargs:
+            if "user_function" in kwargs:
+                raise _error(
+                    "TypeError",
+                    "cache() got some positional-only arguments passed as keyword "
+                    "arguments: 'user_function'",
+                )
+            for key in kwargs:
+                raise _error("TypeError", f"cache() got an unexpected keyword argument '{key}'")
+        if not args:
+            raise _error(
+                "TypeError", "cache() missing 1 required positional argument: 'user_function'"
+            )
+        if len(args) > 1:
+            raise _error(
+                "TypeError", f"cache() takes 1 positional argument but {len(args)} were given"
+            )
+        func = args[0]
+        if not _is_sandbox_callable(func) and not callable(func):
+            raise _error("TypeError", "the first argument must be callable")
+        return wrapper(interp, func, None)
+
+    return _named("cache", cache_)
+
+
+def _lru_cache(interp: Any, wrapper: type) -> Any:
+    def lru_cache_(*args: Any, **kwargs: Any) -> Any:
+        if len(args) > 2:
+            raise _error(
+                "TypeError",
+                f"lru_cache() takes from 0 to 2 positional arguments but {len(args)} were given",
+            )
+        for key in kwargs:
+            if key not in ("maxsize", "typed"):
+                raise _error(
+                    "TypeError", f"lru_cache() got an unexpected keyword argument '{key}'"
+                )
+        maxsize = args[0] if args else kwargs.get("maxsize", 128)
+        typed = args[1] if len(args) > 1 else kwargs.get("typed", False)
         limit = _cache_size(maxsize)
-        if limit is not None and limit < 0:
-            limit = 0
+        if limit is _MISSING:
+            if isinstance(typed, bool) and (_is_sandbox_callable(maxsize) or callable(maxsize)):
+                return wrapper(interp, maxsize, 128, typed)
+            raise _error(
+                "TypeError", "Expected first argument to be an integer, a callable, or None"
+            )
+        return wrapper(interp, None, limit, interp.truth(typed))
 
-        def decorate(func: Any) -> Any:
-            return _Cached(interp, func, limit, bool(typed))
-
-        return decorate
-
-    return lru_cache_
+    return _named("lru_cache", lru_cache_)
 
 
-def _cache_size(maxsize: Any) -> int | None:
+def _cache_size(maxsize: Any) -> Any:
+    """The entry ceiling, or ``_MISSING`` for a first argument that is not a size."""
     if maxsize is None:
         return None
-    if not isinstance(maxsize, int):
-        raise _error(
-            "TypeError",
-            f"Expected first argument to be an integer, a callable, or None, not {type(maxsize)}",
-        )
-    if not _I64_MIN <= maxsize <= _I64_MAX:
-        raise _error("TypeError", "maxsize must be a 64-bit integer")
-    return int(maxsize)
+    if isinstance(maxsize, int):
+        if not _I64_MIN <= maxsize <= _I64_MAX:
+            raise _error("TypeError", "maxsize must be a 64-bit integer")
+        return max(maxsize, 0)
+    return _MISSING
 
 
 # -- collections ---------------------------------------------------------------------------------
@@ -1646,7 +1832,7 @@ class _DequeIterator:
     def __next__(self) -> Any:
         deque = self.deque
         if deque._version != self.version:
-            raise RuntimeError("deque mutated during iteration")
+            raise _error("RuntimeError", "deque mutated during iteration")
         if self.index >= len(deque._items):
             raise StopIteration
         value = deque._items[self.index]
@@ -1654,17 +1840,27 @@ class _DequeIterator:
         return value
 
 
+_DEQUE_REPR_ACTIVE: set[int] = set()
+
+
 class _Deque:
     """``collections.deque``: a list buffer with CPython's surface and Monty's repeat limits."""
 
     __slots__ = ("__weakref__", "_interp", "_items", "_maxlen", "_version")
 
-    def __init__(self, interp: Any, iterable: Any = (), maxlen: Any = None) -> None:
+    def __init__(self, interp: Any, *args: Any, **kwargs: Any) -> None:
+        if len(args) > 2:
+            raise _error("TypeError", f"deque() takes at most 2 arguments ({len(args)} given)")
+        for key in kwargs:
+            if key not in ("iterable", "maxlen"):
+                raise _error("TypeError", f"deque() got an unexpected keyword argument '{key}'")
+        iterable = args[0] if args else kwargs.get("iterable", _MISSING)
+        maxlen = args[1] if len(args) > 1 else kwargs.get("maxlen")
         self._interp = interp
-        self._items: list[Any] = []
         self._maxlen = _deque_maxlen(maxlen)
+        self._items: list[Any] = []
         self._version = 0
-        if iterable is not None:
+        if iterable is not _MISSING:
             self.extend(iterable)
 
     def _touch(self) -> None:
@@ -1674,7 +1870,11 @@ class _Deque:
     def maxlen(self) -> int | None:
         return self._maxlen
 
-    def append(self, item: Any) -> None:
+    def append(self, *args: Any) -> None:
+        _deque_arity("deque.append", 1, args)
+        self._append(args[0])
+
+    def _append(self, item: Any) -> None:
         self._touch()
         if self._maxlen == 0:
             return
@@ -1682,7 +1882,11 @@ class _Deque:
             del self._items[0]
         self._items.append(item)
 
-    def appendleft(self, item: Any) -> None:
+    def appendleft(self, *args: Any) -> None:
+        _deque_arity("deque.appendleft", 1, args)
+        self._appendleft(args[0])
+
+    def _appendleft(self, item: Any) -> None:
         self._touch()
         if self._maxlen == 0:
             return
@@ -1691,84 +1895,103 @@ class _Deque:
         self._items.insert(0, item)
 
     def extend(self, iterable: Any) -> None:
-        iterator = _iter_once(self._interp, iterable)
-        while True:
-            found, item = _step(self._interp, iterator)
-            if not found:
-                return
-            self.append(item)
+        self._consume(iterable, self._append)
 
     def extendleft(self, iterable: Any) -> None:
+        self._consume(iterable, self._appendleft)
+
+    def _consume(self, iterable: Any, add: Any) -> None:
+        """Add each item as the source yields it, so a mid-way raise keeps what arrived."""
+        if iterable is self:
+            for item in list(self._items):
+                add(item)
+            return
         iterator = _iter_once(self._interp, iterable)
         while True:
             found, item = _step(self._interp, iterator)
             if not found:
                 return
-            self.appendleft(item)
+            add(item)
 
-    def pop(self) -> Any:
+    def pop(self, *args: Any) -> Any:
+        _deque_arity("deque.pop", 0, args)
         if not self._items:
-            raise IndexError("pop from an empty deque")
+            raise _error("IndexError", "pop from an empty deque")
         self._touch()
         return self._items.pop()
 
-    def popleft(self) -> Any:
+    def popleft(self, *args: Any) -> Any:
+        _deque_arity("deque.popleft", 0, args)
         if not self._items:
-            raise IndexError("pop from an empty deque")
+            raise _error("IndexError", "pop from an empty deque")
         self._touch()
         return self._items.pop(0)
 
-    def clear(self) -> None:
+    def clear(self, *args: Any) -> None:
+        _deque_arity("deque.clear", 0, args)
+        if not self._items:
+            return
         self._touch()
         self._items.clear()
 
-    def copy(self) -> _Deque:
-        return type(self)(list(self._items), self._maxlen)
+    def copy(self, *args: Any) -> _Deque:
+        _deque_arity("deque.copy", 0, args)
+        return self._bounded(list(self._items))
 
-    def count(self, value: Any) -> int:
-        return self._items.count(value)
+    def count(self, *args: Any) -> int:
+        _deque_arity("deque.count", 1, args)
+        return sum(1 for item in self._items if _deque_same(self._interp, item, args[0]))
 
-    def index(self, value: Any, start: Any = 0, stop: Any = None) -> int:
-        try:
-            if stop is None:
-                return self._items.index(value, start)
-            return self._items.index(value, start, stop)
-        except ValueError:
-            raise _error(
-                "ValueError", f"{self._interp.repr_value(value)} is not in deque"
-            ) from None
+    def index(self, *args: Any) -> int:
+        if not args:
+            raise _error("TypeError", "index expected at least 1 argument, got 0")
+        if len(args) > 3:
+            raise _error("TypeError", f"index expected at most 3 arguments, got {len(args)}")
+        value = args[0]
+        start = _deque_bound(self._interp, args[1]) if len(args) > 1 else 0
+        stop = _deque_bound(self._interp, args[2]) if len(args) > 2 else len(self._items)
+        for position in range(max(start, 0), min(stop, len(self._items))):
+            if _deque_same(self._interp, self._items[position], value):
+                return position
+        raise _error("ValueError", "deque.index(x): x not in deque")
 
-    def insert(self, index: Any, item: Any) -> None:
+    def insert(self, *args: Any) -> None:
+        if len(args) != 2:
+            raise _error("TypeError", f"insert expected 2 arguments, got {len(args)}")
+        position = _deque_ssize(self._interp, args[0])
+        if self._maxlen is not None and len(self._items) >= self._maxlen:
+            raise _error("IndexError", "deque already at its maximum size")
         if self._maxlen == 0:
-            self._touch()
             return
         self._touch()
         size = len(self._items)
-        position = int(index) if isinstance(index, int) else size
         if position < 0:
             position = max(position + size, 0)
         elif position > size:
             position = size
-        if self._maxlen is not None and size >= self._maxlen:
-            self._items.pop()
-        self._items.insert(position, item)
+        self._items.insert(position, args[1])
 
-    def remove(self, value: Any) -> None:
-        try:
-            self._items.remove(value)
-        except ValueError:
-            raise _error("ValueError", "deque.remove(x): x not in deque") from None
-        self._touch()
+    def remove(self, *args: Any) -> None:
+        _deque_arity("deque.remove", 1, args)
+        for position, item in enumerate(self._items):
+            if _deque_same(self._interp, item, args[0]):
+                self._touch()
+                del self._items[position]
+                return
+        raise _error("ValueError", "deque.remove(x): x not in deque")
 
-    def reverse(self) -> None:
-        self._touch()
+    def reverse(self, *args: Any) -> None:
+        _deque_arity("deque.reverse", 0, args)
         self._items.reverse()
 
-    def rotate(self, n: Any = 1) -> None:
-        if not self._items:
+    def rotate(self, *args: Any) -> None:
+        if len(args) > 1:
+            raise _error("TypeError", f"rotate expected at most 1 argument, got {len(args)}")
+        steps = 1 if not args else _deque_ssize(self._interp, args[0])
+        if len(self._items) <= 1:
             return
         self._touch()
-        steps = int(n) % len(self._items) if isinstance(n, int) else 0
+        steps %= len(self._items)
         if steps:
             self._items[:] = self._items[-steps:] + self._items[:-steps]
 
@@ -1778,60 +2001,53 @@ class _Deque:
     def __iter__(self) -> Any:
         return _DequeIterator(self)
 
-    def __reversed__(self) -> Any:
+    def __reversed__(self, *args: Any) -> Any:
+        _deque_arity("deque.__reversed__", 0, args)
         return iter(list(reversed(self._items)))
 
     def __contains__(self, value: Any) -> bool:
-        return value in self._items
+        return any(_deque_same(self._interp, item, value) for item in self._items)
 
     def __getitem__(self, index: Any) -> Any:
-        if isinstance(index, slice):
-            return type(self)(self._items[index], self._maxlen)
-        return self._items[index]
+        return self._items[_deque_index(self._interp, index, len(self._items))]
 
     def __setitem__(self, index: Any, value: Any) -> None:
-        if isinstance(index, slice):
-            raise _error("TypeError", "sequence index must be integer, not 'slice'")
-        self._touch()
-        self._items[index] = value
+        self._items[_deque_index(self._interp, index, len(self._items))] = value
 
     def __delitem__(self, index: Any) -> None:
-        if isinstance(index, slice):
-            raise _error("TypeError", "sequence index must be integer, not 'slice'")
+        position = _deque_index(self._interp, index, len(self._items))
         self._touch()
-        del self._items[index]
+        del self._items[position]
 
     def __add__(self, other: Any) -> Any:
         if not isinstance(other, _Deque):
-            return NotImplemented
-        return type(self)(list(self._items) + list(other._items), self._maxlen)
+            raise _error(
+                "TypeError",
+                f'can only concatenate deque (not "{self._interp.type_name(other)}") to deque',
+            )
+        return self._bounded([*self._items, *other._items])
 
     def __iadd__(self, other: Any) -> Any:
         self.extend(other)
         return self
 
     def __mul__(self, count: Any) -> Any:
-        if not isinstance(count, int):
-            raise _error(
-                "TypeError",
-                "unsupported operand type(s) for *: "
-                f"'{self._interp.type_name(self)}' and '{self._interp.type_name(count)}'",
-            )
-        if count < 0:
-            return type(self)((), self._maxlen)
-        if count > _U64_MAX:
-            raise _error("OverflowError", "cannot fit 'int' into an index-sized integer")
+        steps = _deque_repeat_count(self._interp, count)
         size = len(self._items)
-        if not size or self._maxlen == 0:
-            return type(self)((), self._maxlen)
+        if steps < 0 or self._maxlen == 0:
+            return self._bounded([])
         if self._maxlen is None:
-            return type(self)(list(self._items) * count, None)
-        total = size * count
+            if size * steps > _I64_MAX:
+                raise _error("MemoryError", "")
+            return self._bounded(list(self._items) * steps)
+        if not size:
+            return self._bounded([])
+        total = size * steps
         if total <= self._maxlen:
-            return type(self)(list(self._items) * count, self._maxlen)
+            return self._bounded(list(self._items) * steps)
         start = total - self._maxlen
-        items = [self._items[(start + offset) % size] for offset in range(self._maxlen)]
-        return type(self)(items, self._maxlen)
+        window = [self._items[(start + offset) % size] for offset in range(self._maxlen)]
+        return self._bounded(window)
 
     def __rmul__(self, count: Any) -> Any:
         return self.__mul__(count)
@@ -1842,23 +2058,145 @@ class _Deque:
         self._touch()
         return self
 
-    def __eq__(self, other: object) -> bool:
+    def _bounded(self, items: list[Any]) -> _Deque:
+        """A deque of this one's type and ``maxlen`` holding ``items``, truncated from the left."""
+        clone = type(self).__new__(type(self))
+        clone._interp = self._interp
+        clone._maxlen = self._maxlen
+        clone._version = 0
+        if self._maxlen is not None and len(items) > self._maxlen:
+            del items[: len(items) - self._maxlen]
+        clone._items = items
+        return clone
+
+    def __eq__(self, other: object) -> Any:
         if not isinstance(other, _Deque):
             return NotImplemented
+        if self is other:
+            return True
         return self._items == other._items
 
-    def __ne__(self, other: object) -> bool:
+    def __ne__(self, other: object) -> Any:
         if not isinstance(other, _Deque):
             return NotImplemented
+        if self is other:
+            return False
         return self._items != other._items
+
+    def __lt__(self, other: object) -> Any:
+        if not isinstance(other, _Deque):
+            return _deque_ordering_error(self._interp, "<", other)
+        return self._items < other._items
+
+    def __le__(self, other: object) -> Any:
+        if not isinstance(other, _Deque):
+            return _deque_ordering_error(self._interp, "<=", other)
+        return self._items <= other._items
+
+    def __gt__(self, other: object) -> Any:
+        if not isinstance(other, _Deque):
+            return _deque_ordering_error(self._interp, ">", other)
+        return self._items > other._items
+
+    def __ge__(self, other: object) -> Any:
+        if not isinstance(other, _Deque):
+            return _deque_ordering_error(self._interp, ">=", other)
+        return self._items >= other._items
 
     __hash__ = None  # type: ignore[assignment]
 
     def __repr__(self) -> str:
-        items = ", ".join(self._interp.repr_value(item) for item in self._items)
+        if id(self) in _DEQUE_REPR_ACTIVE:
+            return "[...]"
+        _DEQUE_REPR_ACTIVE.add(id(self))
+        try:
+            items = ", ".join(self._interp.repr_value(item) for item in self._items)
+        finally:
+            _DEQUE_REPR_ACTIVE.discard(id(self))
         if self._maxlen is None:
             return f"deque([{items}])"
         return f"deque([{items}], maxlen={self._maxlen})"
+
+
+def _deque_ordering_error(interp: Any, symbol: str, other: Any) -> Any:
+    raise _error(
+        "TypeError",
+        f"'{symbol}' not supported between instances of "
+        f"'collections.deque' and '{interp.type_name(other)}'",
+    )
+
+
+def _collect(iterable: Any, interp: Any) -> list[Any]:
+    """Drain an iterable eagerly but incrementally, so a partial raise keeps what arrived."""
+    iterator = _iter_once(interp, iterable)
+    items: list[Any] = []
+    while True:
+        found, item = _step(interp, iterator)
+        if not found:
+            return items
+        items.append(item)
+
+
+def _deque_same(interp: Any, left: Any, right: Any) -> bool:
+    if left is right:
+        return True
+    return _compare(interp, "Eq", left, right)
+
+
+def _deque_arity(name: str, count: int, args: tuple[Any, ...]) -> None:
+    """A bound deque method's argument count, worded as CPython's ``METH_O``/``METH_NOARGS``."""
+    if len(args) == count:
+        return
+    if count == 1:
+        raise _error("TypeError", f"{name}() takes exactly one argument ({len(args)} given)")
+    plural = "" if count == 1 else "s"
+    raise _error("TypeError", f"{name}() takes no argument{plural} ({len(args)} given)")
+
+
+def _deque_bound(interp: Any, value: Any) -> int:
+    index = _as_index(interp, value)
+    if index is None:
+        raise _error("TypeError", "slice indices must be integers or have an __index__ method")
+    return index
+
+
+def _deque_ssize(interp: Any, value: Any) -> int:
+    index = _as_index(interp, value)
+    if index is None:
+        raise _error(
+            "TypeError", f"'{interp.type_name(value)}' object cannot be interpreted as an integer"
+        )
+    if not _I64_MIN <= index <= _I64_MAX:
+        raise _error("OverflowError", "Python int too large to convert to C ssize_t")
+    return index
+
+
+def _deque_index(interp: Any, value: Any, size: int) -> int:
+    if isinstance(value, slice):
+        raise _error("TypeError", "sequence index must be integer, not 'slice'")
+    index = _as_index(interp, value)
+    if index is None:
+        raise _error(
+            "TypeError", f"sequence index must be integer, not '{interp.type_name(value)}'"
+        )
+    if not _I64_MIN <= index <= _I64_MAX:
+        raise _error("IndexError", "cannot fit 'int' into an index-sized integer")
+    if index < -size or index >= size:
+        raise _error("IndexError", "deque index out of range")
+    return index + size if index < 0 else index
+
+
+def _deque_repeat_count(interp: Any, value: Any) -> int:
+    index = _as_index(interp, value)
+    if index is None:
+        raise _error(
+            "TypeError",
+            "unsupported operand type(s) for *: "
+            f"'collections.deque' and '{interp.type_name(value)}'",
+        )
+    if not _I64_MIN <= index <= _I64_MAX:
+        raise _error("OverflowError", "cannot fit 'int' into an index-sized integer")
+    return index
 
 
 def _deque_maxlen(value: Any) -> int | None:
@@ -1866,6 +2204,8 @@ def _deque_maxlen(value: Any) -> int | None:
         return None
     if not isinstance(value, int):
         raise _error("TypeError", "an integer is required")
+    if not _I64_MIN <= value <= _I64_MAX:
+        raise _error("OverflowError", "Python int too large to convert to C ssize_t")
     if value < 0:
         raise _error("ValueError", "maxlen must be non-negative")
     return int(value)
@@ -1879,7 +2219,9 @@ class _DefaultDict(dict):
     def __init__(
         self, interp: Any, default_factory: Any = None, *args: Any, **kwargs: Any
     ) -> None:
-        super().__init__(*args, **kwargs)
+        if default_factory is not None and not _is_callable(default_factory):
+            raise _error("TypeError", "first argument must be callable or None")
+        dict.__init__(self, *args, **kwargs)
         self.interp = interp
         self.default_factory = default_factory
 
@@ -1889,6 +2231,26 @@ class _DefaultDict(dict):
         value = self.interp.call(self.default_factory, (), {}, None)
         self[key] = value
         return value
+
+    def __or__(self, other: Any) -> _DefaultDict:
+        if not isinstance(other, dict):
+            return NotImplemented
+        merged = self._blank()
+        dict.update(merged, self)
+        dict.update(merged, other)
+        return merged
+
+    def __ror__(self, other: Any) -> _DefaultDict:
+        if not isinstance(other, dict):
+            return NotImplemented
+        merged = self._blank()
+        dict.update(merged, other)
+        dict.update(merged, self)
+        return merged
+
+    def __ior__(self, other: Any) -> _DefaultDict:
+        dict.update(self, other)
+        return self
 
     def __repr__(self) -> str:
         factory = (
@@ -1910,91 +2272,102 @@ class _DefaultDict(dict):
         return clone
 
 
+def _is_callable(value: Any) -> bool:
+    from pymonty.rt.classes import NativeFunction
+
+    if isinstance(value, NativeFunction):
+        return True
+    return _is_sandbox_callable(value) or callable(value)
+
+
 class _Counter(dict):
-    """``collections.Counter``: multiset counting, with Monty's list-returning ``elements``."""
+    """``collections.Counter``: multiset counting over sandbox values."""
 
     __slots__ = ("interp",)
 
-    def __init__(self, interp: Any, iterable: Any = None, /, **kwds: Any) -> None:
-        super().__init__()
+    def __init__(self, interp: Any, *args: Any, **kwds: Any) -> None:
+        if len(args) > 1:
+            raise _error(
+                "TypeError",
+                "Counter.__init__() takes from 1 to 2 positional arguments but "
+                f"{len(args) + 1} were given",
+            )
+        dict.__init__(self)
         self.interp = interp
-        self.update(iterable, **kwds)
+        self.update(args[0] if args else None, **kwds)
 
     def __missing__(self, key: Any) -> int:
         return 0
 
-    def _each(self, iterable: Any) -> Any:
-        return self.interp.iterate(iterable)
-
-    def _unhashable(self, element: Any) -> MontyExit:
-        name = self.interp.type_name(element)
-        return _error(
-            "TypeError", f"cannot use '{name}' as a dict key (unhashable type: '{name}')"
-        )
-
-    def update(self, iterable: Any = None, /, **kwds: Any) -> None:
+    def update(self, *args: Any, **kwds: Any) -> None:
+        iterable = _counter_source("update", args)
         if iterable is not None:
             if isinstance(iterable, dict):
-                for element, count in list(iterable.items()):
-                    try:
-                        self[element] = self.get(element, 0) + count
-                    except TypeError:
-                        raise self._unhashable(element) from None
+                if self:
+                    for element, count in list(iterable.items()):
+                        self._bump(element, count)
+                else:
+                    dict.update(self, iterable)
             else:
-                iterator = self._each(iterable)
-                while True:
-                    found, element = _step(self.interp, iterator)
-                    if not found:
-                        break
-                    try:
-                        self[element] = self.get(element, 0) + 1
-                    except TypeError:
-                        raise self._unhashable(element) from None
+                for element in _collect(iterable, self.interp):
+                    self._bump(element, 1)
         if kwds:
             self.update(kwds)
 
-    def subtract(self, iterable: Any = None, /, **kwds: Any) -> None:
+    def subtract(self, *args: Any, **kwds: Any) -> None:
+        iterable = _counter_source("subtract", args)
         if iterable is not None:
             if isinstance(iterable, dict):
                 for element, count in list(iterable.items()):
-                    self[element] = self.get(element, 0) - count
+                    self._bump(element, _negate(self.interp, count))
             else:
-                iterator = self._each(iterable)
-                while True:
-                    found, element = _step(self.interp, iterator)
-                    if not found:
-                        break
-                    self[element] = self.get(element, 0) - 1
+                for element in _collect(iterable, self.interp):
+                    self._bump(element, -1)
         if kwds:
             self.subtract(kwds)
+
+    def _bump(self, element: Any, delta: Any) -> None:
+        try:
+            hash(element)
+        except TypeError:
+            raise _unhashable(self.interp, element) from None
+        current = dict.get(self, element, 0)
+        dict.__setitem__(self, element, _binop(self.interp, "Add", current, delta))
 
     def elements(self) -> list[Any]:
         out: list[Any] = []
         for element, count in list(self.items()):
-            out.extend([element] * int(count))
+            if not isinstance(count, int):
+                raise _error(
+                    "TypeError",
+                    f"'{self.interp.type_name(count)}' object cannot be interpreted as an integer",
+                )
+            if not _I64_MIN <= count <= _I64_MAX:
+                raise _error("OverflowError", "Python int too large to convert to C ssize_t")
+            if count > 0:
+                out.extend([element] * count)
         return out
 
-    def total(self) -> int:
-        return sum(self.values())
+    def total(self) -> Any:
+        running: Any = 0
+        for count in self.values():
+            running = _binop(self.interp, "Add", running, count)
+        return running
 
-    def most_common(self, n: Any = None) -> list[Any]:
-        if n is None:
-            return sorted(
-                ((element, count) for element, count in self.items()),
-                key=lambda item: item[1],
-                reverse=True,
-            )
-        result = sorted(
-            ((element, count) for element, count in self.items()),
-            key=lambda item: item[1],
-            reverse=True,
-        )
-        if not isinstance(n, int):
+    def most_common(self, n: Any = _MISSING) -> list[Any]:
+        import heapq as host_heapq
+
+        # The live view, as CPython passes ``self.items()``: a snapshot when ``n`` covers every
+        # entry, and a comparison loop that sees the dict resize otherwise.
+        if n is _MISSING or n is None:
+            return sorted(self.items(), key=_counter_count, reverse=True)
+        count = _as_index(self.interp, n)
+        if count is None:
             raise _error(
                 "TypeError",
                 f"'{self.interp.type_name(n)}' object cannot be interpreted as an integer",
             )
-        return result[: int(n)]
+        return host_heapq.nlargest(count, self.items(), key=_counter_count)
 
     def _blank(self) -> _Counter:
         clone = dict.__new__(type(self))
@@ -2006,104 +2379,243 @@ class _Counter(dict):
         dict.update(clone, self)
         return clone
 
-    def __delitem__(self, key: Any) -> None:
-        if key not in self:
-            raise KeyError(key)
-        dict.__delitem__(self, key)
-
-    def __getitem__(self, key: Any) -> int:
-        return dict.get(self, key, 0)
+    @classmethod
+    def fromkeys(cls, *args: Any, **kwargs: Any) -> Any:
+        del cls, args, kwargs
+        raise _error(
+            "NotImplementedError",
+            "Counter.fromkeys() is undefined.  Use Counter(iterable) instead.",
+        )
 
     def __repr__(self) -> str:
-        return f"Counter({dict.__repr__(self)})"
+        if not self:
+            return "Counter()"
+        items = list(self.items())
+        try:
+            items.sort(key=_counter_count, reverse=True)
+        except TypeError:
+            items = list(self.items())
+        body = ", ".join(
+            f"{self.interp.repr_value(element)}: {self.interp.repr_value(count)}"
+            for element, count in items
+        )
+        return f"Counter({{{body}}})"
 
-    def __add__(self, other: Any) -> _Counter:
+    def __eq__(self, other: object) -> Any:
         if not isinstance(other, _Counter):
             return NotImplemented
-        result = self._blank()
-        for element in set(self) | set(other):
-            count = dict.get(self, element, 0) + dict.get(other, element, 0)
-            if count > 0:
-                result[element] = count
-        return result
+        return all(
+            _compare_rel(self.interp, "Eq", self[element], other[element])
+            for source in (self, other)
+            for element in source
+        )
 
-    def __sub__(self, other: Any) -> _Counter:
+    def __ne__(self, other: object) -> Any:
         if not isinstance(other, _Counter):
             return NotImplemented
-        result = self._blank()
-        for element in set(self):
-            count = dict.get(self, element, 0) - dict.get(other, element, 0)
-            if count > 0:
-                result[element] = count
-        return result
+        return not self.__eq__(other)
 
-    def __or__(self, other: Any) -> _Counter:
+    __hash__ = None  # type: ignore[assignment]
+
+    def __le__(self, other: Any) -> Any:
         if not isinstance(other, _Counter):
             return NotImplemented
-        result = self._blank()
-        for element in set(self) | set(other):
-            count = max(dict.get(self, element, 0), dict.get(other, element, 0))
-            if count > 0:
-                result[element] = count
-        return result
+        return all(
+            _compare_rel(self.interp, "LtE", self[element], other[element])
+            for source in (self, other)
+            for element in source
+        )
 
-    def __and__(self, other: Any) -> _Counter:
+    def __lt__(self, other: Any) -> Any:
         if not isinstance(other, _Counter):
             return NotImplemented
-        result = self._blank()
-        for element in set(self) & set(other):
-            count = min(dict.get(self, element, 0), dict.get(other, element, 0))
-            if count > 0:
-                result[element] = count
-        return result
+        return bool(self.__le__(other)) and dict.__ne__(self, other)
 
-    def __pos__(self) -> _Counter:
+    def __ge__(self, other: Any) -> Any:
+        if not isinstance(other, _Counter):
+            return NotImplemented
+        return all(
+            _compare_rel(self.interp, "GtE", self[element], other[element])
+            for source in (self, other)
+            for element in source
+        )
+
+    def __gt__(self, other: Any) -> Any:
+        if not isinstance(other, _Counter):
+            return NotImplemented
+        return bool(self.__ge__(other)) and dict.__ne__(self, other)
+
+    def __add__(self, other: Any) -> Any:
+        if not isinstance(other, _Counter):
+            return NotImplemented
         result = self._blank()
         for element, count in self.items():
-            if count > 0:
-                result[element] = count
+            newcount = _binop(self.interp, "Add", count, other[element])
+            if _is_positive(self.interp, newcount):
+                dict.__setitem__(result, element, newcount)
+        for element, count in other.items():
+            if element not in self and _is_positive(self.interp, count):
+                dict.__setitem__(result, element, count)
         return result
 
-    def __neg__(self) -> _Counter:
+    def __sub__(self, other: Any) -> Any:
+        if not isinstance(other, _Counter):
+            return NotImplemented
         result = self._blank()
         for element, count in self.items():
-            if count < 0:
-                result[element] = -count
+            newcount = _binop(self.interp, "Sub", count, other[element])
+            if _is_positive(self.interp, newcount):
+                dict.__setitem__(result, element, newcount)
+        for element, count in other.items():
+            if element not in self and _compare_rel(self.interp, "Lt", count, 0):
+                dict.__setitem__(result, element, _negate(self.interp, count))
         return result
 
-    def __iadd__(self, other: Any) -> _Counter:
+    def __or__(self, other: Any) -> Any:
+        if not isinstance(other, _Counter):
+            return NotImplemented
+        result = self._blank()
+        for element, count in self.items():
+            other_count = other[element]
+            newcount = (
+                other_count if _compare_rel(self.interp, "Lt", count, other_count) else count
+            )
+            if _is_positive(self.interp, newcount):
+                dict.__setitem__(result, element, newcount)
         for element, count in other.items():
-            self[element] = dict.get(self, element, 0) + count
-        return self
+            if element not in self and _is_positive(self.interp, count):
+                dict.__setitem__(result, element, count)
+        return result
 
-    def __isub__(self, other: Any) -> _Counter:
+    def __and__(self, other: Any) -> Any:
+        if not isinstance(other, _Counter):
+            return NotImplemented
+        result = self._blank()
+        for element, count in self.items():
+            other_count = other[element]
+            newcount = (
+                count if _compare_rel(self.interp, "Lt", count, other_count) else other_count
+            )
+            if _is_positive(self.interp, newcount):
+                dict.__setitem__(result, element, newcount)
+        return result
+
+    def __pos__(self) -> Any:
+        result = self._blank()
+        for element, count in self.items():
+            if _is_positive(self.interp, count):
+                dict.__setitem__(result, element, count)
+        return result
+
+    def __neg__(self) -> Any:
+        result = self._blank()
+        for element, count in self.items():
+            if _compare_rel(self.interp, "Lt", count, 0):
+                dict.__setitem__(result, element, _negate(self.interp, count))
+        return result
+
+    def __iadd__(self, other: Any) -> Any:
         for element, count in other.items():
-            self[element] = dict.get(self, element, 0) - count
-        return self
+            self._bump(element, count)
+        return self._keep_positive()
 
-    def __ior__(self, other: Any) -> _Counter:
+    def __isub__(self, other: Any) -> Any:
         for element, count in other.items():
-            self[element] = max(dict.get(self, element, 0), count)
-        return self
+            self._bump(element, _negate(self.interp, count))
+        return self._keep_positive()
 
-    def __iand__(self, other: Any) -> _Counter:
+    def __ior__(self, other: Any) -> Any:
+        for element, other_count in other.items():
+            count = self[element]
+            if _compare_rel(self.interp, "Gt", other_count, count):
+                dict.__setitem__(self, element, other_count)
+        return self._keep_positive()
+
+    def __iand__(self, other: Any) -> Any:
         for element, count in list(self.items()):
-            self[element] = min(count, dict.get(other, element, 0))
+            other_count = other[element]
+            if _compare_rel(self.interp, "Lt", other_count, count):
+                dict.__setitem__(self, element, other_count)
+        return self._keep_positive()
+
+    def _keep_positive(self) -> _Counter:
+        for element in [
+            element for element, count in self.items() if not _is_positive(self.interp, count)
+        ]:
+            dict.__delitem__(self, element)
         return self
+
+
+def _counter_source(name: str, args: tuple[Any, ...]) -> Any:
+    if len(args) > 1:
+        raise _error(
+            "TypeError",
+            f"Counter.{name}() takes from 1 to 2 positional arguments but {len(args) + 1} "
+            "were given",
+        )
+    return args[0] if args else None
+
+
+def _counter_count(pair: tuple[Any, Any]) -> Any:
+    return pair[1]
+
+
+def _unhashable(interp: Any, element: Any) -> MontyExit:
+    name = interp.type_name(element)
+    return _error("TypeError", f"cannot use '{name}' as a dict key (unhashable type: '{name}')")
+
+
+def _binop(interp: Any, op: str, left: Any, right: Any) -> Any:
+    from pymonty.rt.ops import binop
+
+    return binop(interp, op, left, right)
+
+
+def _compare(interp: Any, op: str, left: Any, right: Any) -> bool:
+    from pymonty.rt.ops import compare
+
+    return compare(interp, op, left, right)
+
+
+def _compare_rel(interp: Any, op: str, left: Any, right: Any) -> bool:
+    from pymonty.rt.ops import compare
+
+    return compare(interp, op, left, right)
+
+
+def _negate(interp: Any, value: Any) -> Any:
+    from pymonty.rt.ops import unary
+
+    return unary(interp, "USub", value)
+
+
+def _is_positive(interp: Any, value: Any) -> bool:
+    return _compare_rel(interp, "Gt", value, 0)
 
 
 def build_collections(interp: Any) -> SandboxModule:
     class deque(_Deque, metaclass=_MontyType):  # noqa: N801 - the sandbox name
-        def __init__(self, iterable: Any = (), maxlen: Any = None) -> None:
-            _Deque.__init__(self, interp, iterable, maxlen)
+        __slots__ = ()
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            _Deque.__init__(self, interp, *args, **kwargs)
 
     class defaultdict(_DefaultDict, metaclass=_MontyType):  # noqa: N801 - the sandbox name
-        def __init__(self, default_factory: Any = None, *args: Any, **kwargs: Any) -> None:
-            _DefaultDict.__init__(self, interp, default_factory, *args, **kwargs)
+        __slots__ = ()
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            _DefaultDict.__init__(self, interp, *args, **kwargs)
+
+    # The reference's tagged dict subtype answers to the qualified name, in ``repr`` and in
+    # the operand errors the host operators raise for it, so the class carries it itself.
+    defaultdict.__name__ = "collections.defaultdict"
+    defaultdict.__qualname__ = "collections.defaultdict"
 
     class Counter(_Counter, metaclass=_MontyType):
-        def __init__(self, iterable: Any = None, /, **kwds: Any) -> None:
-            _Counter.__init__(self, interp, iterable, **kwds)
+        __slots__ = ()
+
+        def __init__(self, *args: Any, **kwds: Any) -> None:
+            _Counter.__init__(self, interp, *args, **kwds)
 
     return module(
         "collections",
@@ -2184,7 +2696,8 @@ def _namedtuple_class(typename: str, fields: tuple[str, ...], defaults: Any) -> 
         "_fields": fields,
         "_field_defaults": {},
     }
-    body = f"def __new__(_cls, {arguments}):\n    return _tuple_new(_cls, ({arguments}))"
+    values = f"({arguments},)" if len(fields) == 1 else f"({arguments})"
+    body = f"def __new__(_cls, {arguments}):\n    return _tuple_new(_cls, {values})"
     exec(body, namespace)
     namespace["__new__"].__qualname__ = f"{typename}.__new__"
     if defaults is not None:
@@ -2645,11 +3158,20 @@ def _bisect_function(interp: Any, name: str, *, left: bool, insert: bool) -> Any
         index = _bisect(interp, a, item, low, high, key, left)
         if not insert:
             return index
-        method = interp.getattr(a, "insert")
-        interp.call(method, (index, x), {}, None)
+        interp.call(_insert_method(interp, a), (index, x), {}, None)
         return None
 
     return _named(name, search)
+
+
+def _insert_method(interp: Any, value: Any) -> Any:
+    """``a.insert``, named the way the reference names it for its tagged dict subtypes."""
+    try:
+        return interp.getattr(value, "insert")
+    except MontyExit:
+        if isinstance(value, _Counter):
+            raise _error("AttributeError", "'Counter' object has no attribute 'insert'") from None
+        raise
 
 
 def _bisect(interp: Any, a: Any, x: Any, lo: int, hi: int, key: Any, left: bool) -> int:
@@ -2772,6 +3294,8 @@ def _copy(interp: Any) -> Any:
             return copied
         if isinstance(value, SandboxInstance):
             return SandboxInstance(value.cls, dict(value.attrs))
+        if isinstance(value, BoundMethod):
+            return BoundMethod(value.func, value.self_obj, interp)
         if isinstance(value, _Deque):
             return value.copy()
         if isinstance(value, _Counter | _DefaultDict):
@@ -2841,6 +3365,17 @@ def _deepcopy(interp: Any) -> Any:
 
 
 def _deep(interp: Any, value: Any, memo: dict[Any, Any]) -> Any:
+    """``copy.deepcopy`` for one value, charging the sandbox's recursion budget per level."""
+    interp.depth += 1
+    try:
+        if interp.depth > interp.max_depth:
+            raise _error("RecursionError", "maximum recursion depth exceeded")
+        return _deep_value(interp, value, memo)
+    finally:
+        interp.depth -= 1
+
+
+def _deep_value(interp: Any, value: Any, memo: dict[Any, Any]) -> Any:
     existing = memo.get(id(value), _NO_HOOK)
     if existing is not _NO_HOOK:
         return existing
@@ -2851,6 +3386,16 @@ def _deep(interp: Any, value: Any, memo: dict[Any, Any]) -> Any:
         return value
     if value is None:
         return None
+    if isinstance(value, BoundMethod):
+        clone = BoundMethod(value.func, None, interp)
+        memo[id(value)] = clone
+        clone.self_obj = _deep(interp, value.self_obj, memo)
+        return clone
+    if isinstance(value, SuperProxy):
+        clone = SuperProxy(value.owner, None, value.objtype, interp)
+        memo[id(value)] = clone
+        clone.obj = _deep(interp, value.obj, memo)
+        return clone
     if isinstance(value, SandboxInstance):
         clone = SandboxInstance(value.cls, {})
         memo[id(value)] = clone
@@ -2873,8 +3418,17 @@ def _deep(interp: Any, value: Any, memo: dict[Any, Any]) -> Any:
         return clone
     if isinstance(value, tuple):
         items = [_deep(interp, item, memo) for item in value]
-        made = tuple(items)
-        memo[id(value)] = made
+        if hasattr(type(value), "_fields"):
+            made = type(value)(*items)
+            memo[id(value)] = made
+            return made
+        settled = memo.get(id(value), _NO_HOOK)
+        if settled is not _NO_HOOK:
+            return settled
+        rewritten = any(origin is not copy for origin, copy in zip(value, items, strict=True))
+        made = tuple(items) if rewritten else value
+        if made is not value:
+            memo[id(value)] = made
         return made
     if isinstance(value, dict):
         clone = {}
@@ -2931,27 +3485,27 @@ def build_operator(interp: Any) -> SandboxModule:
         "ge": fn("ge", _op_compare(interp, "GtE", "ge")),
         "getitem": fn("getitem", _op_getitem(interp)),
         "gt": fn("gt", _op_compare(interp, "Gt", "gt")),
-        "iadd": fn("iadd", _op_binary(interp, "Add", "iadd")),
-        "iand": fn("iand", _op_binary(interp, "BitAnd", "iand")),
+        "iadd": fn("iadd", _op_inplace(interp, "Add", "iadd")),
+        "iand": fn("iand", _op_inplace(interp, "BitAnd", "iand")),
         "iconcat": fn("iconcat", _op_concat(interp, "iconcat")),
         "ifloordiv": fn("ifloordiv", _op_binary(interp, "FloorDiv", "ifloordiv")),
         "ilshift": fn("ilshift", _op_binary(interp, "LShift", "ilshift")),
         "imatmul": fn("imatmul", _op_binary(interp, "MatMult", "imatmul")),
         "imod": fn("imod", _op_binary(interp, "Mod", "imod")),
-        "imul": fn("imul", _op_binary(interp, "Mult", "imul")),
+        "imul": fn("imul", _op_inplace(interp, "Mult", "imul")),
         "index": fn("index", _op_index(interp)),
         "indexOf": fn("indexOf", _op_index_of(interp)),
-        "ior": fn("ior", _op_binary(interp, "BitOr", "ior")),
+        "ior": fn("ior", _op_inplace(interp, "BitOr", "ior")),
         "ipow": fn("ipow", _op_binary(interp, "Pow", "ipow")),
         "irshift": fn("irshift", _op_binary(interp, "RShift", "irshift")),
         "is_": fn("is_", _op_is),
         "is_none": fn("is_none", _op_is_none),
         "is_not": fn("is_not", _op_is_not),
         "is_not_none": fn("is_not_none", _op_is_not_none),
-        "isub": fn("isub", _op_binary(interp, "Sub", "isub")),
+        "isub": fn("isub", _op_inplace(interp, "Sub", "isub")),
         "itemgetter": fn("itemgetter", _itemgetter(interp)),
         "itruediv": fn("itruediv", _op_binary(interp, "Div", "itruediv")),
-        "ixor": fn("ixor", _op_binary(interp, "BitXor", "ixor")),
+        "ixor": fn("ixor", _op_inplace(interp, "BitXor", "ixor")),
         "le": fn("le", _op_compare(interp, "LtE", "le")),
         "length_hint": fn("length_hint", _op_length_hint(interp)),
         "lshift": fn("lshift", _op_binary(interp, "LShift", "lshift")),
@@ -3024,6 +3578,7 @@ def build_operator(interp: Any) -> SandboxModule:
         ("__ixor__", "ixor"),
     ):
         attrs[alias] = attrs[name]
+    attrs["__file__"] = "<stdlib>/operator.py"
     attrs["__all__"] = [
         "abs",
         "add",
@@ -3085,6 +3640,36 @@ def build_operator(interp: Any) -> SandboxModule:
     ]
     attrs["__name__"] = "operator"
     return module("operator", attrs)
+
+
+def _op_inplace(interp: Any, op: str, name: str) -> Any:
+    """An ``i*`` operator: the mutable containers are updated in place and returned."""
+    from pymonty.rt.ops import binop
+
+    def apply(a: Any, b: Any) -> Any:
+        if isinstance(a, list):
+            if op in ("Add", "Concat"):
+                a.extend(interp.to_list(b))
+                return a
+            if op == "Mult":
+                count = _as_index(interp, b)
+                if count is None:
+                    raise _error(
+                        "TypeError",
+                        f"can't multiply sequence by non-int of type '{interp.type_name(b)}'",
+                    )
+                a[:] = list(a) * max(count, 0)
+                return a
+        elif isinstance(a, set):
+            result = binop(interp, op, a, b)
+            if isinstance(result, set):
+                a.clear()
+                a.update(result)
+                return a
+            return result
+        return binop(interp, op, a, b)
+
+    return _named(name, apply)
 
 
 def _op_binary(interp: Any, op: str, name: str) -> Any:
@@ -3152,6 +3737,9 @@ def _op_concat(interp: Any, name: str) -> Any:
     def concat(a: Any, b: Any) -> Any:
         if not (isinstance(a, (str, bytes, list, tuple)) or _indexable(a)):
             raise _error("TypeError", f"'{interp.type_name(a)}' object can't be concatenated")
+        if name == "iconcat" and isinstance(a, list):
+            a.extend(interp.to_list(b))
+            return a
         return binop(interp, "Add", a, b)
 
     return _named(name, concat)
@@ -3259,6 +3847,8 @@ def _op_index(interp: Any) -> Any:
 
 
 def _op_length_hint(interp: Any) -> Any:
+    from pymonty.rt.ops import _NotImplemented
+
     def length_hint(obj: Any, default: Any = 0) -> int:
         if not isinstance(default, int):
             raise _error(
@@ -3270,6 +3860,8 @@ def _op_length_hint(interp: Any) -> Any:
                 return int(interp.call_dunder(obj, "__len__", ()))
             if obj.cls.lookup("__length_hint__")[0]:
                 value = interp.call_dunder(obj, "__length_hint__", ())
+                if isinstance(value, _NotImplemented):
+                    return int(default)
                 if not isinstance(value, int):
                     raise _error(
                         "TypeError",

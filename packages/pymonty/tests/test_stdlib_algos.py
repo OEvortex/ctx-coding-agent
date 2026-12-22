@@ -247,7 +247,7 @@ assert bisect.bisect_left(range(-(2**62), 2**62 - 1), 0) == 2**62
         (
             "insort_left(collections.Counter(), 3)",
             "AttributeError",
-            "'collections.Counter' object has no attribute 'insert'",
+            "'Counter' object has no attribute 'insert'",
         ),
         ("insort_left([], 0, key=42)", "TypeError", "'int' object is not callable"),
         (
@@ -600,9 +600,14 @@ assert d.popleft() == 0
 d = c.deque([1, 3])
 d.insert(1, 2)
 assert list(d) == [1, 2, 3]
-d = c.deque([1, 2, 3], maxlen=3)
+d = c.deque([1, 2], maxlen=3)
 d.insert(0, 9)
 assert list(d) == [9, 1, 2]
+try:
+    c.deque([1, 2, 3], maxlen=3).insert(0, 9)
+    assert False, 'expected IndexError'
+except IndexError as exc:
+    assert str(exc) == 'deque already at its maximum size', str(exc)
 d = c.deque([1, 2, 3])
 d.remove(2)
 assert list(d) == [1, 3]
@@ -613,8 +618,13 @@ d.reverse()
 assert list(d) == [1, 2, 1]
 assert d.copy() == d
 assert d.copy() is not d
-assert c.deque([1, 2, 3])[1:] == c.deque([2, 3])
+assert type(d.copy()) is c.deque
 assert c.deque([1, 2, 3])[1] == 2
+try:
+    c.deque([1, 2, 3])[1:]
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "sequence index must be integer, not 'slice'", str(exc)
 d = c.deque([1, 2, 3])
 d[1] = 9
 assert list(d) == [1, 9, 3]
@@ -651,14 +661,15 @@ assert list(c.deque([1, 2]) * -1) == []
 d = c.deque([1, 2])
 d *= 2
 assert list(d) == [1, 2, 1, 2]
-# Monty's repeat count is a usize: an iterable count below 2**64 is accepted.
+# the repeat count is a C ssize_t, checked before the operand's emptiness
 bounded = c.deque([1, 2], maxlen=2)
-assert list(bounded * 2**63) == [1, 2]
-try:
-    bounded * 2**64
-    assert False, 'expected OverflowError'
-except OverflowError:
-    pass
+assert list(bounded * (2**62)) == [1, 2]
+for too_big in (2**63, 2**64):
+    try:
+        bounded * too_big
+        assert False, 'expected OverflowError'
+    except OverflowError as exc:
+        assert str(exc) == "cannot fit 'int' into an index-sized integer", str(exc)
 """,
     )
 
@@ -748,7 +759,7 @@ try:
     c.deque([1, 2]).index(5)
     assert False, 'expected ValueError'
 except ValueError as exc:
-    assert str(exc) == '5 is not in deque', str(exc)
+    assert str(exc) == 'deque.index(x): x not in deque', str(exc)
 """,
     )
 
@@ -814,6 +825,186 @@ def test_counter_refusals(monty_run: RunMonty) -> None:
         "collections.Counter('ab').most_common(1.5)",
         "TypeError",
         "'float' object cannot be interpreted as an integer",
+    )
+
+
+def test_counter_multiset_equality_and_most_common(monty_run: RunMonty) -> None:
+    run(
+        monty_run,
+        """
+import collections as c
+
+nan = float('nan')
+# a zero count is indistinguishable from an absent key, but only between Counters
+assert c.Counter(a=1, b=0) == c.Counter(a=1)
+assert c.Counter(a=1, b=0) != {'a': 1}
+assert (c.Counter(a=nan) <= c.Counter(a=nan)) is False
+assert (c.Counter(a=nan) < c.Counter(a=nan)) is False
+assert (c.Counter(a=3) >= c.Counter(a=1, b=1)) is False
+assert (c.Counter(a=2) > c.Counter(a=1)) is True
+# | and & compute `count < other` first, so a NaN count falls to the strict branch
+assert dict(c.Counter(a=1) | c.Counter(a=nan)) == {'a': 1}
+assert dict(c.Counter(a=nan) | c.Counter(a=1)) == {}
+assert dict(c.Counter(a=1) & c.Counter(a=nan)) == {}
+assert dict(c.Counter(a=nan) & c.Counter(a=1)) == {'a': 1}
+assert dict(+c.Counter(a=nan)) == {}
+# most_common sorts a snapshot with no `n`, and compares while iterating otherwise
+target = c.Counter({'a': 1, 'b': 2, 'c': 3})
+
+
+class Shrinker:
+    def __eq__(self, other):
+        target.clear()
+        return True
+
+
+target = c.Counter({'a': (Shrinker(),), 'b': (Shrinker(),), 'c': (Shrinker(),)})
+assert [key for key, _ in target.most_common()] == ['a', 'b', 'c']
+assert target == c.Counter()
+target = c.Counter({'a': (Shrinker(),), 'b': (Shrinker(),), 'c': (Shrinker(),)})
+try:
+    target.most_common(1)
+    assert False, 'expected RuntimeError'
+except RuntimeError as exc:
+    assert str(exc) == 'dictionary changed size during iteration', str(exc)
+""",
+    )
+
+
+def test_counter_refuses_disabled_and_bad_counts(monty_run: RunMonty) -> None:
+    raises(
+        monty_run,
+        "collections",
+        "collections.Counter.fromkeys('ab')",
+        "NotImplementedError",
+        "Counter.fromkeys() is undefined.  Use Counter(iterable) instead.",
+    )
+    raises(
+        monty_run,
+        "collections",
+        "collections.Counter(['a'], ['b'], extra=[])",
+        "TypeError",
+        "Counter.__init__() takes from 1 to 2 positional arguments but 3 were given",
+    )
+    raises(
+        monty_run,
+        "collections",
+        "collections.Counter().update(1, 2)",
+        "TypeError",
+        "Counter.update() takes from 1 to 2 positional arguments but 3 were given",
+    )
+    raises(
+        monty_run,
+        "collections",
+        "collections.Counter({'a': 2**63}).elements()",
+        "OverflowError",
+        "Python int too large to convert to C ssize_t",
+    )
+
+
+def test_defaultdict_or_keeps_the_left_factory(monty_run: RunMonty) -> None:
+    run(
+        monty_run,
+        """
+import collections as c
+
+left = c.defaultdict(int)
+right = c.defaultdict(list)
+merged = left | right
+assert type(merged) is c.defaultdict
+assert merged.default_factory is int
+assert (right | left).default_factory is list
+assert ({'a': 1} | right).default_factory is list
+assert repr(c.defaultdict(int)) == "defaultdict(<class 'int'>, {})"
+assert repr(type(c.defaultdict(int))) == "<class 'collections.defaultdict'>"
+""",
+    )
+
+
+def test_deque_mutation_counter_and_cycles(monty_run: RunMonty) -> None:
+    run(
+        monty_run,
+        """
+import collections as c
+
+# only a structural change invalidates a live iterator
+d = c.deque([1, 2, 3])
+for _item in d:
+    d.reverse()
+assert list(d) == [3, 2, 1]
+d = c.deque([1, 2, 3])
+for _item in d:
+    d[0] = 9
+assert d[0] == 9
+d = c.deque([1, 2, 3])
+for _item in d:
+    d.extend([])
+try:
+    d = c.deque([1, 2, 3])
+    for _item in d:
+        d.rotate(0)
+    assert False, 'expected RuntimeError'
+except RuntimeError as exc:
+    assert str(exc) == 'deque mutated during iteration', str(exc)
+# a self-extension walks the original items, not its own tail
+s = c.deque([1, 2])
+s += s
+assert list(s) == [1, 2, 1, 2]
+bounded = c.deque([1, 2, 3], maxlen=4)
+bounded.extend(bounded)
+assert list(bounded) == [3, 1, 2, 3]
+# repr renders a cycle the way a list does
+cyclic = c.deque()
+cyclic.append(cyclic)
+assert repr(cyclic) == 'deque([[...]])'
+""",
+    )
+
+
+def test_deque_extend_keeps_a_partial_run(monty_run: RunMonty) -> None:
+    run(
+        monty_run,
+        """
+import collections as c
+
+
+class Raiser:
+    def __init__(self, stop):
+        self.n = 0
+        self.stop = stop
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        self.n += 1
+        if self.n > self.stop:
+            raise ValueError('boom')
+        return self.n
+
+
+d = c.deque([0])
+try:
+    d.extend(Raiser(2))
+    assert False, 'expected ValueError'
+except ValueError:
+    pass
+assert list(d) == [0, 1, 2]
+d = c.deque([0])
+try:
+    d.extendleft(Raiser(2))
+    assert False, 'expected ValueError'
+except ValueError:
+    pass
+assert list(d) == [2, 1, 0]
+bounded = c.deque([9], maxlen=2)
+try:
+    bounded.extend(Raiser(3))
+    assert False, 'expected ValueError'
+except ValueError:
+    pass
+assert list(bounded) == [2, 3]
+""",
     )
 
 
@@ -1003,7 +1194,7 @@ assert p(3) == 8
 assert repr(p) == 'functools.partial(<built-in function pow>, 2)', repr(p)
 assert p.args == (2,)
 assert p.keywords == {}
-assert p.args is not p.args
+assert p.args is p.args
 assert p.func is pow
 assert type(p) is functools.partial
 assert type(p).__name__ == 'partial'
@@ -1110,6 +1301,48 @@ counter = collections.Counter('ab')
 copied_counter = copy.deepcopy(counter)
 assert type(copied_counter) is collections.Counter
 assert copied_counter == counter
+""",
+    )
+
+
+def test_copy_tuple_cycle_closes_on_one_object(monty_run: RunMonty) -> None:
+    run(
+        monty_run,
+        """
+import copy
+
+# the tuple is memoized only once its items are done, so the walk back through
+# the list finds that copy and `deepcopy` hands it back instead of building another
+items = []
+loop = (items,)
+items.append(loop)
+copied = copy.deepcopy(loop)
+assert copied[0][0] is copied
+assert copied is not loop
+assert copied[0] is not items
+""",
+    )
+
+
+def test_copy_spends_the_recursion_budget(monty_run: RunMonty) -> None:
+    run(
+        monty_run,
+        """
+import copy
+
+nested = []
+for _ in range(50):
+    nested = [nested]
+assert isinstance(copy.deepcopy(nested), list)
+
+deep = []
+for _ in range(2000):
+    deep = [deep]
+try:
+    copy.deepcopy(deep)
+    assert False, 'expected RecursionError'
+except RecursionError as exc:
+    assert str(exc) == 'maximum recursion depth exceeded', str(exc)
 """,
     )
 
