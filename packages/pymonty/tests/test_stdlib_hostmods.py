@@ -62,6 +62,7 @@ SYS_SURFACE: list[tuple[str, str]] = [
     ("sys.float_info.max_10_exp, sys.float_info.min_10_exp", "(308, -307)"),
     ("sys.float_info.max > 1e308, sys.float_info.epsilon > 0", "(True, True)"),
     ("sorted(sys.modules), sys.modules['sys'] is sys", "(['sys'], True)"),
+    ("sys.setrecursionlimit(50)", "None"),
 ]
 
 #: Names ``docs/limitations/sys.md`` puts under "Not implemented"; each must not exist at all.
@@ -77,7 +78,6 @@ SYS_ABSENT = [
     "excepthook",
     "settrace",
     "setprofile",
-    "setrecursionlimit",
     "_getframe",
     "audit",
     "hash_info",
@@ -161,6 +161,51 @@ def test_sys_snapshots_are_inert_data() -> None:
     with pytest.raises(MontyRuntimeError) as exc_info:
         _run("sys.flags.no_such_field")
     assert exc_info.value.exc_type == "AttributeError"
+
+
+def test_sys_setrecursionlimit_only_lowers(monty_run: RunMonty) -> None:
+    """The reference's test hook: tighten the live ceiling, never raise it (``modules/sys.rs``).
+
+    Transcribed from ``reff/crates/monty/test_cases/recursion__limit_depth.py``: inside the new
+    ceiling a call returns, past it ``RecursionError`` is raised, and putting the ceiling back up
+    is a ``ValueError`` naming the limit in force.
+    """
+    code = (
+        "import sys\n"
+        "sys.setrecursionlimit(10)\n"
+        "def recurse(n):\n"
+        "    return recurse(n - 1) if n > 0 else 0\n"
+        "inside = recurse(5)\n"
+        "def overflow():\n"
+        "    try:\n"
+        "        recurse(100)\n"
+        "    except RecursionError as exc:\n"
+        "        return str(exc)\n"
+        "def raise_it():\n"
+        "    try:\n"
+        "        sys.setrecursionlimit(1000)\n"
+        "    except ValueError as exc:\n"
+        "        return str(exc)\n"
+        "def not_an_int():\n"
+        "    try:\n"
+        "        sys.setrecursionlimit('x')\n"
+        "    except TypeError as exc:\n"
+        "        return str(exc)\n"
+        "def zero():\n"
+        "    try:\n"
+        "        sys.setrecursionlimit(0)\n"
+        "    except ValueError as exc:\n"
+        "        return str(exc)\n"
+        "(inside, overflow(), raise_it(), not_an_int(), zero())"
+    )
+    assert monty_run(code) == (
+        0,
+        "maximum recursion depth exceeded",
+        "sys.setrecursionlimit: cannot raise above current limit 10 "
+        "(sandbox only allows lowering)",
+        "sys.setrecursionlimit() argument must be int",
+        "recursion limit must be greater or equal than 1",
+    )
 
 
 # -- io ---------------------------------------------------------------------
