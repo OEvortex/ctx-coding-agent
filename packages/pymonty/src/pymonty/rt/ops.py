@@ -293,21 +293,7 @@ def compare(interp: Any, op: str, left: Any, right: Any) -> bool:
 
 def truth(interp: Any, value: Any) -> bool:
     if _is_instance(interp, value):
-        result = interp.call_dunder(value, "__bool__", ())
-        if result is not _NOT_IMPLEMENTED:
-            if not isinstance(result, bool):
-                from pymonty.rt.exceptions import EXCEPTION_CLASSES
-
-                raise interp.fail(
-                    EXCEPTION_CLASSES["TypeError"](
-                        f"__bool__ should return bool, returned {interp.type_name(result)}"
-                    )
-                )
-            return result
-        length = interp.call_dunder(value, "__len__", ())
-        if length is not _NOT_IMPLEMENTED:
-            return length != 0
-        return True
+        return interp.truth_value(value)
     try:
         return bool(value)
     except MontyExit:
@@ -348,7 +334,21 @@ def contains(interp: Any, needle: Any, haystack: Any) -> bool:
 
 def _scan_for(interp: Any, needle: Any, haystack: Any) -> bool:
     """Membership by iterating and comparing, for values whose container cannot answer itself."""
-    return any(compare(interp, "Eq", item, needle) for item in interp.iterate(haystack))
+    try:
+        iterator = interp.iterate(haystack)
+    except MontyExit as exc:
+        if isinstance(exc.value, TypeError):
+            from pymonty.rt.exceptions import EXCEPTION_CLASSES
+
+            # CPython's ``in`` reports the non-container operand in its own words.
+            raise interp.fail(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"argument of type '{interp.type_name(haystack)}' is not a container or "
+                    "iterable"
+                )
+            ) from None
+        raise
+    return any(compare(interp, "Eq", item, needle) for item in iterator)
 
 
 def getitem(interp: Any, obj: Any, key: Any) -> Any:
