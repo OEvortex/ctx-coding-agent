@@ -10,6 +10,7 @@ through the replay cost, so the protocol tests below are the reference's.
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any, cast
 
 import pytest
@@ -672,3 +673,69 @@ def test_a_restore_lands_on_the_second_park_of_a_feed(pool: Monty):
         assert loaded.position == second.position
         assert loaded.call_id == second.call_id
         assert loaded.resume({"return_value": 5}).output == 5
+
+
+# -- parity with feed_run -------------------------------------------------------------------------
+
+
+FILTER_CODE = "list(filter(keep, [1, 2, 3, 4]))"
+
+
+def test_a_filter_with_a_host_callback_agrees_between_entry_points(pool: Monty):
+    """A builtin that calls the host once per item parks per item and agrees with feed_run."""
+    keep = lambda n: n % 2 == 0  # noqa: E731 - the reference passes a plain callable
+    with pool.checkout() as session:
+        expected = session.feed_run(FILTER_CODE, external_lookup={"keep": keep})
+    assert expected == [2, 4]
+
+    with pool.checkout() as session:
+        snap = snapshot_of(session, FILTER_CODE, external_lookup={"keep": keep})
+        asked = []
+        while isinstance(snap, FunctionSnapshot):
+            assert snap.function_name == "keep"
+            asked.append(snap.args[0])
+            snap = snap.resume_auto()
+        assert snap.output == expected
+        assert asked == [1, 2, 3, 4]
+
+
+def test_a_filter_with_a_hand_answered_callback_agrees_between_entry_points(pool: Monty):
+    """Answering each predicate by hand reaches the same result as ``feed_run``."""
+    with pool.checkout() as session:
+        expected = session.feed_run(
+            "list(filter(keep, [1, 2, 3]))", external_lookup={"keep": bool}
+        )
+    assert expected == [1, 2, 3]
+
+    with pool.checkout() as session:
+        # The callback is in the lookup, so its *name* is a proxy and each call parks.
+        snap = snapshot_of(
+            session, "list(filter(keep, [1, 2, 3]))", external_lookup={"keep": bool}
+        )
+        while isinstance(snap, FunctionSnapshot):
+            snap = snap.resume({"return_value": bool(snap.args[0])})
+        assert snap.output == expected
+
+
+def test_a_deep_iterator_chain_matches_feed_run(pool: Monty):
+    """A parked body gets the host stack its own ceiling needs, as ``feed_run``'s does."""
+    code = (
+        "nested = filter(None, [0, 1])\n"
+        "for _ in range(1000):\n"
+        "    nested = filter(None, nested)\n"
+        "list(nested)"
+    )
+    with pool.checkout() as session:
+        assert session.feed_run(code) == [1]
+    with pool.checkout() as session:
+        assert session.feed_start(code).output == [1]
+
+
+def test_a_parked_body_still_raises_the_sandbox_recursion_error(pool: Monty):
+    """Raising the host limit must not lose the sandbox ceiling, or leak past the feed."""
+    before = sys.getrecursionlimit()
+    with pool.checkout() as session:
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            session.feed_start("def f(n):\n    return f(n + 1)\n\nf(0)")
+        assert str(exc_info.value) == "RecursionError: maximum recursion depth exceeded"
+    assert sys.getrecursionlimit() == before

@@ -499,6 +499,20 @@ def _silent_sink() -> Any:
     return CollectString(max_bytes=None)
 
 
+def _run_body(interp: Any, frame: Any) -> Any:
+    """Run a feed body with the host stack its own recursion ceiling needs.
+
+    ``feed_run`` raises the host limit around the walk for this reason: a snippet's
+    ``RecursionError`` must come from the sandbox ceiling, not from the host running out of
+    stack first on a deep iterator chain. A parked body runs on its own thread, so the same
+    headroom has to be established inside that thread rather than on the caller's.
+    """
+    from pymonty.api import _sandbox_stack
+
+    with _sandbox_stack(interp.max_depth):
+        return interp.run_module(frame)
+
+
 def _filename(index: int) -> str:
     """The source name a feed's positions index, as the reference numbers them."""
     return f"<python-input-{index}>"
@@ -719,7 +733,7 @@ def feed_start(session: Any, code: str, **kwargs: Any) -> Any:
     driver = FeedDriver(interp, journal, _filename(index), state.programs)
     state.driver = driver
     session._used = True
-    driver.start(lambda: interp.run_module(frame))
+    driver.start(partial(_run_body, interp, frame))
     try:
         return state.continue_feed(driver)
     finally:
@@ -871,7 +885,7 @@ def _restore(session: Any, payload: dict[str, Any], stop: dict[str, Any] | None)
         driver = FeedDriver(interp, journal, _filename(index), state.programs)
         state.driver = driver
         final = index == len(records) - 1 and stop is not None
-        driver.start(partial(interp.run_module, frame))
+        driver.start(partial(_run_body, interp, frame))
         while True:
             kind, body = driver.next_event()
             if kind != "parked":
