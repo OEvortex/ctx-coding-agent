@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ctx.agent.tools.base import BaseTool
-from ctx.agent.tools.schema import json_schema_to_pydantic
+from ctx.agent.tools.schema import json_schema_to_pydantic, normalize_object_schema
 from ctx.protocol.types import ToolResult
 
 ExecuteFn = Callable[[dict[str, Any], dict[str, Any] | None], Any]
@@ -48,9 +48,13 @@ class SchemaTool(BaseTool):
             raise ValueError("Tool name must be a non-empty string")
         self.name = name
         self.description = description
-        self.parameters = parameters
+        # A provider rejects an object schema with no ``type`` or ``properties``,
+        # and one bad tool schema fails the whole request rather than that tool.
+        self.parameters = normalize_object_schema(parameters)
         self.params = (
-            params_model if params_model is not None else json_schema_to_pydantic(name, parameters)
+            params_model
+            if params_model is not None
+            else json_schema_to_pydantic(name, self.parameters)
         )
         self._execute = execute
         self.mutating = mutating

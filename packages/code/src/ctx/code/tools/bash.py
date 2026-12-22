@@ -325,13 +325,8 @@ class BashTool(BaseTool):
     tool_icon = "$"
     params = BashParams
     mutating = True
-    #: The one usage rule that has to reach the model as prompt text, not only
-    #: as a field description models skim past: it renders into the system
-    #: prompt's `# Tool usage` section (see ctx.agent.prompts.tooling).
-    prompt_guidelines = (
-        "Reserve `bash` for builds, tests, git and package managers; reading or "
-        "searching files belongs to `read` and `search`.",
-    )
+    #: Routing lives in the `# Tools` prompt block, which names every tool once
+    #: (see ctx.code.prompts); a second copy here is sent twice per request.
     description = (
         "Run a shell command (builds, tests, git, package managers). With wait_ms=0 the shell "
         "persists, so cd/exports carry between calls; a run that outlives wait_ms becomes a "

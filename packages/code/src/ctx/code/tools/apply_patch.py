@@ -260,10 +260,11 @@ class ApplyPatchTool(BaseTool):
     mutating = True
     parallel_safe = False
     description = (
-        "Apply precise edits to files. Each op in `ops` sets `op` to one of: "
+        "Edit files, the only way to write one. Each op in `ops` sets `op` to one of: "
         '"replace" (path + old_str + new_str; replaces the first exact match), '
         '"insert" (path + insert_line + new_str; inserts after that 1-based line), '
-        'or "create" (path + new_file_content; creates or overwrites the whole file).'
+        'or "create" (path + new_file_content; creates or overwrites the whole file). '
+        "Send several ops in one call rather than one call per edit."
     )
 
     def format_call(self, params: ApplyPatchParams) -> str:

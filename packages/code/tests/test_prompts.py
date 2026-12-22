@@ -10,10 +10,11 @@ or carries a per-family correction.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from ctx.agent.prompts import builder
-from ctx.agent.prompts.registry import TIER_LITE
+from ctx.agent.prompts.registry import TIER_FULL, TIER_LITE
 from ctx.code import prompts
 
 SWARM_TOOLS = (SimpleNamespace(name="swarm"), SimpleNamespace(name="board"))
@@ -128,6 +129,41 @@ class TestToolDependentBlocks:
         text = prompts.render_blocks(prompts.VX_CORE, PLAIN_TOOLS)
         assert "# Swarm" not in text
         assert len(text) < len(prompts.render_blocks(prompts.VX_CORE))
+
+
+class TestTheSessionToolSetShapesTheBullets:
+    """An agent profile can allow or deny tools; the prompt follows.
+
+    A bullet for a tool the session does not have is an instruction to call it,
+    and the call fails as "unknown tool" — the model has no way to know the
+    prompt was written for a different session.
+    """
+
+    @staticmethod
+    def _env(names) -> Any:
+        tools = None if names is None else [SimpleNamespace(name=n) for n in names]
+        return SimpleNamespace(prompt_tier=TIER_FULL, tools=tools)
+
+    def test_a_denied_tool_loses_its_bullet(self):
+        text = prompts.vx_prompt(self._env(["read", "search", "bash"]))
+        assert "`read` —" in text and "`search` —" in text
+        assert "`apply_patch` —" not in text
+        assert "`run_python` —" not in text
+
+    def test_the_routing_line_names_only_tools_that_are_present(self):
+        text = prompts.vx_prompt(self._env(["read", "bash"]))
+        assert "`cat`" in text
+        assert "`apply_patch`" not in text
+        assert "`curl`" not in text
+
+    def test_every_tool_present_is_still_listed(self):
+        text = prompts.vx_prompt(self._env(list(prompts.ALL_TOOL_LINE_NAMES)))
+        for tool in prompts.ALL_TOOL_LINE_NAMES:
+            assert f"`{tool}` —" in text, tool
+
+    def test_an_unknown_tool_set_renders_every_bullet(self):
+        text = prompts.vx_prompt(self._env(None))
+        assert "`run_python` —" in text and "`apply_patch` —" in text
 
 
 class TestToolRouting:

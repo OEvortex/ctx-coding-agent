@@ -1,14 +1,9 @@
 [
   {
-    "constrained_sampling": null,
-    "description": "Read a file (numbered lines; 2000-line/2000-char caps \u2014 page large files with start_line/end_line: search first, then read a window, don't dump whole files) or list a directory (recursive, depth<=3). Any path works: absolute, ~/, or relative to the working directory. Supports jpg/png/gif/webp. Use instead of cat/sed/head/ls in bash.",
     "name": "read",
+    "description": "Read a file with numbered lines, or list a directory (recursive, depth<=3). One call reads at most 2000 lines and clips a line at 2000 chars, so page a big file with start_line/end_line instead of dumping it. Paths may be absolute, ~/, or relative to the working directory. jpg/png/gif/webp read as images. Replaces cat/head/tail/ls in bash.",
     "parameters": {
       "properties": {
-        "end_line": {
-          "description": "Last line, inclusive (default end of file; 2000 lines max)",
-          "type": "integer"
-        },
         "path": {
           "description": "File or directory path \u2014 absolute, ~/, $VAR, or relative to the working directory",
           "type": "string"
@@ -16,18 +11,22 @@
         "start_line": {
           "description": "First line (1-based; default 1)",
           "type": "integer"
+        },
+        "end_line": {
+          "description": "Last line, inclusive (default end of file; 2000 lines max)",
+          "type": "integer"
         }
       },
       "required": [
         "path"
       ],
       "type": "object"
-    }
+    },
+    "constrained_sampling": null
   },
   {
-    "constrained_sampling": null,
-    "description": "Apply precise edits to files. Each op in `ops` sets `op` to one of: \"replace\" (path + old_str + new_str; replaces the first exact match), \"insert\" (path + insert_line + new_str; inserts after that 1-based line), or \"create\" (path + new_file_content; creates or overwrites the whole file).",
     "name": "apply_patch",
+    "description": "Edit files, the only way to write one. Each op in `ops` sets `op` to one of: \"replace\" (path + old_str + new_str; replaces the first exact match), \"insert\" (path + insert_line + new_str; inserts after that 1-based line), or \"create\" (path + new_file_content; creates or overwrites the whole file). Send several ops in one call rather than one call per edit.",
     "parameters": {
       "properties": {
         "ops": {
@@ -37,12 +36,8 @@
                 "anyOf": [
                   {
                     "properties": {
-                      "new_str": {
-                        "description": "Replacement text. An empty string deletes old_str.",
-                        "type": "string"
-                      },
-                      "old_str": {
-                        "description": "Exact text to find, including whitespace. Must occur in the file; only the first occurrence is replaced.",
+                      "path": {
+                        "description": "File path",
                         "type": "string"
                       },
                       "op": {
@@ -50,8 +45,12 @@
                         "description": "Operation kind: \"replace\"",
                         "type": "string"
                       },
-                      "path": {
-                        "description": "File path",
+                      "old_str": {
+                        "description": "Exact text to find, including whitespace. Must occur in the file; only the first occurrence is replaced.",
+                        "type": "string"
+                      },
+                      "new_str": {
+                        "description": "Replacement text. An empty string deletes old_str.",
                         "type": "string"
                       }
                     },
@@ -65,12 +64,8 @@
                   },
                   {
                     "properties": {
-                      "insert_line": {
-                        "description": "Insert after this line number, 1-based (0 = beginning of file; a number past the end appends at EOF).",
-                        "type": "integer"
-                      },
-                      "new_str": {
-                        "description": "Text to insert.",
+                      "path": {
+                        "description": "File path",
                         "type": "string"
                       },
                       "op": {
@@ -78,8 +73,12 @@
                         "description": "Operation kind: \"insert\"",
                         "type": "string"
                       },
-                      "path": {
-                        "description": "File path",
+                      "insert_line": {
+                        "description": "Insert after this line number, 1-based (0 = beginning of file; a number past the end appends at EOF).",
+                        "type": "integer"
+                      },
+                      "new_str": {
+                        "description": "Text to insert.",
                         "type": "string"
                       }
                     },
@@ -93,8 +92,8 @@
                   },
                   {
                     "properties": {
-                      "new_file_content": {
-                        "description": "Full file content. Creates the file, or overwrites it if it already exists.",
+                      "path": {
+                        "description": "File path",
                         "type": "string"
                       },
                       "op": {
@@ -102,8 +101,8 @@
                         "description": "Operation kind: \"create\"",
                         "type": "string"
                       },
-                      "path": {
-                        "description": "File path",
+                      "new_file_content": {
+                        "description": "Full file content. Creates the file, or overwrites it if it already exists.",
                         "type": "string"
                       }
                     },
@@ -129,12 +128,12 @@
         "ops"
       ],
       "type": "object"
-    }
+    },
+    "constrained_sampling": null
   },
   {
-    "constrained_sampling": null,
-    "description": "Run a shell command (builds, tests, git, package managers). With wait_ms=0 the shell persists, so cd/exports carry between calls; a run that outlives wait_ms becomes a task you can poll, feed or kill. Output keeps the last 2000 lines/50KB and returns the full log path. Not for reading, searching or editing files, or fetching URLs \u2014 use read, search, apply_patch, web.",
     "name": "bash",
+    "description": "Run a shell command (builds, tests, git, package managers). With wait_ms=0 the shell persists, so cd/exports carry between calls; a run that outlives wait_ms becomes a task you can poll, feed or kill. Output keeps the last 2000 lines/50KB and returns the full log path. Not for reading, searching or editing files, or fetching URLs \u2014 use read, search, apply_patch, web.",
     "parameters": {
       "properties": {
         "action": {
@@ -149,24 +148,28 @@
           "description": "A 3-6 word note on what this command does, shown in the UI in place of the command line. Write it for every run, e.g. 'install deps', 'run unit tests'.",
           "type": "string"
         },
-        "task_id": {
-          "description": "Task id (j1, j2\u2026) that `action` acts on; omit for the latest running task.",
-          "type": "string"
-        },
         "wait_ms": {
           "description": "Foreground wait in ms (default 30000); a run still going then carries on as a task. 0 waits for exit; with status, how long to await output.",
           "type": "integer"
+        },
+        "task_id": {
+          "description": "Task id (j1, j2\u2026) that `action` acts on; omit for the latest running task.",
+          "type": "string"
         }
       },
       "type": "object"
-    }
+    },
+    "constrained_sampling": null
   },
   {
-    "constrained_sampling": null,
-    "description": "Web access. mode='search' (default): query the web, returns titles, URLs and snippets. mode='fetch': download a URL and return its readable text.",
     "name": "web",
+    "description": "Web access for what this repo cannot answer. mode='search' (default) queries the web and returns titles, URLs and snippets; mode='fetch' downloads one URL and returns its readable text. A url in `query` is fetched in either mode. Replaces curl and wget in bash.",
     "parameters": {
       "properties": {
+        "query": {
+          "description": "Search query, or the URL to download when mode='fetch'",
+          "type": "string"
+        },
         "mode": {
           "description": "'search' (default) queries the web; 'fetch' downloads a URL's text",
           "enum": [
@@ -174,22 +177,18 @@
             "fetch"
           ],
           "type": "string"
-        },
-        "query": {
-          "description": "Search query, or the URL to download when mode='fetch'",
-          "type": "string"
         }
       },
       "required": [
         "query"
       ],
       "type": "object"
-    }
+    },
+    "constrained_sampling": null
   },
   {
-    "constrained_sampling": null,
-    "description": "Load a skill's instructions by name from <available_skills>, or name them all with action=\"list\".",
     "name": "skill",
+    "description": "Load a skill's instructions by name from <available_skills>, or name them all with action=\"list\". `file` reads one file inside the skill instead of its SKILL.md.",
     "parameters": {
       "properties": {
         "action": {
@@ -200,46 +199,46 @@
           ],
           "type": "string"
         },
-        "file": {
-          "description": "A file inside the skill instead of its SKILL.md",
-          "type": "string"
-        },
         "name": {
           "description": "Skill to load, as <available_skills> spells it (case-insensitive)",
+          "type": "string"
+        },
+        "file": {
+          "description": "A file inside the skill instead of its SKILL.md",
           "type": "string"
         }
       },
       "type": "object"
-    }
+    },
+    "constrained_sampling": null
   },
   {
-    "constrained_sampling": null,
-    "description": "Ask the user a question and wait for the answer. 1-4 questions, each with 2-4 options (label plus a one-line description) or none for free text. Use it when the next step depends on a choice only the user can make.",
     "name": "ask_user",
+    "description": "The only way to ask the user anything. Send one or more questions in one call, each with up to 9 options (a label plus a one-line description) or none for free text; `multi_select` allows several picks. Whenever you need input, a decision, a preference, permission, or a choice between approaches, call this tool -- never pose the question as a prose list in your reply. Use free text (no options) when the answer is open, options when it is a pick.",
     "parameters": {
       "properties": {
         "questions": {
           "description": "Questions asked together (one call, one row). Each carries 1-9 options with a label and a one-line description, or no options for free text.",
           "items": {
             "properties": {
+              "question": {
+                "description": "Short, specific question (put choices in options, not here)",
+                "type": "string"
+              },
               "header": {
                 "description": "Short noun tag for this question",
                 "type": "string"
-              },
-              "multi_select": {
-                "description": "Allow multiple selections",
-                "type": "boolean"
               },
               "options": {
                 "description": "1-9 options; omit for free text",
                 "items": {
                   "properties": {
-                    "description": {
-                      "description": "Optional one-line explanation",
-                      "type": "string"
-                    },
                     "label": {
                       "description": "Short label",
+                      "type": "string"
+                    },
+                    "description": {
+                      "description": "Optional one-line explanation",
                       "type": "string"
                     },
                     "preview": {
@@ -251,9 +250,9 @@
                 },
                 "type": "array"
               },
-              "question": {
-                "description": "Short, specific question (put choices in options, not here)",
-                "type": "string"
+              "multi_select": {
+                "description": "Allow multiple selections",
+                "type": "boolean"
               }
             },
             "required": [
@@ -268,12 +267,12 @@
         "questions"
       ],
       "type": "object"
-    }
+    },
+    "constrained_sampling": null
   },
   {
-    "constrained_sampling": null,
-    "description": "Keep the plan the user can see. Send the whole list on every call, with the step you are on marked active and finished ones done.",
     "name": "todo",
+    "description": "Keep the plan the user can see. Send the whole list on every call, with the step you are on marked active and finished ones done.",
     "parameters": {
       "description": "The whole plan, each time it changes.",
       "properties": {
@@ -281,6 +280,10 @@
           "description": "Every step, in order",
           "items": {
             "properties": {
+              "text": {
+                "description": "What the step is, in a few words",
+                "type": "string"
+              },
               "status": {
                 "description": "pending | active | done | blocked",
                 "enum": [
@@ -289,10 +292,6 @@
                   "done",
                   "blocked"
                 ],
-                "type": "string"
-              },
-              "text": {
-                "description": "What the step is, in a few words",
                 "type": "string"
               }
             },
@@ -305,36 +304,15 @@
         "todos"
       ],
       "type": "object"
-    }
+    },
+    "constrained_sampling": null
   },
   {
-    "constrained_sampling": null,
-    "description": "Search file text or find filenames. Set mode='content' for regex text search; mode='files' for filename globs. Use a list for multiple patterns. Use instead of grep/rg/find in bash.",
     "name": "search",
+    "description": "Search files three ways: mode='content' (default) for a regex over text, mode='files' for a filename glob, mode='ast' for a code pattern where `$X` is one node and `$$$X` any run of them, which finds call sites a regex misses. A list runs several patterns in one pass. Replaces grep/rg/find in bash.",
     "parameters": {
-      "description": "One pattern, one scope. Two modes: find text, or find files.",
+      "description": "One pattern, one scope; three modes: find text, find files, or match code.",
       "properties": {
-        "glob": {
-          "description": "Only files matching this glob, e.g. `*.py`",
-          "type": "string"
-        },
-        "literal": {
-          "description": "Plain text, not a regex",
-          "type": "boolean"
-        },
-        "mode": {
-          "description": "content searches text; files finds paths; ast matches code structure.",
-          "enum": [
-            "content",
-            "files",
-            "ast"
-          ],
-          "type": "string"
-        },
-        "path": {
-          "description": "Where to search; defaults to the cwd",
-          "type": "string"
-        },
         "pattern": {
           "anyOf": [
             {
@@ -348,19 +326,40 @@
             }
           ],
           "description": "Search regex in content mode; filename glob in files mode; code in ast mode (`$X` = one node, `$$$X` = many). A list runs each pattern; in content mode `a|b` is regex OR."
+        },
+        "mode": {
+          "description": "content searches text; files finds paths; ast matches code structure (`$X` one node, `$$$X` any run).",
+          "enum": [
+            "content",
+            "files",
+            "ast"
+          ],
+          "type": "string"
+        },
+        "path": {
+          "description": "Where to search; defaults to the cwd",
+          "type": "string"
+        },
+        "glob": {
+          "description": "Only files matching this glob, e.g. `*.py`",
+          "type": "string"
+        },
+        "literal": {
+          "description": "Plain text, not a regex",
+          "type": "boolean"
         }
       },
       "type": "object"
-    }
+    },
+    "constrained_sampling": null
   },
   {
-    "constrained_sampling": null,
-    "description": "Run a swarm: several real agents in parallel on one task, each in its own conversation, on a shared board you own. Use it when the user asks for several agents or work that splits cleanly. Start with `add`, then assign work on `board`.",
     "name": "swarm",
+    "description": "Run a swarm: several real agents working in parallel, each in its own conversation, on a shared board you own. Use it when the user asks for several agents or work that splits cleanly. `add` starts a worker with the brief it will work from; `board` is how you steer it afterwards.",
     "parameters": {
       "properties": {
         "action": {
-          "description": "channel makes a work area",
+          "description": "add spawns workers; status is the roster; models lists model ids; model pins a model; kill stops a member; title names the swarm; channel manages work areas.",
           "enum": [
             "add",
             "status",
@@ -372,39 +371,59 @@
           ],
           "type": "string"
         },
-        "all": {
-          "description": "For models: the whole catalog",
-          "type": "boolean"
+        "name": {
+          "description": "add/kill/model: the member's name, lowercase",
+          "type": "string"
         },
         "brief": {
           "description": "For add: the whole assignment; it sees nothing of this chat. Public.",
-          "type": "string"
-        },
-        "channel": {
-          "description": "For channel: e.g. parser",
-          "type": "string"
-        },
-        "channels": {
-          "description": "For add: extra channels besides #main; the brief lands in the first",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "fork": {
-          "description": "For add: member or \"coordinator\" to resume from",
           "type": "string"
         },
         "model": {
           "description": "For add/model: pin a model (default: yours)",
           "type": "string"
         },
+        "tasks": {
+          "description": "For add: one slice per worker (<name>-1..k)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "n": {
           "description": "For add: number of homogeneous copies",
           "type": "integer"
         },
-        "name": {
-          "description": "Roster name for add/kill/model: short, lowercase",
+        "role": {
+          "description": "For add: worker | verifier (reports, doesn't fix) | narrator",
+          "type": "string"
+        },
+        "channels": {
+          "description": "For add: extra channels; the brief lands in the first",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "workspace": {
+          "description": "For add: share = own worktree, branch = clone; kill deletes it",
+          "enum": [
+            "inherit",
+            "share",
+            "branch"
+          ],
+          "type": "string"
+        },
+        "fork": {
+          "description": "For add: member or \"coordinator\" to resume from",
+          "type": "string"
+        },
+        "all": {
+          "description": "For models: the whole catalog",
+          "type": "boolean"
+        },
+        "channel": {
+          "description": "For channel: e.g. parser",
           "type": "string"
         },
         "op": {
@@ -418,28 +437,8 @@
           ],
           "type": "string"
         },
-        "role": {
-          "description": "For add: worker | verifier (reports, doesn't fix) | narrator",
-          "type": "string"
-        },
-        "tasks": {
-          "description": "For add: one slice per worker, spawning <name>-1..k",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "topic": {
           "description": "For channel create: what it owns",
-          "type": "string"
-        },
-        "workspace": {
-          "description": "For add: share = own worktree, branch = clone; kill deletes it",
-          "enum": [
-            "inherit",
-            "share",
-            "branch"
-          ],
           "type": "string"
         }
       },
@@ -447,23 +446,31 @@
         "action"
       ],
       "type": "object"
-    }
+    },
+    "constrained_sampling": null
   },
   {
-    "constrained_sampling": null,
-    "description": "The swarm board: one numbered, append-only conversation you and every worker share. `post` assigns work and answers workers (`@name` wakes that one, `@#area` a channel, `@all` everyone); `read` after a sequence number; `wait` parks until a post concerns you, which is free \u2014 polling `read` in a loop is not.",
     "name": "board",
+    "description": "The swarm board: one numbered, append-only conversation you and every worker share. `post` assigns work and answers workers (`@name` wakes that one, `@#area` a channel, `@all` everyone); `read` after a sequence number; `wait` parks until a post concerns you, which is free \u2014 polling `read` in a loop is not.",
     "parameters": {
       "description": "The board's three verbs. Each one reads the fields it needs and ignores the rest.",
       "properties": {
         "action": {
-          "description": "read and wait need `since`; wait parks the turn until a post concerns you",
+          "description": "post writes to the board; read returns what came after `since`; wait parks the turn until a post concerns you",
           "enum": [
             "post",
             "read",
             "wait"
           ],
           "type": "string"
+        },
+        "text": {
+          "description": "For post; no @ wakes nobody",
+          "type": "string"
+        },
+        "since": {
+          "description": "For read/wait: only posts after this number; pass the last you read, so nothing posted while you worked is slept through.",
+          "type": "integer"
         },
         "channel": {
           "description": "For post/read: one channel, `*` for all; empty is yours",
@@ -477,14 +484,6 @@
           "description": "For wait: only posts naming you (default); false wakes for anything",
           "type": "boolean"
         },
-        "since": {
-          "description": "For read/wait: only posts after this number; pass the last you read, so nothing posted while you worked is slept through.",
-          "type": "integer"
-        },
-        "text": {
-          "description": "For post; no @ wakes nobody",
-          "type": "string"
-        },
         "timeout": {
           "description": "For wait: give up after N seconds (0 waits until woken)",
           "type": "integer"
@@ -494,6 +493,32 @@
         "action"
       ],
       "type": "object"
-    }
+    },
+    "constrained_sampling": null
+  },
+  {
+    "name": "run_python",
+    "description": "Run a Python program where every other tool is an async function: `files = await read(path='a.py')`, `out = await bash(command='pytest -q')`. Use it when one answer needs several tool results combined (search then read across files, summarising a build log): the value of the last expression is returned and the raw output stays inside the program instead of entering the conversation. No imports outside a fixed stdlib allowlist (`json`, `re`, `math`, `datetime`, `collections`, `itertools`, `statistics`\u2026), and no files or network except through tools. Match statements, generators and `except*` work. Bounds: `timeout_s` (8 s), 64 KB of printed output, 40 tool calls.",
+    "parameters": {
+      "properties": {
+        "code": {
+          "description": "The Python program to run. The value of its last expression is returned.",
+          "type": "string"
+        },
+        "commentary": {
+          "description": "A 3-6 word note on what this program does, shown in the UI in place of the code, e.g. 'summarise failing tests'.",
+          "type": "string"
+        },
+        "timeout_s": {
+          "description": "Wall-clock budget in seconds; the run is stopped when it passes.",
+          "type": "number"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "constrained_sampling": null
   }
 ]

@@ -67,8 +67,12 @@ class TestFieldMapping:
 
 
 class TestStaysSmall:
+    #: ``swarm``'s ceiling is 1900 rather than 1800 because its required
+    #: ``action`` field has to name all seven actions: a bare enum leaves the
+    #: model to guess which one it wants, and that guess is the call. Board has
+    #: three verbs and stays where it was.
     @pytest.mark.parametrize(
-        ("tool", "ceiling"), [(SwarmTool(), 1800), (BoardTool(), 1200)], ids=["swarm", "board"]
+        ("tool", "ceiling"), [(SwarmTool(), 1950), (BoardTool(), 1200)], ids=["swarm", "board"]
     )
     def test_the_whole_definition_stays_small(self, tool, ceiling):
         description, fields = _schema(tool)

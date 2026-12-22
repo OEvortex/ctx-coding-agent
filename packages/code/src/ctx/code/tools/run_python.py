@@ -59,16 +59,12 @@ class RunPythonTool(BaseTool):
     #: A program can call a mutating tool, so the gate has to run for the program.
     mutating = True
     parallel_safe = False
-    prompt_guidelines = (
-        "Use `run_python` when one answer needs several tool results combined "
-        "(search-then-read across files, summarising a build log): the raw output stays "
-        "inside the sandbox and only the value you return is sent.",
-    )
     description = (
-        "Run a Python program in a sandbox where every other tool is an async function: "
-        "`files = await read(path='a.py')`, `out = await bash(command='pytest -q')`. The "
-        "value of the last expression is returned, so join, filter and summarise tool "
-        "output inside the program instead of reading it into the conversation. No imports "
+        "Run a Python program where every other tool is an async function: "
+        "`files = await read(path='a.py')`, `out = await bash(command='pytest -q')`. Use "
+        "it when one answer needs several tool results combined (search then read across "
+        "files, summarising a build log): the value of the last expression is returned and "
+        "the raw output stays inside the program instead of entering the conversation. No imports "
         "outside a fixed stdlib allowlist (`json`, `re`, `math`, `datetime`, `collections`, "
         "`itertools`, `statistics`…), and no files or network except through tools. Match "
         "statements, generators and `except*` work. Bounds: "

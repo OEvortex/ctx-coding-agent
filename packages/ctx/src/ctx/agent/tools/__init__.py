@@ -227,6 +227,12 @@ def _inline_refs(node: Any, defs: dict[str, Any], seen: frozenset[str] = frozens
                 if isinstance(target, dict):
                     return {**target, **siblings}
                 return target
+            # A self-referential model (a tree node whose child is a tree node)
+            # cannot be inlined. Say "object" rather than leave a `$ref` behind
+            # with no `$defs` to resolve it: an unresolvable pointer is a 400 on
+            # the whole request, while a plain object still lets the model call
+            # the tool.
+            return {"type": "object"}
         return {k: _inline_refs(v, defs, seen) for k, v in node.items() if k != "$defs"}
     if isinstance(node, list):
         return [_inline_refs(item, defs, seen) for item in node]

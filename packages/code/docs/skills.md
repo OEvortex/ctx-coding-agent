@@ -12,11 +12,13 @@ register_skills_package("ctx.code")
 
 That tells ctx's skill system that the `vx` package owns a `builtin_skills/` directory. The call is eager on purpose: the loader builds the catalog during startup, before anything else in vx is imported, and a lazy registration would arrive after the catalog was built.
 
-vx's bundled skills live at `packages/code/src/ctx/code/builtin_skills/<category>/<skill>/SKILL.md`. There is exactly one today:
+vx's bundled skills live at `packages/code/src/ctx/code/builtin_skills/<category>/<skill>/SKILL.md`. Three ship today:
 
 | Skill | Category | Purpose |
 |---|---|---|
 | `swarm` | `meta` | The coordinator playbook for the swarm feature: how to split work, brief workers, keep the board moving, use channels, workspaces, forks, and models. See [swarm.md](swarm.md) |
+| `clone-site` | `reverse-engineering` | Rebuild a public site's front end from the live page |
+| `rea` | `reverse-engineering` | Reverse-engineer a binary or bundle back to readable source |
 
 Every skill is both context and a command: typing `/swarm <task>` in vx renders the skill body through `render_skill_prompt` (`$ARGUMENTS` is replaced by the typed text) and runs it as a normal turn, and the skill is also named in `<available_skills>` so the model can load it with the `skill` tool unprompted. There is no opt-in flag and no second class of skill.
 
@@ -32,7 +34,7 @@ The on-disk sources are ctx's, unchanged:
 
 `sync_builtin_skills` copies registered package skills into `~/.ctx/skills/` on context load, so vx's `swarm` skill also appears there as a synced copy.
 
-Frontmatter is parsed by ctx's loader: `name`, `description` (required), `category`. See the repo-level `docs/skills.md` for the full schema; vx changes none of it.
+Frontmatter is parsed by ctx's loader: `name`, `description` (required), `category`. See `packages/ctx/src/ctx/agent/context/skills.py` for the full schema; vx changes none of it.
 
 `/skills` in the TUI lists whatever `runtime.context.skills` holds, grouped by category with `local ·` prefixed to non-bundled project skills, and prints any `skill_warnings` first (`commands/system.py:140`).
 
@@ -68,4 +70,4 @@ Skill commands are tried **after** built-ins and extension commands, so a skill 
 
 - [commands.md](commands.md) for the slash-command router
 - [swarm.md](swarm.md) for the bundled `swarm` skill's feature
-- `docs/skills.md` (repo level) for ctx's full skill schema and discovery
+- `packages/ctx/src/ctx/agent/context/skills.py` for ctx's full skill schema and discovery

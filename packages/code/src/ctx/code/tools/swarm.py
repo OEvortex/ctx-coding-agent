@@ -30,8 +30,14 @@ ChannelOp = Literal["create", "list", "subscribe", "unsubscribe", "archive"]
 
 
 class SwarmParams(BaseModel):
-    action: Action = Field(description="channel makes a work area")
-    name: str = Field(default="", description="Roster name for add/kill/model: short, lowercase")
+    action: Action = Field(
+        description=(
+            "add spawns workers; status is the roster; models lists model ids; model "
+            "pins a model; kill stops a member; title names the swarm; channel manages "
+            "work areas."
+        )
+    )
+    name: str = Field(default="", description="add/kill/model: the member's name, lowercase")
     brief: str = Field(
         default="",
         description=("For add: the whole assignment; it sees nothing of this chat. Public."),
@@ -40,7 +46,7 @@ class SwarmParams(BaseModel):
         default=None, description="For add/model: pin a model (default: yours)"
     )
     tasks: list[str] | None = Field(
-        default=None, description="For add: one slice per worker, spawning <name>-1..k"
+        default=None, description="For add: one slice per worker (<name>-1..k)"
     )
     n: int | None = Field(default=None, description="For add: number of homogeneous copies")
     title: str = Field(default="", description="For title: a short name for the swarm")
@@ -49,8 +55,7 @@ class SwarmParams(BaseModel):
         description="For add: worker | verifier (reports, doesn't fix) | narrator",
     )
     channels: list[str] | None = Field(
-        default=None,
-        description="For add: extra channels besides #main; the brief lands in the first",
+        default=None, description="For add: extra channels; the brief lands in the first"
     )
     workspace: Literal["inherit", "share", "branch"] = Field(
         default="inherit",
@@ -67,7 +72,10 @@ class BoardParams(BaseModel):
     """The board's three verbs. Each one reads the fields it needs and ignores the rest."""
 
     action: Literal["post", "read", "wait"] = Field(
-        description="read and wait need `since`; wait parks the turn until a post concerns you"
+        description=(
+            "post writes to the board; read returns what came after `since`; wait parks "
+            "the turn until a post concerns you"
+        )
     )
     text: str = Field(default="", description="For post; no @ wakes nobody")
     since: int = Field(
@@ -121,9 +129,10 @@ class SwarmTool(_SwarmTool):
     params = SwarmParams
     tool_icon = "⬡"
     description = (
-        "Run a swarm: several real agents in parallel on one task, each in its own "
-        "conversation, on a shared board you own. Use it when the user asks for several agents "
-        "or work that splits cleanly. Start with `add`, then assign work on `board`."
+        "Run a swarm: several real agents working in parallel, each in its own "
+        "conversation, on a shared board you own. Use it when the user asks for several "
+        "agents or work that splits cleanly. `add` starts a worker with the brief it will "
+        "work from; `board` is how you steer it afterwards."
     )
 
     def format_call(self, params: SwarmParams) -> str:

@@ -120,10 +120,14 @@ class SkillTool(BaseTool):
     name = "skill"
     tool_icon = "⚙"
     params = SkillParams
+    #: Reading a skill mutates nothing; saying otherwise costs it the parallel
+    #: read batch and an approval prompt it does not need.
+    mutating = False
     parallel_safe = True
     description = (
-        "Load a skill's instructions by name from <available_skills>, or name them all with "
-        'action="list".'
+        "Load a skill's instructions by name from <available_skills>, or name them all "
+        'with action="list". `file` reads one file inside the skill instead of its '
+        "SKILL.md."
     )
 
     def format_call(self, params: SkillParams) -> str:

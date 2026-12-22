@@ -4,9 +4,9 @@ The turn runner intercepts a call to this tool and hands the questions to the
 UI (``ctx.agent.turn._run_ask_user``), so ``execute`` never runs in a real
 session — it raises, so a regression is loud instead of silent.
 
-The shape is deliberately small: 1-4 questions, each with 2-4 options or none
-(free text). vx draws the questions as one transcript row, so everything the
-model asks is part of the record of the turn that asked it.
+The shape is deliberately small: a handful of questions, each with a few
+options or none (free text). vx draws the questions as one transcript row, so
+everything the model asks is part of the record of the turn that asked it.
 """
 
 from __future__ import annotations
@@ -208,8 +208,9 @@ class AskUserTool(BaseTool):
     params = AskUserParams
     mutating = False
     description = (
-        "The only way to ask the user anything. 1-4 questions, each with 2-4 options "
-        "(label plus a one-line description) or none for free text. Whenever you need "
+        "The only way to ask the user anything. Send one or more questions in one call, "
+        f"each with up to {MAX_OPTIONS} options (a label plus a one-line description) or "
+        "none for free text; `multi_select` allows several picks. Whenever you need "
         "input, a decision, a preference, permission, or a choice between approaches, "
         "call this tool -- never pose the question as a prose list in your reply. Use "
         "free text (no options) when the answer is open, options when it is a pick."

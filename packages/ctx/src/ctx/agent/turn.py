@@ -37,7 +37,12 @@ from pydantic import ValidationError
 from ctx.agent.async_utils import OperationCancelledError, await_or_cancel
 from ctx.agent.context_governance import prepare_for_model
 from ctx.agent.hooks.agent_hook import AgentHook, AgentHookContext, AgentRunHookContext
-from ctx.agent.tools import BaseTool, get_tool_definitions, lookup_default_tool
+from ctx.agent.tools import (
+    BaseTool,
+    get_parent_only_tools,
+    get_tool_definitions,
+    lookup_default_tool,
+)
 from ctx.agent.turn_handlers import _ChunkHandlers
 from ctx.agent.turn_state import StreamState, _ChunkOutcome
 from ctx.ai import BaseProvider
@@ -230,7 +235,15 @@ def _finalize_tool_call_data(tool_call_data: dict, tools: list[BaseTool]) -> Pen
     # global registry only knows about the built-in tools. Without the
     # primary lookup, every @tool call would surface as "Unknown tool".
     _by_name = {t.name: t for t in tools}
-    tool = _by_name.get(tool_call.name) or lookup_default_tool(tool_call.name)
+    tool = _by_name.get(tool_call.name)
+    if tool is None:
+        fallback = lookup_default_tool(tool_call.name)
+        # ``swarm`` and ``board`` are registered globally but handed only to
+        # the top-level conversation. A sub-agent that names one still finds it
+        # in the registry, so the fallback has to honour the same restriction
+        # the tool list does, or "parent only" means nothing.
+        if fallback is not None and fallback.name not in get_parent_only_tools():
+            tool = fallback
     display = ""
     approval_preview = ""
     if tool and preflight_error is None:

@@ -19,7 +19,8 @@ import inspect
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, TypeVar, get_type_hints
+from types import NoneType
+from typing import Any, TypeVar, get_args, get_type_hints
 
 from pydantic import BaseModel, Field, create_model
 
@@ -29,6 +30,13 @@ from ctx.agent.tools.base import BaseTool
 from ctx.protocol.types import ToolResult
 
 F = TypeVar("F", bound=Callable[..., Any])
+
+
+def _accepts_none(annotation: Any) -> bool:
+    """Whether the annotation already admits ``None``."""
+    if annotation is None or annotation is NoneType:
+        return True
+    return NoneType in get_args(annotation)
 
 
 def _function_to_params_model(func: Callable[..., Any]) -> tuple[type[BaseModel], dict[str, Any]]:
@@ -48,6 +56,17 @@ def _function_to_params_model(func: Callable[..., Any]) -> tuple[type[BaseModel]
             name, param.annotation if param.annotation is not inspect.Parameter.empty else Any
         )
         default = param.default if param.default is not inspect.Parameter.empty else ...
+        if (
+            default is None
+            and annotation is not Any
+            and not isinstance(annotation, str)
+            and not _accepts_none(annotation)
+        ):
+            # ``def f(x: str = None)`` is a common spelling of an optional
+            # parameter. Sent as a non-nullable ``str`` it rejects the explicit
+            # ``null`` models routinely send for an unset optional, and the
+            # model cannot see why.
+            annotation = annotation | None
         description = _docstring_for_arg(func, name)
         fields[name] = (annotation, Field(default=default, description=description))
 

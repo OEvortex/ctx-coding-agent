@@ -4,9 +4,10 @@ import asyncio
 import os
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import aiofiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ctx.agent.tools.base import BaseTool, ToolResult
 from ctx.agent.tools_manager import ensure_tool
@@ -38,6 +39,34 @@ class ReadParams(BaseModel):
         default=None, description="Last line, inclusive (default end of file; 2000 lines max)"
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_aliases(cls, value: Any) -> Any:
+        """Take the names other file tools use for the same three fields.
+
+        ``file_path`` and an ``offset``/``limit`` window are what a model
+        trained on a different editor reaches for; refusing them costs a turn
+        and teaches nothing the schema did not already say.
+        """
+        if not isinstance(value, dict):
+            return value
+        data = dict(value)
+        if not data.get("path"):
+            for key in ("file_path", "filepath", "filename", "file"):
+                candidate = data.get(key)
+                if isinstance(candidate, str) and candidate.strip():
+                    data["path"] = candidate.strip()
+                    break
+        offset = data.get("offset")
+        limit = data.get("limit")
+        if data.get("start_line") is None and isinstance(offset, int):
+            data["start_line"] = offset + 1 if offset >= 0 else None
+        if data.get("end_line") is None and isinstance(limit, int) and limit > 0:
+            start = data.get("start_line") or 1
+            data["start_line"] = start
+            data["end_line"] = start + limit - 1
+        return data
+
 
 class ReadTool(BaseTool):
     name = "read"
@@ -45,15 +74,12 @@ class ReadTool(BaseTool):
     params = ReadParams
     mutating = False
     parallel_safe = True
-    prompt_guidelines = (
-        "Use `read` for files and directory listings; never cat/sed/head/tail/ls in `bash`.",
-    )
     description = (
-        "Read a file (numbered lines; 2000-line/2000-char caps — page large files "
-        "with start_line/end_line: search first, then read a window, don't dump "
-        "whole files) or list a directory (recursive, depth<=3). Any path works: "
-        "absolute, ~/, or relative to the working directory. Supports jpg/png/gif/webp. "
-        "Use instead of cat/sed/head/ls in bash."
+        "Read a file with numbered lines, or list a directory (recursive, depth<=3). "
+        "One call reads at most 2000 lines and clips a line at 2000 chars, so page a "
+        "big file with start_line/end_line instead of dumping it. Paths may be "
+        "absolute, ~/, or relative to the working directory. jpg/png/gif/webp read "
+        "as images. Replaces cat/head/tail/ls in bash."
     )
 
     def format_call(self, params: ReadParams) -> str:

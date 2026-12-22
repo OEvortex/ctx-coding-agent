@@ -50,8 +50,10 @@ class WebTool(BaseTool):
     mutating = False
     parallel_safe = True
     description = (
-        "Web access. mode='search' (default): query the web, returns titles, URLs and "
-        "snippets. mode='fetch': download a URL and return its readable text."
+        "Web access for what this repo cannot answer. mode='search' (default) queries "
+        "the web and returns titles, URLs and snippets; mode='fetch' downloads one URL "
+        "and returns its readable text. A url in `query` is fetched in either mode. "
+        "Replaces curl and wget in bash."
     )
 
     def format_call(self, params: WebParams) -> str:
@@ -60,9 +62,13 @@ class WebTool(BaseTool):
     async def execute(
         self, params: WebParams, cancel_event: asyncio.Event | None = None
     ) -> ToolResult:
-        if params.mode == "fetch":
-            return await asyncio.to_thread(_fetch, params.query.strip())
-        return await asyncio.to_thread(_search, params.query.strip())
+        target = params.query.strip()
+        # A model that pastes a URL and leaves mode at its default wants the
+        # page, not a search for that string: searching for a URL finds pages
+        # that mention it, which reads like a wrong answer rather than a misuse.
+        if params.mode == "fetch" or target.lower().startswith(("http://", "https://")):
+            return await asyncio.to_thread(_fetch, target)
+        return await asyncio.to_thread(_search, target)
 
 
 # -- http --------------------------------------------------------------------

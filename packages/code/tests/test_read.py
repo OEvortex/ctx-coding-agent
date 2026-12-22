@@ -23,6 +23,27 @@ class TestFormatCall:
         assert ":5-14" in out
 
 
+class TestAliases:
+    #: Models trained on another editor reach for `file_path` and an
+    #: `offset`/`limit` window; both name the same read.
+    def test_file_path_becomes_path(self):
+        assert ReadParams.model_validate({"file_path": "a.py"}).path == "a.py"
+
+    def test_offset_and_limit_become_a_line_range(self):
+        params = ReadParams.model_validate({"path": "a.py", "offset": 10, "limit": 5})
+        assert (params.start_line, params.end_line) == (11, 15)
+
+    def test_limit_without_offset_starts_at_the_top(self):
+        params = ReadParams.model_validate({"path": "a.py", "limit": 20})
+        assert (params.start_line, params.end_line) == (1, 20)
+
+    def test_explicit_range_wins_over_the_window(self):
+        params = ReadParams.model_validate(
+            {"path": "a.py", "start_line": 3, "end_line": 4, "offset": 10, "limit": 5}
+        )
+        assert (params.start_line, params.end_line) == (3, 4)
+
+
 class TestReadFile:
     @pytest.mark.asyncio
     async def test_numbers_lines(self, tmp_path):

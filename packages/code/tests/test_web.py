@@ -82,3 +82,27 @@ class TestExecute:
         monkeypatch.setattr(web, "_fetch_parallel", lambda url: ("text", None))
         result = await WebTool().execute(WebParams(query="https://x.com", mode="fetch"))
         assert result.success
+
+    @pytest.mark.asyncio
+    async def test_a_pasted_url_is_fetched_not_searched(self, monkeypatch):
+        # A model that leaves `mode` at its default and puts a URL in `query`
+        # wants that page; searching for the URL answers a different question.
+        fetched = []
+        monkeypatch.setattr(
+            web, "_fetch_parallel", lambda url: (fetched.append(url), ("ok", 0))[1]
+        )
+
+        def no_search(query):
+            raise AssertionError(f"searched for a url: {query}")
+
+        monkeypatch.setattr(web, "_search_exa", no_search)
+        result = await WebTool().execute(WebParams(query="https://example.com/a"))
+        assert result.success
+        assert fetched == ["https://example.com/a"]
+
+    @pytest.mark.asyncio
+    async def test_a_plain_query_still_searches(self, monkeypatch):
+        monkeypatch.setattr(web, "_search_exa", lambda query: ("results", None))
+        result = await WebTool().execute(WebParams(query="python 3.14 release notes"))
+        assert result.success
+        assert "results" in (result.result or "")

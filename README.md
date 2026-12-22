@@ -109,11 +109,12 @@ Dependencies flow `protocol` and `telemetry` into `core`, `git`, and `ai`; those
 `agent`; `agent` into `code`, with `tui` and `plugins` above. Each package
 carries its own README with the public surface and internal notes.
 
-**Tools in the base composition** include `read`, `apply_patch` (writes go through
-`apply_patch`; there is no separate `write` or `edit` tool), `bash`, `grep`, `skill`,
-`todo`, `web`, `ask_user`, `codemode`, and `delegate_subagent`. `web_search` is registered but not on by
-default, and `find` is not a registered row (use `bash` for file discovery). All are
-resolved by the composition, not by a constant. Agent profiles load from
+**Tools in the base composition** are `read`, `apply_patch` (writes go through
+`apply_patch`; there is no separate `write` or `edit` tool), `bash`, `web`, `search`
+(the `grep`/`find` replacement), `skill`, `ask_user`, `todo`, `run_python`, and the
+parent-only `swarm` and `board`. The full list and its registration live in
+`DEFAULT_TOOLS` and `PARENT_ONLY` in `packages/code/src/ctx/code/tools/__init__.py`.
+Agent profiles load from
 `.ctx/agent/<name>.py` and `~/.ctx/agent/`; none ship built in. Configuration lives in
 `~/.ctx/config.yml`.
 

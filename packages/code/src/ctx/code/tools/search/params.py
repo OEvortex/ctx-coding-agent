@@ -19,7 +19,7 @@ from .shared import (
 
 
 class SearchParams(BaseModel):
-    """One pattern, one scope. Two modes: find text, or find files."""
+    """One pattern, one scope; three modes: find text, find files, or match code."""
 
     pattern: str | list[str] = Field(
         default="",
@@ -32,7 +32,10 @@ class SearchParams(BaseModel):
 
     mode: Literal["content", "files", "ast"] = Field(
         default="content",
-        description="content searches text; files finds paths; ast matches code structure.",
+        description=(
+            "content searches text; files finds paths; ast matches code structure "
+            "(`$X` one node, `$$$X` any run)."
+        ),
     )
     path: str = Field(default="", description="Where to search; defaults to the cwd")
     glob: str = Field(default="", description="Only files matching this glob, e.g. `*.py`")

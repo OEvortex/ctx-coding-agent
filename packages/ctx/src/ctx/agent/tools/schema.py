@@ -18,8 +18,10 @@ from typing import Any
 
 from pydantic import BaseModel, Field, create_model
 
-# JSON Schema keywords that survive a round-trip into the generated model's
-# schema via ``json_schema_extra``, so the provider still sees the constraint.
+# JSON Schema keywords kept on the generated model's fields via
+# ``json_schema_extra``. Note that ``_slim_schema`` in ``ctx.agent.tools``
+# drops the length/bound keys before a request, so ``enum`` is the only one
+# the provider actually sees: the rest are validated on the way in.
 _CONSTRAINT_KEYS = ("enum", "minLength", "maxLength", "minimum", "maximum", "pattern")
 
 
@@ -38,10 +40,11 @@ def json_type_to_python(prop_schema: Any) -> Any:
                 break
 
     if json_type == "string":
-        # We deliberately do not translate ``enum`` into a Python ``Literal``:
-        # pydantic does not enforce enums from a JSON schema, and the
-        # constraint round-trips to the provider through ``json_schema_extra``
-        # anyway, which is where it is actually checked.
+        # ``enum`` is not translated into a ``Literal``: it round-trips to the
+        # provider through ``json_schema_extra``, which is what steers the
+        # model. Pydantic itself would not enforce it either way, so a value
+        # outside the enum still reaches the tool body — the tool must keep its
+        # own check when the distinction matters.
         return str
     if json_type == "integer":
         return int

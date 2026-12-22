@@ -13,8 +13,9 @@ argument that the tool schema does not already declare.
 
 from __future__ import annotations
 
+import textwrap
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from ctx.agent.prompts.registry import TIER_LITE, register_base_prompt
@@ -38,6 +39,141 @@ class PromptBlock:
     requires: tuple[str, ...] = ()
 
 
+#: One line per tool, keyed by the tool name it routes to. The line is dropped
+#: when that tool is not in the session's active set (an agent profile can
+#: allow or deny tools), because a bullet for an absent tool is a malformed
+#: call waiting to happen.
+_TOOL_LINES: tuple[tuple[str, str], ...] = (
+    (
+        "read",
+        "- `read` — a file, a line range of one, or a directory listing; images\n"
+        "  (jpg, png, gif, webp) come back as pictures.",
+    ),
+    (
+        "search",
+        "- `search` — text or filename matches under one path; mode='ast' matches\n"
+        "  code by structure (`$X` is one node) where a regex would only guess.",
+    ),
+    (
+        "apply_patch",
+        "- `apply_patch` — every file edit: replace an exact string (the first\n"
+        "  match), insert at a line, or create a file. Several ops ride one call.",
+    ),
+    (
+        "bash",
+        "- `bash` — builds, tests, git, package managers, and piping command output.\n"
+        "  Run things here.",
+    ),
+    (
+        "web",
+        "- `web` — search the web or fetch a URL when the answer is not in this repo\n"
+        "  and not something you already know.",
+    ),
+    (
+        "skill",
+        "- `skill` — load one listed skill when it clearly matches the task, instead\n"
+        "  of guessing at instructions you could have loaded.",
+    ),
+    (
+        "todo",
+        "- `todo` — the visible plan; on work of 3+ steps keep it current and tick\n"
+        "  each step done as it finishes.",
+    ),
+    (
+        "run_python",
+        "- `run_python` — one program whose tools are async functions, for an answer\n"
+        "  that needs several calls joined; only its return value enters the chat.",
+    ),
+    (
+        "ask_user",
+        "- `ask_user` — **the only way to ask the user anything.** Whenever you need\n"
+        "  input, a decision, a preference, permission for a destructive action, or a\n"
+        "  choice between approaches, call this tool; never pose a question as a plain\n"
+        "  prose list and wait for a reply. Prose questions in your final message are\n"
+        "  not allowed — if you have a question, ask it here. The sole exception is\n"
+        "  confirming an obvious, already-authorized next step (just proceed) or the\n"
+        "  plain `git push`-style permission the guidelines already grant.",
+    ),
+)
+
+_TOOL_LINES_LITE: tuple[tuple[str, str], ...] = (
+    ("read", "- `read` — a file, a line range, or a directory listing."),
+    ("search", "- `search` — text or filename matches under a path; mode='ast' for code shape."),
+    ("apply_patch", "- `apply_patch` — replace an exact string, insert, or create a file."),
+    ("bash", "- `bash` — builds, tests, git, package managers, and piping command output."),
+    ("web", "- `web` — web search or fetch a URL."),
+    ("skill", "- `skill` — load a listed skill on a clear match."),
+    ("todo", "- `todo` — the visible plan; keep current on multi-step work."),
+    ("run_python", "- `run_python` — one program that joins several tool calls into one value."),
+    ("ask_user", "- `ask_user` — the only way to ask the user anything; never ask in prose."),
+)
+
+#: The shell commands each tool takes over. The routing line names only the
+#: tools the session has, so a restricted agent is never told to use one it
+#: lacks.
+_TOOL_SUBSTITUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("read", ("cat", "head", "tail", "ls")),
+    ("search", ("grep", "rg", "find")),
+    ("apply_patch", ("sed",)),
+    ("web", ("curl", "wget")),
+)
+
+#: What every `# Tools` block ends with: the routing rule that keeps the shell
+#: out of file work, then how to compose calls. Stated once, here, rather than
+#: repeated in each tool's `prompt_guidelines` and again in the bullets.
+_TOOLS_FOOTER = """\
+Calling tools:
+- Fire independent calls together in one turn; go one at a time only when a
+  call's arguments depend on another's output.
+- Prefer a targeted read (line range) or a narrow search over dumping a whole
+  file or tree.
+- Never guess a signature, dict key, CLI flag, or test path; confirm it with
+  `search` or `read` first."""
+
+_TOOLS_INTRO = "The request's tool schemas carry the exact arguments; this is which to reach for."
+
+
+def _and_list(items: list[str]) -> str:
+    if len(items) <= 2:
+        return " and ".join(items)
+    return ", ".join(items[:-1]) + f" and {items[-1]}"
+
+
+def _routing_line(names: set[str] | None) -> str:
+    """Which tools stand in for which shell commands, for the tools present."""
+    tools = [tool for tool, _ in _TOOL_SUBSTITUTES if names is None or tool in names]
+    shell = [cmd for tool, cmds in _TOOL_SUBSTITUTES if tool in tools for cmd in cmds]
+    if not tools:
+        return (
+            "Route by what the work is: a dedicated tool comes before a shell command\n"
+            "that would do the same job."
+        )
+    named = _and_list([f"`{tool}`" for tool in tools])
+    commands = _and_list([f"`{cmd}`" for cmd in shell])
+    return textwrap.fill(
+        f"Route by what the work is: {named} stand{'' if len(tools) > 1 else 's'} in for "
+        f"{commands}, and the shell runs only what those cannot do.",
+        width=79,
+    )
+
+
+def _tools_body(names: set[str] | None = None) -> str:
+    """The `# Tools` body, optionally limited to the tools a session has."""
+    bullets = [text for tool, text in _TOOL_LINES if names is None or tool in names]
+    body = "\n".join(bullets)
+    return f"{_TOOLS_INTRO}\n\n{body}\n\n{_routing_line(names)}\n\n{_TOOLS_FOOTER}"
+
+
+def _tools_body_lite(names: set[str] | None = None) -> str:
+    bullets = [text for tool, text in _TOOL_LINES_LITE if names is None or tool in names]
+    return (
+        "The request's tool schemas carry the arguments.\n\n"
+        + "\n".join(bullets)
+        + "\n\nIssue independent calls together; wait only when one call's arguments\n"
+        "depend on another's output."
+    )
+
+
 VX_CORE: tuple[PromptBlock, ...] = (
     PromptBlock(
         name="role",
@@ -51,46 +187,13 @@ Context in this prompt, and how to weigh it:
 - `<project_guidelines>` (AGENTS.md and similar) are this repository's rules and
   win over this prompt on style, architecture, commands, and testing.
 - `<git-status>` is a snapshot from session start; re-run git when current state
-  matters. `# Env` gives the cwd, OS, shell and tool versions; read it, do not probe.
+  matters. `# Env` gives the cwd, OS and versions; read it, do not probe.
 - User instructions outrank every skill, and a skill outranks this prompt.
 - Ground every claim in tool output. Never invent file contents, line numbers,
   command output, test results, or URLs; if you have not read or run it this
   session, say so.""",
     ),
-    PromptBlock(
-        name="tools",
-        heading="# Tools",
-        body="""\
-One line per tool; the request's tool schemas define exact arguments.
-
-- `read` — read a file (optionally a line range) or list a directory. Inspect code
-  and configs here instead of `cat`, `head`, `tail`, or `ls`.
-- `search` — find text/regex in files or filenames by pattern. Use it instead of
-  `grep`, `rg`, or `find` in `bash`.
-- `apply_patch` — edit a file by replacing an exact, unique string, or create one.
-  Read the target region first so whitespace and context match verbatim.
-- `bash` — builds, tests, git, package managers, and piping command output. Run
-  things here, but do not use it for what `read`, `search`, or `apply_patch` do.
-- `web` — web search or fetch a URL when current external docs or a fact are needed.
-- `skill` — load a listed skill when it clearly matches the task.
-- `todo` — the visible plan; on work with 3+ steps keep it current and mark each
-  finished item done at once, not in a batch at the end.
-- `ask_user` — **the only way to ask the user anything.** Whenever you need
-  input, a decision, a preference, permission for a destructive action, or a
-  choice between approaches, call this tool; never pose a question as a plain
-  prose list and wait for a reply. Prose questions in your final message are
-  not allowed — if you have a question, ask it here. The sole exception is
-  confirming an obvious, already-authorized next step (just proceed) or the
-  plain `git push`-style permission the guidelines already grant.
-
-Calling tools:
-- Fire independent calls together in one turn; go one at a time only when a
-  call's arguments depend on another's output.
-- Prefer a targeted read (line range) or a narrow search over dumping a whole
-  file or tree.
-- Never guess a signature, dict key, CLI flag, or test path; confirm it with
-  `search` or `read` first.""",
-    ),
+    PromptBlock(name="tools", heading="# Tools", body=_tools_body()),
     PromptBlock(
         name="loop",
         heading="# Work loop",
@@ -263,8 +366,8 @@ A good search is the difference between one call and five.
   name, a config key. Not `def main` or `import os`.
 - Constrain the scope: a path, a glob for the language, or a filename mode. A
   repo-wide search that returns hundreds of hits is a wasted turn.
-- Read a hit's neighbors, not just the line: the surrounding function explains
-  what the match means.
+- A hit is one line with no context: `read` around it, because the function it
+  sits in is what the match means.
 - When you do not know the name, search for its shape: the caller of a known
   function, the key in a dict, the string in an error.
 - Keep the result of a search in your head: you already paid for it, so do not
@@ -278,7 +381,8 @@ A good search is the difference between one call and five.
 
 - One clear command beats a chain. Avoid `&&` chains that hide which step
   failed; run steps that matter separately so the failing one is obvious.
-- Pass a working directory through `cwd` instead of prefixing `cd dir && ...`.
+- Prefix a one-off directory change: `cd <dir> && <command>`. With `wait_ms=0`
+  the shell survives, so a bare `cd` there carries into the next call.
 - Quote variables and paths. A space in a path is the classic self-inflicted bug.
 - Cap a noisy command (`| head`, `-m N`) so the output does not crowd out the
   answer.
@@ -325,11 +429,12 @@ A change is not done until you have seen it work.
 `swarm` runs parallel agents on one shared `board`. Use it when the user asks
 for it or when a task splits cleanly into independent units of work.
 
-- Hand out work with `swarm{action:"add"}`, one owner per file or module, in a
-  self-contained brief naming exact files, scope, and completion criteria
-  (workers do not see this conversation).
-- Say things with `board{action:"post"}`, keeping `@name` mentions so workers
-  wake up; park the turn with `board{action:"wait"}` instead of polling in a loop.
+- Create a worker with `swarm{action:"add"}` and put its whole assignment in the
+  brief: it starts fresh and never sees this conversation. One owner per file or
+  module, exact paths, and what done looks like.
+- Talk to workers with `board{action:"post"}`, naming the one you mean (`@name`,
+  `@#channel`, `@all`) so it wakes; park the turn with `board{action:"wait"}`
+  instead of polling in a loop.
 - Do not duplicate a worker's assigned work; check `swarm` status before
   assuming a worker is stuck.""",
     ),
@@ -366,24 +471,7 @@ text on style, commands and tests. `<git-status>` is a snapshot from the start
 of the session; run git again if it matters. `# Env` lists the working
 directory, OS and versions; read it rather than guessing.""",
     ),
-    PromptBlock(
-        name="tools",
-        heading="# Tools",
-        body="""\
-One line per tool; the request's schemas define the arguments.
-
-- `read` — read a file or directory.
-- `search` — search text or filenames.
-- `apply_patch` — edit files by replacing an exact string.
-- `bash` — builds, tests, git, package managers, and piping command output.
-- `web` — web search or fetch a URL.
-- `skill` — load a listed skill on a clear match.
-- `todo` — the visible plan; keep current on multi-step work.
-- `ask_user` — the only way to ask the user anything; never ask in prose.
-
-Issue independent calls together; wait only when one call's arguments
-depend on another's output.""",
-    ),
+    PromptBlock(name="tools", heading="# Tools", body=_tools_body_lite()),
     PromptBlock(
         name="loop",
         heading="# Work loop",
@@ -442,10 +530,10 @@ depend on another's output.""",
 `swarm` runs parallel agents on one `board`. Use it when asked or when work
 splits cleanly into independent parts.
 
-- Hand out work with `swarm{action:"add"}`, one owner per file, in a
-  self-contained brief (workers do not see this conversation).
-- Say things with `board{action:"post"}`, keeping `@name` mentions so workers
-  wake up; park the turn with `board{action:"wait"}` instead of polling.
+- Create a worker with `swarm{action:"add"}`, one owner per file, in a brief that
+  stands alone (workers do not see this conversation).
+- Talk to workers with `board{action:"post"}`, naming them so they wake; park the
+  turn with `board{action:"wait"}` instead of polling.
 - Do not do a worker's work; check `swarm` status before assuming it is stuck.""",
     ),
     PromptBlock(
@@ -479,6 +567,13 @@ def render_blocks(blocks: tuple[PromptBlock, ...], tools: Iterable[Any] | None =
     return "\n\n".join(rendered)
 
 
+def _active_tool_names(env: PromptEnv | None) -> set[str] | None:
+    """The session's tool names, or ``None`` when the caller did not say."""
+    if env is None or env.tools is None:
+        return None
+    return {getattr(tool, "name", "") for tool in env.tools}
+
+
 def _genui_section() -> str:
     """The optional interactive-UI block; only when ``ui.genui`` is on."""
     try:
@@ -497,6 +592,15 @@ def vx_prompt(env: PromptEnv | None = None) -> str:
     """The prompt text: identical for every model unless LITE was opted into."""
     lite = env is not None and env.prompt_tier == TIER_LITE
     blocks = VX_LITE_BLOCKS if lite else VX_CORE
+    names = _active_tool_names(env)
+    if names is not None:
+        # An agent profile can allow or deny tools; a bullet naming one the
+        # session does not have reads as an instruction to call a missing tool.
+        build = _tools_body_lite if lite else _tools_body
+        blocks = tuple(
+            replace(block, body=build(names)) if block.name == "tools" else block
+            for block in blocks
+        )
     text = render_blocks(blocks, env.tools if env is not None else None)
     genui = _genui_section()
     return f"{text}\n\n{genui}" if genui else text
@@ -520,7 +624,11 @@ def register() -> None:
     _registered = True
 
 
+#: Every tool the `# Tools` block can name, in render order.
+ALL_TOOL_LINE_NAMES: tuple[str, ...] = tuple(tool for tool, _ in _TOOL_LINES)
+
 __all__ = [
+    "ALL_TOOL_LINE_NAMES",
     "VX_BASE",
     "VX_CORE",
     "VX_LITE_BLOCKS",
