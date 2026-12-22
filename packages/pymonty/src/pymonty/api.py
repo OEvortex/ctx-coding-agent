@@ -78,12 +78,14 @@ class Monty:
         if not type_check and type_check_format is not None:
             raise TypeError("type_check_* options require type_check=True")
         zone = _checkout_timezone(timezone, os_policy)
+        environment = _checkout_environ(os_policy)
         module_store = None if external_modules is None else import_module_store(external_modules)
         del assert_message_annotations
         session = MontySession(
             script_name=script_name, limits=LimitConfig.from_mapping(limits), timezone=zone
         )
         session.host_modules = module_store
+        session.environment = environment
         if type_check:
             session.type_checker = _make_checker(script_name, type_check_format, type_check_color)
             session.type_check_stubs = type_check_stubs
@@ -119,7 +121,35 @@ def _make_checker(script_name: str, format: Any, color: Any) -> Any:
 
 
 #: The ``os_policy`` keys this port honours; the rest still belong to phase P3.
-_OS_POLICY_KEYS = ("timezone",)
+_OS_POLICY_KEYS = ("environ", "timezone")
+
+
+def _checkout_environ(os_policy: Any) -> dict[str, str]:
+    """``checkout(os_policy={'environ': {...}})``: what ``os.environ`` will show.
+
+    The reference asks the host for the whole environment when ``os.environ`` is read
+    (``OsFunctionCall::GetEnviron``), so the grant is a plain ``str``-to-``str`` mapping.
+    """
+    if os_policy is None:
+        return {}
+    environment = os_policy.get("environ")
+    if environment is None:
+        return {}
+    if not isinstance(environment, dict):
+        raise TypeError("os_policy['environ'] must be a mapping")
+    return dict(environment)
+
+
+def _feed_environ(os: Any) -> dict[str, str]:
+    """``feed_run(os=…)``: one feed's environment, the per-feed twin of ``os_policy``."""
+    if not isinstance(os, dict):
+        raise TypeError("os= must be a mapping")
+    extra = [key for key in os if key != "environ"]
+    if extra:
+        raise NotImplementedError(
+            f"os[{extra[0]!r}] is the host clock and sleep handler, which arrives in phase P3"
+        )
+    return _checkout_environ(os)
 
 
 def _checkout_timezone(timezone: Any, os_policy: Any) -> Any:
@@ -137,7 +167,7 @@ def _checkout_timezone(timezone: Any, os_policy: Any) -> Any:
         if extra:
             raise NotImplementedError(
                 f"os_policy[{extra[0]!r}] is part of phase P3 (the sandbox clock); "
-                "only 'timezone' is honoured so far"
+                "only 'environ' and 'timezone' are honoured so far"
             )
         if timezone is None:
             timezone = os_policy.get("timezone")
@@ -196,6 +226,9 @@ class MontySession:
         # ``checkout(external_modules=...)`` installs the session's host modules; a session
         # without them answers every unknown import itself.
         self.host_modules: Any = None
+        # ``checkout(os_policy={'environ': ...})`` installs the session's environment, which
+        # ``os.environ`` and ``os.getenv`` read.
+        self.environment: dict[str, str] = {}
 
     def __enter__(self) -> MontySession:
         return self
@@ -244,8 +277,7 @@ class MontySession:
         ensure_idle(self)
         if self.type_checker is not None and not skip_type_check:
             self._type_check(code)
-        if os is not None:
-            raise NotImplementedError("os= (the host clock and sleep handler) arrives in phase P3")
+        feed_environ = None if os is None else _feed_environ(os)
         filesystem = self._filesystem(mount, cwd)
         provided = import_inputs(inputs)
         externals = import_external_table(external_lookup)
@@ -257,6 +289,13 @@ class MontySession:
         # afterwards; a feed with neither mount nor cwd runs on the session's table.
         mounted = mount is not None or cwd is not None
         session_fs = getattr(interp, "fs", None)
+        # A feed's environment, like its mounts, belongs to that feed alone.
+        session_environ = getattr(interp, "environ", None)
+        if feed_environ is not None:
+            interp.environ = dict(feed_environ)
+            # `os.environ` is a snapshot taken when `os` is built, so a changed environment
+            # must rebuild the module rather than leave the previous copy cached.
+            interp._modules.pop("os", None)
         filesystem.begin_feed()
         interp.fs = filesystem
         interp.program = program
@@ -280,6 +319,9 @@ class MontySession:
         finally:
             if mounted:
                 interp.fs = session_fs
+            if feed_environ is not None:
+                interp.environ = session_environ
+                interp._modules.pop("os", None)
         end_run(self, None)
         if self.type_checker is not None:
             self.type_checker.remember(code)
@@ -357,6 +399,7 @@ class MontySession:
             self._interp = Interpreter(
                 None, sink, externals, limits=self.limits, session_zone=self.timezone
             )
+            setattr(self._interp, "environ", dict(self.environment))  # noqa: B010 - runtime grant
         else:
             self._interp.sink = sink
             self._interp.external_lookup = externals
