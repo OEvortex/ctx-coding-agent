@@ -2146,6 +2146,12 @@ class Interpreter:
         if isinstance(obj, BoundMethod):
             return self.getattr_bound_method(obj, name)
         if isinstance(obj, NativeClass):
+            if obj.cls is str and name == "maketrans":
+                from pymonty.rt.formatting import str_maketrans
+
+                return NativeFunction(
+                    "maketrans", lambda *a, **k: str_maketrans(self, a, k), no_receiver=True
+                )
             if name in ("__name__", "__qualname__"):
                 return obj.name
             if name == "__doc__":
@@ -2533,6 +2539,12 @@ class Interpreter:
                     return getattr(obj, name)
                 except AttributeError:
                     raise type_attribute_error(obj, name) from None
+        if name == "translate" and isinstance(obj, str):
+            # The reference ports `str.translate`: the host's own ignores a mapping protocol it
+            # does not recognise and words its refusals differently.
+            from pymonty.rt.formatting import str_translate
+
+            return NativeFunction("translate", lambda *a, **k: str_translate(self, obj, a, k))
         if name == "replace" and isinstance(obj, bytes | bytearray):
             # The reference's bytes methods take `count` as a keyword, which the host refuses.
             from pymonty.rt.ops import bytes_replace
