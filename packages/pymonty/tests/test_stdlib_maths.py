@@ -187,7 +187,37 @@ MATH_ERRORS = [
         "TypeError",
         "nextafter() takes exactly 2 positional arguments (1 given)",
     ),
-    ("math.prod()", "TypeError", "prod() missing required argument 'iterable' (pos 1)"),
+    ("math.prod()", "TypeError", "prod() takes exactly 1 positional argument (0 given)"),
+    # keyword rejection outranks the arity count and every value conversion
+    ("math.fsum(seq=[])", "TypeError", "math.fsum() takes no keyword arguments"),
+    ("math.dist(p=[], q=[])", "TypeError", "math.dist() takes no keyword arguments"),
+    ("math.sumprod(p=[], q=[])", "TypeError", "math.sumprod() takes no keyword arguments"),
+    ("math.fma(x=1, y=2, z=3)", "TypeError", "math.fma() takes no keyword arguments"),
+    ("math.fma('bad', 2, 3, x=1)", "TypeError", "math.fma() takes no keyword arguments"),
+    ("math.prod([], 2)", "TypeError", "prod() takes exactly 1 positional argument (2 given)"),
+    (
+        "math.prod(iterable=[])",
+        "TypeError",
+        "prod() takes exactly 1 positional argument (0 given)",
+    ),
+    ("math.prod([], bogus=1)", "TypeError", "prod() got an unexpected keyword argument 'bogus'"),
+    ("math.prod([], 2, bogus=1)", "TypeError", "prod() takes at most 2 arguments (3 given)"),
+    ("math.prod([], start=1, bogus=1)", "TypeError", "prod() takes at most 2 arguments (3 given)"),
+    (
+        "math.nextafter(1.0, 2.0, x=1.0)",
+        "TypeError",
+        "nextafter() got an unexpected keyword argument 'x'",
+    ),
+    (
+        "math.nextafter(1.0, 2.0, 3, steps=1)",
+        "TypeError",
+        "nextafter() takes at most 3 arguments (4 given)",
+    ),
+    (
+        "math.nextafter(1.0, 2.0, steps=1, bogus=1)",
+        "TypeError",
+        "nextafter() takes at most 3 arguments (4 given)",
+    ),
     # `__float__`/`__index__` are not consulted outside floor and ceil
     (
         "class F:\n    def __float__(self):\n        return 2.5\nmath.sqrt(F())",

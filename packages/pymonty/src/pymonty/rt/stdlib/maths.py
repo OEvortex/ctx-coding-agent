@@ -4731,6 +4731,8 @@ def build_decimal(interp: Any) -> SandboxModule:
     }
     for name, signal in _SIGNAL_CLASSES.items():
         attrs[name] = signal
+    # ``type(getcontext().flags)`` is CPython's own ``abc``-side mapping, not this file's.
+    interp.native_modules.setdefault(SignalDict, "abc")
     session.default_settings = attrs["DefaultContext"].settings
     session.templates = (attrs["DefaultContext"], attrs["BasicContext"], attrs["ExtendedContext"])
     return module("decimal", attrs)
@@ -5295,22 +5297,19 @@ def _bits_float(bits: int) -> float:
 
 
 def _nextafter(session: _MathSession, args: Any, kwargs: Any) -> float:
-    steps: Any = _MISSING
-    extra = dict(kwargs)
-    if "steps" in extra:
-        steps = extra.pop("steps")
+    total = len(args) + len(kwargs)
+    if total > 3:
+        raise _error("TypeError", f"nextafter() takes at most 3 arguments ({total} given)")
+    if len(args) != 2:
+        raise _error(
+            "TypeError", f"nextafter() takes exactly 2 positional arguments ({len(args)} given)"
+        )
+    extra = {name: value for name, value in kwargs.items() if name != "steps"}
     if extra:
         raise _error(
             "TypeError", f"nextafter() got an unexpected keyword argument '{next(iter(extra))}'"
         )
-    if len(args) > 2:
-        raise _error(
-            "TypeError", f"nextafter() takes exactly 2 positional arguments ({len(args)} given)"
-        )
-    if len(args) < 2:
-        raise _error(
-            "TypeError", f"nextafter() takes exactly 2 positional arguments ({len(args)} given)"
-        )
+    steps: Any = kwargs.get("steps", _MISSING)
     start = _float_arg(session, args[0])
     target = _float_arg(session, args[1])
     if steps is _MISSING or steps is None:
@@ -5610,7 +5609,8 @@ def _hypot(session: _MathSession, args: Any, kwargs: Any) -> float:
 
 
 def _dist(session: _MathSession, args: Any, kwargs: Any) -> float:
-    del kwargs
+    if kwargs:
+        raise _no_kwargs("math.dist")
     if len(args) < 2:
         raise _error("TypeError", f"dist expected 2 arguments, got {len(args)}")
     if len(args) > 2:
@@ -5639,7 +5639,8 @@ def _collect(session: _MathSession, value: Any) -> list[Any]:
 
 
 def _fsum(session: _MathSession, args: Any, kwargs: Any) -> float:
-    del kwargs
+    if kwargs:
+        raise _no_kwargs("math.fsum")
     if len(args) != 1:
         raise _error("TypeError", f"math.fsum() takes exactly one argument ({len(args)} given)")
     partials: list[float] = []
@@ -5700,18 +5701,21 @@ def _round_partials(partials: list[float]) -> float:
 def _prod(session: _MathSession, args: Any, kwargs: Any) -> Any:
     from pymonty.rt.ops import binop
 
-    extra = dict(kwargs)
-    start = extra.pop("start", 1)
+    # The reference's ``at_most_total`` pre-count: ``iterable`` is positional-only, ``start``
+    # keyword-only, and the total includes a keyword the call could not use.
+    total = len(args) + len(kwargs)
+    if total > 2:
+        raise _error("TypeError", f"prod() takes at most 2 arguments ({total} given)")
+    if len(args) != 1:
+        raise _error(
+            "TypeError", f"prod() takes exactly 1 positional argument ({len(args)} given)"
+        )
+    extra = {name: value for name, value in kwargs.items() if name != "start"}
     if extra:
         raise _error(
             "TypeError", f"prod() got an unexpected keyword argument '{next(iter(extra))}'"
         )
-    if not args:
-        raise _error("TypeError", "prod() missing required argument 'iterable' (pos 1)")
-    if len(args) > 1:
-        raise _error(
-            "TypeError", f"prod() takes at most 1 positional argument ({len(args)} given)"
-        )
+    start = kwargs.get("start", 1)
     result = start
     for item in _collect(session, args[0]):
         result = binop(session.interp, "Mult", result, item)
@@ -5745,7 +5749,8 @@ class _Triple:
 def _sumprod(session: _MathSession, args: Any, kwargs: Any) -> Any:
     from pymonty.rt.ops import binop
 
-    del kwargs
+    if kwargs:
+        raise _no_kwargs("math.sumprod")
     if len(args) != 2:
         raise _error("TypeError", f"sumprod expected 2 arguments, got {len(args)}")
     interp = session.interp
@@ -5807,7 +5812,8 @@ def _float_pair(session: _MathSession, left: Any, right: Any) -> tuple[float, fl
 
 
 def _fma_math(session: _MathSession, args: Any, kwargs: Any) -> float:
-    del kwargs
+    if kwargs:
+        raise _no_kwargs("math.fma")
     if len(args) != 3:
         raise _error("TypeError", f"fma expected 3 arguments, got {len(args)}")
     first = _float_arg(session, args[0])
