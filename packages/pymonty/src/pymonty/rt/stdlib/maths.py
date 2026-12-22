@@ -6522,7 +6522,8 @@ class _Random:
         k = _random_index(self.interp, k)
         self._ensure_seeded()
         if k < 0:
-            raise _error("ValueError", "number of bits must be non-negative")
+            # CPython converts the count to a C `size_t`, whose refusal names the value's sign.
+            raise _error("ValueError", "Cannot convert negative int")
         if k >= 2**63:
             raise _error("OverflowError", "Python int too large for C uint64_t")
         bits = 0
@@ -6540,7 +6541,7 @@ class _Random:
     def randbytes(self, n: Any) -> bytes:
         n = _random_index(self.interp, n)
         if n < 0:
-            raise _error("ValueError", "number of bytes must be non-negative")
+            raise _error("ValueError", "Cannot convert negative int")
         if n > (2**64 - 1) // 8:
             raise _error("OverflowError", "Python int too large for C uint64_t")
         if n == 0:
