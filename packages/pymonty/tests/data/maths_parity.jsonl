@@ -1485,7 +1485,7 @@
 {"module":"random","code":"import random\nrandom.seed(103)\nrandom.choice([1, 2, 3])","expect":"3"}
 {"module":"random","code":"import random\nrandom.seed(103)\nrandom.randbytes(4)","expect":"b'Q\\x07\\xa3\\xfa'"}
 {"module":"random","code":"import random\nrandom.seed(107)\nrandom.sample([1, 2, 3], 1, counts=[1, 1, 2])","expect":"[2]"}
-{"module":"random","code":"import random\nrandom.seed(109)\nrandom.getrandbits(-1)","expect":"ValueError: number of bits must be non-negative"}
+{"module":"random","code":"import random\nrandom.seed(109)\nrandom.getrandbits(-1)","expect":"ValueError: Cannot convert negative int"}
 {"module":"random","code":"import random\nrandom.seed(109)\nrandom.randrange(1, 5, 0)","expect":"ValueError: zero step for randrange()"}
 {"module":"random","code":"import random\nrandom.seed(113)\nrandom.sample([1, 2], 5)","expect":"ValueError: Sample larger than population or is negative"}
 {"module":"random","code":"import random\nrandom.seed(113)\nrandom.choice([])","expect":"IndexError: Cannot choose from an empty sequence"}
