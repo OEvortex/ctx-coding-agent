@@ -1147,6 +1147,37 @@ except TypeError as exc:
     )
 
 
+def test_functools_reduce_refusals(monty_run: RunMonty) -> None:
+    raises(
+        monty_run,
+        "functools",
+        "functools.reduce(lambda a, b: a)",
+        "TypeError",
+        "reduce() takes at least 2 positional arguments (1 given)",
+    )
+    raises(
+        monty_run,
+        "functools",
+        "functools.reduce(function=lambda a, b: a, iterable=[1])",
+        "TypeError",
+        "reduce() takes at least 2 positional arguments (0 given)",
+    )
+    raises(
+        monty_run,
+        "functools",
+        "functools.reduce(lambda a, b: a, [1], 2, 3)",
+        "TypeError",
+        "reduce() takes at most 3 arguments (4 given)",
+    )
+    raises(
+        monty_run,
+        "functools",
+        "functools.reduce(lambda a, b: a, [1], bogus=1)",
+        "TypeError",
+        "reduce() got an unexpected keyword argument 'bogus'",
+    )
+
+
 def test_functools_caching(monty_run: RunMonty) -> None:
     run(
         monty_run,

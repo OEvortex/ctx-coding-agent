@@ -1673,17 +1673,25 @@ def _type_of(interp: Any, value: Any) -> Any:
 
 
 def _reduce(interp: Any) -> Any:
-    def reduce_(function: Any, iterable: Any, *rest: Any, **kwargs: Any) -> Any:
+    def reduce_(*args: Any, **kwargs: Any) -> Any:
+        if len(args) > 3:
+            raise _error(
+                "TypeError",
+                f"reduce() takes at most 3 arguments ({len(args) + len(kwargs)} given)",
+            )
+        if len(args) < 2:
+            # `function` and `iterable` are positional-only, so the arity error comes first.
+            raise _error(
+                "TypeError", f"reduce() takes at least 2 positional arguments ({len(args)} given)"
+            )
         for key in kwargs:
             if key != "initial":
                 raise _error("TypeError", f"reduce() got an unexpected keyword argument '{key}'")
-        if len(rest) > 1:
-            raise _error(
-                "TypeError",
-                f"reduce() takes at most 3 arguments ({2 + len(rest) + len(kwargs)} given)",
-            )
-        if rest:
-            first = rest[0]
+        function, iterable = args[0], args[1]
+        if len(args) > 2:
+            if "initial" in kwargs:
+                raise _error("TypeError", "reduce() got multiple values for argument 'initial'")
+            first = args[2]
         elif "initial" in kwargs:
             first = kwargs["initial"]
         else:
