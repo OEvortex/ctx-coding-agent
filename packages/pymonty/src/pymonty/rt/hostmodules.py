@@ -181,7 +181,7 @@ class ModuleStore:
     a module file edited after its first import is not read again).
     """
 
-    __slots__ = ("entries", "file_modules", "functions", "interp", "resolved")
+    __slots__ = ("entries", "file_modules", "file_packages", "functions", "interp", "resolved")
 
     def __init__(self, entries: Any = None, *, interp: Any = None) -> None:
         self.interp = interp
@@ -189,28 +189,42 @@ class ModuleStore:
         self.resolved: dict[str, ExternalModule] = {}
         self.functions: dict[str, ModuleFunction] = {}
         self.file_modules: dict[str, HostModule] = {}
+        #: Whether the file module of a top-level name is a package (``__init__.py``) or a module.
+        self.file_packages: dict[str, bool] = {}
 
     # -- the import gate ---------------------------------------------------------------
-    def lookup(self, dotted: str) -> tuple[HostModule | None, str]:
-        """The module ``import dotted`` binds, or the prefix that answered nothing.
+    def lookup(self, dotted: str) -> tuple[HostModule | None, str | None]:
+        """The module an import of ``dotted`` binds, or the ``ModuleNotFoundError`` message.
 
-        The host is asked for the top-level name only. A host module makes every component below
-        a submodule read, so the prefix that fails is the first one the walk could not follow; a
-        top-level name the host has nothing for falls through to the working directory's files.
+        A ``None`` message means this session has no opinion — nothing here knows the name — so the
+        import gate reports it as a bundled module would be. Otherwise the message is the
+        reference's, which names the first component the walk could not follow.
         """
         parts = dotted.split(".")
         entry, missing = self._walk(parts)
         if missing is not None:
-            return (None, missing)
+            return (None, f"No module named '{missing}'")
         if entry is None:
             module = self.file_module(dotted)
             if module is not None:
-                return (module, "")
-            # Nothing answered the top-level name either, so that is what is missing — unless a
-            # file module of the top name is already cached, and only the child failed.
-            known = len(parts) > 1 and self.file_modules.get(parts[0]) is not None
-            return (None, dotted if known else parts[0])
-        return (self.module_value(dotted, entry), "")
+                return (module, None)
+            return (None, self._file_missing(dotted, parts))
+        return (self.module_value(dotted, entry), None)
+
+    def _file_missing(self, dotted: str, parts: list[str]) -> str | None:
+        """The message for a name no file answers, or ``None`` when nothing here knows the top.
+
+        A ``<name>.py`` is a module, so a component under it reads "is not a package", while a
+        ``<name>/__init__.py`` is a package whose missing child is named plainly.
+        """
+        if len(parts) == 1:
+            return None
+        package = self.file_packages.get(parts[0])
+        if package is None:
+            return None
+        if package:
+            return f"No module named '{dotted}'"
+        return f"No module named '{dotted}'; '{parts[0]}' is not a package"
 
     def module(self, dotted: str) -> HostModule | None:
         """The module object for a fresh import of ``dotted``, or ``None`` when nothing has it."""
@@ -315,8 +329,10 @@ class ModuleStore:
         if candidate is None:
             return None
         path, source = candidate
+        is_package = path.endswith("__init__.py")
         module = run_module_source(self.interp, dotted, path, source)
         self.file_modules[dotted] = module
+        self.file_packages.setdefault(dotted, is_package)
         return module
 
 
@@ -332,10 +348,12 @@ def import_host_module(interp: Any, dotted: str) -> HostModule | None:
     if store is None:
         return None
     store.interp = interp
-    module, missing = store.lookup(dotted)
-    if module is None:
-        raise MontyExit(EXCEPTION_CLASSES["ModuleNotFoundError"](f"No module named '{missing}'"))
-    return module
+    module, message = store.lookup(dotted)
+    if module is not None:
+        return module
+    if message is None:
+        return None
+    raise MontyExit(EXCEPTION_CLASSES["ModuleNotFoundError"](message))
 
 
 def find_module_file(interp: Any, dotted: str) -> tuple[str, str] | None:

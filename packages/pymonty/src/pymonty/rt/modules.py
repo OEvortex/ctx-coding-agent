@@ -115,17 +115,38 @@ def _missing(dotted: str) -> MontyExit:
                 f"No module named '{dotted}': pymonty leaves it out because it {reason}"
             )
         )
-    if "." in dotted and top in _REGISTRY:
-        # CPython names the missing child alone under a package, and says the top module is not
-        # a package when it has no submodules at all.
-        packages = {name.rsplit(".", 1)[0] for name in _REGISTRY if "." in name}
-        if top in packages:
+    parts = dotted.split(".")
+    if _canonical(parts[0]) not in _REGISTRY:
+        # The top-level name is the one that is missing, whatever follows it.
+        return MontyExit(EXCEPTION_CLASSES["ModuleNotFoundError"](f"No module named '{parts[0]}'"))
+    for index in range(1, len(parts)):
+        parent = ".".join(parts[:index])
+        child = ".".join(parts[: index + 1])
+        if _canonical(child) in _REGISTRY:
+            continue
+        # The first component that does not resolve names the error; a parent with no
+        # submodules at all says so, which is CPython's wording too.
+        if _is_package(parent):
             return MontyExit(
-                EXCEPTION_CLASSES["ModuleNotFoundError"](f"No module named '{dotted}'")
+                EXCEPTION_CLASSES["ModuleNotFoundError"](f"No module named '{child}'")
             )
         return MontyExit(
             EXCEPTION_CLASSES["ModuleNotFoundError"](
-                f"No module named '{dotted}'; '{top}' is not a package"
+                f"No module named '{child}'; '{parent}' is not a package"
             )
         )
     return MontyExit(EXCEPTION_CLASSES["ModuleNotFoundError"](f"No module named '{dotted}'"))
+
+
+def _canonical(name: str) -> str:
+    return ALIASES.get(name, name)
+
+
+def _is_package(name: str) -> bool:
+    """Whether a bundled module has submodules of its own.
+
+    ``os.path`` is the same module as ``posixpath``, so it is an attribute of ``os`` rather than a
+    package child: the reference reports ``os`` as not a package and ``html`` as one.
+    """
+    prefix = f"{name}."
+    return any(child.startswith(prefix) and child not in ALIASES for child in _REGISTRY)

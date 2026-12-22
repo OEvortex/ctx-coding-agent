@@ -156,14 +156,22 @@ def test_os_path_and_posixpath_are_one_module(monty_run: RunMonty) -> None:
 
 
 def test_missing_submodule_names_the_parent(monty_run: RunMonty) -> None:
-    """CPython's wording: the missing child alone, or that the parent is not a package."""
+    """The reference's wording: the missing child alone under a package, else "is not a package".
+
+    ``os.path`` is the same module as ``posixpath``, so it is an attribute of ``os`` rather than a
+    package child, which is why ``os`` reports itself as not a package
+    (``test_cases/import__dotted_error.py``).
+    """
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run("import math.nope")
     assert exc_info.value.exc_type == "ModuleNotFoundError"
-    assert "No module named 'math.nope'; 'math' is not a package" in str(exc_info.value)
+    assert str(exc_info.value).endswith("No module named 'math.nope'; 'math' is not a package")
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run("import os.nope")
-    assert str(exc_info.value).endswith("No module named 'os.nope'")
+    assert str(exc_info.value).endswith("No module named 'os.nope'; 'os' is not a package")
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("import html.nope")
+    assert str(exc_info.value).endswith("No module named 'html.nope'")
 
 
 def test_relative_imports_are_refused(monty_run: RunMonty) -> None:
