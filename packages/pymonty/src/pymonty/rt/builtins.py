@@ -1057,9 +1057,7 @@ def _bool(interp: Any) -> Any:
             )
         if not args:
             return False
-        from pymonty.rt.ops import truth
-
-        return truth(interp, args[0])
+        return interp.truth(args[0])
 
     return bool_
 

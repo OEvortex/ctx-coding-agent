@@ -32,6 +32,7 @@ from pymonty.rt.classes import (
     SandboxInstance,
     SuperProxy,
     TypeObject,
+    bare_type_name,
     make_object_class,
     type_attribute_error,
     type_object_member,
@@ -186,6 +187,10 @@ _LEGACY_MESSAGES = {
     "integer division or modulo by zero": "division by zero",
     "integer modulo by zero": "division by zero",
 }
+
+
+def _host_type(cls: Any) -> Any:
+    return cls.cls if isinstance(cls, NativeClass | TypeObject) else cls
 
 
 def _modernise(exc: BaseException) -> BaseException:
@@ -2199,6 +2204,12 @@ class Interpreter:
             return BoundMethod(attr.__func__, owner, self)
         if isinstance(attr, staticmethod):
             return attr.__func__
+        if isinstance(attr, SandboxInstance):
+            # A snippet's descriptor still runs, with ``None`` for the instance: that is how
+            # ``Describe.__get__`` answers the class and a ``property`` answers itself.
+            getter = self._descriptor_hook(attr, "__get__")
+            if getter is not None:
+                return self.call(getter, (None, owner), {}, None)
         return attr
 
     def bind_descriptor(self, attr: Any, obj: Any, owner: Any) -> Any:
@@ -2284,6 +2295,8 @@ class Interpreter:
                 raise exc from None
 
     def getattr_super(self, proxy: SuperProxy, name: str) -> Any:
+        if not isinstance(proxy.objtype, SandboxClass):
+            return self.getattr_super_native(proxy, name)
         mro = proxy.objtype.mro
         try:
             start = mro.index(proxy.owner) + 1
@@ -2293,25 +2306,64 @@ class Interpreter:
             namespace = klass.namespace
             if name in namespace:
                 if isinstance(proxy.obj, SandboxClass):
-                    # CPython hands a class receiver the member unbound.
+                    # CPython hands a class receiver the member unbound, except the two hooks it
+                    # defines as implicit classmethods, which bind to the class itself.
+                    if name in _IMPLICIT_CLASSMETHODS:
+                        return self.bind_descriptor(namespace[name], proxy.objtype, proxy.objtype)
                     return self.unbind_descriptor(namespace[name], proxy.objtype)
                 return self.bind_descriptor(namespace[name], proxy.obj, proxy.objtype)
-        fallback = _OBJECT_METHODS.get(name)
-        if fallback is not None:
-            if name == "__init_subclass__":
-                hook = _init_subclass_hook(proxy.owner.bare_name())
-                return NativeFunction(
-                    f"{proxy.owner.bare_name()}.{name}",
-                    lambda *a, **k: hook(proxy.objtype, *a, **k),
-                )
-            member = fallback(self)
-            if name in ("__init__", "__setattr__"):
-                receiver = proxy.objtype if proxy.obj is None else proxy.obj
-                return NativeFunction(f"object.{name}", lambda *a, **k: member(receiver, *a, **k))
-            return NativeFunction(f"object.{name}", member)
+        found, member = self._super_object_member(proxy, name)
+        if found:
+            return member
         raise MontyExit(
             EXCEPTION_CLASSES["AttributeError"](f"'super' object has no attribute '{name}'")
         )
+
+    def getattr_super_native(self, proxy: SuperProxy, name: str) -> Any:
+        """A proxy over a host type: the member comes from the host MRO after the owner."""
+        host_type = _host_type(proxy.objtype)
+        host_owner = _host_type(proxy.owner) if proxy.owner is not None else None
+        if proxy.obj is not None:
+            mro = getattr(host_type, "__mro__", ())
+            start = 0
+            for index, klass in enumerate(mro):
+                if klass is host_owner:
+                    start = index + 1
+                    break
+            for klass in mro[start:]:
+                if name in klass.__dict__:
+                    member = klass.__dict__[name]
+                    get = getattr(type(member), "__get__", None)
+                    if get is None:
+                        return member
+                    # A class receiver binds nothing (a classmethod still binds to the class).
+                    receiver = None if isinstance(proxy.obj, NativeClass | type) else proxy.obj
+                    return get(member, receiver, host_type)
+        found, member = self._super_object_member(proxy, name)
+        if found:
+            return member
+        raise MontyExit(
+            EXCEPTION_CLASSES["AttributeError"](f"'super' object has no attribute '{name}'")
+        )
+
+    def _super_object_member(self, proxy: SuperProxy, name: str) -> tuple[bool, Any]:
+        """What ``object`` answers through a proxy: the members every class ends at."""
+        fallback = _OBJECT_METHODS.get(name)
+        if fallback is None:
+            return False, None
+        owner = bare_type_name(proxy.owner)
+        if name == "__init_subclass__":
+            hook = _init_subclass_hook(owner)
+            return True, NativeFunction(
+                f"{owner}.{name}", lambda *a, **k: hook(proxy.objtype, *a, **k)
+            )
+        member = fallback(self)
+        if name in ("__init__", "__setattr__"):
+            receiver = proxy.objtype if proxy.obj is None else proxy.obj
+            return True, NativeFunction(
+                f"object.{name}", lambda *a, **k: member(receiver, *a, **k)
+            )
+        return True, NativeFunction(f"object.{name}", member)
 
     def getattr_function(self, function: SandboxFunction, name: str) -> Any:
         if name == "__annotations__":
@@ -2422,7 +2474,11 @@ class Interpreter:
             obj, MethodType | BuiltinMethodType | MethodWrapperType
         ):
             # A host method keeps its receiver and function: ``[].__iter__.__self__`` is the list.
-            return getattr(obj, name)
+            value = getattr(obj, name)
+            if name == "__self__" and isinstance(value, type):
+                # A classmethod's receiver is a host type: a snippet knows it as its wrapper.
+                return self.native_classes.get(value, value)
+            return value
         if name == "__module__":
             # An instance has none of its own: it reports the class's, as CPython does.
             return getattr(type(obj), "__module__", None)
@@ -3372,6 +3428,9 @@ _OBJECT_METHODS: dict[str, Any] = {
     "__init_subclass__": _object_init_subclass,
 }
 
+
+#: The hooks CPython defines as implicit classmethods: a class receiver binds them to itself.
+_IMPLICIT_CLASSMETHODS = frozenset({"__init_subclass__", "__class_getitem__"})
 
 #: ``sys.maxsize``: the widest length CPython fits into an index-sized integer.
 _MAX_INDEX = 2**63 - 1

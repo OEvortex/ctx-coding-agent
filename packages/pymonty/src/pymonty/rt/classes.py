@@ -632,9 +632,9 @@ class SuperProxy(SandboxInstance):
 
 
 def super_repr(proxy: SuperProxy) -> str:
-    owner = proxy.owner.bare_name()
-    if isinstance(proxy.objtype, SandboxClass):
-        return f"<super: <class {owner!r}>, <{proxy.objtype.bare_name()} object>>"
+    owner = bare_type_name(proxy.owner)
+    if not isinstance(proxy.objtype, _UnboundMro):
+        return f"<super: <class {owner!r}>, <{bare_type_name(proxy.objtype)} object>>"
     # An unbound proxy has no receiver, which CPython spells ``NULL``.
     return f"<super: <class {owner!r}>, NULL>"
 
@@ -704,7 +704,7 @@ def build_super(interp: Any, args: tuple[Any, ...]) -> SuperProxy:
     if len(args) > 2:
         raise MontyExit(
             EXCEPTION_CLASSES["TypeError"](
-                f"super() takes at most 2 arguments ({len(args)} given)"
+                f"super() expected at most 2 arguments, got {len(args)}"
             )
         )
     if args:
@@ -712,7 +712,7 @@ def build_super(interp: Any, args: tuple[Any, ...]) -> SuperProxy:
         receiver: Any = args[1] if len(args) == 2 else None
     else:
         owner, receiver = _implicit_super_arguments(interp)
-    if not isinstance(owner, SandboxClass):
+    if not _is_type_object(owner):
         raise MontyExit(
             EXCEPTION_CLASSES["TypeError"](
                 f"super() argument 1 must be a type, not {interp.type_name(owner)}"
@@ -720,25 +720,47 @@ def build_super(interp: Any, args: tuple[Any, ...]) -> SuperProxy:
         )
     if receiver is None:
         return SuperProxy(owner, None, _UnboundMro(), interp)
-    objtype = (
-        receiver
-        if isinstance(receiver, SandboxClass)
-        else (receiver.cls if isinstance(receiver, SandboxInstance) else None)
-    )
+    objtype = _receiver_type(receiver)
     if objtype is None or not _subclass_of(objtype, owner):
         # CPython checks the receiver against the class the proxy starts from.
-        kind = "type" if isinstance(receiver, SandboxClass) else "instance of"
+        kind = "type" if _is_type_object(receiver) else "instance of"
+        named = bare_type_name(receiver) if kind == "type" else interp.type_name(receiver)
         raise MontyExit(
             EXCEPTION_CLASSES["TypeError"](
-                f"super(type, obj): obj ({kind} {interp.type_name(receiver)}) is not an instance "
-                f"or subtype of type ({owner.bare_name()})."
+                f"super(type, obj): obj ({kind} {named}) is not an instance "
+                f"or subtype of type ({bare_type_name(owner)})."
             )
         )
     return SuperProxy(owner, receiver, objtype, interp)
 
 
-def _subclass_of(cls: SandboxClass, owner: SandboxClass) -> bool:
-    return any(klass is owner for klass in cls.mro)
+def _is_type_object(value: Any) -> bool:
+    """What ``super`` accepts first: a sandbox class, a native type or the ``type`` builtin."""
+    return isinstance(value, SandboxClass | NativeClass | TypeObject | type)
+
+
+def _receiver_type(receiver: Any) -> Any:
+    """The type ``super`` walks for a receiver: the class itself, or a value's own type."""
+    if isinstance(receiver, SandboxClass | NativeClass | TypeObject):
+        return receiver
+    if isinstance(receiver, SandboxInstance):
+        return receiver.cls
+    return type(receiver)
+
+
+def _host_type(cls: Any) -> type:
+    if isinstance(cls, NativeClass | TypeObject):
+        return cls.cls
+    return cls
+
+
+def _subclass_of(cls: Any, owner: Any) -> bool:
+    if isinstance(cls, SandboxClass) and isinstance(owner, SandboxClass):
+        return any(klass is owner for klass in cls.mro)
+    try:
+        return issubclass(_host_type(cls), _host_type(owner))
+    except TypeError:
+        return False
 
 
 def _implicit_super_arguments(interp: Any) -> tuple[Any, Any]:
@@ -758,27 +780,59 @@ def _implicit_super_arguments(interp: Any) -> tuple[Any, Any]:
         raise MontyExit(EXCEPTION_CLASSES["RuntimeError"]("super(): no arguments"))
     if receiver is _DELETED_ARGUMENT:
         raise MontyExit(EXCEPTION_CLASSES["RuntimeError"]("super(): arg[0] deleted"))
-    owner = _enclosing_class(frame)
+    if "__class__" in _scope_locals(frame):
+        # A function that binds ``__class__`` itself leaves the class body's cell behind.
+        raise MontyExit(EXCEPTION_CLASSES["RuntimeError"]("super(): __class__ cell not found"))
+    owner = _class_cell(frame)
+    if owner is _EMPTY_CELL:
+        raise MontyExit(EXCEPTION_CLASSES["RuntimeError"]("super(): empty __class__ cell"))
     if owner is None:
         raise MontyExit(EXCEPTION_CLASSES["RuntimeError"]("super(): __class__ cell not found"))
+    if not _is_type_object(owner):
+        raise MontyExit(
+            EXCEPTION_CLASSES["RuntimeError"](
+                f"super(): __class__ is not a type ({interp.type_name(owner)})"
+            )
+        )
     return owner, receiver
 
 
 _NO_ARGUMENT = object()
 _DELETED_ARGUMENT = object()
+_EMPTY_CELL = object()
 
 
 def _first_positional(frame: Any) -> Any:
-    """The current value of the running function's first positional parameter."""
-    node = getattr(frame.scope, "node", None)
-    if node is None:
-        return _NO_ARGUMENT
-    from pymonty.parser.scope import arguments_of
+    """The current value of the running function's first positional parameter.
 
-    names = arguments_of(node)
+    ``*args`` is not one: CPython's ``super()`` reads the first positional *parameter*, so a
+    function declared with only varargs has no receiver at all.
+    """
+    node = getattr(frame.scope, "node", None)
+    args = node.get("args") if node is not None else None
+    if not args:
+        return _NO_ARGUMENT
+    names = [param["arg"] for field in ("posonlyargs", "args") for param in args.get(field) or ()]
     if not names:
         return _NO_ARGUMENT
     return frame.locals.get(names[0], _DELETED_ARGUMENT)
+
+
+def _scope_locals(frame: Any) -> frozenset[str]:
+    scope = getattr(frame, "scope", None)
+    return scope.locals if scope is not None else frozenset()
+
+
+def _class_cell(frame: Any) -> Any:
+    """The class ``super()`` starts from: the body's, or a closure's own ``__class__`` value."""
+    current = frame
+    while current is not None:
+        if current.owner_class is not None:
+            return current.owner_class
+        if "__class__" in _scope_locals(current):
+            return current.locals.get("__class__", _EMPTY_CELL)
+        current = current.parent
+    return None
 
 
 def _enclosing_class(frame: Any) -> Any:
