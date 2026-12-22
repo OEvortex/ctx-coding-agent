@@ -464,30 +464,18 @@ class _UnboundMro:
 
 
 class _SuperInit:
-    """``super.__init__``: building the proxy, then standing in for the receiver's ``__init__``.
+    """``super.__init__``: the no-op construction member that ``__new__`` has already satisfied.
 
-    ``instantiate`` runs ``__new__`` and then calls the class's ``__init__`` with the instance it
-    got back, so construction finishes here. Reading ``proxy.__init__`` runs ``__get__`` instead,
-    which answers from the receiver's MRO — the whole point of the proxy.
+    ``__new__`` builds the proxy, so ``instantiate`` then calls this member with the constructor's
+    own arguments and there is nothing left to do. Reading ``super().__init__`` on a proxy means
+    the receiver's MRO method instead, which :meth:`Interpreter.getattr` routes to
+    :meth:`Interpreter.getattr_super`.
     """
 
-    __slots__ = ("interp",)
+    __slots__ = ()
 
-    #: Construction calls this member with the new instance; a receiver reading ``super().__init__``
-    #: must get the MRO's method instead, so the descriptor never binds during instantiation.
-    construction_only = True
-
-    def __init__(self, interp: Any) -> None:
-        self.interp = interp
-
-    def __call__(self, proxy: Any, *args: Any, **kwargs: Any) -> None:
-        del proxy, args, kwargs
-
-    def __get__(self, proxy: Any, owner: Any = None) -> Any:
-        del owner
-        if proxy is None:
-            return self
-        return self.interp.getattr_super(proxy, "__init__")
+    def __call__(self, *args: Any, **kwargs: Any) -> None:
+        del args, kwargs
 
 
 def make_super_type(interp: Any) -> SandboxClass:
@@ -515,7 +503,7 @@ def make_super_type(interp: Any) -> SandboxClass:
         (interp.object_class,),
         {
             "__getattr__": NativeFunction("__getattr__", getattr_),
-            "__init__": _SuperInit(interp),
+            "__init__": _SuperInit(),
             "__new__": NativeFunction("__new__", new),
             "__repr__": NativeFunction("__repr__", repr_),
             # Properties, not instance attributes: a deep copy rebuilds the slots, and the
