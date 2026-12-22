@@ -18,7 +18,7 @@ import textwrap
 
 import pytest
 from conftest import RunMonty
-from pymonty import MontyRuntimeError
+from pymonty import FunctionSnapshot, MontyComplete, MontyRuntimeError, MontySession
 
 
 def script(*lines: str) -> str:
@@ -1452,6 +1452,25 @@ def test_string_is_the_references_source(monty_run: RunMonty):
         " \t\n\r\x0b\x0c",
         "01234",
     )
+
+
+def test_re_sub_repl_suspends_to_the_host(session: MontySession):
+    """A ``repl`` runs in an ordinary frame, so a host call inside it suspends and resumes.
+
+    ``re__sub_external`` pins the same shape against the reference's harness; here the pause/resume
+    protocol drives it, one snapshot per match, which is what a ``repl`` that calls out needs.
+    """
+    state = session.feed_start(
+        "import re\nre.sub(r'\\w', lambda m: shout(m.group()), 'ab c')",
+        external_lookup={"shout": lambda text: text.upper() + "!"},
+    )
+    calls = []
+    while isinstance(state, FunctionSnapshot):
+        calls.append((state.function_name, state.args))
+        state = state.resume({"return_value": state.args[0].upper() + "!"})
+    assert isinstance(state, MontyComplete)
+    assert state.output == "A!B! C!"
+    assert calls == [("shout", ("a",)), ("shout", ("b",)), ("shout", ("c",))]
 
 
 def test_vendored_modules_expose_no_host_objects(monty_run: RunMonty):
