@@ -85,6 +85,9 @@ def make_builtins(interp: Any) -> dict[str, Any]:
     ):
         builtins[name] = NativeClass(name, cls)
     builtins["bool"] = NativeClass("bool", bool, invoke=_bool(interp))
+    builtins["bytes"] = NativeClass(
+        "bytes", bytes, extra={"fromhex": NativeFunction("fromhex", _bytes_fromhex())}
+    )
 
     # -- exceptions
     for name, cls in EXCEPTION_CLASSES.items():
@@ -627,6 +630,35 @@ def _hash(interp: Any) -> Any:
 
 
 _NO_ITER_ARGUMENT = object()
+
+
+def _bytes_fromhex() -> Any:
+    """``bytes.fromhex`` over a ``str`` or any bytes-like value, whatever the host's own does."""
+
+    def fromhex(value: Any) -> bytes:
+        if isinstance(value, str):
+            text = value
+        elif isinstance(value, bytes | bytearray | memoryview):
+            try:
+                text = bytes(value).decode("ascii")
+            except UnicodeDecodeError:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["ValueError"](
+                        "non-hexadecimal number found in fromhex() arg at position 0"
+                    )
+                ) from None
+        else:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"fromhex() argument must be str or bytes-like, not {type(value).__name__}"
+                )
+            )
+        try:
+            return bytes.fromhex(text)
+        except ValueError as exc:
+            raise MontyExit(EXCEPTION_CLASSES["ValueError"](str(exc))) from None
+
+    return fromhex
 
 
 def _iter(interp: Any) -> Any:

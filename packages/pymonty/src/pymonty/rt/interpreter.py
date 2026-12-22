@@ -2218,6 +2218,8 @@ class Interpreter:
         if isinstance(obj, BoundMethod):
             return self.getattr_bound_method(obj, name)
         if isinstance(obj, NativeClass):
+            if name in obj.extra:
+                return obj.extra[name]
             if name in ("__name__", "__qualname__"):
                 return obj.name
             if name == "__doc__":
