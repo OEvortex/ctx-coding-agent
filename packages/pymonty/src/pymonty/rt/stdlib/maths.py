@@ -4467,7 +4467,9 @@ def _build_decimal_classes(session: _DecimalSession, object_class: Any) -> None:
         ),
         "__reduce__": _bind(session, _m_reduce),
     }
-    decimal_class = SandboxClass("Decimal", "Decimal", (object_class,), namespace, session.interp)
+    decimal_class = SandboxClass(
+        "decimal.Decimal", "Decimal", (object_class,), namespace, session.interp
+    )
     decimal_class.namespace["from_float"] = classmethod(_bind(session, _m_from_float))
     decimal_class.namespace["from_number"] = classmethod(_bind(session, _m_from_number))
     for name, method in _bound_table(session, _DECIMAL_METHODS, "Decimal", {}).items():
