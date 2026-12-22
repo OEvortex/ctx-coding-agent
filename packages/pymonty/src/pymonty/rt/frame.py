@@ -29,6 +29,7 @@ class Frame:
         "parent",
         "pos",
         "program",
+        "qualname",
         "scope",
         "self_obj",
     )
@@ -43,6 +44,7 @@ class Frame:
         interp: Any,
         owner_class: Any = None,
         self_obj: Any = None,
+        qualname: str | None = None,
     ) -> None:
         self.name = name
         self.scope = scope
@@ -53,6 +55,10 @@ class Frame:
         self.interp = interp
         self.owner_class = owner_class
         self.self_obj = self_obj
+        #: The `__qualname__` prefix a `def`/`class` inside this frame is qualified by.
+        self.qualname = (
+            qualname if qualname is not None else ("" if parent is None else parent.qualname)
+        )
         self.pos: tuple[int, int, int, int] = (1, 0, 1, 0)
         self.current_exc: MontyExit | None = None
         self.generator: Any = None

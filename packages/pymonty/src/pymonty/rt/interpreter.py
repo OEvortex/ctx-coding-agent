@@ -180,6 +180,8 @@ class Interpreter:
         self.builtins: dict[str, Any] = {}
         self.object_class = make_object_class()
         self._modules: dict[str, Any] = {}
+        # The class-body frame of every sandbox class, for PEP 649 annotation evaluation.
+        self._class_frames: Any = weakref.WeakKeyDictionary()
         self.depth = 0
         self._max_depth = 1000
         self.max_iterations: int | None = None
@@ -569,13 +571,14 @@ class Interpreter:
             return
         item = items[index]
         manager = self.eval(item["context_expr"], frame)
-        enter = self.getattr(manager, "__enter__")
-        exit_ = self.getattr(manager, "__exit__")
+        enter, exit_ = self._with_methods(manager, frame)
         value = self.call(enter, (), {}, frame)
-        target = item.get("optional_vars")
-        if target is not None:
-            self.assign(target, value, frame)
         try:
+            # The `as` target is bound inside the protected region, so a failing unpack still
+            # runs `__exit__` with the error in flight.
+            target = item.get("optional_vars")
+            if target is not None:
+                self.assign(target, value, frame)
             self._exec_with(items, index + 1, body, frame)
         except MontyExit as exc:
             if exc.uncatchable:
@@ -591,6 +594,44 @@ class Interpreter:
             raise
         else:
             self.call(exit_, (None, None, None), {}, frame)
+
+    def _with_methods(self, manager: Any, frame: Frame) -> tuple[Any, Any]:
+        """The ``with`` statement's ``__enter__``/``__exit__``, looked up on the type.
+
+        CPython checks ``__exit__`` first and spells a missing one as the context-manager
+        protocol TypeError; an instance attribute never shadows either hook.
+        """
+        found: dict[str, Any] = {}
+        for name in ("__exit__", "__enter__"):
+            try:
+                found[name] = self._type_attribute(manager, name)
+            except MontyExit as exc:
+                if not isinstance(exc.value, AttributeError):
+                    raise
+                found[name] = None
+        if found["__exit__"] is None or found["__enter__"] is None:
+            missing = "__exit__" if found["__exit__"] is None else "__enter__"
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"'{self.type_name(manager)}' object does not support the context manager "
+                    f"protocol (missed {missing} method)"
+                ),
+                [frame.entry()],
+            )
+        return found["__enter__"], found["__exit__"]
+
+    def _type_attribute(self, obj: Any, name: str) -> Any:
+        """Read ``name`` the way the interpreter looks up a special method: on the class.
+
+        A class member always wins over an instance attribute; a class that has none still
+        reaches a module-provided hook through the normal lookup, which is how the
+        host-backed context managers in the standard library expose ``__enter__``/``__exit__``.
+        """
+        if isinstance(obj, SandboxInstance):
+            found, attr = obj.cls.lookup(name)
+            if found:
+                return self.bind_descriptor(attr, obj, obj.cls)
+        return self.getattr(obj, name)
 
     def exec_Assert(self, node: Node, frame: Frame) -> None:
         if ops.truth(self, self.eval(node["test"], frame)):
@@ -653,14 +694,23 @@ class Interpreter:
         module = frame.globals.get("__name__")
         if not isinstance(module, str):
             module = "__main__"
-        namespace: dict[str, Any] = {"__module__": module, "__qualname__": node["name"]}
+        qualname = self.qualified_name(node["name"], frame)
+        namespace: dict[str, Any] = {"__module__": module, "__qualname__": qualname}
         # A class compiled from a vendored module carries its module in the display name, as a
         # CPython class does; ``__name__`` still reads bare and ``__module__`` reads the module.
         display = node["name"] if module == "__main__" else f"{module}.{node['name']}"
         cls = SandboxClass(display, node["name"], tuple(bases), namespace, self)
         class_frame = Frame(
-            node["name"], node.scope, namespace, frame.globals, frame, self, owner_class=cls
+            node["name"],
+            node.scope,
+            namespace,
+            frame.globals,
+            frame,
+            self,
+            owner_class=cls,
+            qualname=qualname,
         )
+        self._class_frames[cls] = class_frame
         self.exec_block(node["body"], class_frame)
         doc = _docstring(node["body"])
         if doc is not None:
@@ -674,12 +724,27 @@ class Interpreter:
             value = self.call(func, (value,), {}, frame)
         return value
 
+    def qualified_name(self, name: str, frame: Frame) -> str:
+        """``__qualname__`` of a function or class defined directly in ``frame``."""
+        if not frame.qualname:
+            return name
+        if frame.scope.kind in ("function", "lambda"):
+            return f"{frame.qualname}.<locals>.{name}"
+        return f"{frame.qualname}.{name}"
+
     def make_function(self, node: Node, frame: Frame) -> SandboxFunction:
         name = node.get("name") or "<lambda>"
         scope = node.scope
+        if scope is None:
+            # A `def`/`lambda` written inside an assignment or `for` target is never reached by
+            # the scope analyser's expression walk, so it arrives without a scope of its own.
+            from pymonty.parser.scope import ScopeInfo
+
+            scope = ScopeInfo("lambda" if node.kind == "Lambda" else "function", node, None)
+            node.scope = scope
         function = SandboxFunction(
             name,
-            name,
+            self.qualified_name(name, frame),
             node,
             scope,
             frame,
@@ -793,34 +858,20 @@ class Interpreter:
         )
 
     def _unpack(self, targets: list[Node], value: Any, frame: Frame) -> None:
-        items = self.to_list(value)
         star_index = None
         for index, target in enumerate(targets):
             if target.kind == "Starred":
                 star_index = index
                 break
         if star_index is None:
-            if len(items) != len(targets):
-                if len(items) < len(targets):
-                    raise MontyExit(
-                        EXCEPTION_CLASSES["ValueError"](
-                            f"not enough values to unpack (expected {len(targets)}, "
-                            f"got {len(items)})"
-                        ),
-                        [frame.entry()],
-                    )
-                raise MontyExit(
-                    EXCEPTION_CLASSES["ValueError"](
-                        f"too many values to unpack (expected {len(targets)})"
-                    ),
-                    [frame.entry()],
-                )
+            items = self._unpack_items(value, len(targets), frame)
             for target, item in zip(targets, items, strict=True):
                 self.assign(target, item, frame)
             return
         before = targets[:star_index]
         after = targets[star_index + 1 :]
         needed = len(before) + len(after)
+        items = self._unpack_rest(value, frame)
         if len(items) < needed:
             raise MontyExit(
                 EXCEPTION_CLASSES["ValueError"](
@@ -834,6 +885,64 @@ class Interpreter:
         self.assign(targets[star_index]["value"], middle, frame)
         for target, item in zip(after, items[len(items) - len(after) :], strict=True):
             self.assign(target, item, frame)
+
+    def _unpack_items(self, value: Any, count: int, frame: Frame) -> list[Any]:
+        """Exactly ``count`` items of ``value``, with CPython's two unpacking errors."""
+        if type(value) is tuple or type(value) is list:
+            if len(value) != count:
+                raise self._unpack_size_error(count, len(value), frame)
+            return list(value)
+        total = len(value) if isinstance(value, dict) else None
+        items = self._unpack_rest(value, frame, limit=count + 1)
+        if len(items) == count:
+            return items
+        if len(items) > count:
+            if total is None:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["ValueError"](
+                        f"too many values to unpack (expected {count})"
+                    ),
+                    [frame.entry()],
+                )
+            raise self._unpack_size_error(count, total, frame)
+        raise self._unpack_size_error(count, len(items), frame)
+
+    def _unpack_rest(self, value: Any, frame: Frame, limit: int | None = None) -> list[Any]:
+        """Items of ``value``, stopping after ``limit`` of them when one is given."""
+        try:
+            iterator = self.iterate(value)
+        except MontyExit as exc:
+            if not isinstance(exc.value, TypeError) or self._opts_out_of_iter(value):
+                raise
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"cannot unpack non-iterable {self.type_name(value)} object"
+                ),
+                exc.entries or [frame.entry()],
+            ) from None
+        out: list[Any] = []
+        while limit is None or len(out) < limit:
+            ok, item, _stop = self.next_or_stop(iterator)
+            if not ok:
+                break
+            out.append(item)
+            if len(out) % LOOP_CHECK_INTERVAL == 0:
+                self.check_list_growth(len(out))
+        return out
+
+    def _unpack_size_error(self, expected: int, actual: int, frame: Frame) -> MontyExit:
+        if actual < expected:
+            message = f"not enough values to unpack (expected {expected}, got {actual})"
+        else:
+            message = f"too many values to unpack (expected {expected}, got {actual})"
+        return MontyExit(EXCEPTION_CLASSES["ValueError"](message), [frame.entry()])
+
+    def _opts_out_of_iter(self, value: Any) -> bool:
+        """Is ``value`` non-iterable only because its class sets ``__iter__ = None``?"""
+        if not isinstance(value, SandboxInstance):
+            return False
+        found, attr = value.cls.lookup("__iter__")
+        return found and attr is None
 
     # -- expressions
     def eval(self, node: Node, frame: Frame) -> Any:
@@ -989,7 +1098,7 @@ class Interpreter:
                 if not isinstance(value, dict):
                     raise MontyExit(
                         EXCEPTION_CLASSES["TypeError"](
-                            f"argument after ** must be a mapping, not {self.type_name(value)}"
+                            f"Value after ** must be a mapping, not {self.type_name(value)}"
                         ),
                         [frame.entry()],
                     )
@@ -1002,16 +1111,20 @@ class Interpreter:
                     if key in kwargs:
                         raise MontyExit(
                             EXCEPTION_CLASSES["TypeError"](
-                                f"got multiple values for keyword argument '{key}'"
+                                f"{self.call_display_name(func)}() got multiple values for "
+                                f"keyword argument '{key}'"
                             ),
                             [frame.entry()],
                         )
                     kwargs[key] = item
                 continue
             if name in kwargs:
+                # CPython refuses this at compile time; the parse gate does not yet, so keep a
+                # runtime check rather than letting the last keyword win silently.
                 raise MontyExit(
                     EXCEPTION_CLASSES["TypeError"](
-                        f"got multiple values for keyword argument '{name}'"
+                        f"{self.call_display_name(func)}() got multiple values for keyword "
+                        f"argument '{name}'"
                     ),
                     [frame.entry()],
                 )
@@ -1270,6 +1383,20 @@ class Interpreter:
         return True
 
     # -- calling
+    def call_display_name(self, func: Any) -> str:
+        """How a call-site error names ``func``: ``module.qualname``, as CPython's does."""
+        if isinstance(func, BoundMethod):
+            return self.call_display_name(func.func)
+        if isinstance(func, SandboxFunction):
+            module = function_module(func) or "__main__"
+            return f"{module}.{func.qualname}"
+        if isinstance(func, SandboxClass):
+            return func.bare_name()
+        if isinstance(func, NativeClass | NativeFunction | type):
+            return func.name if isinstance(func, NativeClass | NativeFunction) else func.__name__
+        name = getattr(func, "__name__", None)
+        return name if isinstance(name, str) else self.type_name(func)
+
     def call(
         self, func: Any, args: tuple[Any, ...], kwargs: dict[str, Any], frame: Frame | None
     ) -> Any:
@@ -1379,6 +1506,7 @@ class Interpreter:
             self,
             owner_class=function.owner_class,
             self_obj=self_obj,
+            qualname=function.qualname,
         )
         if function.parent_frame is not None:
             # The body's source is the feed that *defined* the function, so a suspension (and a
@@ -1477,6 +1605,14 @@ class Interpreter:
         kwargs: dict[str, Any],
         frame: Frame,
     ) -> None:
+        """Bind a call's arguments the way CPython's ``initialize_locals`` does.
+
+        Parameters fill positionally first, then keywords bind in call order. Unmatched
+        keywords raise the positional-only conflict when one exists and the unexpected-keyword
+        error otherwise, which is what makes CPython report a positional-only clash even when
+        the clashing keyword is not the first one. Arity errors come last, so a keyword error
+        always beats a too-many-positional one.
+        """
         args_node = function.node.get("args")
         posonly = [item["arg"] for item in args_node.get("posonlyargs") or ()] if args_node else []
         positional = [item["arg"] for item in args_node.get("args") or ()] if args_node else []
@@ -1485,75 +1621,67 @@ class Interpreter:
         kwarg = args_node.get("kwarg")["arg"] if args_node and args_node.get("kwarg") else None
         names = posonly + positional
         name = function.name
+        local_vars = frame.locals
 
         given = len(args)
-        if given > len(names) and vararg is None:
-            raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"](
-                    f"{name}() takes {len(names)} positional argument"
-                    f"{'' if len(names) == 1 else 's'} but {given} "
-                    f"{'was' if given == 1 else 'were'} given"
-                ),
-                [frame.entry()],
-            )
         for index, param in enumerate(names):
             if index < given:
-                frame.locals[param] = args[index]
-        extra_args = args[len(names) :]
+                local_vars[param] = args[index]
         if vararg is not None:
-            frame.locals[vararg] = tuple(extra_args)
-        extra_kwargs: dict[str, Any] = {}
+            local_vars[vararg] = tuple(args[len(names) :])
+
+        extra_kwargs: dict[str, Any] | None = {} if kwarg is not None else None
+        bound_kwonly = 0
         for key, value in kwargs.items():
-            if key in posonly:
-                raise MontyExit(
-                    EXCEPTION_CLASSES["TypeError"](
-                        f"{name}() got some positional-only arguments passed as keyword "
-                        f"arguments: {key!r}"
-                    ),
-                    [frame.entry()],
-                )
-            if key in names:
-                if key in frame.locals:
+            if key in positional or key in kwonly:
+                if key in local_vars:
                     raise MontyExit(
                         EXCEPTION_CLASSES["TypeError"](
-                            f"{name}() got multiple values for argument {key!r}"
+                            f"{name}() got multiple values for argument '{key}'"
                         ),
                         [frame.entry()],
                     )
-                frame.locals[key] = value
-            elif key in kwonly:
-                frame.locals[key] = value
-            elif kwarg is not None:
-                extra_kwargs[key] = value
-            else:
+                local_vars[key] = value
+                if key not in positional:
+                    bound_kwonly += 1
+                continue
+            if extra_kwargs is None:
+                conflicts = [param for param in posonly if param in kwargs]
+                if conflicts:
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["TypeError"](
+                            f"{name}() got some positional-only arguments passed as keyword "
+                            f"arguments: '{', '.join(conflicts)}'"
+                        ),
+                        [frame.entry()],
+                    )
                 raise MontyExit(
                     EXCEPTION_CLASSES["TypeError"](
-                        f"{name}() got an unexpected keyword argument {key!r}"
+                        f"{name}() got an unexpected keyword argument '{key}'"
                     ),
                     [frame.entry()],
                 )
-        if kwarg is not None:
-            frame.locals[kwarg] = extra_kwargs
+            extra_kwargs[key] = value
+        if extra_kwargs is not None:
+            local_vars[kwarg] = extra_kwargs
+
+        if vararg is None and given > len(names):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    _too_many_text(name, names, function.defaults, given, bound_kwonly)
+                ),
+                [frame.entry()],
+            )
         defaults = function.defaults
-        missing_positional = []
         first_default = len(names) - len(defaults)
-        for index, param in enumerate(names):
-            if index < given:
-                continue
-            if param in frame.locals:
-                continue
-            if index >= first_default:
-                frame.locals[param] = defaults[index - first_default]
-            else:
-                missing_positional.append(param)
-        missing_kwonly = [
+        missing_positional = [
             param
-            for param in kwonly
-            if param not in frame.locals and param not in function.kwdefaults
+            for index, param in enumerate(names)
+            if index < first_default and param not in local_vars
         ]
-        for param in kwonly:
-            if param not in frame.locals and param in function.kwdefaults:
-                frame.locals[param] = function.kwdefaults[param]
+        for index, param in enumerate(names):
+            if index >= first_default and param not in local_vars:
+                local_vars[param] = defaults[index - first_default]
         if missing_positional:
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
@@ -1563,6 +1691,14 @@ class Interpreter:
                 ),
                 [frame.entry()],
             )
+        missing_kwonly = [
+            param
+            for param in kwonly
+            if param not in local_vars and param not in function.kwdefaults
+        ]
+        for param in kwonly:
+            if param not in local_vars and param in function.kwdefaults:
+                local_vars[param] = function.kwdefaults[param]
         if missing_kwonly:
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
@@ -1668,6 +1804,35 @@ class Interpreter:
             )
         )
 
+    def class_annotations(self, cls: SandboxClass) -> dict[str, Any]:
+        """A class's ``__annotations__``, evaluated on first access and then cached (PEP 649).
+
+        The annotations are read in a frame named ``__annotate__`` over the class namespace, so
+        class-body names resolve as they did when the annotation was written, and a forward
+        reference only fails when the dict is first read.
+        """
+        namespace = cls.namespace
+        stored = namespace.get("__annotations__")
+        if not isinstance(stored, dict):
+            stored = {}
+            namespace["__annotations__"] = stored
+            return stored
+        if not any(isinstance(value, Node) for value in stored.values()):
+            return stored
+        source = self._class_frames.get(cls)
+        scope = source.scope if source is not None else None
+        globals_ = source.globals if source is not None else {}
+        frame = Frame("__annotate__", scope, namespace, globals_, None, self)
+        evaluated: dict[str, Any] = {}
+        for name, value in stored.items():
+            if isinstance(value, Node):
+                frame.pos = value.span
+                evaluated[name] = self.eval(value, frame)
+            else:
+                evaluated[name] = value
+        namespace["__annotations__"] = evaluated
+        return evaluated
+
     def bind_descriptor(self, attr: Any, obj: Any, owner: SandboxClass) -> Any:
         if isinstance(attr, SandboxFunction):
             return BoundMethod(attr, obj, self)
@@ -1695,7 +1860,7 @@ class Interpreter:
         if name == "__bases__":
             return tuple(cls.bases)
         if name == "__mro__":
-            return list(cls.mro)
+            return tuple(cls.mro)
         if name == "__dict__":
             raise MontyExit(
                 EXCEPTION_CLASSES["AttributeError"](
@@ -1705,7 +1870,7 @@ class Interpreter:
         if name == "mro":
             return NativeFunction("mro", lambda: list(cls.mro))
         if name == "__annotations__":
-            return cls.namespace.get("__annotations__", {})
+            return self.class_annotations(cls)
         found, attr = cls.lookup(name)
         if found:
             if isinstance(attr, classmethod):
@@ -1744,7 +1909,11 @@ class Interpreter:
         if name == "__doc__":
             return function.doc
         if name == "__module__":
-            return "__main__"
+            return function_module(function)
+        if name == "__defaults__":
+            return function.defaults or None
+        if name == "__kwdefaults__":
+            return function.kwdefaults or None
         if name in function.attrs:
             return function.attrs[name]
         raise MontyExit(
@@ -1774,6 +1943,17 @@ class Interpreter:
         )
 
     def getattr_bound_method(self, method: BoundMethod, name: str) -> Any:
+        if name in (
+            "__name__",
+            "__qualname__",
+            "__doc__",
+            "__module__",
+            "__defaults__",
+            "__kwdefaults__",
+        ):
+            if isinstance(method.func, SandboxFunction):
+                return self.getattr_function(method.func, name)
+            return getattr(method.func, name, None)
         if name == "__name__":
             return getattr(method.func, "__name__", "<method>")
         if name == "__func__":
@@ -2482,7 +2662,15 @@ class _GeneratedExpression:
         if self._iterator is None:
             scope = self.node.scope
             assert scope is not None  # the scope analyser sets one for every genexp
-            comp_frame = Frame("<genexpr>", scope, {}, self.frame.globals, self.frame, self.interp)
+            comp_frame = Frame(
+                "<genexpr>",
+                scope,
+                {},
+                self.frame.globals,
+                self.frame,
+                self.interp,
+                qualname=self.interp.qualified_name("<genexpr>", self.frame),
+            )
             self._iterator = self.interp._comp_iter(self.node, comp_frame)
         try:
             return next(self._iterator)
@@ -2512,11 +2700,40 @@ def _docstring(body: list[Node]) -> str | None:
     return None
 
 
+def function_module(function: SandboxFunction) -> str | None:
+    """The ``__module__`` a sandbox function reports: its globals' ``__name__``, or None."""
+    globals_ = function.globals if isinstance(function.globals, dict) else {}
+    module = globals_.get("__name__")
+    return module if isinstance(module, str) else None
+
+
 def _format_names(names: list[str]) -> str:
+    """CPython's natural-language list of the names in an arity error."""
     quoted = [f"'{name}'" for name in names]
     if len(quoted) == 1:
         return quoted[0]
-    return ", ".join(quoted[:-1]) + f" and {quoted[-1]}"
+    if len(quoted) == 2:
+        return f"{quoted[0]} and {quoted[1]}"
+    return f"{', '.join(quoted[:-1])}, and {quoted[-1]}"
+
+
+def _too_many_text(
+    name: str, names: list[str], defaults: tuple[Any, ...], given: int, bound_kwonly: int
+) -> str:
+    """CPython's too-many-positional message, including its ``takes from X to Y`` form."""
+    count = len(names)
+    signature = f"from {count - len(defaults)} to {count}" if defaults else str(count)
+    suffix = ""
+    if bound_kwonly:
+        suffix = (
+            f" positional argument{'' if given == 1 else 's'}"
+            f" (and {bound_kwonly} keyword-only argument{'' if bound_kwonly == 1 else 's'})"
+        )
+    plural = "s" if defaults or count != 1 else ""
+    verb = "was" if given == 1 and not bound_kwonly else "were"
+    return (
+        f"{name}() takes {signature} positional argument{plural} but {given}{suffix} {verb} given"
+    )
 
 
 def _has_yield(node: Node) -> bool:
