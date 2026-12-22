@@ -256,6 +256,21 @@ SANDBOX_CASES: list[tuple[str, str, object]] = [
     ("sys", "sys.float_info.dig, sys.maxunicode", (15, 0x10FFFF)),
     ("sys", "sys.argv, sys.prefix, sys.executable", (["main.py"], "", "")),
     ("sys", "sorted(sys.modules), sys.modules['sys'] is sys", (["sys"], True)),
+    # the vendored markup modules import on their own, not only through ``import html``
+    ("_markupbase", "_markupbase.ParserBase.__name__", "ParserBase"),
+    (
+        "html.parser",
+        """class P(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.tags = []
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, attrs))
+p = P()
+p.feed('<a href="x">hi</a><br>')
+p.tags""",
+        [("a", [("href", "x")]), ("br", [])],
+    ),
     # a union of typing forms prints as its members joined by "|", as the reference's does
     (
         "typing",
@@ -311,6 +326,8 @@ ERROR_CASES: list[tuple[str, str, str]] = [
     ("import subprocess", "ModuleNotFoundError", "No module named 'subprocess'"),
     ("import threading", "ModuleNotFoundError", "No module named 'threading'"),
     ("import nosuchmodule", "ModuleNotFoundError", "host modules arrive in phase P3"),
+    ("import math.nope", "ModuleNotFoundError", "No module named 'math.nope'; 'math' is not a"),
+    ("import json.nope", "ModuleNotFoundError", "No module named 'json.nope'"),
 ]
 
 

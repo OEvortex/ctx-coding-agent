@@ -100,6 +100,13 @@ verbatim; the `strptime` week arithmetic, its `%z` grammar and its directive tab
 `Lib/ast.py` does; and `types.resolve_bases`, `prepare_class` and `new_class` are
 `Lib/types.py`'s pure-Python versions over this package's object model.
 
-The `re`, `unicodedata`, `keyword`, `shlex`, `quopri`, `colorsys`, `this`, `json`, `csv`,
-`tomllib`, `base64`, `binascii` and `hashlib` modules in `rt/stdlib/` are not copies: they are
-facades over the CPython standard library the interpreter runs on, which is itself PSF licensed.
+`tomllib` in `rt/stdlib/data.py` is a port of CPython 3.14's `Lib/tomllib/_parser.py` (the
+version the reference vendors), rewritten over this package's object model: the grammar, the
+error messages with their positions and the value types follow it, so it carries the PSF licence
+above. `json` and `csv` in the same file are sandbox-native implementations with the same
+provenance: their surface follows CPython's `Lib/json` and `Modules/_csv.c` behaviour, message
+for message.
+
+The `re`, `string`, `textwrap`, `unicodedata`, `keyword`, `shlex`, `quopri`, `colorsys`, `this`,
+`base64`, `binascii` and `hashlib` modules in `rt/stdlib/` are not copies: they are facades over
+the CPython standard library the interpreter runs on, which is itself PSF licensed.

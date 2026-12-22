@@ -154,10 +154,14 @@ def test_os_path_and_posixpath_are_one_module(monty_run: RunMonty) -> None:
 
 
 def test_missing_submodule_names_the_parent(monty_run: RunMonty) -> None:
+    """CPython's wording: the missing child alone, or that the parent is not a package."""
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run("import math.nope")
     assert exc_info.value.exc_type == "ModuleNotFoundError"
-    assert "no submodule named 'nope'" in str(exc_info.value)
+    assert "No module named 'math.nope'; 'math' is not a package" in str(exc_info.value)
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("import os.nope")
+    assert str(exc_info.value).endswith("No module named 'os.nope'")
 
 
 def test_relative_imports_are_refused(monty_run: RunMonty) -> None:
