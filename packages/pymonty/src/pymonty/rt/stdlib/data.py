@@ -2569,6 +2569,16 @@ def _blake2_hooks(kind: str, interp: Any) -> dict[str, Any]:
     return hooks
 
 
+def _with_buffer_exports(buffers: tuple[Any, ...], body: Any) -> Any:
+    """Run ``body`` while real exports are held on any ``bytearray`` it might resize."""
+    exports = [memoryview(value) for value in buffers if isinstance(value, bytearray)]
+    try:
+        return body()
+    finally:
+        for token in exports:
+            token.release()
+
+
 def _blake2_construct(interp: Any, kind: str, cls: Any, args: tuple[Any, ...], kwargs: Any) -> Any:
     """`blake2b(...)`/`blake2s(...)`, converting and checking in CPython's order."""
     if len(args) > 1:
@@ -2619,8 +2629,16 @@ def _blake2_construct(interp: Any, kind: str, cls: Any, args: tuple[Any, ...], k
     )
     node_depth = 0 if "node_depth" not in given else _hash_int(given["node_depth"])
     inner_size = 0 if "inner_size" not in given else _hash_int(given["inner_size"])
-    last_node = bool(given.get("last_node", False))
-    bool(given.get("usedforsecurity", True))
+    # CPython exports the keyword buffers before it converts the flags, so a `__bool__` that
+    # resizes one of them fails with BufferError instead of quietly changing the digest.
+    last_node = _with_buffer_exports(
+        (given.get("key"), given.get("salt"), given.get("person")),
+        lambda: bool(given.get("last_node", False)),
+    )
+    _with_buffer_exports(
+        (given.get("key"), given.get("salt"), given.get("person")),
+        lambda: bool(given.get("usedforsecurity", True)),
+    )
     data = given.get("data", _MISSING)
     string = given.get("string", _MISSING)
     if data is not _MISSING and string is not _MISSING:
