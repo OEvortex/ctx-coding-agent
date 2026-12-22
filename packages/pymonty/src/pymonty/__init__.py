@@ -27,6 +27,7 @@ from pymonty.errors import (
     SourceRange,
 )
 from pymonty.limits import ResourceLimits
+from pymonty.rt.hostobjects import ClassInstance, ClassType
 from pymonty.snapshots import (
     AsyncFunctionSnapshot,
     AsyncFutureSnapshot,
@@ -116,6 +117,8 @@ __all__ = [
     "AsyncFunctionSnapshot",
     "AsyncFutureSnapshot",
     "AsyncNameLookupSnapshot",
+    "ClassInstance",
+    "ClassType",
     "CollectStreams",
     "CollectString",
     "ExcType",
