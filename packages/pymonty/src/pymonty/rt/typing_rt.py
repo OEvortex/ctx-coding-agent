@@ -26,6 +26,7 @@ from typing import Any
 from pymonty.parser.ir import build as build_ir
 from pymonty.rt.classes import (
     BoundMethod,
+    ModuleFunction,
     NativeClass,
     NativeFunction,
     SandboxClass,
@@ -407,14 +408,20 @@ class _GenericAlias:
     came from one, which decides the repr prefix and keeps ``List[int] != list[int]``.
     """
 
-    __slots__ = ("args", "form", "origin")
+    __slots__ = ("args", "form", "interp", "origin")
 
     def __init__(
-        self, origin: Any, args: tuple[Any, ...], form: _SpecialForm | None = None
+        self,
+        origin: Any,
+        args: tuple[Any, ...],
+        form: _SpecialForm | None = None,
+        interp: Any = None,
     ) -> None:
         self.origin = origin
         self.args = args
         self.form = form
+        #: The session the alias was built in, which is what an origin attribute read needs.
+        self.interp = interp
 
     # -- introspection
     @property
@@ -504,6 +511,20 @@ class _GenericAlias:
             raise _error(
                 "AttributeError", f"type object '{target._name}' has no attribute '{name}'"
             )
+        from pymonty.rt.interpreter import current_interpreter
+
+        interp = self.interp if self.interp is not None else current_interpreter()
+        if interp is not None:
+            return interp.getattr(target, name)
+        if isinstance(target, NativeClass):
+            # A parameterized builtin answers what its origin answers — ``list[int].append`` is
+            # ``list.append`` — as ``types.GenericAlias.__getattr__`` forwards. The origin was
+            # subscripted outside a native call, so no session is reachable here and the host
+            # member is the value a bare read off the same class returns.
+            try:
+                return getattr(target.cls, name)
+            except AttributeError:
+                pass
         raise _error(
             "AttributeError",
             f"type object '{_type_name_of(target) or repr(target)}' has no attribute '{name}'",
@@ -984,20 +1005,20 @@ def _subscript_form(typing: _Typing, form: _SpecialForm, items: tuple[Any, ...])
             )
         return _flatten_annotated(typing, items)
     if name == "Literal":
-        return _GenericAlias(form, _literal_params(items), form)
+        return _GenericAlias(form, _literal_params(items), form, typing.interp)
     if name in ("ClassVar", "Final"):
         if len(items) != 1:
             raise _error(
                 "TypeError", f"typing.{name} accepts only single type. Got {_tuple_repr(items)}."
             )
-        return _GenericAlias(form, _none_to_none_type(items), form)
+        return _GenericAlias(form, _none_to_none_type(items), form, typing.interp)
     if name == "Callable":
         if len(items) != 2:
             raise _error("TypeError", "Callable must be used as Callable[[arg, ...], result].")
-        return _GenericAlias(form, _callable_args(items), form)
+        return _GenericAlias(form, _callable_args(items), form, typing.interp)
     builtin = _GENERIC_FORMS[name]
     origin: Any = form if builtin is None else typing.builtin(builtin)
-    return _GenericAlias(origin, _none_to_none_type(items), form)
+    return _GenericAlias(origin, _none_to_none_type(items), form, typing.interp)
 
 
 def _tuple_repr(items: tuple[Any, ...]) -> str:
@@ -1044,13 +1065,15 @@ def _flatten_annotated(typing: _Typing, items: tuple[Any, ...]) -> _GenericAlias
     if isinstance(head, _GenericAlias) and head._is_annotated():
         metadata = [*head.args[1:], *metadata]
         head = head.args[0]
-    return _GenericAlias(head, (head, *metadata), typing.form("Annotated"))
+    return _GenericAlias(head, (head, *metadata), typing.form("Annotated"), typing.interp)
 
 
 def subscript_type(interp: Any, type_object: Any, key: Any) -> Any:
     """``SomeType[key]``: a generic alias for the types the reference parameterizes."""
     if _is_metaclass(type_object):
-        return _GenericAlias(interp.builtins["type"], key if type(key) is tuple else (key,))
+        return _GenericAlias(
+            interp.builtins["type"], key if type(key) is tuple else (key,), interp=interp
+        )
     if isinstance(type_object, NativeClass) and type_object.cls is _Union:
         # ``typing.Union[int, str]``: a tuple key supplies the members, anything else is one.
         members = list(key) if type(key) is tuple else [key]
@@ -1059,10 +1082,8 @@ def subscript_type(interp: Any, type_object: Any, key: Any) -> Any:
         return _union_of(members)
     name = _type_name_of(type_object) or ""
     bare = name.rsplit(".", 1)[-1]
-    if bare in _SUBSCRIPTABLE_BUILTINS and "." not in name:
-        return _GenericAlias(type_object, key if type(key) is tuple else (key,))
-    if name in _SUBSCRIPTABLE_NAMES:
-        return _GenericAlias(type_object, key if type(key) is tuple else (key,))
+    if (bare in _SUBSCRIPTABLE_BUILTINS and "." not in name) or name in _SUBSCRIPTABLE_NAMES:
+        return _GenericAlias(type_object, key if type(key) is tuple else (key,), interp=interp)
     del interp
     raise _error("TypeError", f"type '{bare}' is not subscriptable")
 
@@ -1432,10 +1453,13 @@ def _hint_source(interp: Any, obj: Any) -> tuple[str, Any]:
         if wrapped is not None:
             current = wrapped
             continue
-        if isinstance(current, HostFunction):
-            # A callable the embedder passed in through ``external_lookup``: its annotations
-            # live on the host, so the host evaluates them.
+        if isinstance(current, HostFunction) or _host_module_function(current):
+            # A callable the embedder passed in through ``external_lookup`` or read off a host
+            # module: its annotations live on the host, so the host evaluates them.
             return ("host", current)
+        if isinstance(current, NativeClass) and _host_class_of(interp, current) is not None:
+            # ``type(host_instance)``: the sandbox class object stands for a host class.
+            return ("host_class", current)
         if isinstance(current, SandboxModule | NativeClass | NativeFunction):
             return ("empty", current)
         if _is_callable(interp, current):
@@ -1570,20 +1594,58 @@ def _host_hints(interp: Any, target: Any, request: _HintsRequest) -> dict[str, A
     The embedder owns the function, so its annotations resolve against the host's globals. The
     proxy resolves its name again, as a call does; the entry it names must still be callable.
     """
-    import typing as host_typing
-
-    lookup = interp.external_lookup or {}
-    func = lookup.get(target.name)
+    func = _host_callable(interp, target)
     if not callable(func):
         raise _error("NameError", f"name '{target.name}' is not defined")
     interp.note_host_interaction()
+    return _host_annotations(interp, func, request)
+
+
+def _host_module_function(value: Any) -> bool:
+    """A function attribute read off a host module (``tools.add_ints``), not a port module's."""
+    from pymonty.rt.hostmodules import ModuleAttribute
+
+    return isinstance(value, ModuleFunction) and isinstance(value.func, ModuleAttribute)
+
+
+def _host_callable(interp: Any, target: Any) -> Any:
+    """The host callable a snippet's proxy stands for: a lookup entry or a module attribute."""
+    from pymonty.rt.hostmodules import ModuleAttribute
+
+    body = target.func
+    if isinstance(body, ModuleAttribute):
+        try:
+            return body.store.attribute(body.path, body.name)
+        except KeyError:
+            raise _error(
+                "AttributeError", f"module '{body.path}' has no attribute '{body.name}'"
+            ) from None
+    lookup = interp.external_lookup or {}
+    return lookup.get(target.name)
+
+
+def _host_annotations(interp: Any, host_object: Any, request: _HintsRequest) -> dict[str, Any]:
+    """``typing.get_type_hints`` on the host object, converted for the snippet."""
+    import typing as host_typing
+
     try:
-        hints = host_typing.get_type_hints(func, include_extras=request.include_extras)
+        hints = host_typing.get_type_hints(host_object, include_extras=request.include_extras)
     except NameError as exc:
         raise _error("NameError", str(exc)) from None
     except TypeError as exc:
         raise _error("TypeError", str(exc)) from None
     return {name: _host_hint(interp, value) for name, value in hints.items()}
+
+
+def _host_class_of(interp: Any, native: Any) -> Any:
+    """The host class a sandbox class object stands for, or ``None`` for a sandbox class."""
+    store = getattr(interp, "host_objects", None)
+    if store is None:
+        return None
+    state = store.class_by_name(native.name)
+    if state is None or state.native is not native:
+        return None
+    return state.hclass
 
 
 def _host_hint(interp: Any, value: Any) -> Any:
@@ -1607,6 +1669,21 @@ def _collect(
 ) -> dict[str, Any]:
     if kind == "empty":
         return {}
+    if kind == "host_class":
+        if request.code == STRING:
+            name = (
+                "get_annotations" if request.task.startswith("annotations") else "get_type_hints"
+            )
+            raise _error(
+                "NotImplementedError",
+                f"{name}() format=Format.STRING is not supported for host functions and classes",
+            )
+        if request.task == "type_hints":
+            host_class = _host_class_of(interp, target)
+            if host_class is None:  # pragma: no cover - the classification found it
+                return {}
+            return _host_annotations(interp, host_class, request)
+        raise _error("NotImplementedError", f"{request.task} for a host class is not supported")
     if kind == "host":
         if request.code == STRING:
             name = (
@@ -1846,11 +1923,11 @@ def _resolve_value(
             head = _resolve_value(interp, value.args[0], scopes, request, is_class, owner, seen)
             if not request.include_extras:
                 return head
-            return _GenericAlias(head, (head, *value.args[1:]), value.form)
+            return _GenericAlias(head, (head, *value.args[1:]), value.form, interp)
         args = tuple(
             _resolve_arg(interp, arg, scopes, request, is_class, owner, seen) for arg in value.args
         )
-        return _alias_with(value, args, request.include_extras)
+        return _alias_with(value, args, request.include_extras, interp)
     if isinstance(value, _Union):
         members = [
             _resolve_arg(interp, arg, scopes, request, is_class, owner, seen) for arg in value.args
@@ -1894,15 +1971,19 @@ def _eval_text_scoped(
     return _evaluate_text_plain(text, frame)
 
 
-def _alias_with(alias: _GenericAlias, args: tuple[Any, ...], include_extras: bool) -> Any:
+def _alias_with(
+    alias: _GenericAlias, args: tuple[Any, ...], include_extras: bool, interp: Any = None
+) -> Any:
     """An alias rebuilt from resolved arguments; ``Annotated`` strips unless asked to keep."""
+    if interp is None:
+        interp = alias.interp
     if alias._is_annotated():
         if include_extras:
-            return _GenericAlias(alias.origin, args, alias.form)
+            return _GenericAlias(alias.origin, args, alias.form, interp)
         return args[0]
     if alias.args == args:
         return alias
-    return _GenericAlias(alias.origin, args, alias.form)
+    return _GenericAlias(alias.origin, args, alias.form, interp)
 
 
 # -- the session's typing module -------------------------------------------

@@ -263,6 +263,70 @@ assert wraps_host(1, 'abc') == 4
     assert monty_run(code, external_lookup=HOST_FIXTURES) == "ok"
 
 
+class _HostPoint:
+    x: int
+    y: int
+
+
+def _host_point() -> Any:
+    from pymonty.rt.hostobjects import ClassInstance
+
+    point = _HostPoint()
+    point.x, point.y = 1, 2
+    return ClassInstance(point, eager_attrs=("x", "y"), lazy_attrs=(), allowed_methods=())
+
+
+def test_host_class_hints_come_from_the_host(monty_run: RunMonty) -> None:
+    code = """\
+from typing import get_type_hints
+hints = get_type_hints(type(make_point()))
+assert hints == {'x': int, 'y': int}
+assert list(hints) == ['x', 'y']
+assert hints['x'] is int
+'ok'
+"""
+    assert monty_run(code, external_lookup={"make_point": _host_point}) == "ok"
+
+
+def test_host_module_function_hints_come_from_the_host() -> None:
+    from pymonty.rt.hostmodules import ExternalModule
+
+    code = """\
+import tools
+from typing import get_type_hints
+assert get_type_hints(tools.add_ints) == {'a': int, 'b': int, 'return': int}
+assert get_type_hints(tools.nested.concat_strings) == {'a': str, 'b': str, 'return': str}
+assert get_type_hints(tools) == {}
+'ok'
+"""
+    store = {
+        "tools": ExternalModule(
+            {"add_ints": _add_ints, "nested": ExternalModule({"concat_strings": _concat_strings})}
+        )
+    }
+    with Monty() as pool, pool.checkout(external_modules=store) as session:
+        assert session.feed_run(code) == "ok"
+
+
+def test_a_generic_alias_forwards_to_its_origin(monty_run: RunMonty) -> None:
+    code = """\
+import typing
+lst = [1]
+list[int].append(lst, 2)
+assert lst == [1, 2]
+assert list[int].append is list.append
+assert typing.List[int].append is list.append
+assert list[int].pop is list.pop
+'ok'
+"""
+    assert monty_run(code) == "ok"
+
+
+def test_a_generic_alias_reports_the_origin_attribute_error(monty_run: RunMonty) -> None:
+    with pytest.raises(Exception, match="type object 'list' has no attribute 'missing'"):
+        monty_run("list[int].missing")
+
+
 def test_a_builtin_has_no_hints(monty_run: RunMonty) -> None:
     assert monty_run("import typing\ntyping.get_type_hints(len)") == {}
 
