@@ -2819,25 +2819,98 @@ def _parse_iso_datetime(text: Any) -> _DateTime:
 
 _MONTH_ABBREVIATIONS = tuple(name[:3].lower() for name in _MONTH_NAMES)
 _WEEKDAY_ABBREVIATIONS = tuple(name[:3].lower() for name in _DAY_NAMES)
-_EXPANSIONS = {"%c": "%a %b %d %H:%M:%S %Y", "%x": "%m/%d/%y", "%X": "%H:%M:%S"}
+#: CPython's ``_strptime`` table expands the locale and alias directives, in Monty's order.
+_EXPANSIONS = {
+    "c": "%a %b %e %H:%M:%S %Y",
+    "D": "%m/%d/%y",
+    "x": "%m/%d/%y",
+    "F": "%Y-%m-%d",
+    "X": "%H:%M:%S",
+    "T": "%H:%M:%S",
+    "r": "%I:%M:%S %p",
+    "R": "%H:%M",
+}
+_DIRECTIVE_FLAGS = "-_0^#"
+_SINGLE_DIRECTIVES = "%ABGHIMPRSTUVWXYZabcdefjklmpruwxyz"
+_LOCALE_DIRECTIVES = "CHIMSdempwy"
+
+
+def _directive_key(fmt: str, index: int) -> tuple[int, str]:
+    """CPython's ``%[-_0^#]*[0-9]*([OE]?.?)``: the directive's end and its key.
+
+    The key keeps the flags (``%-s`` reads ``-s``), since Monty's "bad directive" message
+    quotes them, and ``%:z`` reads ``:z``.
+    """
+    at = index + 1
+    while at < len(fmt) and (fmt[at] in _DIRECTIVE_FLAGS or fmt[at].isdigit()):
+        at += 1
+    if fmt.startswith(":z", at):
+        return at + 2, ":z"
+    modifier = 1 if at < len(fmt) and fmt[at] in "OE" else 0
+    conversion = fmt[at + modifier : at + modifier + 1]
+    if conversion.isspace() or not conversion:
+        return at + modifier, fmt[index + 1 : at + modifier]
+    return at + modifier + len(conversion), fmt[index + 1 : at + modifier + len(conversion)]
+
+
+def _expand_format(fmt: str) -> str:
+    """Validate every directive against CPython's table and expand the aliases."""
+    out: list[str] = []
+    rest = 0
+    index = fmt.find("%")
+    has_year = False
+    has_day = False
+    while index >= 0:
+        out.append(fmt[rest:index])
+        end, key = _directive_key(fmt, index)
+        if key == "":
+            raise ValueError(f"stray % in format '{fmt}'")
+        if key == "%":
+            out.append("%%")
+        elif key == ":z":
+            out.append("%q")
+        elif key in _EXPANSIONS:
+            out.append(_EXPANSIONS[key])
+        elif len(key) == 2 and key[0] == "O" and key[1] in _LOCALE_DIRECTIVES:
+            # docs/limitations/datetime.md: the ``%O`` locale forms never match.
+            out.append(f"%O{key[1]}")
+        elif len(key) == 1 and key in _SINGLE_DIRECTIVES:
+            has_year = has_year or key in ("Y", "y", "G")
+            has_day = has_day or key == "d"
+            out.append(f"%{key}")
+        else:
+            raise ValueError(f"'{key}' is a bad directive in format '{fmt}'")
+        rest = end
+        index = fmt.find("%", rest)
+    out.append(fmt[rest:])
+    if has_day and not has_year:
+        raise ValueError(
+            "Day of month directive '%d' may not be used without a year directive. Parsing dates "
+            "involving a day of month without a year is ambiguous and fails to parse leap day. "
+            "Add a year to the input and format. See "
+            "https://github.com/python/cpython/issues/70647."
+        )
+    return "".join(out)
 
 
 def _compile_format(fmt: str) -> list[tuple[str, Any]]:
-    for token, expansion in _EXPANSIONS.items():
-        fmt = fmt.replace(token, expansion)
+    fmt = _expand_format(fmt)
     parts: list[tuple[str, Any]] = []
     index = 0
     while index < len(fmt):
         char = fmt[index]
         if char == "%":
-            if index + 1 >= len(fmt):
-                raise ValueError("stray %% in format")
-            conversion = fmt[index + 1]
-            index += 2
-            if conversion == "%":
+            end, key = _directive_key(fmt, index)
+            if key == "%":
                 parts.append(("lit", "%"))
-                continue
-            parts.append(("dir", conversion))
+            elif key == "q":
+                parts.append(("dir", "q"))
+            elif key.startswith("O"):
+                parts.append(("locale", key))
+            else:
+                conversion = key.lstrip(_DIRECTIVE_FLAGS)
+                parts.append(("dir", "p" if conversion == "P" else conversion))
+            index = end
             continue
         if char.isspace():
             while index < len(fmt) and fmt[index].isspace():
@@ -2866,6 +2939,8 @@ _NUMERIC_DIRECTIVES = {
     "w": (1, 0, 6, False),
     "u": (1, 1, 7, False),
     "V": (2, 1, 53, False),
+    "U": (2, 0, 53, False),
+    "W": (2, 0, 53, False),
     "G": (4, 1, None, False),
     "s": (12, 0, None, False),
     "f": (6, 0, None, False),
@@ -2942,26 +3017,22 @@ def _match_format(
                 return result
         return None
     if payload in ("a", "A"):
-        for length in (3, 9):
-            text = data[position : position + length]
-            lowered = text.lower()
-            if payload == "a" and len(text) == 3 and lowered in _WEEKDAY_ABBREVIATIONS:
+        if payload == "a":
+            lowered = data[position : position + 3].lower()
+            if len(lowered) == 3 and lowered in _WEEKDAY_ABBREVIATIONS:
                 updated = dict(fields)
                 updated["weekday_name"] = _WEEKDAY_ABBREVIATIONS.index(lowered)
-                result = _match_format(parts, index + 1, data, position + length, updated)
+                result = _match_format(parts, index + 1, data, position + 3, updated)
                 if result is not None:
                     return result
-            if payload == "A":
-                for weekday, name in enumerate(_DAY_NAMES):
-                    if lowered == name.lower():
-                        updated = dict(fields)
-                        updated["weekday_name"] = weekday
-                        result = _match_format(
-                            parts, index + 1, data, position + len(name), updated
-                        )
-                        if result is not None:
-                            return result
-                break
+            return None
+        for weekday, name in enumerate(_DAY_NAMES):
+            if data[position : position + len(name)].lower() == name.lower():
+                updated = dict(fields)
+                updated["weekday_name"] = weekday
+                result = _match_format(parts, index + 1, data, position + len(name), updated)
+                if result is not None:
+                    return result
         return None
     if payload in ("b", "B", "h"):
         for month, name in enumerate(_MONTH_NAMES, start=1):
@@ -3001,49 +3072,83 @@ def _match_format(
                 if result is not None:
                     return result
         return None
-    if payload == "z":
-        candidates = _match_offset(data, position)
-        if any(data[position + length : position + length + 1] == "." for length, _ in candidates):
+    if payload in ("z", "q"):
+        candidates = _match_offset(data, position, require_colons=payload == "q")
+        if any(
+            data[position + length : position + length + 1] == "." for length, _, _ in candidates
+        ):
             # datetime.md: a fractional ``%z`` is rejected outright rather than truncated.
             candidates = []
-        for length, offset in reversed(candidates):
+        for length, offset, consistent in reversed(candidates):
             updated = dict(fields)
             updated["offset"] = offset
+            if payload == "q":
+                updated["colon_offset"] = True
+            if not consistent:
+                updated["inconsistent"] = data[position : position + length]
             result = _match_format(parts, index + 1, data, position + length, updated)
             if result is not None:
                 return result
-        return None
-    raise NotImplementedError(
-        f"datetime.strptime: the %{payload} directive is not implemented yet"
-    )
+        # CPython's ``%z`` is optional: unmatched offset text is left for the trailing-data check.
+        return _match_format(parts, index + 1, data, position, fields)
+    # Only CPython's ``%O`` locale forms reach here: docs/limitations/datetime.md says they
+    # never match, since the C locale leaves the alternative digits empty.
+    return None
 
 
-def _match_offset(data: str, position: int) -> list[tuple[int, int]]:
-    """Candidate ``(length, offset_seconds)`` readings of a ``%z`` value, shortest first."""
-    if position < len(data) and data[position] in "Zz":
-        return [(1, 0)]
+def _match_offset(
+    data: str, position: int, *, require_colons: bool = False
+) -> list[tuple[int, int, bool]]:
+    r"""Candidate ``(length, offset_seconds, separators agree)`` readings of a ``%z`` value.
+
+    CPython's pattern is ``[+-]\d\d:?[0-5]\d(:?[0-5]\d)?``: the hour is bounded only by the
+    timezone range, and each of the two separators is optional on its own, so ``+01:0203``
+    matches here and is refused later as an inconsistent colon use.
+    """
+    if not require_colons and position < len(data) and data[position] == "Z":
+        return [(1, 0, True)]
     if position >= len(data) or data[position] not in "+-":
         return []
     sign = -1 if data[position] == "-" else 1
     body = data[position + 1 :]
-    candidates: list[tuple[int, int]] = []
-
-    def add(length: int, hours: int, minutes: int, seconds: int) -> None:
-        if hours > 23 or minutes > 59 or seconds > 59:
-            return
-        candidates.append((length + 1, sign * (hours * 3600 + minutes * 60 + seconds)))
-
-    if len(body) >= 3 and body[2:3] == ":":
-        if len(body) >= 5 and body[0:2].isdigit() and body[3:5].isdigit():
-            add(5, int(body[0:2]), int(body[3:5]), 0)
-            if len(body) >= 8 and body[5:6] == ":" and body[6:8].isdigit():
-                add(8, int(body[0:2]), int(body[3:5]), int(body[6:8]))
-    elif len(body) >= 4 and body[0:4].isdigit():
-        add(4, int(body[0:2]), int(body[2:4]), 0)
-        if len(body) > 4 and body[4:5] == ":":
-            raise ValueError(f"Inconsistent use of : in {data[position : position + 8]}")
-        if len(body) >= 6 and body[4:6].isdigit():
-            add(6, int(body[0:2]), int(body[2:4]), int(body[4:6]))
+    digits = [True] * max(len(body), 1)
+    for index, char in enumerate(body):
+        digits[index] = char.isdigit()
+    if len(body) < 4 or not (digits[0] and digits[1] and digits[3]):
+        return []
+    hour_colon = body[2] == ":"
+    minute_start = 3 if hour_colon else 2
+    if len(body) < minute_start + 2 or not digits[minute_start + 1]:
+        return []
+    hours = int(body[0:2])
+    minutes = int(body[minute_start : minute_start + 2])
+    if minutes > 59:
+        return []
+    if require_colons and not hour_colon:
+        return []
+    candidates = [(minute_start + 3, sign * (hours * 3600 + minutes * 60), True)]
+    after = minute_start + 2
+    if len(body) > after and body[after] in ":":
+        second_colon = True
+        second_start = after + 1
+    else:
+        second_colon = False
+        second_start = after
+    if (
+        (not require_colons or second_colon)
+        and len(body) > second_start + 1
+        and digits[second_start]
+        and digits[second_start + 1]
+    ):
+        seconds = int(body[second_start : second_start + 2])
+        if seconds <= 59:
+            candidates.append(
+                (
+                    second_start + 3,
+                    sign * (hours * 3600 + minutes * 60 + seconds),
+                    second_colon == hour_colon,
+                )
+            )
     return candidates
 
 
@@ -3058,18 +3163,22 @@ def _strptime_parse(text: Any, fmt: Any, *, leap_seconds: bool = False) -> dict[
         raise ValueError(f"time data {text!r} does not match format {fmt!r}")
     position, fields = result
     if position != len(text):
+        if fields.get("colon_offset") and text[position] != ":":
+            raise ValueError(f"Missing colon in %:z before {text[position:]!r}, got {text!r}")
         raise ValueError(f"unconverted data remains: {text[position:]}")
+    if "inconsistent" in fields:
+        raise ValueError(f"Inconsistent use of : in {fields['inconsistent']}")
     return _resolve_strptime(text, fmt, fields, leap_seconds=leap_seconds)
 
 
 def _resolve_strptime(
     text: str, fmt: str, fields: dict[str, Any], *, leap_seconds: bool = False
 ) -> dict[str, Any]:
+    """CPython's ``_strptime`` post-processing: missing fields, then ordinal or week dates."""
     year = fields.get("year")
     if year is None and "year2" in fields:
         year = 1900 + fields["year2"] if fields["year2"] >= 69 else 2000 + fields["year2"]
-    if year is None and "isoyear" in fields:
-        year = fields["isoyear"]
+    iso_year = fields.get("isoyear")
     month = fields.get("month_name", fields.get("month", 1))
     day = fields.get("day", 1)
     hour = fields.get("hour", 0)
@@ -3082,32 +3191,76 @@ def _resolve_strptime(
         rest = fields["epoch"] % _SECONDS_PER_DAY
         hour, rest = divmod(rest, 3600)
         minute, second = divmod(rest, 60)
-    year = 1900 if year is None else year
-    if "isoweek" in fields and "isoyear" in fields:
-        date = _from_iso_calendar(fields["isoyear"], fields["isoweek"], fields.get("isowday", 1))
-        year, month, day = date._ymd()
-    elif "yday" in fields:
-        ordinal = _ordinal_from_ymd(year, 1, 1) + fields["yday"] - 1
+    weekday = _dictated_weekday(fields)
+    julian = fields.get("yday")
+    leap_year_fix = False
+    if year is None:
+        if month == 2 and day == 29:
+            # CPython reads a February 29 without a year as 1904, then reports 1900 back.
+            year = 1904
+            leap_year_fix = True
+        else:
+            year = 1900
+    if julian is None and weekday is not None:
+        if "week_mon" in fields or "week_sun" in fields:
+            week = fields["week_mon"] if "week_mon" in fields else fields["week_sun"]
+            julian = _julian_from_week(
+                year, week, weekday, week_starts_monday="week_mon" in fields
+            )
+        elif iso_year is not None and "isoweek" in fields:
+            date = _from_iso_calendar(iso_year, fields["isoweek"], weekday + 1)
+            year, month, day = date._ymd()
+        if julian is not None and julian <= 0:
+            # A week 0 day before January 1 belongs to the previous year's last week.
+            year -= 1
+            julian += 366 if _is_leap(year) else 365
+    if julian is None:
+        ordinal = _ordinal_from_ymd(year, month, day)
+    else:
+        ordinal = _ordinal_from_ymd(year, 1, 1) + julian - 1
         year, month, day = _ymd_from_ordinal(ordinal)
     if year < _MINYEAR or year > _MAXYEAR:
-        raise ValueError(f"time data {text!r} does not match format {fmt!r}")
+        raise ValueError(f"year must be in 1..9999, not {year}")
     _check_month(month)
     _check_day(year, month, day)
     if second > 59 and not leap_seconds:
         raise ValueError(f"second must be in 0..59, not {second}")
     _check_time_fields(hour, minute, 0, microsecond)
     return {
-        "year": year,
+        "year": 1900 if leap_year_fix else year,
         "month": month,
         "day": day,
         "hour": hour,
         "minute": minute,
         "second": second,
         "microsecond": microsecond,
-        "weekday": fields.get("weekday_name", (_ordinal_from_ymd(year, month, day) - 1) % 7),
+        "weekday": weekday if weekday is not None else (ordinal - 1) % 7,
         "yday": _day_of_year(year, month, day),
         "offset": fields.get("offset"),
     }
+
+
+def _dictated_weekday(fields: dict[str, Any]) -> int | None:
+    """The weekday a ``%A``/``%a``/``%w``/``%u`` directive named, Monday as 0."""
+    if "weekday_name" in fields:
+        return fields["weekday_name"]
+    if "wday" in fields:
+        return 6 if fields["wday"] == 0 else fields["wday"] - 1
+    if "isowday" in fields:
+        return fields["isowday"] - 1
+    return None
+
+
+def _julian_from_week(year: int, week: int, weekday: int, *, week_starts_monday: bool) -> int:
+    """CPython's ``_calc_julian_from_U_or_W``: the day of the year a week number names."""
+    first_weekday = (_ordinal_from_ymd(year, 1, 1) - 1) % 7
+    if not week_starts_monday:
+        first_weekday = (first_weekday + 1) % 7
+        weekday = (weekday + 1) % 7
+    if week == 0:
+        return 1 + weekday - first_weekday
+    week_0_length = (7 - first_weekday) % 7
+    return 1 + week_0_length + 7 * (week - 1) + weekday
 
 
 def _strptime_time(data_string: Any, format: Any = None) -> _StructTime:
