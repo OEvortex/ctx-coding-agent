@@ -12,7 +12,7 @@ import json as host_json
 
 import pytest
 from conftest import RunMonty
-from pymonty import MontyRuntimeError
+from pymonty import Monty, MontyRuntimeError
 
 # --- json -------------------------------------------------------------------
 
@@ -299,15 +299,68 @@ def test_binascii_ignorechars_is_not_implemented(monty_run: RunMonty) -> None:
         monty_run("import binascii\nbinascii.unhexlify(b'61-62', ignorechars=b'-')")
 
 
-# --- the divergences this port keeps ---------------------------------------
+# --- the object model of the csv readers and writers ------------------------
 
 
-def test_csv_dict_reader_is_driven_by_its_own_iterator(monty_run: RunMonty) -> None:
-    """Monty makes ``iter(reader) is reader`` hold; the core's ``iterate`` recursion does not."""
+def test_csv_readers_and_dict_readers_are_their_own_iterators(monty_run: RunMonty) -> None:
     monty_run(
-        "import csv, io\n"
-        "reader = csv.DictReader(io.StringIO('a,b\\r\\n1,2\\r\\n'))\n"
-        "assert list(reader) == [{'a': '1', 'b': '2'}]\n"
+        "import csv\n"
+        "reader = csv.reader(['a,b', '1,2'])\n"
+        "assert iter(reader) is reader\n"
+        "assert next(reader) == ['a', 'b']\n"
+        "assert reader.line_num == 1\n"
+        "dict_reader = csv.DictReader(['a,b', '1,2'])\n"
+        "assert iter(dict_reader) is dict_reader\n"
+        "assert list(dict_reader) == [{'a': '1', 'b': '2'}]\n"
+        "assert dict_reader.line_num == 2\n"
+        "assert str(type(reader)) == \"<class '_csv.reader'>\"\n"
+        "assert str(type(dict_reader.reader)) == \"<class '_csv.reader'>\"\n"
+        "assert repr(reader).startswith('<_csv.reader object at 0x')\n"
+    )
+
+
+def test_csv_reader_and_writer_refuse_new_attributes_as_cpython_does(monty_run: RunMonty) -> None:
+    monty_run(
+        "import csv\n"
+        "reader = csv.reader([])\n"
+        "for name in ('line_num', 'dialect'):\n"
+        "    try:\n"
+        "        setattr(reader, name, 1)\n"
+        "        assert False, 'expected AttributeError'\n"
+        "    except AttributeError as exc:\n"
+        "        assert str(exc) == 'readonly attribute'\n"
+        "try:\n"
+        "    reader.nope = 1\n"
+        "except AttributeError as exc:\n"
+        "    assert str(exc) == (\n"
+        "        \"'_csv.reader' object has no attribute 'nope' \"\n"
+        "        'and no __dict__ for setting new attributes'\n"
+        "    )\n"
+        "class Sink:\n"
+        "    def write(self, text):\n"
+        "        return len(text)\n"
+        "try:\n"
+        "    csv.writer(Sink()).nope = 1\n"
+        "except AttributeError as exc:\n"
+        "    assert str(exc) == (\n"
+        "        \"'_csv.writer' object has no attribute 'nope' \"\n"
+        "        'and no __dict__ for setting new attributes'\n"
+        "    )\n"
+    )
+
+
+def test_csv_dialect_instances_report_the_private_type(monty_run: RunMonty) -> None:
+    """``csv.get_dialect()`` hands back ``_csv.Dialect`` objects, as the reference does."""
+    monty_run(
+        "import csv\n"
+        "made = csv.Dialect(delimiter=';')\n"
+        "assert str(type(made)) == \"<class '_csv.Dialect'>\"\n"
+        "assert str(type(csv.get_dialect('excel'))) == \"<class '_csv.Dialect'>\"\n"
+        "assert type(made) is type(csv.excel)\n"
+        "assert made.delimiter == ';'\n"
+        # csv.md: the type prints qualified while ``__name__`` stays bare, as CPython's does.
+        "assert type(made).__name__ == 'Dialect'\n"
+        "assert csv.Dialect.__name__ == 'Dialect'\n"
     )
 
 
@@ -458,3 +511,136 @@ def test_pbkdf2_hmac_errors(monty_run: RunMonty) -> None:
         "except TypeError as exc:\n"
         "    assert str(exc) == \"pbkdf2_hmac() missing required argument 'iterations' (pos 4)\"\n"
     )
+
+
+# --- whole-file conformance for the data modules -----------------------------
+
+
+def test_tomllib_values_are_sandbox_values(monty_run: RunMonty) -> None:
+    monty_run(
+        "import tomllib\n"
+        "from datetime import datetime, timedelta, timezone\n"
+        "doc = tomllib.loads(\n"
+        "    'dt = 1979-05-27T07:32:00.1234567Z\\n'\n"
+        "    'local = 1979-05-27T00:32:00\\n'\n"
+        "    'day = 1979-05-27\\n'\n"
+        "    'clock = 07:32:00.5\\n'\n"
+        "    'offset = 1979-05-27T00:32:00-07:00'\n"
+        ")\n"
+        "assert type(doc['dt']) is datetime\n"
+        "assert doc['dt'].tzinfo is timezone.utc\n"
+        "assert doc['dt'] == datetime(1979, 5, 27, 7, 32, 0, 123456, tzinfo=timezone.utc)\n"
+        "assert type(doc['local']) is datetime and doc['local'].tzinfo is None\n"
+        "assert type(doc['day']).__name__ == 'date'\n"
+        "assert type(doc['clock']).__name__ == 'time'\n"
+        "assert doc['clock'].microsecond == 500000\n"
+        "assert doc['offset'].utcoffset() == timedelta(hours=-7)\n"
+        "assert str(type(doc['dt'])) == \"<class 'datetime.datetime'>\"\n"
+        "assert type(tomllib.loads('a = 1')) is dict\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ("?", "Invalid statement (at line 1, column 1)"),
+        (
+            "a = 1 b = 2",
+            "Expected newline or end of document after a statement (at line 1, column 7)",
+        ),
+        ("a", "Expected '=' after a key in a key/value pair (at end of document)"),
+        (
+            "a = 1979-05-27T07:32:60",
+            "Expected newline or end of document after a statement (at line 1, column 21)",
+        ),
+        ("a = 0000-01-01", "Invalid date or datetime (at line 1, column 5)"),
+        (
+            "a = 1979-05-32",
+            "Expected newline or end of document after a statement (at line 1, column 9)",
+        ),
+        ('a = "x', "Unterminated string (at end of document)"),
+        (
+            'a = "\\uD800"',
+            "Escaped character is not a Unicode scalar value (at line 1, column 12)",
+        ),
+        ("a = {b = 1, b = 2}", "Duplicate inline table key 'b' (at line 1, column 18)"),
+        ("a = 1\na = 2", "Cannot overwrite a value (at end of document)"),
+        ("[a]\n[a]", "Cannot declare ('a',) twice (at line 2, column 3)"),
+        ("a = []\n[[a]]", "Cannot mutate immutable namespace ('a',) (at line 2, column 4)"),
+        ('a = "\\q"', "Unescaped '\\' in a string (at line 1, column 8)"),
+    ],
+)
+def test_tomllib_decode_error_messages(monty_run: RunMonty, source: str, message: str) -> None:
+    code = (
+        "import tomllib\n"
+        "try:\n"
+        f"    tomllib.loads({source!r})\n"
+        "    assert False, 'expected TOMLDecodeError'\n"
+        "except tomllib.TOMLDecodeError as exc:\n"
+        "    assert str(exc) == " + repr(message) + "\n"
+    )
+    monty_run(code)
+
+
+def test_tomllib_integer_digit_limit_is_a_plain_value_error(monty_run: RunMonty) -> None:
+    monty_run(
+        "import tomllib\n"
+        "try:\n"
+        "    tomllib.loads('x = ' + '1' * 4301)\n"
+        "    assert False, 'expected ValueError'\n"
+        "except tomllib.TOMLDecodeError:\n"
+        "    assert False, 'the digit limit is a plain ValueError'\n"
+        "except ValueError as exc:\n"
+        "    assert str(exc).startswith(\n"
+        "        'Exceeds the limit (4300 digits) for integer string conversion'\n"
+        "    )\n"
+        "assert tomllib.loads('x = 0x' + 'f' * 5000)['x'] == int('f' * 5000, 16)\n"
+    )
+
+
+def test_tomllib_key_part_limit_and_nesting_cap(monty_run: RunMonty) -> None:
+    monty_run(
+        "import tomllib\n"
+        "try:\n"
+        "    tomllib.loads('.'.join(['a'] * 1001) + ' = 1')\n"
+        "    assert False, 'expected RecursionError'\n"
+        "except RecursionError as exc:\n"
+        "    assert str(exc) == 'TOML key has more than the allowed 1000 parts'\n"
+        "nested = tomllib.loads('.'.join(['a'] * 1000) + ' = 1')\n"
+        "for _ in range(999):\n"
+        "    nested = nested['a']\n"
+        "assert nested == {'a': 1}\n"
+        "assert tomllib.loads('x = ' + '{a = ' * 100 + '1' + '}' * 100)['x'] == (\n"
+        "    tomllib.loads('x = ' + '{a = ' * 100 + '1' + '}' * 100)['x']\n"
+        ")\n"
+        "try:\n"
+        "    tomllib.loads('x = ' + '[' * 10_000 + '1' + ']' * 10_000)\n"
+        "    assert False, 'expected RecursionError'\n"
+        "except RecursionError as exc:\n"
+        "    assert str(exc) == 'maximum recursion depth exceeded'\n"
+    )
+
+
+def test_tomllib_normalises_crlf_and_keeps_tables_in_order(monty_run: RunMonty) -> None:
+    monty_run(
+        "import tomllib\n"
+        "assert tomllib.loads('a = 1\\r\\nb = 2\\r\\n') == {'a': 1, 'b': 2}\n"
+        "assert tomllib.loads('x = \"\"\"a\\r\\nb\"\"\"')['x'] == 'a\\nb'\n"
+        "doc = tomllib.loads('[[p]]\\nn = 1\\n[[p]]\\nn = 2\\n[q]\\nm = 3')\n"
+        "assert list(doc) == ['p', 'q']\n"
+        "assert doc['p'] == [{'n': 1}, {'n': 2}]\n"
+    )
+
+
+def test_json_dumps_honours_the_recursion_ceiling(pool: Monty) -> None:
+    """The encoder stops at the session's ceiling; ``sys.setrecursionlimit`` is the missing hook.
+
+    The reference exposes a lowering-only ``sys.setrecursionlimit()`` in its test builds, which is
+    what ``json__dumps_recursion`` uses. The ceiling itself is honoured today, so the encoder
+    raises ``RecursionError`` for a structure deeper than the configured limit.
+    """
+    deep = ["x = [1]\n", "for _ in range(50):\n", "    x = [x]\n"]
+    with pool.checkout(limits={"max_recursion_depth": 20}) as limited:
+        with pytest.raises(MontyRuntimeError, match="maximum recursion depth exceeded"):
+            limited.feed_run("import json\n" + "".join(deep) + "json.dumps(x)\n")
+        assert limited.feed_run("import json\njson.dumps([1, [2, [3]]])") == "[1, [2, [3]]]"

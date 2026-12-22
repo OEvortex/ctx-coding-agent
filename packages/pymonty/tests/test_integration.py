@@ -184,3 +184,50 @@ def test_buffer_exports_block_resizing(monty_run: RunMonty) -> None:
     )
     # Without an export the same buffer resizes normally.
     assert monty_run("ba = bytearray(b'ab')\nba.append(1)\nbytes(ba)") == b"ab\x01"
+
+
+RECURSE = """
+def f(n):
+    return 0 if n == 0 else 1 + f(n - 1)
+"""
+
+
+def test_recursion_ceiling_is_session_scoped() -> None:
+    """sys.setrecursionlimit lowers the ceiling for the session, not for a single feed."""
+    from pymonty import Monty
+
+    with Monty() as pool, pool.checkout() as session:
+        assert session.feed_run("import sys\nsys.setrecursionlimit(20)") is None
+        for _ in range(2):
+            with pytest.raises(MontyRuntimeError) as exc_info:
+                session.feed_run(f"{RECURSE}\nf(30)")
+            assert exc_info.value.exc_type == "RecursionError"
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            session.feed_run("import sys\nsys.setrecursionlimit(100000)")
+        assert exc_info.value.exc_type == "ValueError"
+        assert "cannot raise above current limit 20" in str(exc_info.value)
+
+
+def test_host_stack_carries_the_sandbox_ceiling(monty_run: RunMonty) -> None:
+    """A deep call chain reaches the sandbox ceiling; the host's own stack must not trip first."""
+    # 900 nested calls is far past CPython's default 1000-frame limit for this walker's frames.
+    assert monty_run(f"{RECURSE}\nf(900)") == 900
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(f"{RECURSE}\nf(1500)")
+    assert exc_info.value.exc_type == "RecursionError"
+
+
+def test_recursion_error_is_catchable_in_the_sandbox(monty_run: RunMonty) -> None:
+    """A snippet past the ceiling sees its own RecursionError, as the reference's does."""
+    code = (
+        RECURSE
+        + """
+try:
+    f(1500)
+    result = 'no error'
+except RecursionError:
+    result = 'caught'
+result
+"""
+    )
+    assert monty_run(code) == "caught"

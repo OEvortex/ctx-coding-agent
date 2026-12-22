@@ -1008,6 +1008,18 @@ def test_shlex_module(monty_run: RunMonty):
     assert run(monty_run, "shlex", code) == (["a", "b c"], "'a b'", "a 'b c'")
 
 
+def test_shlex_instance_tokens_and_hidden_stream(monty_run: RunMonty):
+    """The lexer keeps CPython's behaviour; its host ``instream`` is not reachable."""
+    code = script(
+        "lexer = shlex.shlex(\"a 'b c'\", posix=True)",
+        "tokens = [lexer.get_token() for _ in range(3)]",
+        "(tokens, hasattr(lexer, 'instream'), hasattr(lexer, 'infile'), lexer.lineno)",
+    )
+    assert run(monty_run, "shlex", code) == (["a", "b c", None], False, False, 1)
+    code = "list(shlex.shlex(\"a 'b c'\", posix=True))"
+    assert run(monty_run, "shlex", code) == ["a", "b c"]
+
+
 def test_quopri_module(monty_run: RunMonty):
     code = "(quopri.encodestring(b'hello=world'), quopri.decodestring(b'a=3Db'))"
     assert run(monty_run, "quopri", code) == (b"hello=3Dworld", b"a=b")

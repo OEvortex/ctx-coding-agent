@@ -18,6 +18,9 @@ and no host ``Random`` instance exists.  `statistics` offers exactly the functio
 
 from __future__ import annotations
 
+# Kernel calls only: libm evaluates the maths, exactly as Monty's own modules do, and no host
+# module, class or object is ever handed to sandbox code — every value returned here is a sandbox
+# value, and ``decimal``, ``random`` and ``statistics`` touch no host counterpart at all.
 import math as _libm
 import struct as _struct
 from fractions import Fraction

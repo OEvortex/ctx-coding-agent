@@ -67,6 +67,14 @@ class SandboxClass:
         self.dataclass_params: dict[str, Any] = {}
         self.dataclass_fields: list[Any] = []
 
+    def bare_name(self) -> str:
+        """``__name__``: the class's own name, without the module a display name carries.
+
+        A class may be registered under a qualified name (``_csv.Dialect``) so its ``repr`` and
+        its error messages match CPython's C types, while ``Dialect.__name__`` still reads bare.
+        """
+        return self.name.rsplit(".", 1)[-1]
+
     def lookup(self, name: str) -> tuple[bool, Any]:
         """Find ``name`` in this class's MRO: ``(found, value)``."""
         for klass in self.mro:

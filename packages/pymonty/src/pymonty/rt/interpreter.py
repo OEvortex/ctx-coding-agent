@@ -340,7 +340,14 @@ class Interpreter:
                 ),
                 [frame.entry()],
             )
-        return handler(self, node, frame)
+        try:
+            return handler(self, node, frame)
+        except RecursionError as exc:
+            # The host stack can run out before the sandbox ceiling trips on a very deep call
+            # chain; the snippet must still see (and be able to catch) its own RecursionError.
+            raise MontyExit(
+                EXCEPTION_CLASSES["RecursionError"](str(exc)), [frame.entry()]
+            ) from None
 
     def exec_Expr(self, node: Node, frame: Frame) -> Any:
         return self.eval(node["value"], frame)
@@ -1622,9 +1629,9 @@ class Interpreter:
 
     def getattr_class(self, cls: SandboxClass, name: str) -> Any:
         if name == "__name__":
-            return cls.name
+            return cls.bare_name()
         if name == "__qualname__":
-            return cls.namespace.get("__qualname__", cls.name)
+            return cls.namespace.get("__qualname__", cls.bare_name())
         if name == "__module__":
             return cls.namespace.get("__module__", "__main__")
         if name == "__doc__":

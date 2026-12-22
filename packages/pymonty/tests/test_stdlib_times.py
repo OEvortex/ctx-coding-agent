@@ -6,11 +6,13 @@ check that no host ``date``/``datetime``/``timedelta`` instance is reachable fro
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
 from conftest import RunMonty
-from pymonty import MontyRuntimeError
+from pymonty import Monty, MontyRuntimeError
 
 
 def run(monty_run: RunMonty, code: str) -> object:
@@ -363,7 +365,9 @@ import datetime
     ("arguments", "message"),
     [
         ("'2024-06-15', '%d/%m/%Y'", "time data '2024-06-15' does not match format '%d/%m/%Y'"),
-        ("'2024-06-15 10 +010203.5', '%Y-%m-%d %H %z'", "does not match format"),
+        # `%z` is optional, so a fractional offset is refused as unconsumed text rather than
+        # as a format mismatch (datetime.md: the fractional form is rejected outright).
+        ("'2024-06-15 10 +010203.5', '%Y-%m-%d %H %z'", "unconverted data remains: +010203.5"),
         ("'2024-06-15 10 +0102:03', '%Y-%m-%d %H %z'", "Inconsistent use of : in +0102:03"),
     ],
 )
@@ -378,6 +382,300 @@ def test_date_strptime_is_absent(monty_run: RunMonty):
     """datetime.md: ``date.strptime`` (added in CPython 3.14) is not implemented."""
     exc_type, _ = error(monty_run, "import datetime\ndatetime.date.strptime('2024', '%Y')")
     assert exc_type == "AttributeError"
+
+
+def test_replace_takes_positional_arguments(monty_run: RunMonty):
+    """datetime.md: ``replace`` binds like CPython's clinic, positions included."""
+    code = """
+import datetime
+value = datetime.datetime(2024, 6, 15, 10, 30, 45, 123456)
+(
+    repr(value.replace(2025)),
+    repr(value.replace(2025, 7, 1, 2)),
+    repr(value.replace(2024, 6, 15, 10, 30, 45, 123456, None, fold=1)),
+    repr(datetime.date(2024, 6, 15).replace(2025, 1, 2)),
+    repr(datetime.time(1, 2).replace(3, 4)),
+)
+"""
+    assert monty_run(code) == (
+        "datetime.datetime(2025, 6, 15, 10, 30, 45, 123456)",
+        "datetime.datetime(2025, 7, 1, 2, 30, 45, 123456)",
+        "datetime.datetime(2024, 6, 15, 10, 30, 45, 123456)",
+        "datetime.date(2025, 1, 2)",
+        "datetime.time(3, 4)",
+    )
+
+
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [
+        (
+            "datetime.datetime(2024, 6, 15).replace(1, 2, 3, 4, 5, 6, 7, None, 0, 1)",
+            "replace() takes at most 9 arguments (10 given)",
+        ),
+        (
+            "datetime.datetime(2024, 6, 15).replace(1, 2, 3, 4, 5, 6, 7, None, 0)",
+            "replace() takes at most 8 positional arguments (9 given)",
+        ),
+        (
+            "datetime.date(2024, 6, 15).replace(1, 2, 3, 4)",
+            "replace() takes at most 3 arguments (4 given)",
+        ),
+        (
+            "datetime.time(1).replace(1, 2, 3, 4, 5, 6)",
+            "replace() takes at most 5 positional arguments (6 given)",
+        ),
+        (
+            "datetime.datetime(2024, 6, 15).replace(2025, year=2026)",
+            "argument for replace() given by name ('year') and position (1)",
+        ),
+        (
+            "datetime.datetime(2024, 6, 15).replace(bogus=1)",
+            "replace() got an unexpected keyword argument 'bogus'",
+        ),
+    ],
+)
+def test_replace_argument_errors(monty_run: RunMonty, expression: str, message: str):
+    """CPython's clinic counts the total first, then the positions, then the keywords."""
+    exc_type, text = error(monty_run, f"import datetime\n{expression}")
+    assert exc_type == "TypeError"
+    assert message in text
+
+
+def test_strptime_week_and_alias_directives(monty_run: RunMonty):
+    """datetime.md: ``%U``/``%W``/``%V`` week dates, ``%j`` precedence and the aliases."""
+    code = """
+import datetime
+(
+    str(datetime.datetime.strptime('01 1', '%W %w')),
+    str(datetime.datetime.strptime('2020 01 1', '%G %V %u')),
+    str(datetime.datetime.strptime('2024-03-01 060', '%Y-%m-%d %j')),
+    str(datetime.datetime.strptime('2023 366', '%Y %j')),
+    str(datetime.datetime.strptime('2023 W01 1 010', '%Y W%W %w %j')),
+    str(datetime.datetime.strptime('06/15/24 10:30:45', '%x %X')),
+    str(datetime.datetime.strptime('Sat Jun 15 10:30:45 2024', '%c')),
+    str(datetime.datetime.strptime('2024-06-15', '%F')),
+    str(datetime.datetime.strptime('2024-06-15 +01:00', '%F %:z').utcoffset()),
+)
+"""
+    assert monty_run(code) == (
+        "1900-01-01 00:00:00",
+        "2019-12-30 00:00:00",
+        "2024-02-29 00:00:00",
+        "2024-01-01 00:00:00",
+        "2023-01-10 00:00:00",
+        "2024-06-15 10:30:45",
+        "2024-06-15 10:30:45",
+        "2024-06-15 00:00:00",
+        "1:00:00",
+    )
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ("'2024', '%s'", "'s' is a bad directive in format '%s'"),
+        ("'2024', '%-d'", "'-d' is a bad directive in format '%-d'"),
+        ("'2024', '%Ez'", "'Ez' is a bad directive in format '%Ez'"),
+        ("'2024', '%'", "stray % in format '%'"),
+        ("'02/29', '%m/%d'", "Day of month directive '%d' may not be used without a year"),
+        ("'2024-06-15 +01:0203', '%Y-%m-%d %z'", "Inconsistent use of : in +01:0203"),
+        ("'2024-06-15 +2400', '%Y-%m-%d %z'", "offset must be a timedelta strictly between"),
+        ("'2024-06-15 0100', '%Y-%m-%d %z'", "unconverted data remains: 0100"),
+        ("'+01:00 +0200x', '%:z %z'", "Missing colon in %:z before 'x'"),
+    ],
+)
+def test_strptime_directive_errors(monty_run: RunMonty, arguments: str, message: str):
+    """datetime.md: CPython's directive table, its ``%z`` grammar and Monty's wordings."""
+    exc_type, text = error(monty_run, f"import datetime\ndatetime.datetime.strptime({arguments})")
+    assert exc_type == "ValueError"
+    assert message in text
+
+
+# --- the session zone ----------------------------------------------------------------------
+
+
+@contextmanager
+def zoned(name: str) -> Iterator[Any]:
+    """One session whose clock names an IANA zone, as the reference harness configures one.
+
+    ``checkout(timezone=...)`` is the core request that will hand this to the interpreter
+    (see the seam report); until it lands the attribute is set the way the clock tests set
+    ``resources``.
+    """
+    with Monty() as pool, pool.checkout() as session:
+        session.feed_run("pass")
+        session._interp.session_zone = name
+        yield session
+
+
+def test_session_zone_defaults_to_utc(monty_run: RunMonty):
+    """datetime.md: the default zone is ``timezone(timedelta(0), 'UTC')``, named."""
+    code = """
+import datetime, time
+(
+    repr(datetime.datetime(2024, 6, 15, 12, 30).astimezone().tzinfo),
+    datetime.datetime(2024, 6, 15, 12, 30).astimezone().tzname(),
+    repr(datetime.datetime(2024, 6, 15, 12, 30).timestamp()),
+    (time.timezone, time.altzone, time.daylight, time.tzname),
+)
+"""
+    assert monty_run(code) == (
+        "datetime.timezone(datetime.timedelta(0), 'UTC')",
+        "UTC",
+        "1718454600.0",
+        (0, 0, 0, ("UTC", "UTC")),
+    )
+
+
+def test_session_zone_northern_dst():
+    """datetime.md: ``astimezone``, ``timestamp`` and the ``time`` constants read the zone."""
+    with zoned("Europe/London") as session:
+        assert session.feed_run("""
+import datetime, time
+(
+    repr(datetime.datetime(2024, 6, 15, 12, 30, tzinfo=datetime.timezone.utc).astimezone()),
+    repr(datetime.datetime(2024, 1, 15, 12, 30, tzinfo=datetime.timezone.utc).astimezone()),
+    repr(datetime.datetime(2024, 6, 15, 12, 30).timestamp()),
+    repr(datetime.datetime(1970, 1, 1).timestamp()),
+    (time.timezone, time.altzone, time.daylight, time.tzname),
+)
+""") == (
+            "datetime.datetime(2024, 6, 15, 13, 30, tzinfo=datetime.timezone("
+            "datetime.timedelta(seconds=3600), 'BST'))",
+            "datetime.datetime(2024, 1, 15, 12, 30, tzinfo=datetime.timezone("
+            "datetime.timedelta(0), 'GMT'))",
+            "1718451000.0",
+            "-3600.0",
+            (0, -3600, 1, ("GMT", "BST")),
+        )
+        assert session.feed_run("""
+import time
+summer = time.localtime(1718451000)
+winter = time.localtime(1705321800)
+(
+    (summer.tm_hour, summer.tm_isdst, summer.tm_zone, summer.tm_gmtoff),
+    (winter.tm_hour, winter.tm_isdst, winter.tm_zone, winter.tm_gmtoff),
+    time.strftime('%H:%M %Z %z', summer),
+    time.mktime(summer),
+)
+""") == ((12, 1, "BST", 3600), (12, 0, "GMT", 0), "12:30 BST +0100", 1718451000.0)
+        assert session.feed_run("""
+import datetime
+(
+    repr(datetime.datetime.fromtimestamp(1718454600)),
+    repr(datetime.date.fromtimestamp(1718494200)),
+    datetime.datetime.strptime('2024-06-15 BST', '%Y-%m-%d %Z') == datetime.datetime(2024, 6, 15),
+)
+""") == ("datetime.datetime(2024, 6, 15, 13, 30)", "datetime.date(2024, 6, 16)", True)
+        exc_type, text = error(
+            session.feed_run,
+            "import datetime\ndatetime.datetime.strptime('2024-01-15 EST', '%Y-%m-%d %Z')",
+        )
+        assert exc_type == "ValueError"
+        assert "does not match format" in text
+
+
+def test_session_zone_fractional_offset_without_dst():
+    """datetime.md: a sub-hour offset and a zone that never changes its abbreviation."""
+    with zoned("Asia/Kathmandu") as session:
+        assert session.feed_run("""
+import datetime, time
+(
+    repr(datetime.datetime(2024, 6, 15, 12, 30, tzinfo=datetime.timezone.utc).astimezone()),
+    repr(datetime.datetime(2024, 6, 15, 12, 30).timestamp()),
+    (time.timezone, time.altzone, time.daylight, time.tzname),
+    time.localtime(1718451000).tm_zone,
+)
+""") == (
+            "datetime.datetime(2024, 6, 15, 18, 15, tzinfo=datetime.timezone("
+            "datetime.timedelta(seconds=20700), '+0545'))",
+            "1718433900.0",
+            (-20700, -20700, 0, ("+0545", "+0545")),
+            "+0545",
+        )
+
+
+def test_session_zone_year_probes_match_cpython():
+    """datetime.md: the ends of the civil range raise where CPython's probes do."""
+    with zoned("Europe/London") as session:
+        for code, message in [
+            (
+                "import datetime\ndatetime.datetime(9999, 12, 31, 12, 0).astimezone("
+                "datetime.timezone.utc)",
+                "year must be in 1..9999, not 10000",
+            ),
+            (
+                "import datetime\ndatetime.datetime(1, 1, 1, 12, 0).astimezone("
+                "datetime.timezone.utc)",
+                "year must be in 1..9999, not 0",
+            ),
+            (
+                "import datetime\ndatetime.datetime(1, 1, 1, 12, 0).timestamp()",
+                "year must be in 1..9999, not 0",
+            ),
+        ]:
+            exc_type, text = error(session.feed_run, code)
+            assert exc_type == "ValueError"
+            assert message in text
+
+
+def test_session_zone_values_stay_sandbox_native():
+    """The zone is resolved host-side; a snippet still holds only sandbox values."""
+    with zoned("Europe/London") as session:
+        assert session.feed_run("""
+import datetime
+local = datetime.datetime(2024, 6, 15, 12, 30, tzinfo=datetime.timezone.utc).astimezone()
+(
+    isinstance(local, datetime.datetime),
+    isinstance(local.tzinfo, datetime.timezone),
+    hasattr(local, '__reduce__'),
+    hasattr(local.tzinfo, '__dict__'),
+)
+""") == (True, True, False, False)
+        exc_type, _ = error(session.feed_run, "import zoneinfo")
+        assert exc_type == "ModuleNotFoundError"
+
+
+# --- types ---------------------------------------------------------------------------------
+
+
+def test_types_new_class_and_prepare_class(monty_run: RunMonty):
+    """types.md: ``new_class``/``prepare_class`` follow CPython's pure-Python versions."""
+    code = """
+from types import get_original_bases, new_class, prepare_class, resolve_bases
+
+
+class Base:
+    pass
+
+
+class Other:
+    pass
+
+
+class Entries:
+    def __mro_entries__(self, bases):
+        return (Base, Other)
+
+
+def body(ns):
+    ns['value'] = 42
+
+
+bases = (Entries(),)
+child = new_class('Child', bases, exec_body=body)
+(
+    resolve_bases(bases) == (Base, Other),
+    resolve_bases((Base,)) is not None,
+    prepare_class('Child', (Base,)) == (type, {}, {}),
+    child.__bases__ == (Base, Other),
+    child.value == 42,
+    get_original_bases(child) == bases,
+    get_original_bases(Base) == (object,),
+)
+"""
+    assert monty_run(code) == (True, True, True, True, True, True, True)
 
 
 # --- time ----------------------------------------------------------------------------------

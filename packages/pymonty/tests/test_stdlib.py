@@ -265,7 +265,7 @@ SANDBOX_CASES: list[tuple[str, str, object]] = [
     # ``docs/limitations/{re,string,unicodedata}.md``: the reference has no ``re.subn``, no
     # ``string.Template``/``Formatter`` and only six ``unicodedata`` queries.
     ("re", "hasattr(re, 'subn'), hasattr(re, 'purge'), hasattr(re, 'U')", (False, False, False)),
-    # ``types/re_pattern.rs`` stores the flags it was handed: no ``re.UNICODE`` bit for ``str``.
+    # ``types/re_pattern.rs`` stores the flags it was handed: no ``re.UNICODE`` bit.
     ("re", "re.compile(r'a').pattern, re.compile(r'a', re.IGNORECASE).flags", ("a", 2)),
     # CPython 3.15's ``fnmatch.translate`` ends its pattern with ``\z``; older hosts emit ``\Z``.
     ("fnmatch", r"fnmatch.translate('*.py')", "(?s:.*\\.py)\\z"),

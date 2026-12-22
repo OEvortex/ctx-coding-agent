@@ -261,6 +261,9 @@ def build_sys(interp: Any) -> SandboxModule:
         "__stdin__": None,
         "stdout": _Stdout(),
         "stderr": _Stderr(),
+        # Lowering-only, as the reference's test-hooks build exposes it, so a conformance fixture
+        # can drive RecursionError deterministically.
+        "setrecursionlimit": fn("setrecursionlimit", _setrecursionlimit(interp)),
     }
     built = module("sys", attrs)
     # A copy of the session's module cache, taken as this module is built: later imports do not
@@ -276,6 +279,37 @@ def _builtin_module_names() -> tuple[str, ...]:
     from pymonty.rt.modules import available
 
     return tuple(sorted(available()))
+
+
+def _setrecursionlimit(interp: Any) -> Any:
+    """``sys.setrecursionlimit``: the reference's lowering-only hook (``modules/sys.rs``).
+
+    Production Monty withholds the name; its ``test-hooks`` build exposes it so a conformance
+    fixture can reach ``RecursionError`` without depending on the host's default. Only lowering is
+    accepted, and the live ceiling is ``min`` of what is set here and the session's
+    ``max_recursion_depth``, so a snippet still cannot widen the budget it was given.
+    """
+
+    def setrecursionlimit(limit: Any) -> None:
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("sys.setrecursionlimit() argument must be int")
+            )
+        if limit < 1:
+            raise MontyExit(
+                EXCEPTION_CLASSES["ValueError"]("recursion limit must be greater or equal than 1")
+            )
+        current = interp.max_depth
+        if limit > current:
+            raise MontyExit(
+                EXCEPTION_CLASSES["ValueError"](
+                    "sys.setrecursionlimit: cannot raise above current limit "
+                    f"{current} (sandbox only allows lowering)"
+                )
+            )
+        interp.max_depth = limit
+
+    return setrecursionlimit
 
 
 # -- io: the in-memory streams ----------------------------------------------

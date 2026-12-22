@@ -668,6 +668,42 @@ def test_no_host_objects_reach_the_sandbox(monty_run: RunMonty) -> None:
     )
 
 
+def test_every_module_answers_with_sandbox_values(monty_run: RunMonty) -> None:
+    """libm is a kernel, not a door: each module's answers are sandbox values, not host objects."""
+    assert monty_run(
+        "import math\n"
+        "type(math.sqrt(2)) is float, type(math.inf) is float, type(math.factorial(10)) is int,"
+        " type(math.gcd(4, 6)) is int"
+    ) == (True, True, True, True)
+    assert monty_run(
+        "import decimal\n"
+        "d = decimal.Decimal('1.5')\n"
+        "type(d) is decimal.Decimal, isinstance(d, decimal.Decimal), d.__class__.__name__,"
+        " hasattr(d, '_int'), hasattr(d, '_exp'), hasattr(d, '__dict__')"
+    ) == (True, True, "Decimal", False, False, False)
+    assert monty_run(
+        "import random\n"
+        "r = random.Random(3)\n"
+        "type(r) is random.Random, isinstance(r, random.Random), hasattr(r, '_state'),"
+        " hasattr(r, 'getstate')"
+    ) == (True, True, False, True)
+    assert monty_run(
+        "import statistics\n"
+        "type(statistics.mean([1.5, 2.5])).__name__,"
+        " type(statistics.variance([1, 2, 3])).__name__,"
+        " [type(value).__name__ for value in statistics.quantiles([1, 2, 3, 4])]"
+    ) == ("float", "int", ["float", "float", "float"])
+    assert (
+        monty_run(
+            "import decimal, math, random, statistics\n"
+            "[(hasattr(m, '__dict__'), hasattr(m, '__loader__'), hasattr(m, '__spec__'),"
+            " hasattr(m, '__file__'), hasattr(m, '__builtins__'))"
+            " for m in (math, decimal, random, statistics)]"
+        )
+        == [(False,) * 5] * 4
+    )
+
+
 def test_importing_the_maths_seam_pulls_nothing_third_party() -> None:
     """The seam runs on a bare interpreter: only the stdlib and ``pymonty`` are imported."""
     import sys
