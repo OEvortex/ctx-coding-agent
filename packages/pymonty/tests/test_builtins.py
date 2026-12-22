@@ -1,0 +1,342 @@
+"""Builtins: CPython-exact results and error text, plus the divergences Monty documents."""
+
+from __future__ import annotations
+
+import builtins
+
+import pytest
+from conftest import RunMonty
+from pymonty import MontyRuntimeError
+
+#: Every builtin function in ``monty-types/src/builtins.rs``, under its sandbox-visible name.
+MONTY_BUILTINS = [
+    "abs",
+    "all",
+    "any",
+    "ascii",
+    "bin",
+    "callable",
+    "chr",
+    "delattr",
+    "divmod",
+    "enumerate",
+    "eval",
+    "exec",
+    "filter",
+    "format",
+    "getattr",
+    "hasattr",
+    "hash",
+    "hex",
+    "id",
+    "isinstance",
+    "issubclass",
+    "len",
+    "locals",
+    "map",
+    "max",
+    "min",
+    "next",
+    "oct",
+    "open",
+    "ord",
+    "pow",
+    "print",
+    "repr",
+    "reversed",
+    "round",
+    "setattr",
+    "sorted",
+    "sum",
+    "type",
+    "zip",
+]
+
+#: Expressions whose sandbox result must equal CPython's, compared through ``repr``.
+CPYTHON_CASES = [
+    # abs / bin / oct / hex / chr / ord
+    "abs(-3)",
+    "abs(-3.5)",
+    "abs(True)",
+    "abs(-2**63)",
+    "bin(5)",
+    "bin(-5)",
+    "bin(True)",
+    "oct(8)",
+    "oct(-8)",
+    "hex(255)",
+    "hex(-255)",
+    "chr(97)",
+    "ord('a')",
+    "ord('\u20ac')",
+    # divmod / pow / round
+    "divmod(7, 2)",
+    "divmod(-7, 2)",
+    "divmod(7.5, 2)",
+    "pow(2, 10)",
+    "pow(2, 10, 1000)",
+    "pow(2, -1)",
+    "pow(2.0, 3)",
+    "round(2.5)",
+    "round(3.5)",
+    "round(-0.5)",
+    "round(2.675, 2)",
+    "round(1234, -2)",
+    # hash / id / hashability
+    "hash(1)",
+    "hash('abc')",
+    "hash((1, 2))",
+    "hash(None)",
+    "id(None) == id(None)",
+    # sum / min / max
+    "sum([1, 2, 3])",
+    "sum([1, 2], 10)",
+    "sum([])",
+    "sum([], 5)",
+    "min([3, 1, 2])",
+    "max([3, 1, 2])",
+    "min(3, 1, 2)",
+    "max('abc')",
+    "min([], default=5)",
+    "max([], default=5)",
+    "max([1, 2], key=lambda x: -x)",
+    "min('bac', key=lambda c: -ord(c))",
+    # sorted
+    "sorted([3, 1, 2])",
+    "sorted([3, 1, 2], reverse=True)",
+    "sorted('cba')",
+    "sorted([3, 1, 2], key=lambda x: -x)",
+    "sorted({'b': 1, 'a': 2})",
+    # map / filter / enumerate / zip / reversed (Monty's results, eager)
+    "list(map(lambda x: x * 2, [1, 2]))",
+    "list(map(pow, [2, 3], [2, 2]))",
+    "list(map(len, ['ab', 'c']))",
+    "list(filter(None, [0, 1, 2, '', 'a']))",
+    "list(filter(bool, [0, 1]))",
+    "list(iter([1, 2]))",
+    # getattr / hasattr / setattr / delattr
+    "getattr('a', 'upper')()",
+    "getattr('a', 'nope', 'dflt')",
+    "hasattr('a', 'upper')",
+    "hasattr('a', 'nope')",
+    # callable / ascii / repr / format
+    "callable(len)",
+    "callable(1)",
+    "callable(lambda: 1)",
+    "ascii('a\u00e9')",
+    "ascii([1, '\u00e9'])",
+    "repr('a\u00e9')",
+    "repr([1, 'a', None])",
+    "format(255, 'x')",
+    "format(3.14159, '.2f')",
+    "format('a', '>3')",
+    "format(5)",
+    # type / isinstance / issubclass
+    "type(1).__name__",
+    "type('a').__name__",
+    "type(None).__name__",
+    "isinstance(1, int)",
+    "isinstance(True, int)",
+    "isinstance(1, (str, int))",
+    "isinstance('a', (str, int))",
+    "issubclass(bool, int)",
+    "issubclass(str, int)",
+    # len / next / iter
+    "len('abc')",
+    "len([1, 2])",
+    "len({'a': 1})",
+    "len(range(5))",
+    "next(iter([1, 2]))",
+    "next(iter([]), 'dflt')",
+    # eval / exec / locals
+    "eval('1 + 1')",
+    "eval('x * 2', {'x': 21})",
+    "eval('a + b', {'a': 1}, {'b': 2})",
+    "type(eval('[i * i for i in range(3)]')).__name__",
+    # coercion driven by the type objects
+    "int(True), float(True), str(True)",
+    "bool(''), bool([0]), bool([0.0])",
+]
+
+#: ``(code, exception type, message)``, all exactly CPython's.
+ERROR_CASES = [
+    ("abs('a')", "TypeError", "bad operand type for abs(): 'str'"),
+    ("all(1)", "TypeError", "'int' object is not iterable"),
+    ("any(1)", "TypeError", "'int' object is not iterable"),
+    ("bin('a')", "TypeError", "'str' object cannot be interpreted as an integer"),
+    ("bin(1.5)", "TypeError", "'float' object cannot be interpreted as an integer"),
+    ("chr(-1)", "ValueError", "chr() arg not in range(0x110000)"),
+    ("chr(1114112)", "ValueError", "chr() arg not in range(0x110000)"),
+    ("chr('a')", "TypeError", "'str' object cannot be interpreted as an integer"),
+    ("divmod(1)", "TypeError", "divmod expected 2 arguments, got 1"),
+    ("divmod(1, 2, 3)", "TypeError", "divmod expected 2 arguments, got 3"),
+    ("divmod(7, 0)", "ZeroDivisionError", "integer division or modulo by zero"),
+    ("divmod(1.0, 0)", "ZeroDivisionError", "float divmod()"),
+    ("enumerate([], 'a')", "TypeError", "'str' object cannot be interpreted as an integer"),
+    ("getattr(1, 'x')", "AttributeError", "'int' object has no attribute 'x'"),
+    ("getattr(1, 2)", "TypeError", "attribute name must be string, not 'int'"),
+    ("getattr(1, 'a', 1, 2)", "TypeError", "getattr expected at most 3 arguments, got 4"),
+    ("hasattr(1, 2)", "TypeError", "attribute name must be string, not 'int'"),
+    ("hash([])", "TypeError", "unhashable type: 'list'"),
+    ("hash({})", "TypeError", "unhashable type: 'dict'"),
+    ("hex('a')", "TypeError", "'str' object cannot be interpreted as an integer"),
+    ("id()", "TypeError", "id() takes exactly one argument (0 given)"),
+    (
+        "isinstance(1, 'x')",
+        "TypeError",
+        "isinstance() arg 2 must be a type, a tuple of types, or a union",
+    ),
+    ("isinstance(1, int, str)", "TypeError", "isinstance expected 2 arguments, got 3"),
+    ("issubclass(1, int)", "TypeError", "issubclass() arg 1 must be a class"),
+    (
+        "issubclass(int, 'x')",
+        "TypeError",
+        "issubclass() arg 2 must be a class, a tuple of classes, or a union",
+    ),
+    ("len()", "TypeError", "len() takes exactly one argument (0 given)"),
+    ("len(1)", "TypeError", "object of type 'int' has no len()"),
+    ("map()", "TypeError", "map() must have at least two arguments."),
+    ("map(len)", "TypeError", "map() must have at least two arguments."),
+    ("filter(None)", "TypeError", "filter expected 2 arguments, got 0"),
+    ("max()", "TypeError", "max expected at least 1 argument, got 0"),
+    ("min()", "TypeError", "min expected at least 1 argument, got 0"),
+    (
+        "max(1, 2, default=0)",
+        "TypeError",
+        "Cannot specify a default for max() with multiple positional arguments",
+    ),
+    (
+        "min(1, 2, default=0)",
+        "TypeError",
+        "Cannot specify a default for min() with multiple positional arguments",
+    ),
+    ("plus = next(iter([]))", "StopIteration", None),
+    ("next(1)", "TypeError", "'int' object is not an iterator"),
+    ("oct('a')", "TypeError", "'str' object cannot be interpreted as an integer"),
+    ("ord('ab')", "TypeError", "ord() expected a character, but string of length 2 found"),
+    ("ord('')", "TypeError", "ord() expected a character, but string of length 0 found"),
+    ("ord(1)", "TypeError", "ord() expected string of length 1, but int found"),
+    ("pow(2, 'a')", "TypeError", "unsupported operand type(s) for ** or pow(): 'int' and 'str'"),
+    ("pow(2, 3, 4, 5)", "TypeError", "pow() takes at most 3 arguments (4 given)"),
+    ("pow(2, -1, 4)", "ValueError", "base is not invertible for the given modulus"),
+    ("print(sep=1)", "TypeError", "sep must be None or a string, not int"),
+    ("print(end=1)", "TypeError", "end must be None or a string, not int"),
+    ("repr()", "TypeError", "repr() takes exactly one argument (0 given)"),
+    ("reversed(1)", "TypeError", "'int' object is not reversible"),
+    ("round('a')", "TypeError", "type str doesn't define __round__ method"),
+    ("round(1.5, 'a')", "TypeError", "'str' object cannot be interpreted as an integer"),
+    ("setattr(1, 2, 3)", "TypeError", "attribute name must be string, not 'int'"),
+    ("delattr(1, 2)", "TypeError", "attribute name must be string, not 'int'"),
+    ("delattr(1, 'x')", "AttributeError", "'int' object has no attribute 'x'"),
+    ("sorted(1)", "TypeError", "'int' object is not iterable"),
+    ("sorted([1, 'a'])", "TypeError", "'<' not supported between instances of 'str' and 'int'"),
+    ("sum()", "TypeError", "sum() takes at least 1 positional argument (0 given)"),
+    ("sum(['a'], '')", "TypeError", "sum() can't sum strings [use ''.join(seq) instead]"),
+    ("type()", "TypeError", "type() takes 1 or 3 arguments"),
+    ("type(1, 2)", "TypeError", "type() takes 1 or 3 arguments"),
+    ("type('X', 2)", "TypeError", "type() takes 1 or 3 arguments"),
+    ("format()", "TypeError", "format expected at least 1 argument, got 0"),
+    ("format(1, 2)", "TypeError", "format() argument 2 must be str, not int"),
+    ("eval()", "TypeError", "eval() takes at least 1 positional argument (0 given)"),
+    ("eval(1)", "TypeError", "eval() arg 1 must be a string, bytes or code object"),
+    ("exec(1)", "TypeError", "exec() arg 1 must be a string, bytes or code object"),
+    ("exec('1', {}, {}, 1)", "TypeError", "exec() takes 1 to 3 positional arguments"),
+    ("exec('1', {}, {}, closure=1)", "TypeError", "exec() closure must be None"),
+    ("locals(1)", "TypeError", "locals() takes no arguments (1 given)"),
+    ("callable()", "TypeError", "callable() takes exactly one argument (0 given)"),
+    ("ascii()", "TypeError", "ascii() takes exactly one argument (0 given)"),
+]
+
+
+@pytest.mark.parametrize("name", MONTY_BUILTINS)
+def test_every_monty_builtin_resolves(monty_run: RunMonty, name: str) -> None:
+    """Each name in Monty's builtin list is bound in the sandbox namespace."""
+    assert monty_run(f"callable({name})") is True
+
+
+def test_builtin_surface_matches_the_reference_list(monty_run: RunMonty) -> None:
+    """Nothing Monty leaves out leaks in, so a model's typo fails the same way it would there."""
+    for name in ("vars", "dir", "input", "breakpoint", "compile", "globals", "help", "aiter"):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            monty_run(f"{name} if False else {name}")
+        assert exc_info.value.exc_type == "NameError", name
+
+
+@pytest.mark.parametrize("code", CPYTHON_CASES)
+def test_results_match_cpython(monty_run: RunMonty, code: str) -> None:
+    """Results are CPython's, compared through ``repr`` so containers are covered too."""
+    expected = eval(code, {"__builtins__": builtins})
+    assert repr(monty_run(code)) == repr(expected)
+
+
+@pytest.mark.parametrize(("code", "exc_type", "message"), ERROR_CASES)
+def test_errors_match_cpython(
+    monty_run: RunMonty, code: str, exc_type: str, message: str | None
+) -> None:
+    """Error type and text are CPython's own wording."""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(code)
+    assert exc_info.value.exc_type == exc_type
+    if message is not None:
+        assert str(exc_info.value) == f"{exc_type}: {message}"
+
+
+def test_eager_builtins_return_lists(monty_run: RunMonty) -> None:
+    """builtins.md: ``enumerate``, ``zip`` and ``reversed`` are eager, so their results index."""
+    code = """
+counts = enumerate(range(1000))
+(kind := type(counts).__name__, len(counts), counts[0], counts[-1])
+"""
+    assert monty_run(code) == ("list", 1000, (0, 0), (999, 999))
+    assert monty_run('type(zip([1], [2])).__name__ == "list"') is True
+    assert monty_run('type(reversed([1, 2])).__name__ == "list"') is True
+    assert monty_run("counts = enumerate('ab')\ncounts == list(enumerate('ab'))") is True
+    assert monty_run("rev = reversed([1, 2])\n(rev, len(rev))") == ([2, 1], 2)
+
+
+def test_zip_stops_at_the_shortest_input(monty_run: RunMonty) -> None:
+    assert monty_run('zip([1, 2, 3], "ab", [True, False, True])') == [
+        (1, "a", True),
+        (2, "b", False),
+    ]
+    assert monty_run("zip()") == []
+
+
+def test_iter_callable_sentinel(monty_run: RunMonty) -> None:
+    """``iter(callable, sentinel)`` calls until the sentinel value comes back."""
+    code = """
+state = {'n': 0}
+
+
+def step():
+    state['n'] += 1
+    return state['n']
+
+
+list(iter(step, 3))
+"""
+    assert monty_run(code) == [1, 2]
+
+
+def test_locals_omits_module_dunders(monty_run: RunMonty) -> None:
+    """eval_exec.md: at module scope ``locals()`` hides the dunders and is a fresh dict."""
+    assert monty_run("x = 1\nlocals()") == {"x": 1}
+    assert monty_run("locals() is locals()") is False
+    assert monty_run("def f():\n    a = 1\n    return locals()\nf()") == {"a": 1}
+
+
+def test_eval_and_exec_share_the_callers_scope(monty_run: RunMonty) -> None:
+    """eval_exec.md: without explicit dicts, source sees the caller's names."""
+    assert monty_run("a = 2\neval('a * 3')") == 6
+    assert monty_run("exec('b = 4')\nb") == 4
+    assert monty_run("def f():\n    n = 5\n    return eval('n + 1')\nf()") == 6
+    assert monty_run("ns = {}\nexec('y = 7', ns)\nns['y']") == 7
+    assert monty_run("exec('pass') is None") is True
+
+
+def test_open_needs_mounts(monty_run: RunMonty) -> None:
+    """``open()`` exists but reports the phase that will back it with virtual mounts."""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("open('x.txt')")
+    assert exc_info.value.exc_type == "NotImplementedError"
+    assert "mount" in str(exc_info.value)

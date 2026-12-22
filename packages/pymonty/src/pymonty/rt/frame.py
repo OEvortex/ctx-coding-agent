@@ -119,6 +119,8 @@ class Frame:
 
     def _from_globals(self, name: str) -> Any:
         globals_ = self.globals
+        if self.scope.kind == "module" and self.locals is not globals_ and name in self.locals:
+            return self.locals[name]
         if name in globals_:
             return globals_[name]
         builtins = self.interp.builtins

@@ -40,6 +40,22 @@ def parse(source: str, filename: str) -> Program:
     return program
 
 
+def parse_expression(source: str, filename: str) -> Program:
+    """Parse ``source`` as a single expression, for ``eval()``."""
+    try:
+        tree = ast.parse(source, filename, "eval")
+    except SyntaxError as exc:
+        raise _syntax_error(source, filename, exc) from None
+    _reject_unsupported(tree)
+    expression = build(tree.body)
+    module = Node(
+        "Module", {"body": [Node("Expr", {"value": expression}, 1, 0, 1, 0)]}, 1, 0, 1, 0
+    )
+    program = Program(source, filename, module)
+    analyse(program)
+    return program
+
+
 def _syntax_error(source: str, filename: str, exc: SyntaxError) -> MontySyntaxError:
     message = exc.msg or "invalid syntax"
     # CPython's parser itself refuses these, so the rejection happens here, not in the gate.

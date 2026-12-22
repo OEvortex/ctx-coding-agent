@@ -204,6 +204,16 @@ class SandboxInstance:
     def __index__(self) -> int:
         return self._interp.index_of(self)
 
+    @_native_protocol
+    def __abs__(self) -> Any:
+        return self._interp.dunder_or_error(self, "__abs__", ())
+
+    @_native_protocol
+    def __round__(self, ndigits: Any = None) -> Any:
+        return self._interp.dunder_or_error(
+            self, "__round__", () if ndigits is None else (ndigits,)
+        )
+
 
 class SandboxFunction:
     """A function (or lambda) defined by sandbox code, with its closure and defaults."""

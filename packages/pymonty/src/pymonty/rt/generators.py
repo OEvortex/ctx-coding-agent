@@ -1,14 +1,16 @@
-"""Generators.
+"""Generators, built on the shared suspension mechanism.
 
 A sandbox generator function runs its body in a dedicated thread that hands control back and forth
-through a pair of queues: ``yield`` parks the body and returns whatever ``send()`` delivered.
-Suspending a recursive tree-walk mid-expression needs a continuation, and a hand-off thread *is*
-one, without making every evaluator function a Python generator (which would slow down all
-non-generator code) or spawning a thread per generator call that is never started (threads are
-lazy, on first resume).
-The thread owns only a :class:`_Channel` (the queues plus the function to run), never the generator
-object, so an abandoned generator can still be collected: its finaliser nudges ``GeneratorExit``
+through :class:`~pymonty.rt.suspension.Handoff`: ``yield`` parks the body and returns whatever
+``send()`` delivered. Suspending a recursive tree-walk mid-expression needs a continuation, and a
+parked thread *is* one — without making every evaluator function a Python generator (which would
+slow down all non-generator code) or spawning a thread for a generator that is never started
+(threads are lazy, on first resume).
+
+The body thread owns only a :class:`_Channel` (the handoff plus the function to run), never the
+generator object, so an abandoned generator can still be collected: its finaliser nudges a close
 into the parked body and the thread unwinds.
+
 Divergences from CPython, matching ``docs/limitations/generators.md``: an abandoned generator never
 runs its pending ``finally`` blocks once it has been dropped without a close, and
 ``throw()``/``close()``/``gi_frame`` and friends do not exist.
@@ -17,17 +19,17 @@ runs its pending ``finally`` blocks once it has been dropped without a close, an
 from __future__ import annotations
 
 import contextlib
-import queue
 import threading
 from typing import Any
 
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, GeneratorExitSignal, MontyExit
+from pymonty.rt.suspension import CLOSE, GENERATOR, Handoff
 
 
 class _Channel:
-    """The hand-off between a generator's consumer and its body thread."""
+    """The parked body side: one handoff and the function to run."""
 
-    __slots__ = ("args", "from_body", "func", "interp", "kwargs", "to_body")
+    __slots__ = ("args", "func", "handoff", "interp", "kwargs")
 
     def __init__(
         self, interp: Any, func: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
@@ -36,44 +38,32 @@ class _Channel:
         self.func = func
         self.args = args
         self.kwargs = kwargs
-        self.to_body: queue.Queue[Any] = queue.Queue()
-        self.from_body: queue.Queue[Any] = queue.Queue()
+        self.handoff = Handoff()
 
     # -- called from inside the body's thread -----------------------------------------------------
     def yield_value(self, value: Any) -> Any:
         """Publish ``value`` to the consumer and wait for the next ``send``."""
-        self.from_body.put(("yield", value))
-        kind, payload = self.to_body.get()
-        if kind == "send":
-            return payload
-        if kind == "close":
+        self.interp.park(GENERATOR, value)
+        reply = self.handoff.park(value)
+        if reply is CLOSE:
             raise GeneratorExitSignal
-        raise payload
+        return reply
 
     def run(self) -> None:
         try:
             result = self.interp.run_generator_body(self)
         except GeneratorExitSignal:
-            self._finish(None)
+            self.handoff.finish(None)
             return
         except MontyExit as exc:
-            self._finish(None, exc)
+            self.handoff.finish(None, exc)
             return
         except BaseException as exc:  # a bug in the evaluator must not die silently
-            self._finish(
+            self.handoff.finish(
                 None, MontyExit(EXCEPTION_CLASSES["RuntimeError"](f"generator failed: {exc}"))
             )
             return
-        self._finish(result)
-
-    def _finish(self, result: Any, error: MontyExit | None = None) -> None:
-        with contextlib.suppress(Exception):
-            self.from_body.put(
-                (
-                    "error" if error is not None else "return",
-                    error if error is not None else result,
-                )
-            )
+        self.handoff.finish(result)
 
 
 class SandboxGenerator:
@@ -129,7 +119,7 @@ class SandboxGenerator:
                 # The body starts on its own; the first resume has nothing to deliver.
                 self._start_thread()
             else:
-                self.channel.to_body.put(("send", value))
+                self.channel.handoff.resume(value)
             return self._receive()
         finally:
             self._running = False
@@ -143,23 +133,25 @@ class SandboxGenerator:
 
     def _receive(self) -> Any:
         try:
-            kind, payload = self.channel.from_body.get()
+            event = self.channel.handoff.wait()
         except Exception as exc:  # defensive: never wedge the caller
             self._finished = True
             raise MontyExit(EXCEPTION_CLASSES["RuntimeError"](str(exc))) from None
-        if kind == "yield":
-            return payload
-        self._finished = True
-        if kind == "error":
-            raise payload
-        stop = EXCEPTION_CLASSES["StopIteration"]
-        raise MontyExit(stop() if payload is None else stop(payload))
+        if event[0] == "finish":
+            _, result, error = event
+            self._finished = True
+            if error is not None:
+                raise error
+            stop = EXCEPTION_CLASSES["StopIteration"]
+            raise MontyExit(stop() if result is None else stop(result))
+        self.interp.resume_suspension()
+        return event[1]
 
     def close_from_outside(self) -> None:
         if self._finished or not self._started or self._running:
             return
         with contextlib.suppress(Exception):
-            self.channel.to_body.put_nowait(("close", None))
+            self.channel.handoff.close()
 
     def __del__(self) -> None:
         self.close_from_outside()
