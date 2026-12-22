@@ -569,3 +569,22 @@ message
         monty_run(code)
         == "descriptor 'real' for 'complex' objects doesn't apply to a 'Holder' object"
     )
+
+
+def test_snippet_syntax_errors_carry_their_location(monty_run: RunMonty) -> None:
+    """A parse error from ``eval`` names ``<string>`` and the line; bad bytes get PEP 263."""
+    code = """
+results = []
+for source in ['\\n)', b'\\xff']:
+    try:
+        eval(source)
+    except SyntaxError as exc:
+        results.append(str(exc))
+results
+"""
+    expected = [
+        "unmatched ')' (<string>, line 2)",
+        "Non-UTF-8 code starting with '\\xff' on line 1, but no encoding declared; "
+        "see https://peps.python.org/pep-0263/ for details (<string>, line 1)",
+    ]
+    assert monty_run(code) == expected
