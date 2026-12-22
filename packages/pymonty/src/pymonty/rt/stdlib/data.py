@@ -12,7 +12,6 @@ from __future__ import annotations
 import base64
 import binascii
 import contextlib
-import hashlib
 import re
 import tomllib
 from typing import Any
@@ -27,6 +26,7 @@ from pymonty.rt.classes import (
     SandboxInstance,
 )
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
+from pymonty.rt.stdlib import _hash_core
 from pymonty.rt.stdlib._facade import SandboxModule, fn, klass, module
 
 _MISSING = object()
@@ -2282,97 +2282,627 @@ def build_binascii(interp: Any) -> SandboxModule:
     return module("binascii", attrs)
 
 
-#: The algorithms the reference implements itself, so `algorithms_available` has no extras.
-_HASHLIB_ALGORITHMS = frozenset(
-    {
-        "blake2b",
-        "blake2s",
-        "md5",
-        "sha1",
-        "sha224",
-        "sha256",
-        "sha384",
-        "sha3_224",
-        "sha3_256",
-        "sha3_384",
-        "sha3_512",
-        "sha512",
-        "shake_128",
-        "shake_256",
-    }
-)
+#: Every algorithm `hashlib` exposes, with the C constructor name the reference reports.
+_HASH_ALGORITHMS: dict[str, tuple[str, Any, str, bool]] = {
+    "md5": ("openssl_md5", _hash_core.Md5, "_hashlib.HASH", False),
+    "sha1": ("openssl_sha1", _hash_core.Sha1, "_hashlib.HASH", False),
+    "sha224": ("openssl_sha224", _hash_core.Sha224, "_hashlib.HASH", False),
+    "sha256": ("openssl_sha256", _hash_core.Sha256, "_hashlib.HASH", False),
+    "sha384": ("openssl_sha384", _hash_core.Sha384, "_hashlib.HASH", False),
+    "sha512": ("openssl_sha512", _hash_core.Sha512, "_hashlib.HASH", False),
+    "sha3_224": ("openssl_sha3_224", _hash_core.Sha3_224, "_hashlib.HASH", False),
+    "sha3_256": ("openssl_sha3_256", _hash_core.Sha3_256, "_hashlib.HASH", False),
+    "sha3_384": ("openssl_sha3_384", _hash_core.Sha3_384, "_hashlib.HASH", False),
+    "sha3_512": ("openssl_sha3_512", _hash_core.Sha3_512, "_hashlib.HASH", False),
+    "shake_128": ("openssl_shake_128", _hash_core.Shake128, "_hashlib.HASHXOF", True),
+    "shake_256": ("openssl_shake_256", _hash_core.Shake256, "_hashlib.HASHXOF", True),
+}
 
-#: `new()` spellings, normalised as `name.lower().replace('-', '').replace('_', '')`.
-_HASHLIB_NEW_NAMES = {name.replace("_", ""): name for name in _HASHLIB_ALGORITHMS} | {
+#: The names `new()` and `pbkdf2_hmac()` resolve exactly, as `HashAlgorithm::name` reports them.
+_HASH_CANONICAL = frozenset(_HASH_ALGORITHMS) | {"blake2b", "blake2s"}
+
+#: OpenSSL's digest names, which `new()` and `pbkdf2_hmac()` also accept case-insensitively.
+_HASH_ALIASES = {
+    "md5": "md5",
+    "ssl3-md5": "md5",
+    "sha1": "sha1",
+    "sha-1": "sha1",
+    "ssl3-sha1": "sha1",
+    "sha224": "sha224",
+    "sha-224": "sha224",
+    "sha2-224": "sha224",
+    "sha256": "sha256",
+    "sha-256": "sha256",
+    "sha2-256": "sha256",
+    "sha384": "sha384",
+    "sha-384": "sha384",
+    "sha2-384": "sha384",
+    "sha512": "sha512",
+    "sha-512": "sha512",
+    "sha2-512": "sha512",
+    "sha3-224": "sha3_224",
+    "sha3-256": "sha3_256",
+    "sha3-384": "sha3_384",
+    "sha3-512": "sha3_512",
+    "shake128": "shake_128",
+    "shake-128": "shake_128",
+    "shake256": "shake_256",
+    "shake-256": "shake_256",
     "blake2b512": "blake2b",
+    "blake2b-512": "blake2b",
     "blake2s256": "blake2s",
+    "blake2s-256": "blake2s",
 }
 
 
-def _hashlib_canonical(name: Any) -> str:
-    """The algorithm a `new()`/`pbkdf2_hmac()` name selects, or the reference's `ValueError`."""
-    canonical = _HASHLIB_NEW_NAMES.get(name.lower().replace("-", "").replace("_", ""))
+def _hash_canonical(name: str) -> str | None:
+    """The algorithm a name selects: exact first, then OpenSSL's aliases."""
+    if name in _HASH_CANONICAL:
+        return name
+    return _HASH_ALIASES.get(name.lower())
+
+
+#: The size constants each BLAKE2 class carries, which its instances inherit.
+_BLAKE2_CONSTANTS = {
+    "blake2b": {"MAX_DIGEST_SIZE": 64, "MAX_KEY_SIZE": 64, "SALT_SIZE": 16, "PERSON_SIZE": 16},
+    "blake2s": {"MAX_DIGEST_SIZE": 32, "MAX_KEY_SIZE": 32, "SALT_SIZE": 8, "PERSON_SIZE": 8},
+}
+
+_DATA_STRING_MESSAGE = (
+    "'data' and 'string' are mutually exclusive and support for 'string' keyword parameter "
+    "is slated for removal in a future version."
+)
+
+
+class _HashState:
+    """One hash object: its streaming core plus the names it reports."""
+
+    __slots__ = ("block_size", "core", "digest_size", "method_prefix", "name", "type_name", "xof")
+
+    def __init__(
+        self, name: str, core: Any, type_name: str, xof: bool, method_prefix: str
+    ) -> None:
+        self.name = name
+        self.core = core
+        self.type_name = type_name
+        self.xof = xof
+        self.method_prefix = method_prefix
+        self.digest_size = core.digest_size
+        self.block_size = core.block_size
+
+    def clone(self) -> _HashState:
+        return _HashState(
+            self.name, self.core.copy(), self.type_name, self.xof, self.method_prefix
+        )
+
+
+def _hash_state(instance: Any) -> _HashState:
+    return instance.attrs["_hash"]
+
+
+def _hash_bytes(value: Any) -> bytes:
+    """`hashlib`'s input check: `bytes`/`bytearray` only, with the two messages it uses."""
+    if isinstance(value, bytes | bytearray):
+        return bytes(value)
+    if isinstance(value, str):
+        raise TypeError("Strings must be encoded before hashing")
+    raise TypeError("object supporting the buffer API required")
+
+
+def _blake2_bytes(value: Any) -> bytes:
+    """BLAKE2's keyword buffers, which report a plain bytes-like message."""
+    if isinstance(value, bytes | bytearray):
+        return bytes(value)
+    raise TypeError(f"a bytes-like object is required, not '{_type_of(value)}'")
+
+
+def _hash_int(value: Any) -> int:
+    """Argument Clinic's `int` converter, which holds a C `int`."""
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        if not -(2**31) <= value < 2**31:
+            raise OverflowError("Python int too large to convert to C int")
+        return value
+    raise TypeError(f"'{_type_of(value)}' object cannot be interpreted as an integer")
+
+
+def _hash_unsigned(value: Any, c_type: str) -> int:
+    """Argument Clinic's `unsigned long` / `unsigned long long` converter."""
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        if value < 0:
+            raise ValueError("Cannot convert negative int")
+        if value >= 2**64:
+            raise OverflowError(f"Python int too large for C {c_type}")
+        return value
+    raise TypeError(f"'{_type_of(value)}' object cannot be interpreted as an integer")
+
+
+def _hash_length(value: Any) -> int:
+    """A SHAKE output length, rejected with `_sha3`'s wording."""
+    if isinstance(value, bool):
+        length = int(value)
+    elif isinstance(value, int):
+        length = value
+    else:
+        raise TypeError(f"'{_type_of(value)}' object cannot be interpreted as an integer")
+    if length < 0:
+        raise ValueError("Cannot convert negative int")
+    if length >= 2**64:
+        raise OverflowError("Python int too large for C unsigned long")
+    if length >= 2**29:
+        raise ValueError("length is too large")
+    return length
+
+
+def _hash_no_arguments(state: _HashState, method: str, given: int, kwargs: Any) -> None:
+    if kwargs:
+        raise TypeError(f"{state.method_prefix}.{method}() takes no keyword arguments")
+    if given:
+        raise TypeError(f"{state.method_prefix}.{method}() takes no arguments ({given} given)")
+
+
+def _hash_update(instance: Any, *args: Any, **kwargs: Any) -> None:
+    state = _hash_state(instance)
+    if kwargs:
+        raise TypeError(f"{state.method_prefix}.update() takes no keyword arguments")
+    if len(args) != 1:
+        raise TypeError(
+            f"{state.method_prefix}.update() takes exactly one argument ({len(args)} given)"
+        )
+    state.core.update(_hash_bytes(args[0]))
+    return None
+
+
+def _hash_digest(instance: Any, *args: Any, **kwargs: Any) -> bytes:
+    state = _hash_state(instance)
+    _hash_no_arguments(state, "digest", len(args), kwargs)
+    return state.core.digest()
+
+
+def _hash_hexdigest(instance: Any, *args: Any, **kwargs: Any) -> str:
+    state = _hash_state(instance)
+    _hash_no_arguments(state, "hexdigest", len(args), kwargs)
+    return state.core.hexdigest()
+
+
+def _hash_copy(instance: Any, *args: Any, **kwargs: Any) -> Any:
+    state = _hash_state(instance)
+    if state.type_name.startswith("_blake2"):
+        if args or kwargs:
+            raise TypeError("copy() takes no arguments")
+    else:
+        _hash_no_arguments(state, "copy", len(args), kwargs)
+    clone = SandboxInstance(instance.cls)
+    clone.attrs["_hash"] = state.clone()
+    return clone
+
+
+def _hash_xof_length(name: str, args: Any, kwargs: Any) -> int:
+    """The `length` argument of a SHAKE's `digest()`/`hexdigest()`."""
+    if not args and "length" not in kwargs:
+        raise TypeError(f"{name}() missing required argument 'length' (pos 1)")
+    total = len(args) + len(kwargs)
+    if total > 1:
+        kind = "argument" if args else "keyword argument"
+        raise TypeError(f"{name}() takes at most 1 {kind} ({total} given)")
+    return _hash_length(args[0] if args else kwargs["length"])
+
+
+def _hash_xof_digest(instance: Any, *args: Any, **kwargs: Any) -> bytes:
+    state = _hash_state(instance)
+    return state.core.digest_xof(_hash_xof_length("digest", args, kwargs))
+
+
+def _hash_xof_hexdigest(instance: Any, *args: Any, **kwargs: Any) -> str:
+    state = _hash_state(instance)
+    return state.core.digest_xof(_hash_xof_length("hexdigest", args, kwargs)).hex()
+
+
+def _hash_repr(instance: Any) -> str:
+    state = _hash_state(instance)
+    if state.type_name.startswith("_blake2"):
+        return f"<{state.type_name} object at {hex(id(instance))}>"
+    return f"<{state.name} {state.type_name} object @ {hex(id(instance))}>"
+
+
+def _hash_getattr(instance: Any, name: str) -> Any:
+    state = _hash_state(instance)
+    if name == "name":
+        return state.name
+    if name == "digest_size":
+        return state.digest_size
+    if name == "block_size":
+        return state.block_size
+    if name == "update":
+        return NativeFunction("update", lambda *a, **k: _hash_update(instance, *a, **k))
+    if name == "digest":
+        method = _hash_xof_digest if state.xof else _hash_digest
+        return NativeFunction("digest", lambda *a, **k: method(instance, *a, **k))
+    if name == "hexdigest":
+        method = _hash_xof_hexdigest if state.xof else _hash_hexdigest
+        return NativeFunction("hexdigest", lambda *a, **k: method(instance, *a, **k))
+    if name == "copy":
+        return NativeFunction("copy", lambda *a, **k: _hash_copy(instance, *a, **k))
+    raise AttributeError(f"'{state.type_name}' object has no attribute {name!r}")
+
+
+def _hash_setattr(instance: Any, name: str, value: Any) -> None:
+    del value
+    state = _hash_state(instance)
+    if name in ("name", "digest_size", "block_size"):
+        raise AttributeError(f"attribute '{name}' of '{state.type_name}' objects is not writable")
+    raise AttributeError(
+        f"'{state.type_name}' object has no attribute {name!r} "
+        "and no __dict__ for setting new attributes"
+    )
+
+
+def _hash_cannot_construct(interp: Any, cls: Any, *args: Any, **kwargs: Any) -> Any:
+    del interp, args, kwargs
+    raise TypeError(f"cannot create '{cls.name}' instances")
+
+
+def _hash_hooks(xof: bool, type_name: str) -> dict[str, Any]:
+    hooks: dict[str, Any] = {
+        "__getattr__": NativeFunction("__getattr__", _hash_getattr),
+        "__setattr__": NativeFunction("__setattr__", _hash_setattr),
+        "__repr__": NativeFunction("__repr__", _hash_repr),
+        "__new__": NativeFunction(
+            "__new__", lambda cls, *a, **k: _hash_cannot_construct(None, cls, *a, **k)
+        ),
+    }
+    del type_name
+    return hooks
+
+
+def _blake2_hooks(kind: str, interp: Any) -> dict[str, Any]:
+    """One `_blake2` class: its constructor plus the hash methods it shares."""
+    hooks = _hash_hooks(False, f"_blake2.{kind}")
+    hooks.update(_BLAKE2_CONSTANTS[kind])
+    hooks["__new__"] = NativeFunction(
+        "__new__", lambda cls, *a, **k: _blake2_construct(interp, kind, cls, a, k)
+    )
+    hooks["__init__"] = NativeFunction("__init__", lambda instance, *a, **k: None)
+    return hooks
+
+
+def _blake2_construct(interp: Any, kind: str, cls: Any, args: tuple[Any, ...], kwargs: Any) -> Any:
+    """`blake2b(...)`/`blake2s(...)`, converting and checking in CPython's order."""
+    if len(args) > 1:
+        raise TypeError(f"{kind}() takes at most 1 positional argument ({len(args)} given)")
+    keywords = (
+        "data",
+        "digest_size",
+        "key",
+        "salt",
+        "person",
+        "fanout",
+        "depth",
+        "leaf_size",
+        "node_offset",
+        "node_depth",
+        "inner_size",
+        "last_node",
+        "usedforsecurity",
+        "string",
+    )
+    total = len(args) + len(kwargs)
+    if total > len(keywords):
+        raise TypeError(f"{kind}() takes at most {len(keywords)} arguments ({total} given)")
+    given = dict(kwargs)
+    for key in given:
+        if key not in keywords:
+            raise TypeError(f"{kind}() got an unexpected keyword argument {key!r}")
+    if args:
+        if "data" in given:
+            raise TypeError(f"{kind}() got multiple values for argument 'data'")
+        given["data"] = args[0]
+    max_digest = _BLAKE2_CONSTANTS[kind]["MAX_DIGEST_SIZE"]
+    salt_size = _BLAKE2_CONSTANTS[kind]["SALT_SIZE"]
+    max_offset = 2**64 - 1 if kind == "blake2b" else 2**48 - 1
+    digest_size = max_digest if "digest_size" not in given else _hash_int(given["digest_size"])
+    for buffer_name in ("key", "salt", "person"):
+        if buffer_name in given:
+            _blake2_bytes(given[buffer_name])
+    fanout = 1 if "fanout" not in given else _hash_int(given["fanout"])
+    depth = 1 if "depth" not in given else _hash_int(given["depth"])
+    leaf_size = (
+        0 if "leaf_size" not in given else _hash_unsigned(given["leaf_size"], "unsigned long")
+    )
+    node_offset = (
+        0
+        if "node_offset" not in given
+        else _hash_unsigned(given["node_offset"], "unsigned long long")
+    )
+    node_depth = 0 if "node_depth" not in given else _hash_int(given["node_depth"])
+    inner_size = 0 if "inner_size" not in given else _hash_int(given["inner_size"])
+    last_node = bool(given.get("last_node", False))
+    bool(given.get("usedforsecurity", True))
+    data = given.get("data", _MISSING)
+    string = given.get("string", _MISSING)
+    if data is not _MISSING and string is not _MISSING:
+        raise TypeError(_DATA_STRING_MESSAGE)
+    initial = data if data is not _MISSING else string
+    if not 1 <= digest_size <= max_digest:
+        raise ValueError(
+            f"digest_size for {kind} must be between 1 and {max_digest} bytes, got {digest_size}"
+        )
+    key = _blake2_bytes(given.get("key", b""))
+    salt = _blake2_bytes(given.get("salt", b""))
+    person = _blake2_bytes(given.get("person", b""))
+    if len(key) > max_digest:
+        raise ValueError(f"maximum key length is {max_digest} bytes, got {len(key)}")
+    if len(salt) > salt_size:
+        raise ValueError(f"maximum salt length is {salt_size} bytes, got {len(salt)}")
+    if len(person) > salt_size:
+        raise ValueError(f"maximum person length is {salt_size} bytes, got {len(person)}")
+    if not 0 <= fanout <= 255:
+        raise ValueError("'fanout' must be between 0 and 255")
+    if not 1 <= depth <= 255:
+        raise ValueError("'depth' must be between 1 and 255")
+    if leaf_size >= 2**32:
+        raise OverflowError("'leaf_size' is too large")
+    if not 0 <= node_depth <= 255:
+        raise ValueError("'node_depth' must be between 0 and 255")
+    if not 0 <= inner_size <= max_digest:
+        raise ValueError(f"'inner_size' must be between 0 and {max_digest}")
+    if node_offset > max_offset:
+        raise OverflowError("'node_offset' is too large")
+    factory = _hash_core.Blake2b if kind == "blake2b" else _hash_core.Blake2s
+    core = factory(
+        digest_size=digest_size,
+        key=key,
+        salt=salt,
+        person=person,
+        fanout=fanout,
+        depth=depth,
+        leaf_size=leaf_size,
+        node_offset=node_offset,
+        node_depth=node_depth,
+        inner_size=inner_size,
+        last_node=last_node,
+    )
+    if initial is not _MISSING:
+        core.update(_hash_bytes(initial))
+    instance = SandboxInstance(cls)
+    instance.attrs["_hash"] = _HashState(kind, core, f"_blake2.{kind}", False, kind)
+    return instance
+
+
+def _openssl_constructor(name: str, spec: tuple[str, Any, str, bool], cls: Any) -> Any:
+    """One `_hashlib` constructor: `data=b'', *, usedforsecurity=True, string=None`."""
+
+    def call(*args: Any, **kwargs: Any) -> Any:
+        c_name = spec[0]
+        if len(args) > 1:
+            raise TypeError(f"{c_name}() takes at most 1 positional argument ({len(args)} given)")
+        total = len(args) + len(kwargs)
+        if total > 3:
+            kind = "arguments" if args else "keyword arguments"
+            raise TypeError(f"{c_name}() takes at most 3 {kind} ({total} given)")
+        given = dict(kwargs)
+        if args:
+            if "data" in given:
+                raise TypeError(f"{c_name}() got multiple values for argument 'data'")
+            given["data"] = args[0]
+        for key in given:
+            if key not in ("data", "usedforsecurity", "string"):
+                raise TypeError(f"{c_name}() got an unexpected keyword argument {key!r}")
+        data = given.get("data", _MISSING)
+        string = given.get("string", _MISSING)
+        if data is not _MISSING and string is not _MISSING:
+            raise TypeError(_DATA_STRING_MESSAGE)
+        initial = data if data is not _MISSING else string
+        state = _HashState(name, spec[1](), spec[2], spec[3], "HASH")
+        if initial is not _MISSING:
+            state.core.update(_hash_bytes(initial))
+        instance = SandboxInstance(cls)
+        instance.attrs["_hash"] = state
+        return instance
+
+    return call
+
+
+def _hashlib_new(interp: Any, classes: dict[str, Any], args: tuple[Any, ...], kwargs: Any) -> Any:
+    """`hashlib.new()`: BLAKE2 names to their constructors, everything else to `_hashlib`."""
+    given = dict(kwargs)
+    if "name" in given:
+        if args:
+            raise TypeError("__hash_new() got multiple values for argument 'name'")
+        name = given.pop("name")
+        rest = ()
+    elif args:
+        name = args[0]
+        rest = args[1:]
+    else:
+        raise TypeError("__hash_new() missing 1 required positional argument: 'name'")
+    kind = _blake2_kind(name) if isinstance(name, str) else None
+    if kind is not None:
+        return _blake2_construct(interp, kind, classes[kind], rest, given)
+    if len(rest) > 1:
+        raise TypeError(f"new() takes at most 2 positional arguments ({len(rest) + 1} given)")
+    total = 1 + len(rest) + len(given)
+    if total > 4:
+        raise TypeError(f"new() takes at most 4 arguments ({total} given)")
+    if not isinstance(name, str):
+        raise TypeError(f"new() argument 'name' must be str, not {_type_of(name)}")
+    for key in given:
+        if key not in ("data", "usedforsecurity", "string"):
+            raise TypeError(f"new() got an unexpected keyword argument {key!r}")
+    data = rest[0] if rest else given.get("data", _MISSING)
+    string = given.get("string", _MISSING)
+    if rest and "data" in given:
+        raise TypeError("new() got multiple values for argument 'data'")
+    if data is not _MISSING and string is not _MISSING:
+        raise TypeError(_DATA_STRING_MESSAGE)
+    initial = data if data is not _MISSING else string
+    # The data is converted before the name is resolved, as `_hashlib.new` does.
+    payload = None if initial is _MISSING else _hash_bytes(initial)
+    canonical = _hash_canonical(name)
     if canonical is None:
         raise ValueError(f"unsupported hash algorithm {name}")
-    return canonical
+    if canonical.startswith("blake2"):
+        hasher = _blake2_construct(interp, canonical, classes[canonical], (), {})
+        if payload is not None:
+            _hash_update(hasher, payload)
+        return hasher
+    spec = _HASH_ALGORITHMS[canonical]
+    state = _HashState(canonical, spec[1](), spec[2], spec[3], "HASH")
+    if payload is not None:
+        state.core.update(payload)
+    instance = SandboxInstance(classes[spec[2]])
+    instance.attrs["_hash"] = state
+    return instance
 
 
-def _hashlib_new(interp: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-    parameters = ("name", "data", "string", "usedforsecurity")
-    if len(args) > 2:
-        raise TypeError(f"new() takes at most 2 arguments ({len(args)} given)")
-    bound = dict(zip(parameters, args, strict=False))
-    extra: dict[str, Any] = {}
-    for key, value in kwargs.items():
-        if key in bound:
-            raise TypeError(f"new() got multiple values for argument {key!r}")
-        if key in parameters:
-            bound[key] = value
-        else:
-            extra[key] = value
-    if "name" not in bound:
-        raise TypeError("new() missing 1 required positional argument: 'name'")
-    canonical = _hashlib_canonical(bound["name"])
-    data = bound.get("string", bound.get("data"))
-    blake = canonical.startswith("blake2")
-    for key in extra:
-        if not blake or key in ("data", "string"):
-            raise TypeError(f"new() got an unexpected keyword argument {key!r}")
-    factory = getattr(hashlib, canonical)
-    call_args = () if data is None else (data,)
-    return factory(*call_args, **extra)
+def _blake2_kind(name: str) -> str | None:
+    return name if name in ("blake2b", "blake2s") else None
 
 
-def _hashlib_pbkdf2_hmac(interp: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+def _hash_index(value: Any) -> int:
+    """Argument Clinic's `long` converter."""
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        if not -(2**63) <= value < 2**63:
+            raise OverflowError("Python int too large to convert to C long")
+        return value
+    raise TypeError(f"'{_type_of(value)}' object cannot be interpreted as an integer")
+
+
+def _hash_factory(canonical: str) -> tuple[Any, bool]:
+    """The core factory for an algorithm name, and whether it is a XOF."""
+    if canonical == "blake2b":
+        return _hash_core.Blake2b, False
+    if canonical == "blake2s":
+        return _hash_core.Blake2s, False
+    spec = _HASH_ALGORITHMS[canonical]
+    return spec[1], spec[3]
+
+
+def _hashlib_pbkdf2_hmac(interp: Any, args: tuple[Any, ...], kwargs: Any) -> bytes:
     parameters = ("hash_name", "password", "salt", "iterations", "dklen")
-    if len(args) > len(parameters):
-        raise TypeError(
-            f"pbkdf2_hmac() takes at most {len(parameters)} arguments ({len(args)} given)"
-        )
-    bound = dict(zip(parameters, args, strict=False))
+    total = len(args) + len(kwargs)
+    if total > len(parameters):
+        kind = "arguments" if args else "keyword arguments"
+        raise TypeError(f"pbkdf2_hmac() takes at most 5 {kind} ({total} given)")
+    given = dict(zip(parameters, args, strict=False))
     for key, value in kwargs.items():
-        if key in bound:
+        if key in given:
             raise TypeError(f"pbkdf2_hmac() got multiple values for argument {key!r}")
         if key not in parameters:
             raise TypeError(f"pbkdf2_hmac() got an unexpected keyword argument {key!r}")
-        bound[key] = value
-    for parameter in parameters[:4]:
-        if parameter not in bound:
-            raise TypeError(f"pbkdf2_hmac() missing required argument: '{parameter}'")
-    canonical = _hashlib_canonical(bound["hash_name"])
-    return hashlib.pbkdf2_hmac(
-        canonical, bound["password"], bound["salt"], bound["iterations"], bound.get("dklen")
-    )
+        given[key] = value
+    for position, parameter in enumerate(parameters[:4], 1):
+        if parameter not in given:
+            raise TypeError(
+                f"pbkdf2_hmac() missing required argument '{parameter}' (pos {position})"
+            )
+    name = given["hash_name"]
+    if not isinstance(name, str):
+        raise TypeError(f"pbkdf2_hmac() argument 'hash_name' must be str, not {_type_of(name)}")
+    password = _pbkdf2_bytes(given["password"])
+    salt = _pbkdf2_bytes(given["salt"])
+    iterations = _hash_index(given["iterations"])
+    canonical = _hash_canonical(name)
+    if canonical is None:
+        raise ValueError(f"unsupported hash algorithm {name}")
+    if iterations < 1:
+        raise ValueError("iteration value must be greater than 0.")
+    if iterations >= 2**31:
+        raise OverflowError("iteration value is too great.")
+    factory, xof = _hash_factory(canonical)
+    if "dklen" in given and given["dklen"] is not None:
+        dklen = _hash_index(given["dklen"])
+        if dklen >= 2**31:
+            raise OverflowError("key length is too great.")
+        dklen = max(0, dklen)
+    else:
+        dklen = factory().digest_size
+    if dklen == 0:
+        raise ValueError("key length must be greater than 0.")
+    if xof:
+        raise ValueError("[Provider routines] xof digests not allowed")
+    return _hash_core.pbkdf2(factory, password, salt, iterations, dklen)
+
+
+def _pbkdf2_bytes(value: Any) -> bytes:
+    if isinstance(value, bytes | bytearray):
+        return bytes(value)
+    raise TypeError(f"a bytes-like object is required, not '{_type_of(value)}'")
+
+
+#: The sandbox class per hash type, set up by `build_hashlib`.
+_HASHLIB_CLASSES: dict[str, Any] = {}
+
+
+def _hashlib_file_digest(interp: Any, args: tuple[Any, ...]) -> Any:
+    """`file_digest(fileobj, digest, /)`, reading through the sandbox object's own `read`."""
+    if len(args) != 2:
+        raise TypeError(f"file_digest() takes 2 positional arguments but {len(args)} given")
+    fileobj, digest = args
+    if isinstance(digest, str):
+        canonical = _hash_canonical(digest)
+        if canonical is None:
+            raise ValueError(f"unsupported hash algorithm {digest}")
+        if canonical.startswith("blake2"):
+            classes = _HASHLIB_CLASSES
+            hasher = _blake2_construct(interp, canonical, classes[canonical], (), {})
+        else:
+            spec = _HASH_ALGORITHMS[canonical]
+            hasher = SandboxInstance(_HASHLIB_CLASSES[spec[2]])
+            hasher.attrs["_hash"] = _HashState(canonical, spec[1](), spec[2], spec[3], "HASH")
+    elif callable(digest):
+        hasher = interp.call(digest, (), {}, None)
+    else:
+        raise TypeError(f"digest must be a hash name or constructor, not {_type_of(digest)}")
+    update = _hash_update
+    read = interp.getattr(fileobj, "read")
+    while True:
+        chunk = interp.call(read, (2**18,), {}, None)
+        if not chunk:
+            break
+        update(hasher, chunk)
+    return hasher
 
 
 def build_hashlib(interp: Any) -> SandboxModule:
-    attrs: dict[str, Any] = {
-        name: fn(name, _binascii_forward(getattr(hashlib, name))) for name in _HASHLIB_NAMES
+    hash_class = SandboxClass(
+        "_hashlib.HASH", "_hashlib.HASH", (), _hash_hooks(False, "_hashlib.HASH"), interp
+    )
+    xof_class = SandboxClass(
+        "_hashlib.HASHXOF", "_hashlib.HASHXOF", (), _hash_hooks(True, "_hashlib.HASHXOF"), interp
+    )
+    blake2b_class = SandboxClass(
+        "_blake2.blake2b", "_blake2.blake2b", (), _blake2_hooks("blake2b", interp), interp
+    )
+    blake2s_class = SandboxClass(
+        "_blake2.blake2s", "_blake2.blake2s", (), _blake2_hooks("blake2s", interp), interp
+    )
+    classes: dict[str, Any] = {
+        "_hashlib.HASH": hash_class,
+        "_hashlib.HASHXOF": xof_class,
+        "blake2b": blake2b_class,
+        "blake2s": blake2s_class,
     }
-    attrs["new"] = fn("new", lambda *args, **kwargs: _hashlib_new(interp, args, kwargs))
+    _HASHLIB_CLASSES.update(classes)
+    attrs: dict[str, Any] = {}
+    for name, spec in _HASH_ALGORITHMS.items():
+        cls = xof_class if spec[3] else hash_class
+        attrs[name] = fn(name, _openssl_constructor(name, spec, cls))
+    attrs["blake2b"] = blake2b_class
+    attrs["blake2s"] = blake2s_class
+    attrs["new"] = fn("new", lambda *args, **kwargs: _hashlib_new(interp, classes, args, kwargs))
     attrs["pbkdf2_hmac"] = fn(
         "pbkdf2_hmac", lambda *args, **kwargs: _hashlib_pbkdf2_hmac(interp, args, kwargs)
     )
-    attrs["algorithms_guaranteed"] = set(_HASHLIB_ALGORITHMS)
-    attrs["algorithms_available"] = set(_HASHLIB_ALGORITHMS)
+    attrs["file_digest"] = fn(
+        "file_digest", lambda *args, **kwargs: _hashlib_file_digest(interp, args)
+    )
+    names = frozenset(_HASH_ALGORITHMS) | {"blake2b", "blake2s"}
+    attrs["algorithms_guaranteed"] = set(names)
+    attrs["algorithms_available"] = set(names)
     return module("hashlib", attrs)
