@@ -1,0 +1,185 @@
+[
+  {
+    "constrained_sampling": null,
+    "description": "Read through a window.",
+    "name": "nested",
+    "parameters": {
+      "description": "A params model with a nested model and a nullable union.",
+      "properties": {
+        "path": {
+          "description": "File to read.",
+          "type": "string"
+        },
+        "tags": {
+          "description": "Filters.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "window": {
+          "properties": {
+            "mode": {
+              "enum": [
+                "rows",
+                "cols"
+              ],
+              "type": "string"
+            },
+            "start": {
+              "description": "First row.",
+              "maximum": 1000,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "path",
+        "window"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "constrained_sampling": {
+      "type": "grammar",
+      "variants": {
+        "openai": "root ::= \"ok\""
+      }
+    },
+    "description": "Same params, grammar-constrained.",
+    "name": "grammar",
+    "parameters": {
+      "description": "A params model with a nested model and a nullable union.",
+      "properties": {
+        "path": {
+          "description": "File to read.",
+          "type": "string"
+        },
+        "tags": {
+          "description": "Filters.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "window": {
+          "properties": {
+            "mode": {
+              "enum": [
+                "rows",
+                "cols"
+              ],
+              "type": "string"
+            },
+            "start": {
+              "description": "First row.",
+              "maximum": 1000,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "path",
+        "window"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "constrained_sampling": null,
+    "description": "Look up a forecast.",
+    "name": "lookup",
+    "parameters": {
+      "properties": {
+        "city": {
+          "description": "City name.",
+          "type": "string"
+        },
+        "days": {
+          "description": "How many days ahead.",
+          "type": "integer"
+        },
+        "units": {
+          "description": "Temperature units.",
+          "enum": [
+            "c",
+            "f"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "city"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "constrained_sampling": null,
+    "description": "A tool defined by an explicit JSON schema.",
+    "name": "raw_schema",
+    "parameters": {
+      "properties": {
+        "kind": {
+          "enum": [
+            "fast",
+            "deep"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "description": "What to search for.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "constrained_sampling": null,
+    "description": "Takes nothing discoverable.",
+    "name": "bare",
+    "parameters": {}
+  }
+]

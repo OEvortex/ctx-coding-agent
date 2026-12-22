@@ -77,9 +77,12 @@ the divergence is one the reference documents own, and `tests/test_divergences.p
 - **Generators have no `close`, `throw` or `gi_*` attributes** (`generators.md`).
 - **`__exit__` always receives `None`** as its traceback argument (`with.md`).
 
-Module answers differ from the reference in four places: `sys.platform` is `"pymonty"`, `this.s` is the decoded text
-rather than CPython's rot13 source, `typing` objects are the host's own (so a subscripted alias prints
-`typing.Optional[<class 'int'>]`), and `tomllib` reports `ValueError` where the reference reports `TOMLDecodeError`.
+Module answers differ from the reference in two places: `this.s` is the decoded text rather than CPython's rot13
+source, and `tomllib` reports `ValueError` where the reference reports `TOMLDecodeError`.
+`sys.modules` is also a snapshot taken when `sys` is first imported, where the reference rebuilds it on every read.
+`io`'s streams, `typing`'s markers and the `sys` snapshots are the port's own values, so nothing host-side is
+reachable through them, but `typing` only records spellings (`typing.List[int]`, `int | None`) until phase P4 brings
+the annotation machinery.
 
 ## Package layout
 

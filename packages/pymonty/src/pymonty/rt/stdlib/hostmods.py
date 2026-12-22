@@ -1,57 +1,808 @@
-"""Machine-level modules: ``sys``, ``typing``, ``io``, ``os`` and the phase stubs.
+"""Machine-level modules: ``sys``, ``os``, ``pathlib``, ``io``, ``typing`` and ``asyncio``.
 
-None of these may touch the real machine: ``sys`` reports the sandbox's own identity, ``io``
-offers the in-memory streams, ``os.path`` is the pure string algebra, and everything that needs a
-real file or process raises a ``NotImplementedError`` that names the phase which will add it.
+This file is the sandbox's outer boundary, so every name here answers one of three ways and
+nothing else:
+
+* a value the sandbox owns — the ``sys`` constants, ``io``'s in-memory streams, ``typing``'s inert
+  markers — computed from plain ints, strings and sandbox objects, so no host object, handle, path
+  or environment value reaches sandbox code;
+* a phase stub that refuses by *name*: everything needing a real file, directory or process raises
+  ``NotImplementedError`` naming phase P3 (virtual mounts), and everything needing the event loop
+  raises one naming phase P4;
+* an absence: a name the reference's ``docs/limitations/`` records as not implemented is simply not
+  in the module, so it raises ``AttributeError`` exactly as Monty's does.
+
+The reference is the contract: ``reff/crates/monty/src/modules/`` (``sys``, ``os``, ``os_path``,
+``pathlib``, ``_io``, ``typing``) with ``reff/docs/limitations/`` for ``sys``, ``os``, ``io``,
+``open``, ``pathlib``, ``typing``, ``asyncio`` and ``modules``. The only host code left is
+``posixpath``'s pure string algebra, which is CPython's own and what Monty vendors; nothing here
+touches a file, a directory, a process or the host environment.
 """
 
 from __future__ import annotations
 
-import io as _host_io
 import posixpath
-import sys as _host_sys
-import types
-import typing
 from typing import Any
 
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 from pymonty.rt.stdlib._facade import SandboxModule, expose, fn, klass, module
 
-_TYPING_NAMES = [
-    "Any",
-    "AnyStr",
-    "Callable",
-    "ClassVar",
-    "Dict",
-    "Final",
-    "FrozenSet",
-    "Generator",
-    "Generic",
-    "Iterable",
-    "Iterator",
-    "List",
-    "Literal",
-    "Mapping",
-    "MutableMapping",
-    "MutableSequence",
-    "NamedTuple",
-    "NewType",
-    "NoReturn",
-    "Never",
-    "Optional",
-    "Protocol",
-    "Sequence",
-    "Set",
-    "Tuple",
-    "Type",
-    "TypeVar",
-    "TypedDict",
-    "Union",
-    "cast",
-    "get_args",
-    "get_origin",
-    "overload",
-]
+#: ``sys.maxsize``: the 64-bit ceiling on every host, as the reference pins it.
+MAXSIZE = 2**63 - 1
+
+#: ``sys.maxunicode``: the largest code point.
+MAXUNICODE = 0x10FFFF
+
+#: CPython release this port targets, so version-gated code reads what it expects.
+PYTHON_VERSION = (3, 15, 3, "final", 0)
+
+#: ``sys.hexversion``: the packed form of :data:`PYTHON_VERSION`.
+HEXVERSION = (3 << 24) | (15 << 16) | (3 << 8) | 0xF0
+
+#: ``sys.api_version``: CPython 3.15's C API version. There is no C API to load against.
+API_VERSION = 1013
+
+#: ``io.DEFAULT_BUFFER_SIZE``: CPython's value, which nothing here has to honour.
+DEFAULT_BUFFER_SIZE = 8192
+
+
+# -- refusals ---------------------------------------------------------------
+
+
+def _refuse(name: str, phase: str, what: str) -> Any:
+    """A callable that refuses, by name, with the phase that will implement it."""
+
+    def stub(*args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        raise MontyExit(
+            EXCEPTION_CLASSES["NotImplementedError"](f"{name}() {what}, added in phase {phase}")
+        )
+
+    return stub
+
+
+def _qualify(cls: type, module_name: str, qualname: str, name: str | None = None) -> type:
+    """Name a native class the way the sandbox's own module does, never by this file's path."""
+    cls.__module__ = module_name
+    cls.__qualname__ = qualname
+    cls.__name__ = qualname if name is None else name
+    return cls
+
+
+# -- named tuples -----------------------------------------------------------
+
+
+class _Struct:
+    """The named-tuple shape the ``sys`` snapshots use: fields, indexing, ``len``, CPython's repr.
+
+    Laid out with ``__slots__`` and kept free of any host-side type so ``sys.flags`` reaches
+    sandbox code as data (ints, bools and strings) rather than as a live host object.
+    """
+
+    __slots__ = ("_fields", "_named", "_values")
+
+    def __init__(self, named: str, fields: tuple[str, ...], values: tuple[Any, ...]) -> None:
+        self._named = named
+        self._fields = tuple(fields)
+        self._values = tuple(values)
+
+    def __getattr__(self, name: str) -> Any:
+        for field, value in zip(self._fields, self._values, strict=True):
+            if field == name:
+                return value
+        raise AttributeError(name)
+
+    def _asdict(self) -> dict[str, Any]:
+        return dict(zip(self._fields, self._values, strict=True))
+
+    def _replace(self, **changes: Any) -> _Struct:
+        unknown = sorted(set(changes) - set(self._fields))
+        if unknown:
+            raise MontyExit(
+                EXCEPTION_CLASSES["ValueError"](f"Got unexpected field names: {unknown!r}")
+            )
+        values = tuple(
+            changes.get(field, value)
+            for field, value in zip(self._fields, self._values, strict=True)
+        )
+        return _Struct(self._named, self._fields, values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __getitem__(self, index: Any) -> Any:
+        return self._values[index]
+
+    def __iter__(self) -> Any:
+        return iter(self._values)
+
+    def __eq__(self, other: Any) -> Any:
+        if isinstance(other, _Struct):
+            return self._named == other._named and self._values == other._values
+        if isinstance(other, tuple):
+            return self._values == other
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(self._values)
+
+    def __repr__(self) -> str:
+        pairs = ", ".join(
+            f"{field}={value!r}" for field, value in zip(self._fields, self._values, strict=True)
+        )
+        return f"{self._named}({pairs})"
+
+
+def _struct_type(named: str) -> type:
+    """One named-tuple type per snapshot, named as CPython names a structseq (``sys.flags``)."""
+    return _qualify(type("_Struct", (_Struct,), {}), "sys", named.rsplit(".", 1)[-1])
+
+
+_FLOAT_INFO = _struct_type("sys.float_info")(
+    "sys.float_info",
+    (
+        "max",
+        "max_exp",
+        "max_10_exp",
+        "min",
+        "min_exp",
+        "min_10_exp",
+        "dig",
+        "mant_dig",
+        "epsilon",
+        "radix",
+        "rounds",
+    ),
+    (
+        1.7976931348623157e308,
+        1024,
+        308,
+        2.2250738585072014e-308,
+        -1021,
+        -307,
+        15,
+        53,
+        2.220446049250313e-16,
+        2,
+        1,
+    ),
+)
+
+_FLAGS = _struct_type("sys.flags")(
+    "sys.flags",
+    (
+        "debug",
+        "inspect",
+        "interactive",
+        "optimize",
+        "dont_write_bytecode",
+        "no_user_site",
+        "no_site",
+        "ignore_environment",
+        "verbose",
+        "bytes_warning",
+        "quiet",
+        "hash_randomization",
+        "isolated",
+        "dev_mode",
+        "utf8_mode",
+        "warn_default_encoding",
+        "safe_path",
+        "int_max_str_digits",
+    ),
+    (0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, False, 1, 0, False, 4300),
+)
+
+
+class _Stdout:
+    """``sys.stdout``: opaque and method-less, so ``.write()`` and ``.flush()`` are absent."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<sys.stdout>"
+
+
+class _Stderr:
+    """``sys.stderr``: the same marker, naming the other stream."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<sys.stderr>"
+
+
+_qualify(_Stdout, "sys", "Stdout")
+_qualify(_Stderr, "sys", "Stderr")
+
+
+# -- sys --------------------------------------------------------------------
+
+
+def build_sys(interp: Any) -> SandboxModule:
+    attrs: dict[str, Any] = {
+        # Identity: the sandbox reports itself, never the host OS or interpreter. `platform` is
+        # the reference's own string, so a snippet branching on it takes the same branch here.
+        "platform": "monty",
+        "version": "3.15.3 (pymonty)",
+        "version_info": _struct_type("sys.version_info")(
+            "sys.version_info",
+            ("major", "minor", "micro", "releaselevel", "serial"),
+            PYTHON_VERSION,
+        ),
+        "hexversion": HEXVERSION,
+        "api_version": API_VERSION,
+        "copyright": "pymonty: a sandboxed Python subset, no host access",
+        "builtin_module_names": _builtin_module_names(),
+        # Only this port's own script name: a host directory never reaches argv[0].
+        "argv": ["main.py"],
+        "lazy_modules": set(),
+        # Numeric and text limits of the values the sandbox actually stores.
+        "maxsize": MAXSIZE,
+        "maxunicode": MAXUNICODE,
+        "byteorder": "little",
+        "float_info": _FLOAT_INFO,
+        "float_repr_style": "short",
+        # No install tree, no bytecode cache and no ABI exists, so these report "unknown".
+        "executable": "",
+        "prefix": "",
+        "exec_prefix": "",
+        "base_prefix": "",
+        "base_exec_prefix": "",
+        "platlibdir": "lib",
+        "abiflags": "",
+        "dont_write_bytecode": True,
+        "pycache_prefix": None,
+        "flags": _FLAGS,
+        # Streams: there is no standard input, and the writers are markers only.
+        "stdin": None,
+        "__stdin__": None,
+        "stdout": _Stdout(),
+        "stderr": _Stderr(),
+    }
+    built = module("sys", attrs)
+    # A copy of the session's module cache, taken as this module is built: later imports do not
+    # update an earlier copy, and mutating it does not change the cache (docs/limitations/sys.md).
+    cached = dict(interp._modules)
+    cached["sys"] = built
+    attrs["modules"] = cached
+    return built
+
+
+def _builtin_module_names() -> tuple[str, ...]:
+    """The importable names, from the same table the import gate consults."""
+    from pymonty.rt.modules import available
+
+    return tuple(sorted(available()))
+
+
+# -- io: the in-memory streams ----------------------------------------------
+
+
+class _UnsupportedOperation(OSError, ValueError):
+    """``io.UnsupportedOperation``: an ``OSError`` and a ``ValueError``, as CPython defines it."""
+
+
+def _closed(message: str = "I/O operation on closed file") -> MontyExit:
+    return MontyExit(EXCEPTION_CLASSES["ValueError"](message))
+
+
+def _type_name(value: Any) -> str:
+    return type(value).__name__
+
+
+class _Stream:
+    """The part of ``io.IOBase`` the two in-memory streams share."""
+
+    __slots__ = ("_closed",)
+
+    def _check_closed(self, *, trailing: bool = False) -> None:
+        if self._closed:
+            raise _closed(
+                "I/O operation on closed file." if trailing else "I/O operation on closed file"
+            )
+
+    def close(self) -> None:
+        self._closed = True
+
+    def flush(self) -> None:
+        """CPython's ``flush()`` on a closed in-memory stream is a no-op, not an error."""
+
+    def readable(self) -> bool:
+        return True
+
+    def writable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def isatty(self) -> bool:
+        return False
+
+    def __enter__(self) -> Any:
+        self._check_closed()
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        del exc_info
+        self.close()
+
+    def __repr__(self) -> str:
+        name = type(self).__name__.lstrip("_")
+        return f"<_io.{name} object at {id(self):#x}>"
+
+    def __iter__(self) -> Any:
+        return self
+
+    def readline(self, size: Any = -1) -> Any:
+        """The line reader each buffer supplies; declared here so ``__next__`` can delegate."""
+        raise NotImplementedError
+
+    def __next__(self) -> Any:
+        line = self.readline()
+        if not line:
+            raise StopIteration
+        return line
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+
+class _StringIO(_Stream):
+    """``io.StringIO``: a text buffer with CPython's newline handling and no ``__dict__``."""
+
+    __slots__ = ("_buffer", "_newline", "_pos")
+
+    def __init__(self, initial_value: Any = "", newline: Any = "\n") -> None:
+        if newline not in (None, "", "\n", "\r", "\r\n"):
+            raise MontyExit(EXCEPTION_CLASSES["ValueError"](f"illegal newline value: {newline!r}"))
+        self._newline = newline
+        self._closed = False
+        self._buffer = ""
+        self._pos = 0
+        if initial_value is not None:
+            if not isinstance(initial_value, str):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"initial_value must be str or None, not {_type_name(initial_value)}"
+                    )
+                )
+            self.write(initial_value)
+            self._pos = 0
+
+    # Newline translation happens on the way in only, as CPython's StringIO does.
+    def _translate(self, text: str) -> str:
+        if self._newline is None:
+            return text.replace("\r\n", "\n").replace("\r", "\n")
+        if self._newline in ("", "\n"):
+            return text
+        return text.replace("\n", self._newline)
+
+    def write(self, text: Any) -> int:
+        self._check_closed()
+        if not isinstance(text, str):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"string argument expected, got '{_type_name(text)}'"
+                )
+            )
+        written = len(text)
+        text = self._translate(text)
+        pos = self._pos
+        buffer = self._buffer
+        if pos > len(buffer):
+            buffer = buffer + "\0" * (pos - len(buffer))
+        self._buffer = buffer[:pos] + text + buffer[pos + len(text) :]
+        self._pos = pos + len(text)
+        return written
+
+    def writelines(self, lines: Any) -> None:
+        self._check_closed()
+        for line in lines:
+            self.write(line)
+
+    def read(self, size: Any = -1) -> str:
+        self._check_closed()
+        if size is None:
+            size = -1
+        if not isinstance(size, int):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"argument should be integer or None, not '{_type_name(size)}'"
+                )
+            )
+        if size < 0:
+            chunk = self._buffer[self._pos :]
+            self._pos = len(self._buffer)
+        else:
+            chunk = self._buffer[self._pos : self._pos + size]
+            self._pos += len(chunk)
+        return chunk
+
+    def readline(self, size: Any = -1) -> str:
+        self._check_closed()
+        if size is None:
+            size = -1
+        if not isinstance(size, int):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"argument should be integer or None, not '{_type_name(size)}'"
+                )
+            )
+        end = len(self._buffer) if size < 0 else min(self._pos + size, len(self._buffer))
+        stop = self._line_end(end)
+        chunk = self._buffer[self._pos : stop]
+        self._pos = stop
+        return chunk
+
+    def _line_end(self, end: int) -> int:
+        newline = self._newline
+        if newline is None:
+            markers: tuple[str, ...] = ("\r\n", "\r", "\n")
+        elif newline in ("", "\n"):
+            markers = ("\n",)
+        else:
+            markers = (newline,)
+        stop = end
+        for marker in markers:
+            index = self._buffer.find(marker, self._pos, stop)
+            if index >= 0 and index + len(marker) <= stop:
+                stop = index + len(marker)
+        return stop
+
+    def readlines(self, hint: Any = -1) -> list[str]:
+        self._check_closed()
+        lines: list[str] = []
+        total = 0
+        while True:
+            line = self.readline()
+            if not line:
+                return lines
+            lines.append(line)
+            total += len(line)
+            if hint is not None and hint > 0 and total >= hint:
+                return lines
+
+    def seek(self, pos: Any = 0, whence: Any = 0) -> int:
+        self._check_closed()
+        if not isinstance(pos, int):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"argument should be integer or None, not '{_type_name(pos)}'"
+                )
+            )
+        if whence == 0:
+            target = pos
+        elif whence in (1, 2) and pos == 0:
+            target = self._pos if whence == 1 else len(self._buffer)
+        elif whence in (1, 2):
+            raise MontyExit(EXCEPTION_CLASSES["OSError"]("Can't do nonzero cur-relative seeks"))
+        else:
+            raise MontyExit(
+                EXCEPTION_CLASSES["ValueError"](f"Invalid whence ({whence}, should be 0, 1 or 2)")
+            )
+        if target < 0:
+            raise MontyExit(EXCEPTION_CLASSES["ValueError"](f"Negative seek position {target}"))
+        self._pos = target
+        return target
+
+    def tell(self) -> int:
+        self._check_closed()
+        return self._pos
+
+    def truncate(self, size: Any = None) -> int:
+        self._check_closed()
+        if size is None:
+            size = self._pos
+        if not isinstance(size, int):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"argument should be integer or None, not '{_type_name(size)}'"
+                )
+            )
+        if size < 0:
+            raise MontyExit(EXCEPTION_CLASSES["ValueError"](f"Negative size value {size}"))
+        buffer = self._buffer
+        if size > len(buffer):
+            buffer = buffer + "\0" * (size - len(buffer))
+        self._buffer = buffer[:size]
+        return size
+
+    def getvalue(self) -> str:
+        self._check_closed(trailing=True)
+        return self._buffer
+
+
+class _BytesIO(_Stream):
+    """``io.BytesIO``: a binary buffer over ``bytes``/``bytearray``, without ``getbuffer``."""
+
+    __slots__ = ("_buffer", "_pos")
+
+    def __init__(self, initial_bytes: Any = b"") -> None:
+        self._closed = False
+        self._buffer = b""
+        self._pos = 0
+        if initial_bytes is None:
+            return
+        if isinstance(initial_bytes, bytearray):
+            self._buffer = bytes(initial_bytes)
+        elif isinstance(initial_bytes, bytes):
+            self._buffer = initial_bytes
+        else:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"a bytes-like object is required, not '{_type_name(initial_bytes)}'"
+                )
+            )
+
+    def write(self, data: Any) -> int:
+        self._check_closed()
+        if isinstance(data, bytearray):
+            data = bytes(data)
+        elif not isinstance(data, bytes):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"a bytes-like object is required, not '{_type_name(data)}'"
+                )
+            )
+        pos = self._pos
+        buffer = self._buffer
+        if pos > len(buffer):
+            buffer = buffer + b"\0" * (pos - len(buffer))
+        self._buffer = buffer[:pos] + data + buffer[pos + len(data) :]
+        self._pos = pos + len(data)
+        return len(data)
+
+    def writelines(self, lines: Any) -> None:
+        self._check_closed()
+        for line in lines:
+            self.write(line)
+
+    def read(self, size: Any = -1) -> bytes:
+        self._check_closed()
+        if size is None:
+            size = -1
+        if not isinstance(size, int):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"argument should be integer or None, not '{_type_name(size)}'"
+                )
+            )
+        if size < 0:
+            chunk = self._buffer[self._pos :]
+            self._pos = len(self._buffer)
+        else:
+            chunk = self._buffer[self._pos : self._pos + size]
+            self._pos += len(chunk)
+        return chunk
+
+    def readline(self, size: Any = -1) -> bytes:
+        self._check_closed()
+        if size is None:
+            size = -1
+        if not isinstance(size, int):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"argument should be integer or None, not '{_type_name(size)}'"
+                )
+            )
+        end = len(self._buffer) if size < 0 else min(self._pos + size, len(self._buffer))
+        index = self._buffer.find(b"\n", self._pos, end)
+        stop = index + 1 if index >= 0 else end
+        chunk = self._buffer[self._pos : stop]
+        self._pos = stop
+        return chunk
+
+    def readlines(self, hint: Any = -1) -> list[bytes]:
+        self._check_closed()
+        lines: list[bytes] = []
+        total = 0
+        while True:
+            line = self.readline()
+            if not line:
+                return lines
+            lines.append(line)
+            total += len(line)
+            if hint is not None and hint > 0 and total >= hint:
+                return lines
+
+    def seek(self, pos: Any = 0, whence: Any = 0) -> int:
+        self._check_closed()
+        if not isinstance(pos, int):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"argument should be integer or None, not '{_type_name(pos)}'"
+                )
+            )
+        if whence == 0:
+            target = pos
+        elif whence == 1:
+            target = self._pos + pos
+        elif whence == 2:
+            target = len(self._buffer) + pos
+        else:
+            raise MontyExit(
+                EXCEPTION_CLASSES["ValueError"](f"invalid whence ({whence}, should be 0, 1 or 2)")
+            )
+        if target < 0:
+            raise MontyExit(EXCEPTION_CLASSES["ValueError"](f"Negative seek position {target}"))
+        self._pos = target
+        return target
+
+    def tell(self) -> int:
+        self._check_closed()
+        return self._pos
+
+    def truncate(self, size: Any = None) -> int:
+        self._check_closed()
+        if size is None:
+            size = self._pos
+        if not isinstance(size, int):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"argument should be integer or None, not '{_type_name(size)}'"
+                )
+            )
+        if size < 0:
+            raise MontyExit(EXCEPTION_CLASSES["ValueError"](f"Negative size value {size}"))
+        buffer = self._buffer
+        if size > len(buffer):
+            buffer = buffer + b"\0" * (size - len(buffer))
+        self._buffer = buffer[:size]
+        return size
+
+    def getvalue(self) -> bytes:
+        self._check_closed(trailing=True)
+        return self._buffer
+
+
+_qualify(_StringIO, "_io", "StringIO", "_io.StringIO")
+_qualify(_BytesIO, "_io", "BytesIO", "_io.BytesIO")
+_qualify(_UnsupportedOperation, "io", "UnsupportedOperation")
+
+
+def _file_type(name: str) -> type:
+    """``open()``'s classes, present for ``type()``/``isinstance()``, impossible to construct."""
+
+    class _FileObject:
+        __slots__ = ()
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            del args, kwargs
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"cannot create '_io.{name}' instances")
+            )
+
+        def __repr__(self) -> str:
+            return f"<class '_io.{name}'>"
+
+    return _qualify(_FileObject, "io", name)
+
+
+def build_io(interp: Any) -> SandboxModule:
+    attrs = _io_attrs(interp)
+    attrs.update({"SEEK_SET": 0, "SEEK_CUR": 1, "SEEK_END": 2})
+    return module("io", attrs)
+
+
+def build_under_io(interp: Any) -> SandboxModule:
+    return module("_io", _io_attrs(interp))
+
+
+def _io_attrs(interp: Any) -> dict[str, Any]:
+    """The native half of ``io``; ``io`` adds the ``SEEK_*`` constants over this set."""
+    return {
+        "StringIO": klass(interp, "StringIO", _StringIO),
+        "BytesIO": klass(interp, "BytesIO", _BytesIO),
+        "TextIOWrapper": klass(interp, "_io.TextIOWrapper", _file_type("TextIOWrapper")),
+        "BufferedReader": klass(interp, "_io.BufferedReader", _file_type("BufferedReader")),
+        "BufferedWriter": klass(interp, "_io.BufferedWriter", _file_type("BufferedWriter")),
+        "BufferedRandom": klass(interp, "_io.BufferedRandom", _file_type("BufferedRandom")),
+        "UnsupportedOperation": klass(interp, "UnsupportedOperation", _UnsupportedOperation),
+        "BlockingIOError": EXCEPTION_CLASSES["BlockingIOError"],
+        "DEFAULT_BUFFER_SIZE": DEFAULT_BUFFER_SIZE,
+        "open": fn("open", _refuse("open", "P3", "needs virtual mounts and files")),
+        "open_code": fn("open_code", _refuse("open_code", "P3", "needs virtual mounts and files")),
+        "text_encoding": fn("text_encoding", _text_encoding),
+    }
+
+
+def _text_encoding(encoding: Any = None, stacklevel: Any = 1) -> str:
+    """``io.text_encoding``: every text stream here is UTF-8, so there is nothing to pick."""
+    del stacklevel
+    if encoding is not None and not isinstance(encoding, str):
+        raise MontyExit(
+            EXCEPTION_CLASSES["TypeError"](
+                f"text_encoding() argument must be str or None, not {_type_name(encoding)}"
+            )
+        )
+    return encoding or "utf-8"
+
+
+# -- os ---------------------------------------------------------------------
+
+#: ``os`` calls the reference answers through its mount table (``docs/limitations/os.md``).
+_OS_MOUNT_CALLS = (
+    "listdir",
+    "scandir",
+    "walk",
+    "stat",
+    "mkdir",
+    "makedirs",
+    "remove",
+    "unlink",
+    "rmdir",
+    "rename",
+    "replace",
+    "chdir",
+    "getcwd",
+    "getcwdb",
+    "urandom",
+)
+
+
+def build_os(interp: Any) -> SandboxModule:
+    attrs: dict[str, Any] = {
+        "path": _path_alias(interp),
+        # POSIX constants on every host: the sandbox's path model is POSIX-only.
+        "sep": "/",
+        "altsep": None,
+        "pathsep": ":",
+        "linesep": "\n",
+        "curdir": ".",
+        "pardir": "..",
+        "extsep": ".",
+        "devnull": "/dev/null",
+        "name": "posix",
+        # A plain dict, not an _Environ: no host variable is visible, and mutation goes nowhere.
+        "environ": {},
+        "fspath": fn("fspath", _fspath),
+        "getenv": fn("getenv", _getenv),
+    }
+    for name in _OS_MOUNT_CALLS:
+        attrs[name] = fn(name, _refuse(name, "P3", "needs virtual mounts and files"))
+    return module("os", attrs)
+
+
+def _fspath(path: Any) -> Any:
+    """``os.fspath``: ``str`` and ``bytes`` only, since the sandbox has no path-like protocol."""
+    if isinstance(path, str | bytes):
+        return path
+    raise MontyExit(
+        EXCEPTION_CLASSES["TypeError"](
+            f"expected str, bytes or os.PathLike object, not {_type_name(path)}"
+        )
+    )
+
+
+def _getenv(name: Any, default: Any = None) -> Any:
+    """``os.getenv``: no host environment is granted, so every lookup answers the default."""
+    del name
+    return default
+
+
+#: ``os.path`` calls the reference answers through ``os.stat``, the host environment or the mounts.
+_POSPATH_HOST_CALLS = (
+    "exists",
+    "isfile",
+    "isdir",
+    "islink",
+    "lexists",
+    "ismount",
+    "samefile",
+    "samestat",
+    "getsize",
+    "getmtime",
+    "getatime",
+    "getctime",
+    "realpath",
+    "expanduser",
+    "expandvars",
+    "abspath",
+    "relpath",
+)
 
 _POSIXPATH_NAMES = [
     "join",
@@ -73,130 +824,13 @@ _POSIXPATH_NAMES = [
     "defpath",
 ]
 
-_IO_NAMES = [
-    "StringIO",
-    "BytesIO",
-    "SEEK_SET",
-    "SEEK_CUR",
-    "SEEK_END",
-    "UnsupportedOperation",
-    "DEFAULT_BUFFER_SIZE",
-]
-
-
-def _phase(name: str, phase: str, what: str) -> Any:
-    def stub(*args: Any, **kwargs: Any) -> Any:
-        del args, kwargs
-        raise MontyExit(
-            EXCEPTION_CLASSES["NotImplementedError"](
-                f"{name}() {what}, which arrive in phase {phase}"
-            )
-        )
-
-    return stub
-
-
-def build_sys(interp: Any) -> SandboxModule:
-    attrs: dict[str, Any] = {
-        "platform": "pymonty",
-        "version": "3.13 (pymonty sandbox)",
-        "version_info": (3, 13, 0, "final", 0),
-        "hexversion": 0x030D00F0,
-        "api_version": 1013,
-        "copyright": "pymonty: a sandboxed Python subset, no host access",
-        "maxsize": _host_sys.maxsize,
-        "maxunicode": 0x10FFFF,
-        "byteorder": "little" if _host_sys.byteorder == "little" else "big",
-        "float_repr_style": "short",
-        "float_info": types.SimpleNamespace(
-            max=_host_sys.float_info.max,
-            min=_host_sys.float_info.min,
-            epsilon=_host_sys.float_info.epsilon,
-            dig=_host_sys.float_info.dig,
-            mant_dig=_host_sys.float_info.mant_dig,
-            max_exp=_host_sys.float_info.max_exp,
-            min_exp=_host_sys.float_info.min_exp,
-            max_10_exp=_host_sys.float_info.max_10_exp,
-            min_10_exp=_host_sys.float_info.min_10_exp,
-            radix=_host_sys.float_info.radix,
-            rounds=_host_sys.float_info.rounds,
-        ),
-        "argv": [],
-        "executable": "",
-        "prefix": "",
-        "base_prefix": "",
-        "builtin_module_names": (),
-        "modules": {},
-        "setrecursionlimit": fn("setrecursionlimit", _setrecursionlimit(interp)),
-    }
-    return module("sys", attrs)
-
-
-def _setrecursionlimit(interp: Any) -> Any:
-    def setrecursionlimit(limit: Any) -> None:
-        interp.max_depth = int(limit)
-
-    return setrecursionlimit
-
-
-def build_typing(interp: Any) -> SandboxModule:
-    """Typing objects stay raw: ``Optional[int]`` is a host subscription, not a sandbox call."""
-    del interp
-    return module("typing", {name: getattr(typing, name) for name in _TYPING_NAMES})
-
-
-def build_io(interp: Any) -> SandboxModule:
-    attrs = {
-        "StringIO": klass(interp, "StringIO", _host_io.StringIO),
-        "BytesIO": klass(interp, "BytesIO", _host_io.BytesIO),
-        "SEEK_SET": _host_io.SEEK_SET,
-        "SEEK_CUR": _host_io.SEEK_CUR,
-        "SEEK_END": _host_io.SEEK_END,
-        "UnsupportedOperation": _host_io.UnsupportedOperation,
-        "DEFAULT_BUFFER_SIZE": _host_io.DEFAULT_BUFFER_SIZE,
-        "open": fn("open", _phase("open", "P3", "needs virtual mounts and files")),
-    }
-    return module("io", attrs)
-
-
-def build_under_io(interp: Any) -> SandboxModule:
-    built = build_io(interp)
-    built.name = "_io"
-    return built
-
 
 def build_posixpath(interp: Any) -> SandboxModule:
-    return module("posixpath", expose(interp, posixpath, _POSIXPATH_NAMES))
-
-
-def build_os(interp: Any) -> SandboxModule:
-    path_module = _path_alias(interp)
-    attrs: dict[str, Any] = {
-        "path": path_module,
-        "sep": "/",
-        "pathsep": ":",
-        "linesep": "\n",
-        "curdir": ".",
-        "pardir": "..",
-        "extsep": ".",
-        "devnull": "/dev/null",
-        "name": "posix",
-        "environ": {},
-        "getcwd": fn("getcwd", _phase("getcwd", "P3", "needs mounts")),
-        "getenv": fn("getenv", _getenv()),
-        "listdir": fn("listdir", _phase("listdir", "P3", "needs mounts")),
-        "stat": fn("stat", _phase("stat", "P3", "needs mounts")),
-        "mkdir": fn("mkdir", _phase("mkdir", "P3", "needs mounts")),
-        "makedirs": fn("makedirs", _phase("makedirs", "P3", "needs mounts")),
-        "remove": fn("remove", _phase("remove", "P3", "needs mounts")),
-        "unlink": fn("unlink", _phase("unlink", "P3", "needs mounts")),
-        "rmdir": fn("rmdir", _phase("rmdir", "P3", "needs mounts")),
-        "rename": fn("rename", _phase("rename", "P3", "needs mounts")),
-        "replace": fn("replace", _phase("replace", "P3", "needs mounts")),
-        "urandom": fn("urandom", _phase("urandom", "P3", "needs host entropy")),
-        "system": fn("system", _phase("system", "P3", "needs host processes")),
-    }
-    return module("os", attrs)
+    attrs = expose(interp, posixpath, _POSIXPATH_NAMES)
+    for name in _POSPATH_HOST_CALLS:
+        attrs[name] = fn(name, _refuse(f"os.path.{name}", "P3", "needs virtual mounts and files"))
+    attrs["supports_unicode_filenames"] = False
+    return module("posixpath", attrs)
 
 
 def _path_alias(interp: Any) -> SandboxModule:
@@ -210,36 +844,313 @@ def _path_alias(interp: Any) -> SandboxModule:
     return built
 
 
-def _getenv() -> Any:
-    def getenv(name: Any, default: Any = None) -> Any:
-        del name
-        return default
+# -- pathlib ----------------------------------------------------------------
 
-    return getenv
+
+class _Path:
+    """``pathlib.Path``: waiting for the virtual filesystem, so every construction names P3."""
+
+    __slots__ = ()
+
+    def __init__(self, *parts: Any) -> None:
+        del parts
+        raise MontyExit(
+            EXCEPTION_CLASSES["NotImplementedError"](
+                "Path() needs virtual mounts and files, added in phase P3"
+            )
+        )
+
+    def __repr__(self) -> str:
+        return "<class 'PosixPath'>"
+
+
+_qualify(_Path, "pathlib", "Path")
 
 
 def build_pathlib(interp: Any) -> SandboxModule:
-    del interp
-    return module(
-        "pathlib",
-        {
-            "Path": fn("Path", _phase("Path", "P3", "needs virtual mounts")),
-            "PurePath": fn("PurePath", _phase("PurePath", "P3", "needs virtual mounts")),
-            "PosixPath": fn("PosixPath", _phase("PosixPath", "P3", "needs virtual mounts")),
-        },
+    # Only Path is exported; the pure/windows spellings are not separate names
+    # (docs/limitations/pathlib.md), though Path reports itself as PosixPath.
+    return module("pathlib", {"Path": klass(interp, "PosixPath", _Path)})
+
+
+# -- typing -----------------------------------------------------------------
+
+
+class _TypingMarker:
+    """An inert typing marker: usable as an annotation, never subscriptable."""
+
+    __slots__ = ("_spelling",)
+
+    def __init__(self, spelling: str) -> None:
+        self._spelling = spelling
+
+    def __getitem__(self, item: Any) -> Any:
+        del item
+        raise MontyExit(EXCEPTION_CLASSES["TypeError"](f"{self._spelling} is not subscriptable"))
+
+    def __repr__(self) -> str:
+        return self._spelling
+
+
+class _TypeVar:
+    """``typing.TypeVar``: an inert name, as Monty's typing has no resolution machinery."""
+
+    __slots__ = ("_name",)
+
+    def __init__(self, name: Any, *constraints: Any, **kwargs: Any) -> None:
+        del constraints, kwargs
+        if not isinstance(name, str):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"TypeVar() argument 'name' must be str, not {_type_name(name)}"
+                )
+            )
+        self._name = name
+
+    def __getitem__(self, item: Any) -> Any:
+        del item
+        raise MontyExit(EXCEPTION_CLASSES["TypeError"](f"{self!r} is not subscriptable"))
+
+    def __repr__(self) -> str:
+        return f"~{self._name}"
+
+
+class _Alias:
+    """A subscripted typing form, printed the way CPython prints it (``typing.List[int]``)."""
+
+    __slots__ = ("_form", "_items")
+
+    def __init__(self, form: _Form, items: tuple[Any, ...]) -> None:
+        self._form = form
+        self._items = items
+
+    def __getitem__(self, item: Any) -> Any:
+        del item
+        raise MontyExit(EXCEPTION_CLASSES["TypeError"](f"{self!r} is not subscriptable"))
+
+    def __eq__(self, other: Any) -> Any:
+        if isinstance(other, _Alias):
+            return self._form is other._form and self._items == other._items
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash((self._form._spelling, self._items))
+
+    def __repr__(self) -> str:
+        inner = ", ".join(_arg_repr(item) for item in self._items)
+        return f"{self._form._spelling}[{inner}]"
+
+
+class _Form:
+    """A generic typing form: subscripting it builds an :class:`_Alias`."""
+
+    __slots__ = ("_spelling",)
+
+    def __init__(self, spelling: str) -> None:
+        self._spelling = spelling
+
+    def __getitem__(self, item: Any) -> _Alias:
+        items = item if isinstance(item, tuple) else (item,)
+        if self._spelling == "typing.Annotated" and len(items) < 2:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    "Annotated[...] should be used with at least two arguments "
+                    "(a type and an annotation)"
+                )
+            )
+        return _Alias(self, items)
+
+    def __repr__(self) -> str:
+        return self._spelling
+
+
+class _Union:
+    """``typing.Optional[X]`` / ``typing.Union[X, Y]``, printed as ``X | Y``."""
+
+    __slots__ = ("_members",)
+
+    def __init__(self, members: tuple[Any, ...]) -> None:
+        self._members = members
+
+    def __or__(self, other: Any) -> _Union:
+        return _Union((*self._members, other))
+
+    def __getitem__(self, item: Any) -> Any:
+        del item
+        raise MontyExit(EXCEPTION_CLASSES["TypeError"](f"{self!r} is not subscriptable"))
+
+    def __eq__(self, other: Any) -> Any:
+        if isinstance(other, _Union):
+            return set(self._members) == set(other._members)
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(frozenset(self._members))
+
+    def __repr__(self) -> str:
+        return " | ".join(
+            "None" if member is None else _arg_repr(member) for member in self._members
+        )
+
+
+class _UnionForm:
+    """``typing.Union`` / ``typing.Optional``, which build a :class:`_Union`."""
+
+    __slots__ = ("_optional", "_spelling")
+
+    def __init__(self, spelling: str, optional: bool = False) -> None:
+        self._spelling = spelling
+        self._optional = optional
+
+    def __getitem__(self, item: Any) -> _Union:
+        items = item if isinstance(item, tuple) else (item,)
+        if self._optional:
+            if len(items) != 1:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        "Optional[...] must have exactly one type argument"
+                    )
+                )
+            return _Union((items[0], None))
+        return _Union(items)
+
+    def __repr__(self) -> str:
+        return self._spelling
+
+
+_qualify(_TypingMarker, "typing", "_AnyMeta")
+_qualify(_TypeVar, "typing", "TypeVar")
+_qualify(_Alias, "typing", "_GenericAlias")
+_qualify(_Form, "typing", "_SpecialForm")
+_qualify(_Union, "typing", "Union")
+_qualify(_UnionForm, "typing", "_SpecialForm")
+
+
+def _arg_repr(value: Any) -> str:
+    """How an alias argument prints: a bare name for types, the form's own repr otherwise."""
+    if value is None:
+        return "NoneType"
+    if isinstance(value, str):
+        return repr(value)
+    if isinstance(value, _Alias | _Union | _Form | _TypingMarker | _TypeVar):
+        return repr(value)
+    name = getattr(value, "__name__", None)
+    if isinstance(name, str):
+        return name
+    return repr(value)
+
+
+def _cast(typ: Any, val: Any) -> Any:
+    """``typing.cast``: a no-op at runtime, so the value passes through unchanged."""
+    del typ
+    return val
+
+
+def _assert_type(val: Any, typ: Any) -> Any:
+    del typ
+    return val
+
+
+def _assert_never(arg: Any) -> Any:
+    raise MontyExit(
+        EXCEPTION_CLASSES["AssertionError"](f"Expected code to be unreachable, but got: {arg!r}")
     )
+
+
+def build_typing(interp: Any) -> SandboxModule:
+    """``typing`` as inert markers (``docs/limitations/typing.md``).
+
+    Nothing here resolves or checks a type: subscription only records the spelling, so an
+    annotated import works without the port's annotation machinery. ``get_type_hints`` and
+    ``ForwardRef`` need that machinery, so they name phase P4.
+    """
+    attrs: dict[str, Any] = {
+        "TYPE_CHECKING": False,
+        "Any": _TypingMarker("typing.Any"),
+        "Self": _TypingMarker("typing.Self"),
+        "Never": _TypingMarker("typing.Never"),
+        "NoReturn": _TypingMarker("typing.NoReturn"),
+        "Generic": _TypingMarker("typing.Generic"),
+        "Protocol": _TypingMarker("typing.Protocol"),
+        "Final": _TypingMarker("typing.Final"),
+        "ClassVar": _TypingMarker("typing.ClassVar"),
+        "Union": _UnionForm("typing.Union"),
+        "Optional": _UnionForm("typing.Optional", optional=True),
+        "TypeVar": klass(interp, "TypeVar", _TypeVar),
+        "cast": fn("cast", _cast),
+        "assert_type": fn("assert_type", _assert_type),
+        "assert_never": fn("assert_never", _assert_never),
+        "get_type_hints": fn(
+            "get_type_hints",
+            _refuse("get_type_hints", "P4", "needs annotations and type checking"),
+        ),
+        "ForwardRef": fn("ForwardRef", _refuse("ForwardRef", "P4", "needs annotations")),
+    }
+    for spelling in (
+        "List",
+        "Dict",
+        "Tuple",
+        "Set",
+        "FrozenSet",
+        "Callable",
+        "Type",
+        "Sequence",
+        "Mapping",
+        "MutableMapping",
+        "MutableSequence",
+        "Iterable",
+        "Iterator",
+        "Generator",
+        "Annotated",
+        "Literal",
+    ):
+        attrs[spelling] = _Form(f"typing.{spelling}")
+    return module("typing", attrs)
+
+
+# -- asyncio ----------------------------------------------------------------
+
+
+class _Task:
+    """``asyncio.Task``: there is no event loop, so constructing one names phase P4."""
+
+    __slots__ = ()
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        del args, kwargs
+        raise MontyExit(
+            EXCEPTION_CLASSES["NotImplementedError"](
+                "asyncio.Task() needs the event loop, added in phase P4"
+            )
+        )
+
+    def __repr__(self) -> str:
+        return "<class 'Task'>"
+
+
+class _InvalidStateError(Exception):
+    """``asyncio.InvalidStateError``; nothing in the port raises it until P4."""
+
+
+_qualify(_Task, "asyncio", "Task")
+_qualify(_InvalidStateError, "asyncio", "InvalidStateError")
 
 
 def build_asyncio(interp: Any) -> SandboxModule:
-    del interp
-    return module(
-        "asyncio",
-        {
-            "run": fn("run", _phase("asyncio.run", "P4", "needs the event loop")),
-            "gather": fn("gather", _phase("asyncio.gather", "P4", "needs the event loop")),
-            "sleep": fn("sleep", _phase("asyncio.sleep", "P4", "needs the event loop")),
-        },
-    )
+    """``asyncio`` as a phase-P4 refusal: no coroutine can run, so every entry point says so."""
+    attrs: dict[str, Any] = {
+        "FIRST_COMPLETED": 1,
+        "FIRST_EXCEPTION": 2,
+        "ALL_COMPLETED": 3,
+        "Task": klass(interp, "Task", _Task),
+        "InvalidStateError": klass(interp, "InvalidStateError", _InvalidStateError),
+    }
+    for name in ("run", "create_task", "gather", "wait", "sleep"):
+        attrs[name] = fn(name, _refuse(f"asyncio.{name}", "P4", "needs the event loop"))
+    return module("asyncio", attrs)
+
+
+# -- builtins ---------------------------------------------------------------
 
 
 def build_builtins_module(interp: Any) -> SandboxModule:

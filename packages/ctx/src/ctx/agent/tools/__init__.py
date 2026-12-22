@@ -8,6 +8,7 @@ the plugin composition; see :mod:`ctx.plugins`.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -29,6 +30,7 @@ __all__ = [
     "BaseTool",
     "SchemaTool",
     "ToolFlair",
+    "clear_tool_schema_cache",
     "define_tool",
     "get_all_tools",
     "get_default_tools",
@@ -262,21 +264,55 @@ def build_tool_description(tool: BaseTool) -> str:
     return builder() if callable(builder) else tool.description
 
 
+#: Slimmed JSON schema per params model class. ``model_json_schema()`` is the
+#: single most expensive thing on the per-request path (12 of 14 ms for the
+#: shipped toolset) and its output is a pure function of the model class, so
+#: each class is generated once per process.
+_SCHEMA_CACHE: dict[type, dict[str, Any]] = {}
+
+
+def clear_tool_schema_cache() -> None:
+    """Drop the cached tool schemas.
+
+    A params model is immutable in practice, so entries do not go stale on
+    their own; a test that redefines or monkeypatches one calls this to force
+    regeneration. The cache holds a strong reference to each model class, so
+    clearing it also releases classes a test defined locally.
+    """
+    _SCHEMA_CACHE.clear()
+
+
+def _tool_parameters(tool: BaseTool) -> dict[str, Any]:
+    """The slimmed parameter schema for ``tool``.
+
+    Cached results are deep-copied out, so a caller that edits the definition
+    it receives (pydantic's ``dict`` field only copies the top level) cannot
+    poison what the next request sends.
+    """
+    if hasattr(tool, "parameters"):
+        # ``SchemaTool`` carries its own JSON schema per instance and calls no
+        # model method, so there is nothing expensive to cache here — and the
+        # dict is the caller's, so keying a cache on it would be unsafe.
+        return _slim_schema(tool.parameters)
+    params = getattr(tool, "params", None)
+    if params is None or not hasattr(params, "model_json_schema"):
+        return {}
+    cached = _SCHEMA_CACHE.get(params)
+    if cached is None:
+        cached = _slim_schema(params.model_json_schema())
+        _SCHEMA_CACHE[params] = cached
+    return copy.deepcopy(cached)
+
+
 def get_tool_definitions(tools: list[BaseTool]) -> list[ToolDefinition]:
     """Extract tool definitions with slimmed JSON schemas for LLM API calls."""
     defs: list[ToolDefinition] = []
     for tool in tools:
-        if hasattr(tool, "parameters"):
-            schema = tool.parameters
-        elif hasattr(tool, "params") and hasattr(tool.params, "model_json_schema"):
-            schema = tool.params.model_json_schema()
-        else:
-            schema = {}
         defs.append(
             ToolDefinition(
                 name=tool.name,
                 description=build_tool_description(tool),
-                parameters=_slim_schema(schema),
+                parameters=_tool_parameters(tool),
                 # A tool opts in by declaring ``constrained_sampling``; the
                 # provider decides whether it has a dialect for it.
                 constrained_sampling=getattr(tool, "constrained_sampling", None),
