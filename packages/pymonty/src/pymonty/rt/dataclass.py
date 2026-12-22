@@ -8,6 +8,7 @@ raises ``NotImplementedError`` where it is written.
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from pymonty.rt.classes import Field, NativeClass, NativeFunction, SandboxClass, SandboxInstance
@@ -28,6 +29,10 @@ class MissingType:
     def __repr__(self) -> str:
         return f"<dataclasses._MISSING_TYPE object at {hex(id(self))}>"
 
+
+# An operand error names the host type, so the class carries the spelling a snippet expects.
+MissingType.__name__ = "dataclasses._MISSING_TYPE"
+MissingType.__qualname__ = "_MISSING_TYPE"
 
 MISSING = object.__new__(MissingType)
 
@@ -77,11 +82,11 @@ class SandboxField:
     def __repr__(self) -> str:
         return (
             f"Field(name={self.name!r},type={self.type!r},"
-            f"default={_missing_repr(self.default)},"
-            f"default_factory={_missing_repr(self.default_factory)},"
+            f"default={self.default!r},"
+            f"default_factory={self.default_factory!r},"
             f"init={self.init!r},repr={self.repr!r},hash={self.hash!r},"
             f"compare={self.compare!r},metadata=mappingproxy({{}}),"
-            f"kw_only={_missing_repr(self.kw_only)},doc={self.doc!r},_field_type=None)"
+            f"kw_only={self.kw_only!r},doc={self.doc!r},_field_type=None)"
         )
 
     def __getattr__(self, name: str) -> Any:
@@ -103,10 +108,6 @@ class SandboxField:
         # ``getattr(value, name, None)``, and the sandbox-facing wording comes from the
         # interpreter's own instance path.
         raise AttributeError(name)
-
-
-def _missing_repr(value: Any) -> str:
-    return "MISSING" if value is MISSING else repr(value)
 
 
 #: ``field()``'s arguments that exist and read back, with CPython's defaults.
@@ -211,6 +212,7 @@ def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
         )
     annotations = _annotations_of(interp, cls)
     fields: list[SandboxField] = []
+    names: list[str] = []
     for name, annotation in annotations.items():
         if _is_initvar(annotation):
             raise MontyExit(
@@ -241,9 +243,16 @@ def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
                 item.default = marker
         item.name = name
         item.type = annotation
+        # The class attribute is the default a snippet reads; a factory or a bare annotation
+        # leaves no value behind, as CPython's decorator does.
+        if item.default is not MISSING:
+            cls.namespace[name] = item.default
+        else:
+            cls.namespace.pop(name, None)
         if item.kw_only is MISSING:
             item.kw_only = False
         fields.append(item)
+        names.append(name)
     _check_ordering(fields)
     cls.dataclass_fields = fields
     # The mapping a snippet reads: ``name -> Field``, in definition order.
@@ -251,17 +260,40 @@ def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
     cls.is_dataclass = True
     cls.dataclass_params = _Params(eq=eq, frozen=frozen)
     cls.namespace["__dataclass_params__"] = cls.dataclass_params
-    cls.namespace["__init__"] = NativeFunction("__init__", _make_init(interp, cls, fields))
-    cls.namespace["__repr__"] = NativeFunction("__repr__", _make_repr(interp, cls, fields))
-    if eq:
-        cls.namespace["__eq__"] = NativeFunction("__eq__", _make_eq(interp, cls, fields))
-        cls.namespace["__hash__"] = (
-            NativeFunction("__hash__", _make_hash(interp, cls, fields)) if frozen else None
+    # The generated methods keep this snapshot, taken as each field was adopted: a shared
+    # ``field()`` object may be adopted again (even twice by one class) and change its name.
+    specs = [
+        _Spec(name, item.default, item.default_factory)
+        for name, item in zip(names, fields, strict=True)
+    ]
+    # The hook is decided now: CPython bakes the call into the generated ``__init__``.
+    found_post_init, post_init = cls.lookup("__post_init__")
+    if found_post_init:
+        try:
+            # A descriptor the class namespace holds is read with no instance; one whose
+            # ``__get__`` refuses means there is no hook at all.
+            post_init = interp.unbind_descriptor(post_init, cls)
+        except MontyExit as exc:
+            if not isinstance(exc.value, AttributeError):
+                raise
+            post_init = None
+    # A dunder the class body wrote itself stays: the decorator only fills in the missing ones.
+    written = cls.namespace
+    if not callable(written.get("__init__")):
+        cls.namespace["__init__"] = _make_init(
+            interp, cls, specs, post_init if found_post_init else None
         )
+    if not callable(written.get("__repr__")):
+        cls.namespace["__repr__"] = _make_repr(interp, cls, specs)
+    if eq and not callable(written.get("__eq__")):
+        cls.namespace["__eq__"] = _make_eq(interp, cls, specs)
+        cls.namespace["__hash__"] = _make_hash(interp, cls, specs) if frozen else None
     if frozen:
-        cls.namespace["__setattr__"] = NativeFunction("__setattr__", _frozen_setattr(cls, fields))
+        setattr_fn, delattr_fn = _frozen_setattr(interp, cls, specs)
+        cls.namespace["__setattr__"] = setattr_fn
+        cls.namespace["__delattr__"] = delattr_fn
     if "__match_args__" not in cls.namespace:
-        cls.namespace["__match_args__"] = tuple(item.name for item in fields)
+        cls.namespace["__match_args__"] = tuple(item.name for item in specs)
     return cls
 
 
@@ -302,6 +334,21 @@ class _Params:
         )
 
 
+class _Spec:
+    """One field as the generated methods see it: a snapshot of what was adopted.
+
+    A single ``field()`` object may be adopted by more than one class, and each adoption
+    rewrites its name; the methods built for a class keep the snapshot taken for it.
+    """
+
+    __slots__ = ("default", "default_factory", "name")
+
+    def __init__(self, name: str, default: Any, default_factory: Any) -> None:
+        self.name = name
+        self.default = default
+        self.default_factory = default_factory
+
+
 def _annotations_of(interp: Any, cls: SandboxClass) -> dict[str, Any]:
     try:
         annotations = interp.getattr(cls, "__annotations__") or {}
@@ -313,11 +360,31 @@ def _annotations_of(interp: Any, cls: SandboxClass) -> dict[str, Any]:
     return {name: None for name in annotations.entries}
 
 
+def _safe_attr(value: Any, name: str) -> Any:
+    """A typing alias refuses attribute reads with the sandbox's error; treat it as absent."""
+    try:
+        return getattr(value, name, None)
+    except MontyExit:
+        return None
+
+
 def _text_of(annotation: Any) -> str | None:
     if isinstance(annotation, str):
         return annotation
-    name = getattr(annotation, "__name__", None)
+    name = _safe_attr(annotation, "__name__")
     return name if isinstance(name, str) else None
+
+
+def _origin_text(annotation: Any) -> str:
+    """The name a typed alias was made from: ``ClassVar[int]`` answers ``ClassVar``."""
+    origin = _safe_attr(annotation, "__origin__")
+    if origin is None:
+        return ""
+    for attr in ("__name__", "_name"):
+        name = _safe_attr(origin, attr)
+        if isinstance(name, str):
+            return name
+    return repr(origin).rsplit(".", 1)[-1]
 
 
 def _is_classvar(annotation: Any) -> bool:
@@ -325,20 +392,18 @@ def _is_classvar(annotation: Any) -> bool:
     text = _text_of(annotation)
     if text is not None:
         return text.startswith("ClassVar") or ".ClassVar" in text
-    origin = getattr(annotation, "__origin__", None)
-    return getattr(origin, "__name__", None) == "ClassVar" or _qualname(annotation) == "ClassVar"
+    return _origin_text(annotation) == "ClassVar" or _qualname(annotation) == "ClassVar"
 
 
 def _is_initvar(annotation: Any) -> bool:
     text = _text_of(annotation)
     if text is not None:
         return text.startswith("InitVar") or ".InitVar" in text
-    origin = getattr(annotation, "__origin__", None)
-    return getattr(origin, "__name__", None) == "InitVar" or _qualname(annotation) == "InitVar"
+    return _origin_text(annotation) == "InitVar" or _qualname(annotation) == "InitVar"
 
 
 def _qualname(value: Any) -> str:
-    name = getattr(value, "_name", None) or getattr(value, "__qualname__", None)
+    name = _safe_attr(value, "_name") or _safe_attr(value, "__qualname__")
     return name if isinstance(name, str) else ""
 
 
@@ -360,7 +425,7 @@ def _has_default(item: SandboxField) -> bool:
     return item.default is not MISSING or item.default_factory is not MISSING
 
 
-def _check_ordering(fields: list[SandboxField]) -> None:
+def _check_ordering(fields: list[Any]) -> None:
     seen: SandboxField | None = None
     for item in fields:
         if _has_default(item):
@@ -373,104 +438,123 @@ def _check_ordering(fields: list[SandboxField]) -> None:
             )
 
 
-def _frozen_setattr(cls: SandboxClass, fields: list[SandboxField]) -> Any:
-    names = {item.name for item in fields}
+class _FactorySentinel:
+    """The default a factory field's parameter carries until the body runs."""
 
-    def __setattr__(self: Any, name: str, value: Any) -> None:
-        if not isinstance(self, SandboxInstance) or self.cls is not cls:
-            raise MontyExit(
-                EXCEPTION_CLASSES["FrozenInstanceError"](f"cannot assign to field {name!r}")
-            )
-        if name in names:
-            raise MontyExit(
-                EXCEPTION_CLASSES["FrozenInstanceError"](f"cannot assign to field {name!r}")
-            )
-        object.__setattr__(self, name, value)
+    __slots__ = ()
 
-    return __setattr__
+    def __repr__(self) -> str:
+        return "<dataclasses._HAS_DEFAULT_FACTORY_CLASS>"
 
 
-def _make_init(interp: Any, cls: SandboxClass, fields: list[SandboxField]) -> Any:
-    def __init__(self: Any, *args: Any, **kwargs: Any) -> None:
-        if len(args) > len(fields):
-            raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"](
-                    f"{cls.name}.__init__() takes {len(fields) + 1} positional arguments but "
-                    f"{len(args) + 1} were given"
-                )
-            )
-        values: dict[str, Any] = {}
-        for index, item in enumerate(fields):
-            if index < len(args):
-                values[item.name] = args[index]
-                continue
-            if item.name in kwargs:
-                values[item.name] = kwargs.pop(item.name)
-                continue
-            if item.default_factory is not MISSING:
-                values[item.name] = interp.call(item.default_factory, (), {}, None)
-                continue
-            if item.default is not MISSING:
-                values[item.name] = item.default
-                continue
-            raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"](
-                    f"{cls.name}.__init__() missing 1 required positional argument: '{item.name}'"
-                )
-            )
-        if kwargs:
-            key = next(iter(kwargs))
-            raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"](
-                    f"{cls.name}.__init__() got an unexpected keyword argument '{key}'"
-                )
-            )
-        for name, value in values.items():
-            self.attrs[name] = value
-        found, post_init = cls.lookup("__post_init__")
-        if found:
-            interp.call(post_init, (self,), {}, None)
-
-    return __init__
+_FACTORY_SENTINEL = _FactorySentinel()
+_ACTIVE_REPRS = threading.local()
 
 
-def _make_repr(interp: Any, cls: SandboxClass, fields: list[SandboxField]) -> Any:
-    def __repr__(self: Any) -> str:
-        parts = []
-        for item in fields:
-            value = self.attrs.get(item.name)
-            parts.append(f"{item.name}={interp.repr_value(value)}")
+def _sandbox_def(
+    interp: Any, cls: SandboxClass, name: str, signature: str, body: str, namespace: dict
+) -> Any:
+    """Build a generated method the way CPython does: as a real ``def`` and then compiled.
+
+    The signature is what makes argument binding, its arity wording and a field named ``self``
+    behave like hand-written code; the body delegates to a helper this module injects.
+    """
+    from pymonty.parser import parse
+    from pymonty.parser.scope import analyse
+    from pymonty.rt.frame import Frame
+
+    source = f"def {name}({signature}):\n    {body}\n"
+    program = parse(source, "<dataclass>")
+    root = analyse(program)
+    node = program.module["body"][0]
+    frame = Frame("[dataclass]", root, {}, namespace, None, interp, qualname=cls.name)
+    function = interp.make_function(node, frame)
+    function.globals = namespace
+    # Argument-binding errors name the method the way CPython's generated code does.
+    function.name = function.qualname
+    return function
+
+
+def _make_init(interp: Any, cls: SandboxClass, fields: list[Any], post_init: Any) -> Any:
+    receiver = "__dataclass_self__" if any(item.name == "self" for item in fields) else "self"
+    namespace: dict[str, Any] = {}
+    parameters = [receiver]
+    for index, item in enumerate(fields):
+        if item.default_factory is not MISSING:
+            parameters.append(f"{item.name}=_DC_FACTORY")
+        elif item.default is not MISSING:
+            key = f"_DC_DEFAULT_{index}"
+            namespace[key] = item.default
+            parameters.append(f"{item.name}={key}")
+        else:
+            parameters.append(item.name)
+
+    def dc_init(instance: Any, *values: Any) -> None:
+        for item, value in zip(fields, values, strict=False):
+            if value is _FACTORY_SENTINEL:
+                value = interp.call(item.default_factory, (), {}, None)
+            instance.attrs[item.name] = value
+        if post_init is not None:
+            interp.call(post_init, (instance,), {}, None)
+
+    namespace["_DC_FACTORY"] = _FACTORY_SENTINEL
+    namespace["_dc_init"] = NativeFunction("_dc_init", dc_init)
+    arguments = ", ".join(
+        receiver if index == 0 else name
+        for index, name in enumerate([receiver, *(item.name for item in fields)])
+    )
+    body = f"return _dc_init({arguments})"
+    return _sandbox_def(interp, cls, "__init__", ", ".join(parameters), body, namespace)
+
+
+def _make_repr(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
+    namespace: dict[str, Any] = {}
+
+    def dc_repr(instance: Any) -> str:
+        active = getattr(_ACTIVE_REPRS, "ids", None)
+        if active is None:
+            active = _ACTIVE_REPRS.ids = set()
+        if id(instance) in active:
+            return "..."
+        active.add(id(instance))
+        try:
+            parts = [
+                f"{item.name}={interp.repr_value(instance.attrs.get(item.name))}"
+                for item in fields
+            ]
+        finally:
+            active.discard(id(instance))
         return f"{cls.name}({', '.join(parts)})"
 
-    return __repr__
+    namespace["_dc_repr"] = NativeFunction("_dc_repr", dc_repr)
+    return _sandbox_def(interp, cls, "__repr__", "self", "return _dc_repr(self)", namespace)
 
 
-def _make_eq(interp: Any, cls: SandboxClass, fields: list[SandboxField]) -> Any:
-    def __eq__(self: Any, other: Any) -> Any:
+def _make_eq(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
+    namespace: dict[str, Any] = {}
+
+    def dc_eq(instance: Any, other: Any) -> Any:
         if not isinstance(other, SandboxInstance) or other.cls is not cls:
             return NotImplemented
         for item in fields:
-            left = self.attrs.get(item.name)
+            left = instance.attrs.get(item.name)
             right = other.attrs.get(item.name)
             if not interp.rich_eq(left, right):
                 return False
         return True
 
-    return __eq__
+    namespace["_dc_eq"] = NativeFunction("_dc_eq", dc_eq)
+    return _sandbox_def(
+        interp, cls, "__eq__", "self, other", "return _dc_eq(self, other)", namespace
+    )
 
 
-def _make_hash(interp: Any, cls: SandboxClass, fields: list[SandboxField]) -> Any:
+def _make_hash(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
     """CPython's generated ``__hash__``: the hash of the field tuple, so ``eq`` implies it."""
+    namespace: dict[str, Any] = {}
 
-    def __hash__(self: Any) -> int:
-        if not isinstance(self, SandboxInstance):
-            raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"](
-                    f"{cls.name}.__hash__() requires a class instance as self, "
-                    f"not '{interp.type_name(self)}'"
-                )
-            )
-        values = tuple(interp.getattr(self, item.name) for item in fields)
+    def dc_hash(instance: Any) -> int:
+        values = tuple(instance.attrs.get(item.name) for item in fields)
         try:
             return hash(values)
         except MontyExit:
@@ -478,7 +562,38 @@ def _make_hash(interp: Any, cls: SandboxClass, fields: list[SandboxField]) -> An
         except TypeError as exc:
             raise MontyExit(EXCEPTION_CLASSES["TypeError"](str(exc))) from None
 
-    return __hash__
+    namespace["_dc_hash"] = NativeFunction("_dc_hash", dc_hash)
+    return _sandbox_def(interp, cls, "__hash__", "self", "return _dc_hash(self)", namespace)
+
+
+def _frozen_setattr(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
+    namespace: dict[str, Any] = {}
+
+    def dc_setattr(instance: Any, name: str, value: Any) -> None:
+        del instance, value
+        raise MontyExit(
+            EXCEPTION_CLASSES["FrozenInstanceError"](f"cannot assign to field {name!r}")
+        )
+
+    def dc_delattr(instance: Any, name: str) -> None:
+        del instance
+        raise MontyExit(EXCEPTION_CLASSES["FrozenInstanceError"](f"cannot delete field {name!r}"))
+
+    namespace["_dc_setattr"] = NativeFunction("_dc_setattr", dc_setattr)
+    namespace["_dc_delattr"] = NativeFunction("_dc_delattr", dc_delattr)
+    return (
+        _sandbox_def(
+            interp,
+            cls,
+            "__setattr__",
+            "self, name, value",
+            "return _dc_setattr(self, name, value)",
+            namespace,
+        ),
+        _sandbox_def(
+            interp, cls, "__delattr__", "self, name", "return _dc_delattr(self, name)", namespace
+        ),
+    )
 
 
 def is_dataclass(interp: Any, value: Any) -> bool:
