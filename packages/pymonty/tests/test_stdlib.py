@@ -224,7 +224,8 @@ CPYTHON_CASES: list[tuple[str, str]] = [
     # errno / stat / types / ast
     case("errno", r"errno.ENOENT, errno.errorcode[errno.ENOENT]"),
     case("stat", r"stat.S_ISDIR(stat.S_IFDIR), stat.S_ISREG(stat.S_IFREG), stat.filemode(0o755)"),
-    case("types", r"types.SimpleNamespace(a=1).a, types.SimpleNamespace(a=1)"),
+    # types.md: `SimpleNamespace` and the other class-shaped names are absent from the module.
+    case("types", r"isinstance(None, types.NoneType), isinstance(..., types.EllipsisType)"),
     case("ast", r"""ast.literal_eval('[1, {"a": 2}]'), ast.literal_eval('(1, 2)')"""),
     # typing
     case("typing", r"typing.cast(int, 'x'), typing.TYPE_CHECKING"),
