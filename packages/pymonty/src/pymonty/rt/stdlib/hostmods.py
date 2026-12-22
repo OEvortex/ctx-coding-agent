@@ -221,8 +221,9 @@ _qualify(_Stderr, "sys", "Stderr")
 
 def build_sys(interp: Any) -> SandboxModule:
     attrs: dict[str, Any] = {
-        # Identity: the sandbox reports itself, never the host OS or interpreter.
-        "platform": "pymonty",
+        # Identity: the sandbox reports itself, never the host OS or interpreter. `platform` is
+        # the reference's own string, so a snippet branching on it takes the same branch here.
+        "platform": "monty",
         "version": "3.15.3 (pymonty)",
         "version_info": _struct_type("sys.version_info")(
             "sys.version_info",

@@ -275,7 +275,7 @@ CPYTHON_CASES: list[tuple[str, str]] = [
 
 #: ``(module, code, expected)`` where this port answers differently on purpose.
 SANDBOX_CASES: list[tuple[str, str, object]] = [
-    ("sys", "sys.platform", "pymonty"),
+    ("sys", "sys.platform", "monty"),
     ("sys", "sys.maxsize > 0, sys.byteorder, sys.version_info[0]", (True, "little", 3)),
     ("sys", "sys.float_info.dig, sys.maxunicode", (15, 0x10FFFF)),
     ("sys", "sys.argv, sys.prefix, sys.executable", (["main.py"], "", "")),

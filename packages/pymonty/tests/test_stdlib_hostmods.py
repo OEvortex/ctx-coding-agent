@@ -29,7 +29,7 @@ from pymonty.rt.stdlib import hostmods
 
 #: ``(snippet, repr of the value)`` for every attribute ``docs/limitations/sys.md`` documents.
 SYS_SURFACE: list[tuple[str, str]] = [
-    ("sys.platform", "'pymonty'"),
+    ("sys.platform", "'monty'"),
     ("sys.version", "'3.15.3 (pymonty)'"),
     (
         "sys.version_info",
@@ -117,6 +117,7 @@ def test_sys_carries_no_host_identity() -> None:
     assert _run("'/' in sys.argv[0]") is False
     assert _run("sys.executable, sys.prefix, sys.base_prefix") == ("", "", "")
     assert _run("sys.platform in ('linux', 'darwin', 'win32')") is False
+    assert _run("sys.platform") == "monty"
     assert _run("'pymonty.rt' in str(sys.version_info) + sys.version") is False
 
 
