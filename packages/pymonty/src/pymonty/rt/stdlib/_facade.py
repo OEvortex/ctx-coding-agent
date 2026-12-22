@@ -98,6 +98,8 @@ def module(name: str, attrs: dict[str, Any]) -> SandboxModule:
             if key != attribute.name
             else qualified_name(attribute.cls, name, attribute.name)
         )
+    # Every module answers ``__name__`` with the name it was imported under, as CPython's does.
+    attrs.setdefault("__name__", name)
     from pymonty.rt.stdlib.all_names import all_names
 
     names = all_names(name)
