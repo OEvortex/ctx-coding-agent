@@ -82,7 +82,6 @@ CPYTHON_CASES: list[tuple[str, str]] = [
     ),
     case("re", r"[m.group(0) for m in re.finditer(r'\d', 'a1b2')]"),
     case("re", r"re.sub(r'\d', lambda m: m.group(0) * 2, 'a1b2')"),
-    case("re", r"re.compile(r'a').pattern, re.compile(r'a', re.IGNORECASE).flags"),
     case("re", r"m = re.match(r'(?P<x>a)(?P<y>b)', 'ab')", r"m.groupdict()"),
     # string
     case("string", r"string.digits, string.hexdigits, string.ascii_lowercase[:3]"),
@@ -246,7 +245,6 @@ CPYTHON_CASES: list[tuple[str, str]] = [
     case("difflib", r"list(difflib.unified_diff(['a'], ['b'], lineterm=''))[2:]"),
     case("difflib", r"difflib.get_close_matches('appel', ['ape', 'apple', 'peach'])"),
     case("fnmatch", r"fnmatch.fnmatch('a.py', '*.py'), fnmatch.fnmatch('a.py', '*.md')"),
-    case("fnmatch", r"fnmatch.translate('*.py')"),
     case("quopri", r"quopri.encodestring(b'hello=world'), quopri.decodestring(b'a=3Db')"),
     case("shlex", r"""shlex.split('a "b c"'), shlex.quote('a b')"""),
 ]
@@ -267,6 +265,10 @@ SANDBOX_CASES: list[tuple[str, str, object]] = [
     # ``docs/limitations/{re,string,unicodedata}.md``: the reference has no ``re.subn``, no
     # ``string.Template``/``Formatter`` and only six ``unicodedata`` queries.
     ("re", "hasattr(re, 'subn'), hasattr(re, 'purge'), hasattr(re, 'U')", (False, False, False)),
+    # ``types/re_pattern.rs`` stores the flags it was handed: no ``re.UNICODE`` bit for ``str``.
+    ("re", "re.compile(r'a').pattern, re.compile(r'a', re.IGNORECASE).flags", ("a", 2)),
+    # CPython 3.15's ``fnmatch.translate`` ends its pattern with ``\z``; older hosts emit ``\Z``.
+    ("fnmatch", r"fnmatch.translate('*.py')", "(?s:.*\\.py)\\z"),
     ("string", "hasattr(string, 'Template'), hasattr(string, 'Formatter')", (False, False)),
     (
         "unicodedata",
