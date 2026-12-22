@@ -3612,6 +3612,18 @@ def _time_constants() -> tuple[int, int, bool, tuple[str, str]]:
     return west, altzone_west, daylight, names
 
 
+def _zone_half(isdst: Any) -> tuple[int, str]:
+    """The session zone's daylight or standard half, chosen by ``tm_isdst``."""
+    zone = _current_zone()
+    if zone is None:
+        return 0, "UTC"
+    year = _ymd_from_ordinal(_epoch_seconds() // _SECONDS_PER_DAY + _EPOCH_ORDINAL)[0]
+    west, altzone_west, _daylight, names = zone.constants(year)
+    if isdst == 1:
+        return -altzone_west, names[1]
+    return -west, names[0]
+
+
 def _local_from_epoch(seconds: int) -> dict[str, Any]:
     """One instant's session-local wall clock, as ``localtime`` reports it."""
     zone = _current_zone()
@@ -3689,6 +3701,9 @@ def _time_strftime(interp: Any, *args: Any, **kwargs: Any) -> str:
         fields = _local_from_epoch(_epoch_seconds())
     else:
         fields = _tuple_fields(args[1], "strftime")
+        if isinstance(args[1], tuple) and len(args[1]) == 9:
+            # time.md: a bare nine-item tuple takes %Z/%z from the session zone's half.
+            fields["offset"], fields["zone"] = _zone_half(fields["isdst"])
     return _format_wall(fields, fmt)
 
 

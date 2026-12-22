@@ -596,6 +596,17 @@ import datetime, time
         )
 
 
+def test_strftime_reads_a_bare_tuple_zone_from_the_session():
+    """time.md: a nine-item tuple takes ``%Z``/``%z`` from the session zone's half."""
+    with zoned("Europe/London") as session:
+        assert session.feed_run("""
+import time
+summer = (2024, 6, 15, 12, 30, 0, 5, 167, 1)
+winter = (2024, 1, 15, 12, 30, 0, 0, 15, 0)
+(time.strftime('%Z|%z', summer), time.strftime('%Z|%z', winter))
+""") == ("BST|+0100", "GMT|+0000")
+
+
 def test_session_zone_year_probes_match_cpython():
     """datetime.md: the ends of the civil range raise where CPython's probes do."""
     with zoned("Europe/London") as session:
