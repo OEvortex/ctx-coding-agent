@@ -79,6 +79,39 @@ def test_json_rejects_a_byte_order_mark_in_str_but_strips_it_from_bytes(
     assert monty_run("import json\njson.loads(b'\\xef\\xbb\\xbf{}')") == {}
 
 
+def test_json_dump_reaches_a_container_write_before_encoding_it(monty_run: RunMonty) -> None:
+    """A container's first write lands before its contents, but the document is one chunk."""
+    monty_run(
+        "import json\n"
+        "class BadWriter:\n"
+        "    write = 5\n"
+        "for obj in [[{1}], {'a': {1}}, 1]:\n"
+        "    try:\n"
+        "        json.dump(obj, BadWriter())\n"
+        "        assert False, 'expected a non-callable write to fail'\n"
+        "    except TypeError as exc:\n"
+        "        assert str(exc) == \"'int' object is not callable\", (obj, str(exc))\n"
+        "class Writer:\n"
+        "    def __init__(self):\n"
+        "        self.chunks = []\n"
+        "    def write(self, chunk):\n"
+        "        self.chunks.append(chunk)\n"
+        "        return 'ignored'\n"
+        "writer = Writer()\n"
+        "assert json.dump({'a': [1, 2], 'b': 'x'}, writer) is None\n"
+        'assert writer.chunks == [\'{"a": [1, 2], "b": "x"}\']\n'
+        "assert json.dump('x', Writer(), separators=[1, 2]) is None\n"
+        "class FailingWriter:\n"
+        "    def write(self, chunk):\n"
+        "        raise ValueError('boom')\n"
+        "try:\n"
+        "    json.dump([1], FailingWriter())\n"
+        "    assert False, 'expected the write error to propagate'\n"
+        "except ValueError as exc:\n"
+        "    assert str(exc) == 'boom'\n"
+    )
+
+
 def test_json_encoder_class_is_gone(monty_run: RunMonty) -> None:
     with pytest.raises(MontyRuntimeError):
         monty_run("import json\njson.JSONEncoder")

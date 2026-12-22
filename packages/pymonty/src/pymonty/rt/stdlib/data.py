@@ -749,6 +749,10 @@ def _dump(interp: Any) -> Any:
         if isinstance(obj, list | tuple | dict):
             write = interp.getattr(fp, "write")
             _check_writable(interp, fp)
+            # The container's first write lands before its contents are encoded, so a write
+            # that cannot be called wins over an element that cannot be serialised.
+            if not _is_callable(write):
+                raise TypeError(f"'{interp.type_name(write)}' object is not callable")
         text = _JsonEncoder(interp, options).document(obj)
         if write is None:
             write = interp.getattr(fp, "write")
@@ -1258,7 +1262,8 @@ def _csv_is_number(value: Any) -> bool:
     return False
 
 
-def _csv_is_callable(value: Any) -> bool:
+def _is_callable(value: Any) -> bool:
+    """``callable()``, reading a sandbox class's ``__call__`` where host code cannot."""
     if isinstance(
         value, NativeFunction | NativeClass | SandboxClass | SandboxFunction | BoundMethod | type
     ):
@@ -1323,7 +1328,7 @@ def _csv_write_method(interp: Any, target: Any) -> Any:
         if isinstance(exc.value, AttributeError):
             raise TypeError('argument 1 must have a "write" method') from None
         raise
-    if not _csv_is_callable(write):
+    if not _is_callable(write):
         raise TypeError('argument 1 must have a "write" method')
     return write
 
