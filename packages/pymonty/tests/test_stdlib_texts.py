@@ -689,6 +689,20 @@ def test_re_backtrack_limit(monty_run: RunMonty):
         )
 
 
+def test_re_backtrack_boundary(monty_run: RunMonty):
+    """The boundary of the report's departures 1-2, in executable form.
+
+    ``(a+)+b`` has no lookaround and no backreference, so the reference's DFA walks it once and
+    answers ``None`` on a long non-matching subject; this port's host engine has no DFA and would
+    explore every split, so the meter refuses first. The same pattern on a subject that satisfies
+    it immediately gives the reference's answer: the search never explores alternatives.
+    """
+    fails(
+        monty_run, "re", "re.match(r'(a+)+b', 'a' * 40)", "ValueError", "backtrack limit exceeded"
+    )
+    assert run(monty_run, "re", "re.match(r'(a+)+b', 'aaaab').span()") == (0, 5)
+
+
 def test_re_backtrack_meter_leaves_an_ordinary_search_alone(monty_run: RunMonty):
     """A pattern that matches without exploring alternatives is never near the limit."""
     code = script(
