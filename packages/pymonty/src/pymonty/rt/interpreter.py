@@ -3046,8 +3046,8 @@ class Interpreter:
             if setter is None:
                 raise MontyExit(
                     EXCEPTION_CLASSES["AttributeError"](
-                        f"property{_property_label(attr)} of '{instance.cls.name}' object "
-                        f"has no setter"
+                        f"property{_property_label(attr)} of "
+                        f"'{_class_qualname(instance.cls)}' object has no setter"
                     )
                 )
             self.call(setter, (instance, value), {}, None)
@@ -3849,6 +3849,12 @@ def function_module(function: SandboxFunction) -> str | None:
     globals_ = function.globals if isinstance(function.globals, dict) else {}
     module = globals_.get("__name__")
     return module if isinstance(module, str) else None
+
+
+def _class_qualname(cls: Any) -> str:
+    """CPython names the class in an error by ``__qualname__``, never by its module."""
+    stored = cls.namespace.get("__qualname__")
+    return stored if isinstance(stored, str) and stored else cls.qualname
 
 
 def _property_label(attr: property) -> str:
