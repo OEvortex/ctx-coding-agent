@@ -804,7 +804,9 @@ class _Date:
         }
 
     def strftime(self, *args: Any, **kwargs: Any) -> str:
-        return _format_wall(self._date_fields(), _strftime_argument(args, kwargs))
+        # CPython's `date.strftime` descriptor hands a datetime receiver to its own
+        # `strftime`, so `date.strftime(dt, '%z')` reads the datetime's zone.
+        return _format_wall(_strftime_fields(self), _strftime_argument(args, kwargs))
 
     def ctime(self, *args: Any, **kwargs: Any) -> str:
         _no_args("date.ctime", args, kwargs)
@@ -819,11 +821,14 @@ class _Date:
             ("year", "month", "day"),
             {"year": self.year, "month": self.month, "day": self.day},
         )
-        return _Date._from_ymd(
-            _as_component("int", bound["year"]),
-            _as_component("int", bound["month"]),
-            _as_component("int", bound["day"]),
-        )
+        year = _as_component("int", bound["year"])
+        month = _as_component("int", bound["month"])
+        day = _as_component("int", bound["day"])
+        if isinstance(self, _DateTime):
+            # CPython's `date.replace` descriptor rebuilds a datetime receiver from the date
+            # parts alone, so `date.replace(dt, year=2025)` is a naive midnight datetime.
+            return _DateTime._build(_ordinal_from_ymd(year, month, day), 0, 0, 0, 0, None)
+        return _Date._from_ymd(year, month, day)
 
     def weekday(self, *args: Any, **kwargs: Any) -> int:
         _no_args("date.weekday", args, kwargs)
@@ -1133,7 +1138,7 @@ class _Time:
         }
 
     def strftime(self, *args: Any, **kwargs: Any) -> str:
-        return _format_wall(self._wall_fields(), _strftime_argument(args, kwargs))
+        return _format_wall(_strftime_fields(self), _strftime_argument(args, kwargs))
 
     def replace(self, *args: Any, **kwargs: Any) -> _Time:
         bound = _bind(
@@ -1232,6 +1237,15 @@ def _check_sep(sep: Any) -> None:
             "isoformat(): argument 'sep' must be a unicode character, "
             f"not a string of length {len(sep)}"
         )
+
+
+def _strftime_fields(value: Any) -> dict[str, Any]:
+    """A datetime's or time's own fields, or a date's start-of-day ones."""
+    if isinstance(value, _DateTime):
+        return value._wall_fields()
+    if isinstance(value, _Date):
+        return value._date_fields()
+    return value._wall_fields()
 
 
 def _strftime_argument(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str:
@@ -1442,7 +1456,7 @@ class _DateTime(_Date):
         }
 
     def strftime(self, *args: Any, **kwargs: Any) -> str:
-        return _format_wall(self._wall_fields(), _strftime_argument(args, kwargs))
+        return _format_wall(_strftime_fields(self), _strftime_argument(args, kwargs))
 
     def ctime(self, *args: Any, **kwargs: Any) -> str:
         _no_args("datetime.ctime", args, kwargs)
@@ -1621,7 +1635,8 @@ class _DateTime(_Date):
     # -- class methods
 
     @classmethod
-    def today(cls) -> _DateTime:
+    def today(cls, *args: Any, **kwargs: Any) -> _DateTime:
+        _no_args("datetime.today", args, kwargs)
         return cls.now()
 
     @classmethod
@@ -3585,6 +3600,115 @@ def _strptime(value: Any, fmt: Any) -> _DateTime:
         fields["microsecond"],
         tzinfo,
     )
+
+
+# --- method descriptors ---------------------------------------------------------------------
+
+_INSTANCE_METHODS: dict[str, tuple[str, ...]] = {
+    "datetime.date": (
+        "isoformat",
+        "strftime",
+        "ctime",
+        "replace",
+        "weekday",
+        "isoweekday",
+        "isocalendar",
+        "toordinal",
+        "timetuple",
+    ),
+    "datetime.datetime": (
+        "isoformat",
+        "strftime",
+        "ctime",
+        "replace",
+        "weekday",
+        "isoweekday",
+        "isocalendar",
+        "toordinal",
+        "timetuple",
+        "utctimetuple",
+        "utcoffset",
+        "tzname",
+        "dst",
+        "timestamp",
+        "astimezone",
+        "date",
+        "time",
+        "timetz",
+    ),
+    "datetime.time": ("isoformat", "strftime", "replace", "utcoffset", "tzname", "dst"),
+    "datetime.timedelta": ("total_seconds",),
+    "datetime.timezone": ("utcoffset", "tzname", "dst"),
+}
+
+
+class _MethodDescriptor:
+    """A stdlib class's method, read the way CPython's C descriptors read.
+
+    ``date.replace`` reprs as ``<method 'replace' of 'datetime.date' objects>`` and takes the
+    receiver as its first argument; ``date.isoformat(None)`` is CPython's
+    ``descriptor 'isoformat' for 'datetime.date' objects doesn't apply to a ... object``.
+    """
+
+    __slots__ = ("__name__", "__objclass__", "__qualname__", "_cls", "_func", "_owner")
+
+    def __init__(self, name: str, owner: str, func: Any, cls: type) -> None:
+        self.__name__ = name
+        self.__qualname__ = f"{owner.rsplit('.', 1)[-1]}.{name}"
+        self._owner = owner
+        self._func = func
+        self.__objclass__ = cls
+        # ``cls`` is where the method is defined: `datetime.weekday` is `date`'s, so a plain
+        # date still suits it, while `datetime.isoformat` only takes a datetime.
+        self._cls = cls
+
+    def __get__(self, instance: Any, owner: Any = None) -> Any:
+        if instance is None:
+            return self
+        return self._func.__get__(instance, type(instance))
+
+    def __repr__(self) -> str:
+        return f"<method '{self.__name__}' of '{self._owner}' objects>"
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        if not args:
+            raise TypeError(f"unbound method {self.__qualname__}() needs an argument")
+        receiver = args[0]
+        if not isinstance(receiver, self._cls):
+            raise TypeError(
+                f"descriptor '{self.__name__}' for '{self._owner}' objects doesn't apply "
+                f"to a '{_type_label(receiver)}' object"
+            )
+        return self._func(receiver, *args[1:], **kwargs)
+
+
+#: ``(owner, method)`` pairs whose descriptor accepts a wider receiver than the defining class.
+_ACCEPTED: dict[tuple[str, str], type] = {("datetime.datetime", "strftime"): _Date}
+
+
+def _install_method_descriptors() -> None:
+    classes: dict[str, type] = {
+        "datetime.date": _Date,
+        "datetime.datetime": _DateTime,
+        "datetime.time": _Time,
+        "datetime.timedelta": _Delta,
+        "datetime.timezone": _TimeZone,
+    }
+    resolved: dict[str, dict[str, tuple[Any, type]]] = {}
+    for owner, names in _INSTANCE_METHODS.items():
+        cls = classes[owner]
+        resolved[owner] = {}
+        for name in names:
+            defining = next(base for base in cls.__mro__ if name in base.__dict__)
+            # CPython's `datetime.strftime` takes a date receiver too; every other datetime
+            # descriptor insists on a real datetime.
+            resolved[owner][name] = (getattr(cls, name), _ACCEPTED.get((owner, name), defining))
+    for owner, methods in resolved.items():
+        for name, (func, defining) in methods.items():
+            setattr(classes[owner], name, _MethodDescriptor(name, owner, func, defining))
+
+
+_install_method_descriptors()
 
 
 # --- the clock constants -------------------------------------------------------------------
