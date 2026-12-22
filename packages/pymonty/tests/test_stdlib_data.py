@@ -206,9 +206,11 @@ def test_hashlib_algorithms_available_has_no_extras(monty_run: RunMonty) -> None
     )
 
 
-def test_hashlib_file_digest_is_absent(monty_run: RunMonty) -> None:
-    with pytest.raises(MontyRuntimeError):
-        monty_run("import hashlib\nhashlib.file_digest")
+def test_hashlib_file_digest_and_scrypt_are_absent(monty_run: RunMonty) -> None:
+    """The reference implements neither, so neither is surface here."""
+    for name in ("file_digest", "scrypt"):
+        with pytest.raises(MontyRuntimeError):
+            monty_run(f"import hashlib\nhashlib.{name}")
 
 
 def test_hashlib_new_rejects_openssl_only_names(monty_run: RunMonty) -> None:
@@ -306,4 +308,153 @@ def test_csv_dict_reader_is_driven_by_its_own_iterator(monty_run: RunMonty) -> N
         "import csv, io\n"
         "reader = csv.DictReader(io.StringIO('a,b\\r\\n1,2\\r\\n'))\n"
         "assert list(reader) == [{'a': '1', 'b': '2'}]\n"
+    )
+
+
+# --- hashlib objects ---------------------------------------------------------
+
+
+def test_hash_objects_carry_the_reference_type_names(monty_run: RunMonty) -> None:
+    monty_run(
+        "import hashlib\n"
+        "assert str(type(hashlib.sha256())) == \"<class '_hashlib.HASH'>\"\n"
+        "assert str(type(hashlib.shake_256())) == \"<class '_hashlib.HASHXOF'>\"\n"
+        "assert str(type(hashlib.blake2b())) == \"<class '_blake2.blake2b'>\"\n"
+        "assert str(type(hashlib.blake2s())) == \"<class '_blake2.blake2s'>\"\n"
+        "assert type(hashlib.blake2b()) is hashlib.blake2b\n"
+        "assert type(hashlib.sha256()) is type(hashlib.md5())\n"
+        "assert type(hashlib.shake_128()) is not type(hashlib.sha256())\n"
+    )
+
+
+def test_hash_object_reprs_and_attributes(monty_run: RunMonty) -> None:
+    monty_run(
+        "import hashlib\n"
+        "assert repr(hashlib.sha256()).startswith('<sha256 _hashlib.HASH object @ 0x')\n"
+        "assert repr(hashlib.shake_128()).startswith('<shake_128 _hashlib.HASHXOF object @ 0x')\n"
+        "assert repr(hashlib.blake2b()).startswith('<_blake2.blake2b object at 0x')\n"
+        "assert (hashlib.sha256().name, hashlib.sha256().digest_size) == ('sha256', 32)\n"
+        "assert hashlib.sha3_512().block_size == 72\n"
+        "assert hashlib.blake2b(digest_size=16).digest_size == 16\n"
+        "assert (hashlib.blake2b.MAX_DIGEST_SIZE, hashlib.blake2s().SALT_SIZE) == (64, 8)\n"
+    )
+
+
+def test_hash_attributes_are_read_only(monty_run: RunMonty) -> None:
+    monty_run(
+        "import hashlib\n"
+        "try:\n"
+        "    hashlib.shake_128().digest_size = 1\n"
+        "except AttributeError as exc:\n"
+        "    expected = (\"attribute 'digest_size' of \"\n"
+        "        \"'_hashlib.HASHXOF' objects is not writable\")\n"
+        "    assert str(exc) == expected\n"
+        "try:\n"
+        "    hashlib.sha256().foo = 1\n"
+        "except AttributeError as exc:\n"
+        "    assert str(exc) == (\n"
+        "        \"'_hashlib.HASH' object has no attribute 'foo'\"\n"
+        '        " and no __dict__ for setting new attributes"\n'
+        "    )\n"
+    )
+
+
+def test_shake_length_errors(monty_run: RunMonty) -> None:
+    monty_run(
+        "import hashlib\n"
+        "cases = ((-1, 'Cannot convert negative int'), (2 ** 29, 'length is too large'))\n"
+        "for length, message in cases:\n"
+        "    try:\n"
+        "        hashlib.shake_128().digest(length)\n"
+        "    except ValueError as exc:\n"
+        "        assert str(exc) == message\n"
+        "try:\n"
+        "    hashlib.shake_128().hexdigest(2 ** 64)\n"
+        "except OverflowError as exc:\n"
+        "    assert str(exc) == 'Python int too large for C unsigned long'\n"
+        "try:\n"
+        "    hashlib.shake_128().digest()\n"
+        "except TypeError as exc:\n"
+        "    assert str(exc) == \"digest() missing required argument 'length' (pos 1)\"\n"
+    )
+
+
+def test_update_and_digest_arity_errors(monty_run: RunMonty) -> None:
+    monty_run(
+        "import hashlib\n"
+        "try:\n"
+        "    hashlib.md5(b'a').update(data=b'b')\n"
+        "except TypeError as exc:\n"
+        "    assert str(exc) == 'HASH.update() takes no keyword arguments'\n"
+        "try:\n"
+        "    hashlib.blake2b().digest(1)\n"
+        "except TypeError as exc:\n"
+        "    assert str(exc) == 'blake2b.digest() takes no arguments (1 given)'\n"
+        "try:\n"
+        "    hashlib.sha256().update('x')\n"
+        "except TypeError as exc:\n"
+        "    assert str(exc) == 'Strings must be encoded before hashing'\n"
+    )
+
+
+def test_blake2_parameter_checks(monty_run: RunMonty) -> None:
+    monty_run(
+        "import hashlib\n"
+        "for kwargs, message in (\n"
+        "    ({'digest_size': 65},\n"
+        "     'digest_size for blake2b must be between 1 and 64 bytes, got 65'),\n"
+        "    ({'key': b'k' * 65}, 'maximum key length is 64 bytes, got 65'),\n"
+        "    ({'person': b'k' * 17}, 'maximum person length is 16 bytes, got 17'),\n"
+        "    ({'depth': 0}, \"'depth' must be between 1 and 255\"),\n"
+        "):\n"
+        "    try:\n"
+        "        hashlib.blake2b(**kwargs)\n"
+        "    except ValueError as exc:\n"
+        "        assert str(exc) == message\n"
+        "try:\n"
+        "    hashlib.blake2b(digest_size=True).digest_size\n"
+        "except Exception:\n"
+        "    assert False, 'a bool is an int for blake2b'\n"
+        "assert hashlib.blake2b(digest_size=True).digest_size == 1\n"
+    )
+
+
+def test_new_resolves_openssl_aliases_and_rejects_the_rest(monty_run: RunMonty) -> None:
+    monty_run(
+        "import hashlib\n"
+        "assert hashlib.new('SHA-256').name == 'sha256'\n"
+        "assert hashlib.new('sha3-256').name == 'sha3_256'\n"
+        "assert hashlib.new('blake2b512').name == 'blake2b'\n"
+        "assert type(hashlib.new('blake2s')) is hashlib.blake2s\n"
+        "for bad in ('nope', 'Blake2b', 'SHAKE_128', 'Sha3_256'):\n"
+        "    try:\n"
+        "        hashlib.new(bad)\n"
+        "    except ValueError as exc:\n"
+        "        assert str(exc) == 'unsupported hash algorithm ' + bad\n"
+        "try:\n"
+        "    hashlib.new(1)\n"
+        "except TypeError as exc:\n"
+        "    assert str(exc) == \"new() argument 'name' must be str, not int\"\n"
+    )
+
+
+def test_pbkdf2_hmac_errors(monty_run: RunMonty) -> None:
+    monty_run(
+        "import hashlib\n"
+        "try:\n"
+        "    hashlib.pbkdf2_hmac('sha256', b'pw', b'salt', 0)\n"
+        "except ValueError as exc:\n"
+        "    assert str(exc) == 'iteration value must be greater than 0.'\n"
+        "try:\n"
+        "    hashlib.pbkdf2_hmac('sha256', b'pw', b'salt', 1, 0)\n"
+        "except ValueError as exc:\n"
+        "    assert str(exc) == 'key length must be greater than 0.'\n"
+        "try:\n"
+        "    hashlib.pbkdf2_hmac('sha256', 'pw', b'salt', 1)\n"
+        "except TypeError as exc:\n"
+        "    assert str(exc) == \"a bytes-like object is required, not 'str'\"\n"
+        "try:\n"
+        "    hashlib.pbkdf2_hmac('sha256', b'pw', b'salt')\n"
+        "except TypeError as exc:\n"
+        "    assert str(exc) == \"pbkdf2_hmac() missing required argument 'iterations' (pos 4)\"\n"
     )
