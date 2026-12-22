@@ -3466,6 +3466,7 @@ def _hash_repr(instance: Any) -> str:
 
 
 def _hash_getattr(instance: Any, name: str) -> Any:
+    """The hash objects' data attributes; their methods live on the class."""
     state = _hash_state(instance)
     if name == "name":
         return state.name
@@ -3473,16 +3474,6 @@ def _hash_getattr(instance: Any, name: str) -> Any:
         return state.digest_size
     if name == "block_size":
         return state.block_size
-    if name == "update":
-        return NativeFunction("update", lambda *a, **k: _hash_update(instance, *a, **k))
-    if name == "digest":
-        method = _hash_xof_digest if state.xof else _hash_digest
-        return NativeFunction("digest", lambda *a, **k: method(instance, *a, **k))
-    if name == "hexdigest":
-        method = _hash_xof_hexdigest if state.xof else _hash_hexdigest
-        return NativeFunction("hexdigest", lambda *a, **k: method(instance, *a, **k))
-    if name == "copy":
-        return NativeFunction("copy", lambda *a, **k: _hash_copy(instance, *a, **k))
     raise AttributeError(f"'{state.type_name}' object has no attribute {name!r}")
 
 
@@ -3502,22 +3493,63 @@ def _hash_cannot_construct(interp: Any, cls: Any, *args: Any, **kwargs: Any) -> 
     raise TypeError(f"cannot create '{cls.name}' instances")
 
 
-def _hash_hooks(xof: bool, type_name: str) -> dict[str, Any]:
-    hooks: dict[str, Any] = {
+class _HashMethod(NativeFunction):
+    """A hash object's method: a ``method_descriptor``, reachable on the class as well.
+
+    CPython publishes ``update``/``digest``/``hexdigest``/``copy`` on the type, so
+    ``_hashlib.HASH.update(h, b'x')`` works; a descriptor refuses a receiver of another hash type.
+    """
+
+    __slots__ = ("owner",)
+
+    def __init__(self, name: str, method: Any, owner: str, interp: Any) -> None:
+        super().__init__(name, _hash_bound_to(method, name, owner, interp))
+        self.owner = owner
+
+    def display_repr(self) -> str:
+        return f"<method '{self.name}' of '{self.owner}' objects>"
+
+
+def _hash_bound_to(method: Any, name: str, owner: str, interp: Any) -> Any:
+    """``method`` behind CPython's receiver check for the descriptor of ``owner``."""
+
+    def call(instance: Any, *args: Any, **kwargs: Any) -> Any:
+        if not isinstance(instance, SandboxInstance) or not _hash_applies(instance, owner):
+            raise TypeError(
+                f"descriptor '{name}' for '{owner}' objects doesn't apply to a "
+                f"'{interp.type_name(instance)}' object"
+            )
+        return method(instance, *args, **kwargs)
+
+    return call
+
+
+def _hash_applies(instance: SandboxInstance, owner: str) -> bool:
+    """``HASHXOF`` is a ``HASH`` in CPython, so it accepts the base class's descriptors."""
+    name = instance.cls.name
+    return name == owner or (owner == "_hashlib.HASH" and name == "_hashlib.HASHXOF")
+
+
+def _hash_hooks(interp: Any, xof: bool, type_name: str) -> dict[str, Any]:
+    digest = _hash_xof_digest if xof else _hash_digest
+    hexdigest = _hash_xof_hexdigest if xof else _hash_hexdigest
+    return {
         "__getattr__": NativeFunction("__getattr__", _hash_getattr),
         "__setattr__": NativeFunction("__setattr__", _hash_setattr),
         "__repr__": NativeFunction("__repr__", _hash_repr),
         "__new__": NativeFunction(
             "__new__", lambda cls, *a, **k: _hash_cannot_construct(None, cls, *a, **k)
         ),
+        "update": _HashMethod("update", _hash_update, type_name, interp),
+        "digest": _HashMethod("digest", digest, type_name, interp),
+        "hexdigest": _HashMethod("hexdigest", hexdigest, type_name, interp),
+        "copy": _HashMethod("copy", _hash_copy, type_name, interp),
     }
-    del type_name
-    return hooks
 
 
 def _blake2_hooks(kind: str, interp: Any) -> dict[str, Any]:
     """One `_blake2` class: its constructor plus the hash methods it shares."""
-    hooks = _hash_hooks(False, f"_blake2.{kind}")
+    hooks = _hash_hooks(interp, False, f"_blake2.{kind}")
     hooks.update(_BLAKE2_CONSTANTS[kind])
     hooks["__new__"] = NativeFunction(
         "__new__", lambda cls, *a, **k: _blake2_construct(interp, kind, cls, a, k)
@@ -3812,10 +3844,14 @@ def _pbkdf2_bytes(value: Any) -> bytes:
 
 def build_hashlib(interp: Any) -> SandboxModule:
     hash_class = SandboxClass(
-        "_hashlib.HASH", "_hashlib.HASH", (), _hash_hooks(False, "_hashlib.HASH"), interp
+        "_hashlib.HASH", "_hashlib.HASH", (), _hash_hooks(interp, False, "_hashlib.HASH"), interp
     )
     xof_class = SandboxClass(
-        "_hashlib.HASHXOF", "_hashlib.HASHXOF", (), _hash_hooks(True, "_hashlib.HASHXOF"), interp
+        "_hashlib.HASHXOF",
+        "_hashlib.HASHXOF",
+        (),
+        _hash_hooks(interp, True, "_hashlib.HASHXOF"),
+        interp,
     )
     blake2b_class = SandboxClass(
         "_blake2.blake2b", "_blake2.blake2b", (), _blake2_hooks("blake2b", interp), interp

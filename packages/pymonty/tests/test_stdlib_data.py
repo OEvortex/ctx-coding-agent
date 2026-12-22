@@ -346,6 +346,43 @@ def test_hashlib_pbkdf2_hmac_is_pure(monty_run: RunMonty) -> None:
     )
 
 
+def test_hash_methods_are_method_descriptors_on_the_class(monty_run: RunMonty) -> None:
+    """`update`/`digest`/`hexdigest`/`copy` are reachable on the type, as CPython's are."""
+    monty_run(
+        "import hashlib\n"
+        "from hashlib import blake2b, blake2s\n"
+        "for cls in (blake2b, blake2s):\n"
+        "    digest = cls(b'abc')\n"
+        "    cls.update(digest, b'def')\n"
+        "    assert cls.digest(digest) == cls(b'abcdef').digest()\n"
+        "    assert cls.hexdigest(digest) == cls(b'abcdef').hexdigest()\n"
+        "    assert cls.copy(digest).hexdigest() == digest.hexdigest()\n"
+        "    assert digest.update(b'def') is None\n"
+        "hash_value = hashlib.sha256()\n"
+        "type(hash_value).update(hash_value, b'foo')\n"
+        "assert type(hash_value).digest(hash_value) == hashlib.sha256(b'foo').digest()\n"
+        "xof = hashlib.shake_128(b'foo')\n"
+        "assert type(xof).digest(xof, 4) == hashlib.shake_128(b'foo').digest(4)\n"
+        "assert type(xof).hexdigest(xof, 4) == hashlib.shake_128(b'foo').hexdigest(4)\n"
+        "assert repr(blake2b.update) == \"<method 'update' of '_blake2.blake2b' objects>\"\n"
+        "assert repr(type(hash_value).digest) == (\n"
+        "    \"<method 'digest' of '_hashlib.HASH' objects>\"\n"
+        ")\n"
+        "assert repr(type(xof).hexdigest) == (\n"
+        "    \"<method 'hexdigest' of '_hashlib.HASHXOF' objects>\"\n"
+        ")\n"
+        "for bad, name in ((hashlib.sha256(), '_hashlib.HASH'), (5, 'int'), (None, 'NoneType')):\n"
+        "    try:\n"
+        "        blake2b.update(bad, b'x')\n"
+        "        assert False, 'expected TypeError'\n"
+        "    except TypeError as exc:\n"
+        "        assert str(exc) == (\n"
+        "            \"descriptor 'update' for '_blake2.blake2b' objects doesn't apply to a '\"\n"
+        '            + name + "\' object"\n'
+        "        )\n"
+    )
+
+
 # --- base64 and binascii ----------------------------------------------------
 
 
