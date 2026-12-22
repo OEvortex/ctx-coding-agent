@@ -1,0 +1,34 @@
+ctx-pymonty NOTICE
+==================
+
+This package is released under the Apache License 2.0 (see the repository's `LICENSE`). It also
+contains code derived from CPython, which the Python Software Foundation licenses under the PSF
+License Version 2 — not under the Apache License 2.0.
+
+Files containing CPython-derived code
+-------------------------------------
+
+- `src/pymonty/rt/stdlib/maths.py`
+  - `decimal` — the `Decimal` arithmetic, context, signal, rounding and format mini-language
+    algorithms are ported from CPython 3.14's `Lib/_pydecimal.py`.
+  - `random` — the MT19937 core, its seeding rules and the distribution method bodies are ported
+    from CPython 3.14's `Lib/random.py` (and the seeding behaviour of its C `_random` module).
+  - `statistics` — `mean`, `median`, `mode`, `quantiles`, `variance`/`stdev` and the exact
+    `Fraction` internals are ported from CPython 3.14's `Lib/statistics.py`.
+
+  Each ported section carries a docstring credit naming the source module. The CPython version
+  the ports were taken from and verified against is 3.14; the recorded expectations in
+  `tests/data/maths_parity.jsonl` were produced with that interpreter.
+
+Every other module in this package is an independent implementation that matches CPython's
+observable behaviour (messages, reprs, divergences the reference documents own); matching
+behaviour is not derived code. Any future file that ports CPython source must be added to the
+list above.
+
+Python Software Foundation License
+----------------------------------
+
+The PSF License Version 2 text is published with the CPython documentation at
+<https://docs.python.org/3.14/license.html>, and CPython ships it as `LICENSE` in every source
+distribution (<https://github.com/python/cpython/blob/3.14/LICENSE>). That licence, not the
+Apache License 2.0, governs the ported sections listed above.

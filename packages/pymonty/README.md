@@ -95,3 +95,11 @@ rather than CPython's rot13 source, `typing` objects are the host's own (so a su
 
 The evaluator is a tree-walking interpreter over `pymonty.parser.ir.Node`, with explicit `Frame`/`Scope` objects so a
 bytecode backend can replace the walker without touching the public API.
+
+## Licence
+
+`ctx-pymonty` is Apache-2.0 (see the repository's `LICENSE`), with one exception: the `math`,
+`decimal`, `random` and `statistics` seam in `src/pymonty/rt/stdlib/maths.py` ports algorithm
+bodies from CPython 3.14's `Lib/_pydecimal.py`, `Lib/random.py` and `Lib/statistics.py`, so those
+sections carry the PSF License Version 2. [NOTICE](NOTICE) names every file with CPython-derived
+code, the CPython version it came from and where the PSF licence text lives.
