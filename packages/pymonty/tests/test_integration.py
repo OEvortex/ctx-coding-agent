@@ -249,12 +249,7 @@ def g():
 expr = (x for x in [1])
 (type(expr) is types.GeneratorType, isinstance(expr, types.GeneratorType),
  type(g()) is types.GeneratorType, repr(expr))"""
-    assert monty_run(code) == (
-        True,
-        True,
-        True,
-        "<generator object <genexpr>>",
-    )
+    assert monty_run(code) == (True, True, True, "<generator object <genexpr>>")
 
 
 def test_checkout_timezone_sets_the_session_zone() -> None:
@@ -267,7 +262,9 @@ def test_checkout_timezone_sets_the_session_zone() -> None:
     with Monty() as pool:
         with pool.checkout(timezone="Asia/Kathmandu") as session:
             assert session.feed_run(code) == ("datetime.timedelta(seconds=20700)", "+0545")
-        with pool.checkout(os_policy={"timezone": {"offset_seconds": -5 * 3600, "name": "EST"}}) as session:
+        with pool.checkout(
+            os_policy={"timezone": {"offset_seconds": -5 * 3600, "name": "EST"}}
+        ) as session:
             assert session.feed_run(code) == ("datetime.timedelta(days=-1, seconds=68400)", "EST")
         with pool.checkout() as session:
             assert session.feed_run(code) == ("datetime.timedelta(0)", "UTC")
