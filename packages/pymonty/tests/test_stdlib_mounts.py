@@ -404,9 +404,9 @@ def test_path_walk_reports_listing_errors_to_on_error(mounted: Any) -> None:
         ("NotADirectoryError", "[Errno 20] Not a directory: '/mnt/hello.txt'"),
         ("FileNotFoundError", "[Errno 2] No such file or directory: '/mnt/nope'"),
     ]
-    with pytest.raises(MontyRuntimeError) as exc_info:
-        mounted.feed_run("list((root / 'nope').walk())")
-    assert exc_info.value.exc_type == "FileNotFoundError"
+    # With no `on_error` the reference drops the error and the walk answers nothing
+    # (`ScanEffect::absorbs` in `crates/monty/src/types/dir_scan.rs`).
+    assert mounted.feed_run("list((root / 'nope').walk())") == []
 
 
 def test_path_walk_refuses_reentry_from_on_error(mounted: Any) -> None:
@@ -437,6 +437,147 @@ def test_path_walk_names_its_arguments_as_the_reference_does(mounted: Any) -> No
         str(exc_info.value)
         == "TypeError: Path.walk() takes from 1 to 4 positional arguments but 5 were given"
     )
+
+
+def test_path_glob_matches_wildcards_and_classes(mounted: Any) -> None:
+    """`*`, `?` and `[...]` match one segment; hidden files are not special."""
+    globbed = "sorted(p.name for p in root.glob({}))"
+    assert mounted.feed_run(globbed.format("'*.txt'")) == [
+        "empty.txt",
+        "hello.txt",
+        "readonly.txt",
+    ]
+    assert mounted.feed_run(globbed.format("'[eh]*.txt'")) == ["empty.txt", "hello.txt"]
+    assert mounted.feed_run(globbed.format("'[!eh]*.txt'")) == ["readonly.txt"]
+    assert mounted.feed_run(globbed.format("'?mpty.*'")) == ["empty.txt"]
+    assert mounted.feed_run(globbed.format("'*.TXT'")) == []
+    assert mounted.feed_run(globbed.format("'*.TXT', case_sensitive=False")) == [
+        "empty.txt",
+        "hello.txt",
+        "readonly.txt",
+    ]
+    assert mounted.feed_run(globbed.format("'HELLO.TXT', case_sensitive=False")) == ["hello.txt"]
+
+
+def test_path_glob_nests_and_a_trailing_slash_selects_directories(mounted: Any) -> None:
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('*/'))") == ["/mnt/subdir"]
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('subdir/*'))") == [
+        "/mnt/subdir/deep",
+        "/mnt/subdir/nested.txt",
+    ]
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('*/*/*'))") == [
+        "/mnt/subdir/deep/file.txt"
+    ]
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('*/*/'))") == ["/mnt/subdir/deep"]
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('subdir/deep/file.txt'))") == [
+        "/mnt/subdir/deep/file.txt"
+    ]
+    # A trailing slash asks for a directory, so a file of that name matches nothing.
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('hello.txt/'))") == []
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('subdir/'))") == ["/mnt/subdir"]
+
+
+def test_path_glob_recurses_with_a_double_star(mounted: Any) -> None:
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('**/'))") == [
+        "/mnt",
+        "/mnt/subdir",
+        "/mnt/subdir/deep",
+    ]
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('**/*.txt'))") == [
+        "/mnt/empty.txt",
+        "/mnt/hello.txt",
+        "/mnt/readonly.txt",
+        "/mnt/subdir/deep/file.txt",
+        "/mnt/subdir/nested.txt",
+    ]
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('subdir/**'))") == [
+        "/mnt/subdir",
+        "/mnt/subdir/deep",
+        "/mnt/subdir/deep/file.txt",
+        "/mnt/subdir/nested.txt",
+    ]
+    assert mounted.feed_run("sorted(p.name for p in root.rglob('*.txt'))") == [
+        "empty.txt",
+        "file.txt",
+        "hello.txt",
+        "nested.txt",
+        "readonly.txt",
+    ]
+    assert mounted.feed_run("sorted(str(p) for p in root.rglob('deep'))") == ["/mnt/subdir/deep"]
+
+
+def test_path_glob_keeps_the_receivers_spelling(mounted: Any) -> None:
+    """A leading `..` matches through the filesystem and keeps its spelling in the result."""
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('subdir/../hello.txt'))") == [
+        "/mnt/subdir/../hello.txt"
+    ]
+    assert mounted.feed_run("sorted(str(p) for p in (root / 'subdir').glob('../*.bin'))") == [
+        "/mnt/subdir/../data.bin"
+    ]
+    assert mounted.feed_run("sorted(p.name for p in (root / 'subdir').glob('*'))") == [
+        "deep",
+        "nested.txt",
+    ]
+    assert mounted.feed_run("next(root.glob('hello.*')) == root / 'hello.txt'") is True
+
+
+def test_path_glob_is_a_list_iterator_of_paths(mounted: Any) -> None:
+    """`docs/limitations/pathlib.md`: not lazy, and typed `list_iterator`."""
+    assert mounted.feed_run(
+        "matches = root.glob('*')\n"
+        "(type(matches).__name__, matches.__iter__() is matches, "
+        "all(isinstance(p, Path) for p in matches))"
+    ) == ("list_iterator", True, True)
+
+
+def test_path_glob_refuses_the_patterns_the_reference_refuses(mounted: Any) -> None:
+    for pattern, expected in (
+        ("''", "ValueError: Unacceptable pattern: ''"),
+        ("'./'", "ValueError: Unacceptable pattern: './'"),
+        ("'/abs'", "NotImplementedError: Non-relative patterns are unsupported"),
+        (
+            "1",
+            "TypeError: _path_splitroot_ex: path should be string, bytes or os.PathLike, not int",
+        ),
+        ("b'*'", "TypeError: a bytes-like object is required, not 'str'"),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            mounted.feed_run(f"root.glob({pattern})")
+        assert str(exc_info.value) == expected, pattern
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("root.rglob('/abs')")
+    assert str(exc_info.value) == "NotImplementedError: Non-relative patterns are unsupported"
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("root.glob('*', foo=1)")
+    assert str(exc_info.value) == "TypeError: Path.glob() got an unexpected keyword argument 'foo'"
+
+
+def test_path_glob_never_crosses_out_of_the_mounts() -> None:
+    """A pattern cannot name a path no mount covers, and never descends into a sibling mount."""
+    with Monty() as pool, pool.checkout() as session:
+        session.feed_run("pass")
+        session._interp.fs = vfs.VirtualFS(
+            [
+                vfs.Mount("/mnt", vfs.OVERLAY, tree=_mnt_tree()),
+                vfs.Mount("/data", vfs.OVERLAY, tree=_mnt_tree()),
+            ],
+            cwd="/mnt",
+        )
+        session.feed_run("from pathlib import Path\nroot = Path('/mnt')")
+        assert session.feed_run("sorted(str(p) for p in root.glob('**'))") == [
+            "/mnt",
+            "/mnt/data.bin",
+            "/mnt/empty.txt",
+            "/mnt/hello.txt",
+            "/mnt/readonly.txt",
+            "/mnt/subdir",
+            "/mnt/subdir/deep",
+            "/mnt/subdir/deep/file.txt",
+            "/mnt/subdir/nested.txt",
+        ]
+        # `..` out of the mount reaches the virtual root, which no mount covers.
+        assert session.feed_run("list(root.glob('../*'))") == []
+        assert session.feed_run("list((root / 'subdir').glob('../../*'))") == []
 
 
 def test_os_walk_yields_the_callers_spelling(mounted: Any) -> None:
