@@ -8,9 +8,11 @@ instead, in CPython's left-then-reflected order.
 from __future__ import annotations
 
 import operator
+import sys
 from typing import Any
 
 from pymonty.rt.exceptions import MontyExit
+from pymonty.rt.resources import ResourceError
 
 BINARY_OPS = {
     "Add": (operator.add, "__add__", "__radd__"),
@@ -65,10 +67,74 @@ def _is_instance(interp: Any, value: Any) -> bool:
     return interp.is_sandbox_instance(value)
 
 
+def preflight(interp: Any, op: str, left: Any, right: Any) -> None:
+    """Refuse a result too big to build before the host builds it.
+
+    ``docs/resource-limits.md:81`` — "Monty can reject oversized operations before allocating,
+    for example ``'x' * 10**12``". The size of each of these results is computable from its
+    operands, so with a ``max_memory`` set the budget is checked first and the allocation never
+    happens; with no budget, or for any other operand shape, this is one compare.
+    """
+    tracker = getattr(interp, "resources", None)
+    if tracker is None or tracker.max_memory is None:
+        return
+    try:
+        if op == "Mult":
+            _preflight_repeat(tracker, left, right)
+        elif op == "Pow":
+            _preflight_pow(tracker, left, right)
+        elif op == "LShift":
+            _preflight_lshift(tracker, left, right)
+    except ResourceError as error:
+        raise interp.resource_exit(error) from None
+
+
+def _preflight_repeat(tracker: Any, left: Any, right: Any) -> None:
+    """``'x' * n``, ``[0] * n``, ``bytes * n`` and their reflected forms."""
+    sequence, count = (left, right) if _is_int(right) else (right, left)
+    if not _is_int(count) or count < 1:
+        return
+    item_bytes = _item_bytes(sequence)
+    if item_bytes:
+        tracker.check_repeat_size(item_bytes, count)
+
+
+def _item_bytes(value: Any) -> int:
+    """Bytes one repetition of ``value`` occupies, or 0 when ``value`` is not repeatable."""
+    if isinstance(value, str):
+        return sys.getsizeof(value) - sys.getsizeof("")
+    if isinstance(value, bytes | bytearray):
+        return len(value)
+    if isinstance(value, list | tuple):
+        return _ITEM_BYTES[type(value)] * len(value)
+    return 0
+
+
+def _preflight_pow(tracker: Any, left: Any, right: Any) -> None:
+    if not (_is_int(left) and _is_int(right)):
+        return
+    tracker.check_pow_size(abs(left).bit_length(), right)
+
+
+def _preflight_lshift(tracker: Any, left: Any, right: Any) -> None:
+    if not (_is_int(left) and _is_int(right)):
+        return
+    tracker.check_lshift_size(abs(left).bit_length(), right)
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+#: Bytes one repeated item costs: a pointer per list/tuple slot, and the sequence's own payload.
+_ITEM_BYTES = {list: 8, tuple: 8}
+
+
 def binop(interp: Any, op: str, left: Any, right: Any) -> Any:
     """``left <op> right``."""
     host, forward, reflected = BINARY_OPS[op]
     if not _is_instance(interp, left) and not _is_instance(interp, right):
+        preflight(interp, op, left, right)
         try:
             return host(left, right)
         except MontyExit:

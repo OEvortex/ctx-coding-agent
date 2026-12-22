@@ -6,22 +6,21 @@ ledger, a recursion ceiling, a suspension count and a cumulative sleep cap. Memo
 *uncatchable* — sandbox code cannot intercept resource enforcement — while ``RecursionError`` stays
 catchable, as in CPython.
 
-``limits=`` reaches an :class:`~pymonty.rt.interpreter.Interpreter` through its ``limits``
-keyword; :func:`checkout` below supplies exactly that argument, which is the one line
-``MontySession._interpreter`` needs to pass it.
+Every case below runs through the *public* path — ``Monty().checkout(limits=...)`` — so the budget
+a checkout was asked for is proven to reach the evaluator, not just the validator.
 """
 
 from __future__ import annotations
 
 import ast
 import builtins
+import time
 from typing import Any
 
 import pytest
 from pymonty import Monty, MontyRuntimeError
 from pymonty.api import MontySession
 from pymonty.limits import LimitConfig, ResourceLimits
-from pymonty.rt.interpreter import Interpreter
 from pymonty.rt.resources import (
     DEFAULT_GC_INTERVAL,
     DEFAULT_MAX_RECURSION_DEPTH,
@@ -37,16 +36,11 @@ from pymonty.rt.resources import (
     estimate_size,
     format_duration,
 )
-from pymonty.streams import make_sink
 
 
 def checkout(**limits: Any) -> MontySession:
-    """A session whose interpreter runs under ``limits``, as ``checkout(limits=...)`` will."""
-    session = Monty().checkout()
-    session._interp = Interpreter(
-        None, make_sink(None), {}, limits=LimitConfig.from_mapping(limits or None)
-    )
-    return session
+    """A session checked out with ``limits``, exactly as a host would ask for it."""
+    return Monty().checkout(limits=limits or None)
 
 
 def run(code: str, **limits: Any) -> Any:
@@ -367,6 +361,49 @@ def test_runaway_string_building_stops_on_the_memory_budget() -> None:
     error = failure(code, max_memory=200_000)
     assert error.exc_type == "MemoryError"
     assert str(error.message).startswith("memory limit exceeded: ")
+
+
+@pytest.mark.parametrize(
+    ("code", "estimated_bytes"),
+    [
+        # `docs/resource-limits.md:19`'s own example: refused before the 800 MB list exists.
+        ("x = [0] * 100_000_000", 800_000_000),
+        ("x = 'x' * 10**12", 1_000_000_000_000),
+        ("x = 3 ** 10**8", 100_000_000),
+        ("x = 1 << 10**9", 125_000_001),
+    ],
+)
+def test_an_oversized_result_is_refused_before_it_is_built(
+    code: str, estimated_bytes: int
+) -> None:
+    """The preflight names the size it computed, which is what proves nothing was allocated."""
+    started = time.perf_counter()
+    error = failure(code, max_memory=10_000_000)
+    elapsed = time.perf_counter() - started
+    assert error.exc_type == "MemoryError"
+    assert error.message == f"memory limit exceeded: {estimated_bytes} bytes > 10000000 bytes"
+    assert elapsed < 2.0, f"{code} took {elapsed:.2f}s: the result was built, not refused"
+
+
+def test_a_growing_list_is_preflighted_against_the_budget() -> None:
+    code = (
+        "def gen():\n"
+        "    for i in range(200_000):\n"
+        "        yield i\n"
+        "\n"
+        "def collect(*args):\n"
+        "    return len(args)\n"
+        "\n"
+        "collect(*gen())\n"
+    )
+    error = failure(code, max_memory=100_000)
+    assert error.exc_type == "MemoryError"
+    assert str(error.message).startswith("memory limit exceeded: ")
+
+
+def test_a_result_inside_the_budget_is_still_built() -> None:
+    assert run("len([0] * 1_000)", max_memory=10_000_000) == 1_000
+    assert run("len('x' * 1_000)", max_memory=10_000_000) == 1_000
 
 
 def test_a_big_value_bound_to_a_name_is_refused() -> None:

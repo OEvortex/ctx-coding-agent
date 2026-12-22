@@ -263,6 +263,13 @@ class Interpreter:
         except ResourceError as error:
             raise self.resource_exit(error) from None
 
+    def check_list_growth(self, length: int) -> None:
+        """Preflight the next doubling of a list this call is building (see ``rt.resources``)."""
+        try:
+            self.resources.check_growth(length, length, _LIST_ITEM_BYTES)
+        except ResourceError as error:
+            raise self.resource_exit(error) from None
+
     def note_binding(self, container: dict[str, Any], name: str, value: Any) -> None:
         """The bytes one name holds changed: charge the difference to ``max_memory``."""
         try:
@@ -1878,6 +1885,8 @@ class Interpreter:
             if not ok:
                 return out
             out.append(item)
+            if len(out) % LOOP_CHECK_INTERVAL == 0:
+                self.check_list_growth(len(out))
 
     def host_iterator(self, value: Any) -> Any:
         """A Python iterator over a sandbox value, for host code that calls ``iter()`` on it."""
@@ -2326,6 +2335,10 @@ class _ObjectNew:
 
 _OBJECT_NEW = _ObjectNew()
 _OBJECT_INIT = _ObjectNew()
+
+
+#: Bytes one list slot costs when a growing list is preflighted against ``max_memory``.
+_LIST_ITEM_BYTES = 8
 
 
 def _tracker_for(limits: Any) -> ResourceTracker:

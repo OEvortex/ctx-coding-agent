@@ -186,7 +186,7 @@ class MontySession:
         from pymonty.rt.interpreter import Interpreter
 
         if self._interp is None:
-            self._interp = Interpreter(None, sink, externals)
+            self._interp = Interpreter(None, sink, externals, limits=self.limits)
         else:
             self._interp.sink = sink
             self._interp.external_lookup = externals

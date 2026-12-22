@@ -345,6 +345,28 @@ class ResourceTracker:
         """``item * count``: the result is ``item_size * count`` bytes, before it exists."""
         self.check_estimated_size(max(0, item_size) * max(0, count))
 
+    def check_pow_size(self, base_bits: int, exponent: int) -> None:
+        """``base ** exponent`` has about ``base_bits * exponent`` bits.
+
+        Repeated squaring holds old and new base and accumulator at once, hence the 4x, and a base
+        of 0, 1 or -1 stays small however large the exponent is — both from ``check_pow_size``.
+        """
+        if base_bits <= 1 or exponent <= 0:
+            return
+        self.check_estimated_size(bits_to_bytes(base_bits * exponent) * 4)
+
+    def check_lshift_size(self, value_bits: int, shift: int) -> None:
+        """``value << shift`` has about ``value_bits + shift`` bits; zero shifts stay zero."""
+        if value_bits == 0 or shift <= 0:
+            return
+        self.check_estimated_size(bits_to_bytes(value_bits + shift))
+
+    def check_mult_size(self, left_bits: int, right_bits: int) -> None:
+        """A product of two integers has at most ``left_bits + right_bits`` bits."""
+        if left_bits <= 0 or right_bits <= 0:
+            return
+        self.check_estimated_size(bits_to_bytes(left_bits + right_bits))
+
     def charge(self, size: int) -> None:
         """Add a value the sandbox just created to the estimated live total."""
         if size <= 0:
@@ -444,6 +466,11 @@ class ResourceTracker:
 def _check_budget(scope: str, limit: float | None, elapsed: float) -> None:
     if limit is not None and elapsed > limit:
         raise TimeLimitExceeded(scope, limit, elapsed)
+
+
+def bits_to_bytes(bits: int) -> int:
+    """Estimated bytes an integer of ``bits`` significant bits needs, saturating on overflow."""
+    return (bits + 7) // 8
 
 
 #: Bytes charged for a value with no cheaper rule: a CPython scalar's header plus a pointer.
