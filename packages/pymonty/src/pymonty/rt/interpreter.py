@@ -34,6 +34,7 @@ from pymonty.rt.classes import (
     TypeObject,
     bare_type_name,
     make_object_class,
+    sandbox_type_value,
     type_attribute_error,
     type_object_member,
 )
@@ -2523,6 +2524,26 @@ class Interpreter:
                     return getattr(obj, name)
                 except AttributeError:
                     raise type_attribute_error(obj, name) from None
+        if name == "__objclass__":
+            # A host descriptor names the class it is defined on, as the sandbox knows that class.
+            owner = getattr(obj, "__objclass__", None)
+            if owner is None:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '__objclass__'"
+                    )
+                )
+            return sandbox_type_value(self, owner)
+        if name == "__qualname__" and not isinstance(obj, type):
+            # A host descriptor carries the qualified name of the class member it was written as.
+            qualified = getattr(obj, "__qualname__", None)
+            if qualified is None:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '__qualname__'"
+                    )
+                )
+            return qualified
         if name == "__class__":
             # A native value reports the type the sandbox knows it by, never the host class.
             return self.native_classes.get(type(obj), type(obj))

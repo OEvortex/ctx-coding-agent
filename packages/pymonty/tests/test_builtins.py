@@ -516,3 +516,19 @@ import types
 )
 """
     assert monty_run(code) == (True, True, "builtin_function_or_method")
+
+
+def test_native_descriptors_name_their_class(monty_run: RunMonty) -> None:
+    """A host descriptor answers ``__objclass__``/``__qualname__`` as the sandbox knows them."""
+    code = """
+real = complex.real
+unbound = list.append
+(
+    real.__objclass__ is complex,
+    real.__qualname__,
+    unbound.__objclass__ is list,
+    unbound.__qualname__,
+    real.__name__,
+)
+"""
+    assert monty_run(code) == (True, "complex.real", True, "list.append", "real")
