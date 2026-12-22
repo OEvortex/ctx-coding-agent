@@ -350,6 +350,61 @@ def test_super_argument_errors(monty_run: RunMonty):
         assert str(exc_info.value) == message, code
 
 
+def test_super_proxy_attributes(monty_run: RunMonty):
+    """classes.md: the proxy is an instance of ``super`` and answers its own four attributes."""
+    code = """
+class Base:
+    label = 'base'
+    def read(self):
+        return 'base'
+class Child(Base):
+    def read(self):
+        return 'child'
+c = Child()
+p = super(Child, c)
+(p.__class__ is super, p.__thisclass__ is Child, p.__self__ is c,
+ p.__self_class__ is Child, isinstance(p, super), callable(p))
+"""
+    assert monty_run(code) == (True, True, True, True, True, False)
+
+
+def test_super_proxy_copies(monty_run: RunMonty):
+    """A deep copy rebuilds the proxy around a copied receiver, as the reference's does."""
+    code = """
+import copy
+class Base:
+    def __init__(self):
+        self.items = [1]
+class Child(Base):
+    def __init__(self):
+        super().__init__()
+c = Child()
+p = super(Child, c)
+q = copy.deepcopy(p)
+(type(q) is super, q is not p, q.__thisclass__ is Child, q.__self__ is not c,
+ q.__self__.__class__ is Child, q.__self__.items == [1])
+"""
+    assert monty_run(code) == (True, True, True, True, True, True)
+
+
+def test_frozen_dataclass_hashes_its_fields(monty_run: RunMonty):
+    """dataclasses.md: a frozen dataclass generates ``__hash__`` from its fields."""
+    code = """
+from dataclasses import dataclass
+@dataclass(frozen=True)
+class Point:
+    x: int
+    y: int
+@dataclass
+class Open:
+    x: int
+lookup = {Point(1, 2): 'found'}
+(hash(Point(1, 2)) == hash(Point(1, 2)), hash(Point(1, 2)) != hash(Point(2, 1)),
+ lookup[Point(1, 2)], Point.__hash__ is not None, Open.__hash__ is None)
+"""
+    assert monty_run(code) == (True, True, "found", True, True)
+
+
 def test_unbound_super_has_no_receiver(monty_run: RunMonty):
     """``super(cls)`` searches nothing, as CPython's unbound proxy does."""
     code = """

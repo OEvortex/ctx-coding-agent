@@ -378,41 +378,50 @@ class NativeClass:
         return self.name
 
 
-class SuperProxy:
-    """The object ``super()`` returns: attribute lookup continues along the MRO after ``owner``.
+class SuperProxy(SandboxInstance):
+    """The object ``super()`` returns: an instance of ``super`` that reads along the MRO.
 
-    An unbound proxy (``super(Foo)``) has no receiver, so it carries no ``objtype`` and its
-    reads are what the MRO holds rather than anything bound to an instance, as CPython's does.
+    CPython's proxy is an instance of the ``super`` type, so ``type(proxy) is super``,
+    ``isinstance(proxy, super)`` and ``proxy.__class__`` all come from the ordinary instance
+    path. Its own attributes (``__thisclass__``, ``__self__``, ``__self_class__``) are properties
+    of that type reading the slots below, and every other read falls to the type's
+    ``__getattr__``, which asks :meth:`~pymonty.rt.interpreter.Interpreter.getattr_super` for the
+    receiver's MRO.
+
+    An unbound proxy (``super(Foo)``) has no receiver: its MRO search is empty, so only those
+    three attributes answer, as CPython's does.
     """
 
-    __slots__ = ("__weakref__", "interp", "obj", "objtype", "owner")
+    __slots__ = ("interp", "obj", "objtype", "owner")
 
     def __init__(
         self, owner: SandboxClass, obj: Any, objtype: SandboxClass | _UnboundMro, interp: Any
     ) -> None:
-        self.owner = owner
-        self.obj = obj
-        self.objtype = objtype
-        self.interp = interp
+        # Instance attributes route through the interpreter, so the proxy's own fields are
+        # written directly: ``interp`` is not reachable until ``cls`` is set.
+        object.__setattr__(self, "owner", owner)
+        object.__setattr__(self, "obj", obj)
+        object.__setattr__(self, "objtype", objtype)
+        object.__setattr__(self, "interp", interp)
+        SandboxInstance.__init__(self, interp.builtins["super"])
 
-    def special(self, name: str) -> tuple[bool, Any]:
-        """The proxy's own attributes, which never come from the receiver's MRO."""
-        if name == "__class__":
-            return True, self.interp.builtins["super"]
-        if name == "__thisclass__":
-            return True, self.owner
-        if name == "__self__":
-            return True, self.obj
-        if name == "__self_class__":
-            return True, None if self.obj is None else self.objtype
-        return False, None
+    def __setattr__(self, name: str, value: Any) -> None:
+        # The proxy's own fields are slots; ``copy.deepcopy`` rebuilds a proxy by writing them.
+        if name in ("attrs", "cls", "interp", "obj", "objtype", "owner"):
+            object.__setattr__(self, name, value)
+            return
+        SandboxInstance.__setattr__(self, name, value)
 
     def __repr__(self) -> str:
-        owner = self.owner.bare_name()
-        if isinstance(self.objtype, SandboxClass):
-            return f"<super: <class {owner!r}>, <{self.objtype.bare_name()} object>>"
-        # An unbound proxy has no receiver, which CPython spells ``NULL``.
-        return f"<super: <class {owner!r}>, NULL>"
+        return super_repr(self)
+
+
+def super_repr(proxy: SuperProxy) -> str:
+    owner = proxy.owner.bare_name()
+    if isinstance(proxy.objtype, SandboxClass):
+        return f"<super: <class {owner!r}>, <{proxy.objtype.bare_name()} object>>"
+    # An unbound proxy has no receiver, which CPython spells ``NULL``.
+    return f"<super: <class {owner!r}>, NULL>"
 
 
 class _UnboundMro:
@@ -422,14 +431,34 @@ class _UnboundMro:
     mro: tuple[()] = ()
 
 
+class _SuperInit:
+    """``super.__init__``: building the proxy, then standing in for the receiver's ``__init__``.
+
+    ``instantiate`` runs ``__new__`` and then calls the class's ``__init__`` with the instance it
+    got back, so construction finishes here. Reading ``proxy.__init__`` runs ``__get__`` instead,
+    which answers from the receiver's MRO — the whole point of the proxy.
+    """
+
+    __slots__ = ("interp",)
+
+    def __init__(self, interp: Any) -> None:
+        self.interp = interp
+
+    def __call__(self, proxy: Any, *args: Any, **kwargs: Any) -> None:
+        del proxy, args, kwargs
+
+    def __get__(self, proxy: Any, owner: Any = None) -> Any:
+        del owner
+        if proxy is None:
+            return self
+        return self.interp.getattr_super(proxy, "__init__")
+
+
 def make_super_type(interp: Any) -> SandboxClass:
-    """``super`` as a type object, whose ``__new__`` builds the proxy.
+    """``super`` as a type object: its ``__new__`` builds a proxy, which is an instance of it.
 
     ``super`` is a real type in CPython, so ``type(super()) is super``, ``isinstance(super(),
-    super)`` and ``repr(super)`` all have to see a class rather than a function. Building the
-    proxy in ``__new__`` is what lets construction end there: ``instantiate`` returns a result
-    that is not a :class:`SandboxInstance` as it stands, and a proxy's attributes come from the
-    receiver's MRO, not from a class namespace a ``__init__`` could write.
+    super)`` and ``repr(super)`` all have to see a class rather than a function.
     """
 
     def new(cls: Any, *args: Any, **kwargs: Any) -> Any:
@@ -438,11 +467,27 @@ def make_super_type(interp: Any) -> SandboxClass:
             raise MontyExit(EXCEPTION_CLASSES["TypeError"]("super() takes no keyword arguments"))
         return build_super(interp, args)
 
+    def getattr_(proxy: Any, name: str) -> Any:
+        return interp.getattr_super(proxy, name)
+
+    def repr_(proxy: Any) -> str:
+        return super_repr(proxy)
+
     return SandboxClass(
         "super",
         "super",
         (interp.object_class,),
-        {"__new__": NativeFunction("__new__", new)},
+        {
+            "__getattr__": NativeFunction("__getattr__", getattr_),
+            "__init__": _SuperInit(interp),
+            "__new__": NativeFunction("__new__", new),
+            "__repr__": NativeFunction("__repr__", repr_),
+            # Properties, not instance attributes: a deep copy rebuilds the slots, and the
+            # three reads must follow the copied receiver rather than a stale snapshot.
+            "__self__": property(lambda proxy: proxy.obj),
+            "__self_class__": property(lambda proxy: None if proxy.obj is None else proxy.objtype),
+            "__thisclass__": property(lambda proxy: proxy.owner),
+        },
         interp,
     )
 
