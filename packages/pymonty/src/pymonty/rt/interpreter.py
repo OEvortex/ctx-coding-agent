@@ -1306,7 +1306,10 @@ class Interpreter:
         del name
         try:
             return func(*args, **kwargs)
-        except MontyExit:
+        except MontyExit as exc:
+            # A native that raises without naming a frame still reports the caller's line.
+            if not exc.entries and frame is not None:
+                exc.entries.append(frame.entry())
             raise
         except BaseException as exc:
             if isinstance(exc, BreakSignal | ContinueSignal | ReturnSignal | GeneratorExitSignal):
