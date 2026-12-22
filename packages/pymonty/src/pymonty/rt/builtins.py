@@ -25,6 +25,7 @@ from pymonty.rt.classes import (
 )
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 from pymonty.rt.generators import SandboxGenerator
+from pymonty.rt.ops import _NOT_IMPLEMENTED as _NOT_IMPLEMENTED_DUNDER
 
 #: ``type(obj.method)`` reports ``function``, as Monty documents (there is no ``method`` type).
 _FUNCTION_TYPE = NativeClass("function", SandboxFunction)
@@ -111,12 +112,81 @@ def make_builtins(interp: Any) -> dict[str, Any]:
     builtins["all"] = NativeFunction("all", _all(interp))
     builtins["any"] = NativeFunction("any", _any(interp))
 
-    for name in ("abs", "divmod", "pow", "chr", "ord", "bin", "oct", "hex"):
+    builtins["divmod"] = NativeFunction("divmod", _divmod(interp))
+    builtins["pow"] = NativeFunction("pow", _pow(interp))
+    for name in ("abs", "chr", "ord", "bin", "oct", "hex"):
         builtins[name] = NativeFunction(name, getattr(_host_builtins, name))
     builtins["round"] = NativeFunction("round", _round())
 
     builtins["open"] = NativeFunction("open", _open(interp))
     return builtins
+
+
+def _is_sandbox(interp: Any, value: Any) -> bool:
+    from pymonty.rt.ops import _is_instance
+
+    return _is_instance(interp, value)
+
+
+def _divmod(interp: Any) -> Any:
+    """``divmod``: dispatch ``__divmod__``/``__rdivmod__`` the way CPython does."""
+
+    def divmod_(*args: Any) -> Any:
+        if len(args) != 2:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"divmod expected 2 arguments, got {len(args)}")
+            )
+        left, right = args
+        if _is_sandbox(interp, left):
+            result = interp.call_dunder(left, "__divmod__", (right,))
+            if result is not _NOT_IMPLEMENTED_DUNDER:
+                return result
+        if _is_sandbox(interp, right):
+            result = interp.call_dunder(right, "__rdivmod__", (left,))
+            if result is not _NOT_IMPLEMENTED_DUNDER:
+                return result
+        try:
+            return divmod(left, right)
+        except MontyExit:
+            raise
+        except Exception as exc:
+            raise interp.fail(exc) from None
+
+    return divmod_
+
+
+def _pow(interp: Any) -> Any:
+    """``pow``: two arguments dispatch ``__pow__``; three pass the modulus to the same dunder."""
+
+    def pow_(*args: Any) -> Any:
+        if len(args) > 3:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"pow() takes at most 3 arguments ({len(args)} given)"
+                )
+            )
+        if len(args) < 2:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"]("pow() missing required argument 'exp' (pos 2)")
+            )
+        base, exponent = args[0], args[1]
+        if len(args) == 2:
+            from pymonty.rt.ops import binop
+
+            return binop(interp, "Pow", base, exponent)
+        modulus = args[2]
+        if _is_sandbox(interp, base):
+            result = interp.call_dunder(base, "__pow__", (exponent, modulus))
+            if result is not _NOT_IMPLEMENTED_DUNDER:
+                return result
+        try:
+            return _host_builtins.pow(base, exponent, modulus)
+        except MontyExit:
+            raise
+        except Exception as exc:
+            raise interp.fail(exc) from None
+
+    return pow_
 
 
 def _round() -> Any:
