@@ -133,10 +133,6 @@ def _type_name_of(value: Any) -> str | None:
     return None
 
 
-#: The ``typing.Union`` type object itself, so ``__origin__`` answers with it.
-_UNION_TYPE: dict[str, Any] = {}
-
-
 def _kind_is_type(value: Any) -> bool:
     """Whether ``value`` is a type as far as ``|`` is concerned."""
     return (
@@ -629,8 +625,7 @@ class _Union:
         return self._origin()
 
     def _origin(self) -> Any:
-        wrapper = _UNION_TYPE.get("value")
-        return wrapper if wrapper is not None else self
+        return UNION_TYPE
 
     @property
     def __parameters__(self) -> tuple[Any, ...]:
@@ -1919,20 +1914,43 @@ def _active() -> Any:
     return current_interpreter()
 
 
+#: ``types.GenericAlias`` and ``types.UnionType``: the one wrapper each host type gets, for the
+#: whole process, so ``type(list[int]) is types.GenericAlias`` holds in every session and a
+#: union's ``__origin__`` answers without being told which session is asking. Neither carries an
+#: ``interp``: they are the port's own value classes, never a class a module builder resolves
+#: through. A union type's ``__name__`` is ``Union``, as CPython 3.14 reports it once
+#: ``typing.Union is types.UnionType``, and ``typing__union.py`` pins both that and the
+#: ``typing.Union`` repr.
+GENERIC_ALIAS_TYPE = NativeClass("GenericAlias", _GenericAlias, "types.GenericAlias")
+UNION_TYPE = NativeClass("Union", _Union, "typing.Union")
+
+
+def generic_alias_type() -> Any:
+    """``types.GenericAlias``, the type of both ``list[int]`` and ``typing.List[int]``."""
+    return GENERIC_ALIAS_TYPE
+
+
+def union_type() -> Any:
+    """``types.UnionType``, which is also ``typing.Union`` and the type of ``int | None``."""
+    return UNION_TYPE
+
+
 def register_types(interp: Any) -> None:
-    """Name the typing value types for a session, whether or not ``typing`` was imported."""
+    """Name the typing value types for a session, whether or not ``typing`` was imported.
+
+    The alias and union types are the process-wide wrappers above, so a session's
+    ``type(list[int])`` is the very object ``types.GenericAlias`` binds (``VTX-93``).
+    """
     for name, display, cls in (
         ("_SpecialForm", "typing._SpecialForm", _SpecialForm),
         ("_AnyMeta", "typing._AnyMeta", _AnyMeta),
         ("_CallableType", "typing._CallableType", _CallableType),
-        ("Union", "typing.Union", _Union),
-        ("GenericAlias", "types.GenericAlias", _GenericAlias),
         ("TypeVar", "typing.TypeVar", _TypeVarForm),
         ("ForwardRef", "typing.ForwardRef", _ForwardRef),
         ("_AnnotationSpec", "typing._AnnotationSpec", _AnnotationSpec),
     ):
         if cls in interp.native_classes:
             continue
-        wrapper = NativeClass(name, cls, display, interp)
-        interp.native_classes[cls] = wrapper
-    _UNION_TYPE["value"] = interp.native_classes[_Union]
+        interp.native_classes[cls] = NativeClass(name, cls, display, interp)
+    interp.native_classes[_GenericAlias] = GENERIC_ALIAS_TYPE
+    interp.native_classes[_Union] = UNION_TYPE
