@@ -34,8 +34,25 @@ from pymonty.rt.ops import _NOT_IMPLEMENTED as _NOT_IMPLEMENTED_DUNDER
 _FUNCTION_TYPE = NativeClass("function", SandboxFunction)
 
 
+class _GeneratorProtocol:
+    """The members the ``generator`` type object answers, for either generator this port builds.
+
+    A generator function returns a ``SandboxGenerator`` and a generator expression a
+    ``_GeneratedExpression``; both are one type to a snippet, so a member read off the type
+    dispatches back to the value's own method.
+    """
+
+    __slots__ = ()
+
+    def __iter__(self) -> Any:
+        return self
+
+    def __next__(self) -> Any:
+        return type(self).__next__(self)
+
+
 #: A generator is its own type for ``type(g).__name__``, as in CPython.
-_GENERATOR_TYPE = NativeClass("generator", SandboxGenerator)
+_GENERATOR_TYPE = NativeClass("generator", _GeneratorProtocol)
 
 #: ``type(len)`` is ``builtin_function_or_method`` in CPython, whatever host class wraps it.
 _BUILTIN_FUNCTION_TYPE = NativeClass("builtin_function_or_method", NativeFunction)
@@ -66,7 +83,7 @@ def make_builtins(interp: Any) -> dict[str, Any]:
         ("memoryview", memoryview),
     ):
         builtins[name] = NativeClass(name, cls)
-    builtins["bool"] = NativeClass("bool", bool)
+    builtins["bool"] = NativeClass("bool", bool, invoke=_bool(interp))
 
     # -- exceptions
     for name, cls in EXCEPTION_CLASSES.items():
@@ -137,8 +154,26 @@ def _iterator_type(interp: Any, name: str, binding: Any) -> SandboxClass:
         del cls
         return binding(interp, args, kwargs)
 
+    def iterate(iterator: Any) -> Any:
+        return iterator
+
+    def advance(iterator: Any) -> Any:
+        try:
+            return next(_unwrap(iterator))
+        except StopIteration as stop:
+            raise MontyExit(stop) from None
+
     return SandboxClass(
-        name, name, (interp.object_class,), {"__new__": NativeFunction("__new__", new)}, interp
+        name,
+        name,
+        (interp.object_class,),
+        {
+            "__new__": NativeFunction("__new__", new),
+            # The iterator members read off the type itself: ``map.__iter__(instance)``.
+            "__iter__": NativeFunction("__iter__", iterate),
+            "__next__": NativeFunction("__next__", advance),
+        },
+        interp,
     )
 
 
@@ -1007,11 +1042,32 @@ def _sum(interp: Any) -> Any:
     return sum_
 
 
+def _bool(interp: Any) -> Any:
+    """``bool(x)``: the port's truth test, so ``NotImplemented`` refuses instead of warning."""
+
+    def bool_(*args: Any, **kwargs: Any) -> bool:
+        if kwargs:
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("bool() takes no keyword arguments"))
+        if len(args) > 1:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"bool expected at most 1 argument, got {len(args)}"
+                )
+            )
+        if not args:
+            return False
+        from pymonty.rt.ops import truth
+
+        return truth(interp, args[0])
+
+    return bool_
+
+
 def _enumerate(interp: Any) -> Any:
     """``enumerate`` is eager in Monty (builtins.md): it returns a list, not an iterator."""
 
     def enumerate_(iterable: Any, start: Any = 0) -> Any:
-        if not isinstance(start, int) or isinstance(start, bool):
+        if not isinstance(start, int):
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
                     f"'{interp.type_name(start)}' object cannot be interpreted as an integer"
@@ -1033,33 +1089,45 @@ def _enumerate(interp: Any) -> Any:
 def _zip(interp: Any) -> Any:
     """``zip`` is eager in Monty (builtins.md) and stops at the shortest input."""
 
-    def zip_(*iterables: Any, strict: bool = False) -> Any:
+    def zip_(*iterables: Any, **kwargs: Any) -> Any:
+        strict = bool(kwargs.pop("strict", False))
+        if kwargs:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"zip() got an unexpected keyword argument '{next(iter(kwargs))}'"
+                )
+            )
         iterators = [interp.iterate(item) for item in iterables]
         out: list[Any] = []
         if not iterators:
             return out
+
+        def tail(count: int) -> str:
+            return "argument 1" if count == 1 else f"arguments 1-{count}"
+
         while True:
             row = []
             for index, iterator in enumerate(iterators):
                 ok, value = interp.next_item(iterator)
                 if not ok:
-                    if strict and (row or index):
+                    if not strict:
+                        return out
+                    if index:
                         raise MontyExit(
                             EXCEPTION_CLASSES["ValueError"](
-                                f"zip() argument {index + 1} is shorter than argument 1"
+                                f"zip() argument {index + 1} is shorter than {tail(index)}"
                             )
                         )
+                    for later, rest in enumerate(iterators[1:], start=1):
+                        found, _ = interp.next_item(rest)
+                        if found:
+                            raise MontyExit(
+                                EXCEPTION_CLASSES["ValueError"](
+                                    f"zip() argument {later + 1} is longer than {tail(later)}"
+                                )
+                            )
                     return out
                 row.append(value)
-            if strict:
-                for index, iterator in enumerate(iterators):
-                    ok, _ = interp.next_item(iterator)
-                    if ok:
-                        raise MontyExit(
-                            EXCEPTION_CLASSES["ValueError"](
-                                f"zip() argument {index + 1} is longer than argument 1"
-                            )
-                        )
             out.append(tuple(row))
 
     return zip_

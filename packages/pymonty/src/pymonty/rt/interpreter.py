@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import threading
 import weakref
+from types import BuiltinMethodType, MethodType, MethodWrapperType
 from typing import Any
 
 from pymonty.errors import MontySyntaxError
@@ -1674,7 +1675,7 @@ class Interpreter:
                 [frame.entry()] if frame is not None else [],
             )
         if isinstance(func, NativeClass):
-            return self.call_native(func.name, func.cls, args, kwargs, frame)
+            return self.call_native(func.name, func.invoke or func.cls, args, kwargs, frame)
         if isinstance(func, SuperProxy):
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"]("'super' object is not callable"),
@@ -2173,6 +2174,12 @@ class Interpreter:
             return BoundMethod(attr.__func__, owner, self)
         if isinstance(attr, staticmethod):
             return attr.__func__
+        if isinstance(attr, SandboxInstance):
+            # A snippet's own descriptor: its ``__get__`` runs with the receiver and owner it
+            # was written for, and an ``AttributeError`` it raises reaches the caller as itself.
+            getter = self._descriptor_hook(attr, "__get__")
+            if getter is not None:
+                return self.call(getter, (obj, owner), {}, None)
         get = getattr(type(attr), "__get__", None)
         if get is not None and obj is not None and not getattr(attr, "construction_only", False):
             # A host descriptor (a bound method kept on a native class) binds to the instance.
@@ -2371,6 +2378,11 @@ class Interpreter:
         if name == "__class__":
             # A native value reports the type the sandbox knows it by, never the host class.
             return self.native_classes.get(type(obj), type(obj))
+        if name in ("__self__", "__func__") and isinstance(
+            obj, MethodType | BuiltinMethodType | MethodWrapperType
+        ):
+            # A host method keeps its receiver and function: ``[].__iter__.__self__`` is the list.
+            return getattr(obj, name)
         if name == "__module__":
             # An instance has none of its own: it reports the class's, as CPython does.
             return getattr(type(obj), "__module__", None)
@@ -2732,26 +2744,55 @@ class Interpreter:
 
     def length(self, value: Any) -> int:
         if isinstance(value, SandboxInstance):
-            result = self.call_dunder(value, "__len__", ())
-            if result is _NOT_IMPLEMENTED:
+            # Looked up rather than asked through ``call_dunder``: a hook that returns
+            # ``NotImplemented`` is a value the length refuses, not a missing hook.
+            found, method = value.cls.lookup("__len__")
+            if not found:
                 raise MontyExit(
                     EXCEPTION_CLASSES["TypeError"](
                         f"object of type '{self.type_name(value)}' has no len()"
                     )
                 )
-            if not isinstance(result, int):
-                # CPython coerces the hook's result with ``__index__``; a non-indexable one
-                # is refused in the instance's own name.
-                result = self.index_of(result)
-            if result < 0:
-                raise MontyExit(EXCEPTION_CLASSES["ValueError"]("__len__() should return >= 0"))
-            return int(result)
+            return self.length_of_hook(
+                self.call(self.bind_descriptor(method, value, value.cls), (), {}, None)
+            )
         try:
             return len(value)
         except MontyExit:
             raise
         except Exception as exc:
             raise MontyExit(exc) from None
+
+    def length_of_hook(self, result: Any) -> int:
+        """CPython's reading of a ``__len__`` result: an index-sized int, or its own refusal."""
+        if not isinstance(result, int):
+            # A non-int goes through ``__index__``; one without it is refused in its own name.
+            coerced = (
+                self.call_dunder(result, "__index__", ())
+                if isinstance(result, SandboxInstance)
+                else _NOT_IMPLEMENTED
+            )
+            if coerced is _NOT_IMPLEMENTED:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"'{self.type_name(result)}' object cannot be interpreted as an integer"
+                    )
+                )
+            if not isinstance(coerced, int):
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"{self.type_name(result)}.__index__() must return an int, "
+                        f"not {self.type_name(coerced)}"
+                    )
+                )
+            result = coerced
+        if result < 0:
+            raise MontyExit(EXCEPTION_CLASSES["ValueError"]("__len__() should return >= 0"))
+        if result > _MAX_INDEX:
+            raise MontyExit(
+                EXCEPTION_CLASSES["OverflowError"]("cannot fit 'int' into an index-sized integer")
+            )
+        return int(result)
 
     # -- conversions
     def fail(self, exc: BaseException) -> MontyExit:
@@ -3332,6 +3373,9 @@ _OBJECT_METHODS: dict[str, Any] = {
     "__init_subclass__": _object_init_subclass,
 }
 
+
+#: ``sys.maxsize``: the widest length CPython fits into an index-sized integer.
+_MAX_INDEX = 2**63 - 1
 
 _OBJECT_NEW = None
 _OBJECT_INIT = None

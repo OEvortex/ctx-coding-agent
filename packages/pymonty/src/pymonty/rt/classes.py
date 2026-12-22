@@ -372,15 +372,22 @@ class NativeClass:
     type-naming error messages use. A module's builder fills ``display`` in.
     """
 
-    __slots__ = ("__weakref__", "cls", "display", "interp", "name")
+    __slots__ = ("__weakref__", "cls", "display", "interp", "invoke", "name")
 
     def __init__(
-        self, name: str, cls: type, display: str | None = None, interp: Any = None
+        self,
+        name: str,
+        cls: type,
+        display: str | None = None,
+        interp: Any = None,
+        invoke: Any = None,
     ) -> None:
         self.name = name
         self.cls = cls
         self.display = display
         self.interp = interp
+        #: What calling the type runs, when the port builds the value itself (``bool``).
+        self.invoke = invoke
 
     def qualified(self) -> str:
         return self.display or self.name
