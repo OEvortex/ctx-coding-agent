@@ -50,6 +50,13 @@ implementations over this package's own object model (`rt/classes.py`), typed wi
 refresh rules, and reduced to the surface the reference sandbox documents. The algorithms and
 their results, including `Decimal` arithmetic and a seeded `random` stream, are unchanged.
 
+Parts of the `times` seam in `rt/stdlib/times.py` are ports of CPython sources and carry the
+same licence: `token.py` and `stat.py` are the reference sandbox's vendored copies embedded
+verbatim; the `strptime` week arithmetic, its `%z` grammar and its directive table follow
+`Lib/_strptime.py`; `ast.literal_eval` walks CPython's literal grammar in the order
+`Lib/ast.py` does; and `types.resolve_bases`, `prepare_class` and `new_class` are
+`Lib/types.py`'s pure-Python versions over this package's object model.
+
 The `re`, `string`, `textwrap`, `unicodedata`, `html`, `keyword`, `difflib`, `fnmatch`,
 `shlex`, `quopri`, `colorsys`, `this`, `json`, `csv`, `tomllib`, `base64`, `binascii` and
 `hashlib` modules in `rt/stdlib/` are not copies: they are facades over the CPython standard
