@@ -145,6 +145,8 @@ def _make_tool_status_block(tool_name: str) -> blocks.ToolStatusBlock:
         return blocks.SearchToolStatus(status="running")
     if tool_name in ("web", "web_search", "web_fetch"):
         return blocks.WebToolStatus(name=tool_name, status="running")
+    if tool_name == "run_python":
+        return blocks.RunPythonToolStatus(status="running")
     # Fallback to generic block for unknown tools
     return blocks.ToolStatus(name=tool_name, status="running")
 
@@ -387,6 +389,13 @@ def _populate_tool_block_args(block: blocks.Block, tool_name: str, args: Any) ->
         cmd = a.get("command", a.get("cmd", a.get("value", "")))
         if cmd:
             block.command = str(cmd)
+        commentary = a.get("commentary", "")
+        if commentary:
+            block.commentary = str(commentary)
+    elif isinstance(block, blocks.RunPythonToolStatus):
+        code = a.get("code", "")
+        if code:
+            block.code = str(code)
         commentary = a.get("commentary", "")
         if commentary:
             block.commentary = str(commentary)

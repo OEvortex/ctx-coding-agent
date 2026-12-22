@@ -468,6 +468,7 @@ version = "2.0.3"
 source = { editable = "packages/code" }
 dependencies = [
     { name = "aiofiles" },
+    { name = "ctx-sandbox" },
     { name = "ctx-sdk" },
     { name = "ctx-term" },
 ]
@@ -475,6 +476,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "aiofiles", specifier = ">=25.1.0" },
+    { name = "ctx-sandbox", editable = "packages/sandbox" },
     { name = "ctx-sdk", editable = "packages/ctx" },
     { name = "ctx-term", editable = "packages/term" },
 ]

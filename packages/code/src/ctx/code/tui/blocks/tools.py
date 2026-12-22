@@ -12,6 +12,7 @@ from ctx.code.tui.ext import seam
 from ctx.term import ansi, formatting, markdown
 from ctx.term import theme as _theme
 from ctx.term.cache import Revisioned
+from ctx.term.markdown.code import code_panel
 
 _TOOL_VERBS = {
     "bash": "Ran",
@@ -30,6 +31,7 @@ _TOOL_VERBS = {
     "subagent": "Ran subagent",
     "task": "Ran subagent",
     "codemode": "Ran code",
+    "run_python": "Ran code",
     "tool_search": "Found tools",
     "ask_user": "Asked",
 }
@@ -48,6 +50,7 @@ _FAILED_VERBS = {
     "web_fetch": "fetch",
     "web_search": "search",
     "skill": "load",
+    "run_python": "run",
 }
 
 #: vx's activity kinds per tool, which decide how a group's header names the
@@ -65,6 +68,7 @@ _TOOL_CATEGORIES = {
     "ls": "list",
     "bash": "command",
     "shell": "command",
+    "run_python": "command",
     "subagent": "subagent",
     "task": "subagent",
     "web_search": "web_search",
@@ -518,6 +522,97 @@ class ApplyPatchToolStatus(ToolRow):
 
 
 @dataclass
+class RunPythonToolStatus(ToolRow):
+    """run_python: ``● Ran code summarise failing tests`` over the program it ran.
+
+    The row carries what the program was for, not the program: sixty lines of Python
+    in a header would push every other call off the screen. The code prints under the
+    row as a panel, folded to a window like a diff is.
+    """
+
+    name: str = "run_python"
+    commentary: str = ""
+    code: str = ""
+    status: str = "running"
+    chars: int = 0
+    reason: str = ""
+    kind: str = "tool"
+
+    def _label(self) -> str:
+        """The most informative short name the model gave this run."""
+        note = " ".join(self.commentary.split())
+        if note:
+            return note
+        first = next((line.strip() for line in self.code.splitlines() if line.strip()), "")
+        return first
+
+    def body(self) -> str:
+        t = _theme.current()
+        if self.status == "error":
+            out = self.couldnt("run", self._label())
+            if self.reason:
+                out += f"{t.dim_style} · {_short(self.reason, 80)}{ansi.RESET}"
+            return out + self.duration()
+        if self.status == "running":
+            label = "Running code"
+        elif self.status == "cancelled":
+            label = "Cancelled"
+        else:
+            label = "Ran code"
+        out = f"{t.dim_style}{label}{ansi.RESET}"
+        target = self._label()
+        if target:
+            out += f" {t.tool_stdout_style}{_short(target, 60)}{ansi.RESET}"
+        if self.status == "ok":
+            lines = len([line for line in self.code.splitlines() if line.strip()])
+            if lines:
+                out += f"{t.dim_style} · {lines} lines{ansi.RESET}"
+            if self.chars:
+                out += f"{t.dim_style} → {self.chars} chars{ansi.RESET}"
+        if self.reason:
+            out += f"{t.dim_style} · {self.reason}{ansi.RESET}"
+        return out + self.duration()
+
+
+@dataclass
+class CodeOutput(Block):
+    """The program a run_python call ran, as vx's fenced code panel.
+
+    A long program folds to its first lines and says how many are left; the whole
+    thing lives in the session, and ctrl+o is not needed for the part that shows what
+    the call was doing.
+    """
+
+    code: str = ""
+    language: str = "python"
+    #: How many program lines print before the fold.
+    show_lines: int = 20
+    kind: str = "code"
+
+    def parts(self) -> tuple[Revisioned, ...]:
+        return ()
+
+    def rows(self, width: int) -> list[str]:
+        body = self.code.expandtabs(4).splitlines()
+        while body and not body[0].strip():
+            body.pop(0)
+        if not body:
+            return []
+        shown = body[: self.show_lines]
+        hidden = len(body) - len(shown)
+        memo = self._recall(width, len(shown), hidden)
+        if memo is not None:
+            return memo
+        rows = code_panel(shown, self.language, max(20, width - 2))
+        if hidden:
+            t = _theme.current()
+            rows.append(
+                f"{t.dim_style}  … {hidden} more line{'' if hidden == 1 else 's'}{ansi.RESET}"
+            )
+        return self._remember(width, rows, len(shown), hidden)
+
+
+@dataclass
 class GrepToolStatus(ToolRow):
     """grep tool: `? pattern in path` with match count."""
 
@@ -765,6 +860,7 @@ class WebToolStatus(ToolRow):
 #: Every tool status variant, for callers that hold a heterogeneous list.
 type ToolStatusBlock = (
     ToolStatus
+    | RunPythonToolStatus
     | ReadToolStatus
     | BashToolStatus
     | ApplyPatchToolStatus

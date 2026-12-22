@@ -720,6 +720,8 @@ class VxApp(_CommandBase):
                             group = blocks.ToolGroup()
                             self.viewport.add(group)
                         group.calls.append(block)
+                        if isinstance(block, blocks.RunPythonToolStatus) and block.code:
+                            group.details.append((block, blocks.CodeOutput(code=block.code)))
                     by_call_id[call.id] = block
                 continue
             if isinstance(msg, ToolResultMessage):
@@ -2546,6 +2548,15 @@ class VxApp(_CommandBase):
                     block.removed = sum(f.removed for f in ev.file_changes)
                 if isinstance(block, blocks.BashToolStatus):
                     _apply_exit_status(block, result)
+                if isinstance(block, blocks.RunPythonToolStatus):
+                    # The row says what the program was for; the panel shows what ran.
+                    block.chars = len(result.result or "") if result is not None else 0
+                    if result is not None and not result.success:
+                        # A failed run must say why: the row's phrase alone names the call.
+                        first = (result.result or "").strip().splitlines()
+                        block.reason = first[0][:120] if first else ""
+                    if block.code:
+                        self._place_detail(ev.tool_call_id, blocks.CodeOutput(code=block.code))
                 self._end_stream_patch(ev.tool_call_id)
                 # A patch shows what it changed: the tool hands back its diff
                 # lines, and the group carries them under the row.

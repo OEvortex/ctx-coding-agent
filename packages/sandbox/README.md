@@ -1,94 +1,147 @@
 # ctx-sandbox
 
-A pure-Python, dependency-free Python sandbox for LLM-written code, built on a from-scratch
-tree-walking interpreter with Monty's public API (`Monty`, `MontySession`, `feed_run`, the
-exception hierarchy, snapshots and the print collectors).
-
-The interpreter is its own: source is parsed with the stdlib `ast` module only as a reader, then
-translated into the sandbox's own IR and evaluated by `rt/interpreter.py`. Snippets get no
-filesystem, environment, network or host import system, and they reach the host only through the
-functions the host passes in.
+A small, dependency-free Python sandbox for running model-written code. It is a
+tree-walking interpreter for a practical subset of Python, written in plain
+Python, with no third-party runtime dependencies and no use of `exec`,
+`compile`, or `eval` on guest source.
 
 ```python
-from sandbox import Monty
+import asyncio
+from sandbox import Sandbox
 
-code = """
-kcal = nutrition('chocolate bar')['kcal']
-hours = kcal * 4184 / (bulb_watts * 3600)
-print(f'a chocolate bar powers a {bulb_watts} W bulb for {hours:.1f} hours')
-"""
+async def main():
+    sandbox = Sandbox()
+    print(await sandbox.run("sum(n * n for n in range(5))"))  # 30
 
-with Monty() as pool:
-    with pool.checkout() as session:
-        session.feed_run(
-            code,
-            inputs={'bulb_watts': 10},
-            external_lookup={'nutrition': lambda food: {'kcal': 230}},
-        )
-        #> a chocolate bar powers a 10 W bulb for 26.7 hours
+asyncio.run(main())
 ```
 
-## Standard library
+## Why it exists
 
-Pure-computation modules are imported from the host CPython and wrapped for the sandbox (types
-become `NativeClass`, callables `NativeFunction`), so results and error messages are CPython's own:
+Agents write Python to get work done: small scripts that compute, reshape data,
+compile a regular expression, call a tool. Running that code with the host
+interpreter means giving it the host. This package evaluates it instead, in a
+namespace built for the purpose, with budgets on the things that run away:
+steps, wall time, output size and tool calls.
 
-| Group | Modules |
+## Design
+
+- **Async first.** `await tool(...)` suspends the guest program and awaits a real
+  coroutine on the caller's event loop, so model code can talk to the world
+  without blocking anything. `run_sync` exists for scripts and tests.
+- **Suspendable.** The interpreter is a chain of generators. Every statement and
+  expression steps through a driver that ticks budgets, yields at tool
+  boundaries and stays interruptible by wall-clock limits.
+- **Parsed, not compiled.** Guest source goes through CPython's `ast.parse` and
+  is mapped onto private IR tuples that the evaluator walks. Parsing only reads
+  text; nothing is ever compiled or executed by the host.
+- **No host reflection.** Values carry their own type names, dunder access on
+  host objects is refused, and only an allowlist of modules is importable.
+  Host objects are reachable solely through a fixed member allowlist.
+- **Small surface, real semantics.** Classes with inheritance, `super()`,
+  properties, `classmethod`/`staticmethod`, generators-free comprehensions,
+  f-strings, exceptions with `try`/`except`/`finally`/`else`, `with`,
+  decorators, closures, `*args`/`**kwargs`, `match` statements, generators
+  (`yield`, `yield from`, `send`), `global`/`nonlocal`, `del`, `except*` with
+  exception groups, and chained comparisons behave as they do in Python.
+
+## Language coverage
+
+Supported: assignment and augmented assignment, `if`/`elif`/`else`, `while` with
+`else`, `for` with `else`, `break`/`continue`, functions (including defaults,
+`*args`, `**kwargs`, closures and recursion), `async def` with `await`,
+generator functions (`yield`, `yield from`, `next()`, `send()`, `close()`),
+`match` with literal, capture, wildcard, `|`, sequence, mapping, class and guard
+patterns, lambdas, classes (inheritance, multiple bases, `super()`, descriptors,
+dunder methods, `__match_args__`), `try`/`except`/`except as`/`else`/`finally`,
+`try`/`except*` with `ExceptionGroup`, `raise`, `assert`, `with`, `del` on names,
+attributes and items, `global`/`nonlocal`, `import` and `from ... import`,
+list/set/dict/tuple literals with unpacking, comprehensions with multiple `for`
+and `if` clauses, f-strings with conversion and format specs, `%` formatting,
+slicing with steps, the walrus operator and `import as`.
+
+Refused at parse time with a clear message: async generators, `async for`,
+`async with`, async comprehensions, relative imports, type aliases, and
+positional-only parameters. The refusal happens before any evaluation, so a
+model gets a precise reason instead of a traceback.
+
+## Modules
+
+An allowlist, attribute by attribute:
+
+| module | reachable names |
 | --- | --- |
-| numbers | `math`, `statistics`, `decimal`, `random` |
-| text | `re`, `string`, `textwrap`, `unicodedata`, `html` (with `html.entities`, `html.parser`), `keyword`, `difflib`, `fnmatch`, `shlex`, `quopri`, `colorsys`, `this` |
-| data | `json`, `csv`, `tomllib`, `base64`, `binascii`, `hashlib` |
-| containers | `itertools`, `functools`, `collections`, `heapq`, `bisect`, `copy`, `operator` |
-| time | `datetime`, `time`, `errno`, `stat`, `token`, `types`, `ast` |
+| `math` | the numeric and trig helpers, plus `pi`, `e`, `tau`, `inf`, `nan` |
+| `json` | `dumps`, `loads` (`load`/`dump` raise: no file objects) |
+| `re` | `compile`, `search`, `match`, `fullmatch`, `findall`, `finditer`, `sub`, `subn`, `split`, `escape`, flags |
+| `datetime` | `date`, `datetime`, `time`, `timedelta`, `timezone`, `UTC` |
+| `decimal` | `Decimal`, `getcontext` |
+| `collections` | `Counter`, `defaultdict`, `OrderedDict`, `deque`, `namedtuple`, `ChainMap` |
+| `itertools` | `chain`, `islice`, `count`, `repeat`, `product`, `combinations`, `permutations`, `groupby`, `accumulate`, `zip_longest`, `takewhile`, `dropwhile`, `filterfalse`, `starmap`, `tee`, `pairwise` |
+| `string` | `ascii_letters`, `digits`, `hexdigits`, `printable`, `punctuation`, `whitespace`, `capwords` |
+| `random` | `random`, `randint`, `randrange`, `choice`, `choices`, `shuffle`, `sample`, `uniform`, `seed`, `gauss` |
+| `hashlib` | `sha256`, `sha1`, `sha512`, `md5`, `new` |
+| `base64` | `b64encode`, `b64decode`, `urlsafe_b64encode`, `urlsafe_b64decode`, `b32encode`, `b32decode` |
+| `statistics` | `mean`, `median`, `mode`, `fmean`, `stdev`, `pstdev`, `variance`, `pvariance`, `fsum`, `multimode`, `quantiles` |
+| `textwrap` | `fill`, `wrap`, `shorten`, `dedent`, `indent` |
+| `pprint` | `pformat`, `pprint` |
+| `time` | `time`, `monotonic`, `perf_counter`, `strftime`, `gmtime`, `localtime`, `mktime`, `sleep` |
+| `html` | `escape`, `unescape` |
+| `html.entities` | `html5` |
+| `email.utils` | `parseaddr`, `formataddr` |
+| `functools` | `reduce` |
+| `asyncio` | `sleep`, `gather` |
 
-Modules that touch the machine or the sandbox's own identity stay sandbox-native: `sys`
-(sandbox identity, no host machine), `io`/`_io` (in-memory streams over the virtual filesystem),
-`typing`, `annotationlib`, `builtins`, `asyncio` and `gc`. `dataclasses` is implemented by the
-interpreter (`rt/dataclass.py`).
+Anything else raises `ModuleNotFoundError`, and an unlisted attribute of a listed
+module raises `AttributeError`.
 
-Blocked by default (the import gate raises `ModuleNotFoundError`): `os`, `os.path`, `posixpath`,
-`pathlib`, `importlib`, `subprocess`, `socket`, `ssl`, `ctypes`, `multiprocessing`, `threading` and
-`__future__`. `rt/stdlib/__init__.py` holds the allowlist (`HOST_MODULES`), the opt-in machine list
-(`UNSAFE_HOST_MODULES`) and the blocklist (`BLOCKED`).
-
-Machine-facing modules are available only when a session opts in:
+## Limits
 
 ```python
-with Monty() as pool, pool.checkout(allow_host_modules=True) as session:
-    session.feed_run("import os\nos.getcwd()")
+from sandbox import Limits, Sandbox
+
+sandbox = Sandbox(limits=Limits(seconds=5.0, max_steps=200_000, max_output=64_000, max_tool_calls=20))
 ```
 
-`allow_host_modules=True` opens `os`, `os.path`/`posixpath` and `pathlib` (and teaches the type
-checker about them); process/network modules stay closed.
+`Limits` bounds interpreter steps (the default counts comparisons, calls and loop
+iterations, so cost is roughly linear in work done), wall-clock time, captured
+output, loop iterations, recursion depth and tool calls. Exceeding one raises
+`SandboxLimitError` with the limit that fired.
 
-Because host classes now cross into snippets, host-object interop is partial: operations that call
-back into sandbox values from C (for example `collections.defaultdict(sandbox_callable)` or
-`copy.deepcopy(sandbox_instance)`) raise instead of working, and `repr(type(x))` follows CPython's
-qualified-class spelling.
+## Tools
 
-## Runtime features
+A tool is any Python callable you expose to guest code; `await`ing it suspends
+the program and awaits the real coroutine:
 
-- Host-function pause/resume: `feed_start` parks a feed at a host call or undefined name,
-  `resume` answers it, and `dump` / `load_session` / `load_snapshot` replay a session or a
-  suspension into a fresh one.
-- A dump is a **journal** of feed sources, inputs and host answers; restoring replays it and stops
-  on the recorded park, because the sandbox is deterministic between host calls.
-- Resource-limit enforcement, virtual filesystem mounts and asynchronous host futures are stubbed
-  with `NotImplementedError`.
+```python
+async def fetch(url: str) -> str:
+    return f"<!doctype html><title>{url}</title>"
 
-## Package layout
+sandbox = Sandbox(tools={"fetch": fetch})
+await sandbox.run("page = await fetch('https://example.com')\npage")
+```
 
-| Path | Contents |
-| --- | --- |
-| `src/sandbox/errors.py` | exception hierarchy, `Frame`, `SourceRange` |
-| `src/sandbox/api.py` | `Monty`, `MontySession`, `MontyComplete` |
-| `src/sandbox/parser/` | source → own IR (`ir.py`) and scope analysis (`scope.py`) |
-| `src/sandbox/rt/` | the evaluator: frames, operators, classes, generators, builtins, formatting, suspension |
-| `src/sandbox/rt/stdlib/` | the importable modules: `__init__.py` host allowlist, `builtin_mods.py` sandbox-native `sys`/`io`/`typing`/`annotationlib`, `aio.py` async scheduler |
-| `src/sandbox/snapshots.py` | serializable pause state |
-| `src/sandbox/streams.py` | `CollectString` / `CollectStreams` |
+Tool results come back as ordinary guest values; host objects are converted on
+the way in and out. Failures inside a tool surface as catchable guest
+exceptions.
 
-## Licence
+## Errors
 
-`ctx-sandbox` is Apache-2.0 (see the repository's `LICENSE`). Host standard-library modules
-imported at runtime remain under the PSF License Version 2; see [NOTICE](NOTICE).
+`sandbox.errors` exposes `SandboxSyntaxError`, `SandboxRuntimeError` and
+`SandboxLimitError`. A guest `raise` carries the guest type name and message, so
+callers can distinguish `ZeroDivisionError` from a tool failure without parsing
+text.
+
+## Layout
+
+| File | Bytes | Role |
+| --- | --- | --- |
+| `interp.py` | ~50 KB | evaluator, objects, attributes, calls |
+| `builtins.py` | ~16 KB | guest builtins |
+| `parsing.py` | ~13 KB | `ast` to IR mapping and refusal checks |
+| `modules.py` | ~6 KB | module allowlist |
+| `__init__.py` | ~6.5 KB | `Sandbox`, `Limits`, driver, `run`/`run_sync` |
+| `errors.py` | ~2.5 KB | error types |
+
+Around 94 KB of source in total. Tests live in `tests/` and run with
+`python -m pytest` from this directory.

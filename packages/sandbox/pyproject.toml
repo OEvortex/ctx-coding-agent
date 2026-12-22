@@ -8,16 +8,12 @@ packages = ["src/sandbox"]
 [project]
 name = "ctx-sandbox"
 version = "0.1.0"
-description = "A pure-Python, dependency-free reimplementation of the Monty secure Python sandbox."
+description = "A dependency-free, async, agent-friendly Python sandbox interpreter."
 license = "Apache-2.0"
-authors = [
-    { name = "OEvortex" },
-]
-readme = "README.md"
-homepage = "https://github.com/OEvortex/ctx-coding-agent"
-repository = "https://github.com/OEvortex/ctx-coding-agent"
 requires-python = ">=3.12"
-keywords = ["sandbox", "interpreter", "monty", "python"]
-# Deliberately empty: sandbox runs on a bare interpreter with nothing installed
-# beyond the standard library.
+readme = "README.md"
+keywords = ["sandbox", "interpreter", "python", "agent"]
 dependencies = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

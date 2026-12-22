@@ -28,6 +28,7 @@ _TOOL_MODULES = {
     "BashTool": ".bash",
     "BoardTool": ".swarm",
     "ReadTool": ".read",
+    "RunPythonTool": ".run_python",
     "SearchTool": ".search",
     "SkillTool": ".skill",
     "SwarmTool": ".swarm",
@@ -55,6 +56,7 @@ def _build_catalog() -> None:
         importlib.import_module(".todo", __name__),
         importlib.import_module(".search", __name__),
         importlib.import_module(".swarm", __name__),
+        importlib.import_module(".run_python", __name__),
     ]
     all_tools = [
         modules[0].ReadTool(),
@@ -67,6 +69,7 @@ def _build_catalog() -> None:
         modules[7].SearchTool(),
         modules[8].SwarmTool(),
         modules[8].BoardTool(),
+        modules[9].RunPythonTool(),
     ]
     tools_by_name = {tool.name: tool for tool in all_tools}
     DEFAULT_TOOLS = [
@@ -78,6 +81,7 @@ def _build_catalog() -> None:
         "search",
         "ask_user",
         "todo",
+        "run_python",
         "swarm",
         "board",
     ]

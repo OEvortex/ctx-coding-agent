@@ -336,6 +336,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pretty-prints and reads its HTML/JS/CSS/TS/React to recover routes, API
   endpoints and logic. Both keep scratch work out of the repo.
 
+### Added
+- **`run_python` tool** — a Python program runs in `ctx-sandbox` where every other session tool is an async function (`await read(...)`, `await bash(...)`), so one answer can combine several tool results instead of pasting raw outputs into the conversation (`search`→`read`→summarise, for example). The model-facing schema is `code`, `commentary` and `timeout_s`; sandbox limits (8 s wall clock, 64 KB output, 40 tool calls) apply, and mutating, interactive and agent-spawning tools (`run_python` itself, `ask_user`, `swarm`, `board`) are refused inside the script — a script batches calls the session is already allowed to make, never a way around the permission gate.
+
 ## [2.0.3] - 2026-12-10
 
 ### Added

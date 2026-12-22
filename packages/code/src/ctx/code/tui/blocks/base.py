@@ -68,7 +68,7 @@ class Block(cache.Revisioned):
     kind: str = "notice"
     #: Rows already built, per width, with the revision and paint generation
     #: they were built from. Mutated in place so storing rows bumps no revision.
-    _width_rows: dict[int, tuple[int, int, list[str]]] = field(
+    _width_rows: dict[int, tuple[int, int, tuple[object, ...], list[str]]] = field(
         default_factory=dict, repr=False, compare=False
     )
 

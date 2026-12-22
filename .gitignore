@@ -38,3 +38,5 @@ benchmark_results.json
 .vortexa/
 lol.py
 exports/
+# Scratch lab: experiments kept out of version control
+.lab/
