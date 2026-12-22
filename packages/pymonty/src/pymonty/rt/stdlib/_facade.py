@@ -48,6 +48,10 @@ def klass(interp: Any, name: str, cls: type, display: str | None = None) -> Nati
     """
     wrapper = NativeClass(name, cls, display, interp)
     interp.native_classes.setdefault(cls, wrapper)
+    if display is not None:
+        from pymonty.rt.classes import register_type_display
+
+        register_type_display(cls, display)
     return wrapper
 
 
@@ -86,8 +90,18 @@ def expose_public(interp: Any, host: Any, *, skip: tuple[str, ...] = ()) -> dict
     }
 
 
+def stamp_module(name: str, attrs: dict[str, Any]) -> None:
+    """Give every function of a module its ``__module__``, as CPython's own do."""
+    from pymonty.rt.classes import NativeFunction
+
+    for value in attrs.values():
+        if isinstance(value, NativeFunction) and value.module is None:
+            value.module = name
+
+
 def module(name: str, attrs: dict[str, Any]) -> SandboxModule:
     """Assemble a module, giving every type it exports the qualified name CPython would show."""
+    stamp_module(name, attrs)
     for key, attribute in attrs.items():
         if not isinstance(attribute, NativeClass) or attribute.display is not None:
             continue

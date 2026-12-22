@@ -26,7 +26,7 @@ from typing import Any
 
 from pymonty.rt import fs as vfs
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
-from pymonty.rt.stdlib._facade import SandboxModule, expose, fn, klass, module
+from pymonty.rt.stdlib._facade import SandboxModule, expose, fn, klass, module, stamp_module
 
 #: ``sys.maxsize``: the 64-bit ceiling on every host, as the reference pins it.
 MAXSIZE = 2**63 - 1
@@ -832,6 +832,8 @@ _qualify(_BufferedRandom, "_io", "BufferedRandom")
 def build_io(interp: Any) -> SandboxModule:
     attrs = _io_attrs(interp)
     attrs.update({"SEEK_SET": 0, "SEEK_CUR": 1, "SEEK_END": 2})
+    # ``io`` re-exports its functions from ``_io``, so CPython reports them under ``_io``.
+    stamp_module("_io", attrs)
     return module("io", attrs)
 
 

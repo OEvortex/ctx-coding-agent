@@ -905,7 +905,10 @@ def getitem(interp: Any, obj: Any, key: Any) -> Any:
     except TypeError as exc:
         if isinstance(obj, dict) and "unhashable" in str(exc):
             raise interp.fail(interp.dict_key_error(key, exc)) from None
-        if isinstance(key, slice) and "slice indices must be integers" in str(exc):
+        if isinstance(key, slice) and (
+            "slice indices must be integers" in str(exc)
+            or "cannot be interpreted as an integer" in str(exc)
+        ):
             # Monty's wording drops CPython's "None or": a ``None`` bound never reaches here.
             from pymonty.rt.exceptions import EXCEPTION_CLASSES
 

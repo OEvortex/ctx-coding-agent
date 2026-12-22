@@ -250,8 +250,8 @@ def g():
     yield 1
 expr = (x for x in [1])
 (type(expr) is types.GeneratorType, isinstance(expr, types.GeneratorType),
- type(g()) is types.GeneratorType, repr(expr))"""
-    assert monty_run(code) == (True, True, True, "<generator object <genexpr>>")
+ type(g()) is types.GeneratorType, repr(expr).startswith("<generator object <genexpr> at 0x"))"""
+    assert monty_run(code) == (True, True, True, True)
 
 
 def test_checkout_timezone_sets_the_session_zone() -> None:

@@ -629,9 +629,10 @@ class Interpreter:
             raise current
         value = self.eval(exc_node, frame)
         value = self._coerce_exception(value)
-        current = frame.current_exc
-        if current is not None and current.value is not value:
-            value.__context__ = current.value
+        handled = self.handled_exception(frame)
+        if handled is not None and handled is not value:
+            _break_context_cycle(value, handled)
+            value.__context__ = handled
         cause_node = node.get("cause")
         cause = None
         if cause_node is not None:
@@ -639,19 +640,22 @@ class Interpreter:
                 value.__cause__ = None
                 value.__suppress_context__ = True
             else:
-                cause_value = self._coerce_exception(self.eval(cause_node, frame))
+                cause_value = self._coerce_exception(self.eval(cause_node, frame), cause=True)
                 value.__cause__ = cause_value
                 cause = MontyExit(cause_value, [])
         raise MontyExit(value, [frame.entry()], cause=cause)
 
-    def _coerce_exception(self, value: Any) -> BaseException:
+    def _coerce_exception(self, value: Any, *, cause: bool = False) -> BaseException:
         if isinstance(value, type) and issubclass(value, BaseException):
             return value()
         if isinstance(value, BaseException):
             return value
-        raise MontyExit(
-            EXCEPTION_CLASSES["TypeError"]("exceptions must derive from BaseException")
+        message = (
+            "exception causes must derive from BaseException"
+            if cause
+            else "exceptions must derive from BaseException"
         )
+        raise MontyExit(EXCEPTION_CLASSES["TypeError"](message))
 
     def exec_Try(self, node: Node, frame: Frame) -> Any:
         handlers = node["handlers"]
@@ -662,6 +666,9 @@ class Interpreter:
             except MontyExit as exc:
                 if exc.uncatchable:
                     raise
+                # An exception a native raised without going through ``fail`` still chains to
+                # the one being handled, as CPython records the context when it propagates.
+                self.stamp_context(exc.value, frame)
                 handler = self._matching_handler(handlers, exc, frame)
                 if handler is None:
                     raise
@@ -670,9 +677,14 @@ class Interpreter:
                 frame.current_exc = exc
                 if name:
                     frame.store(name, exc.value)
+                stack = getattr(self, "_handled_stack", None)
+                if stack is None:
+                    stack = self._handled_stack = []
+                stack.append(exc.value)
                 try:
                     result = self.exec_block(handler["body"], frame)
                 finally:
+                    stack.pop()
                     frame.current_exc = previous
                     if name:
                         frame.locals.pop(name, None)
@@ -699,19 +711,33 @@ class Interpreter:
                 return handler
         return None
 
-    def matches_exception(self, value: BaseException, target: Any) -> bool:
-        if isinstance(target, tuple):
-            return any(self.matches_exception(value, item) for item in target)
+    def handled_exception(self, frame: Frame | None) -> BaseException | None:
+        """The exception CPython considers handled here: this frame's, else the innermost."""
+        if frame is not None and frame.current_exc is not None:
+            return frame.current_exc.value
+        stack = getattr(self, "_handled_stack", None)
+        return stack[-1] if stack else None
+
+    def exception_class(self, target: Any) -> type:
+        """The host exception class a ``except`` target names."""
         if isinstance(target, NativeClass):
             # A module's exception class is exported wrapped, so ``except`` must unwrap it.
             target = target.cls
         if isinstance(target, type) and issubclass(target, BaseException):
-            return isinstance(value, target)
+            return target
         raise MontyExit(
             EXCEPTION_CLASSES["TypeError"](
                 "catching classes that do not inherit from BaseException is not allowed"
             )
         )
+
+    def matches_exception(self, value: BaseException, target: Any) -> bool:
+        if isinstance(target, tuple):
+            # CPython validates the whole tuple one level deep before matching any entry, so a
+            # bad entry after a matching one is still the TypeError, and a nested tuple is bad.
+            classes = [self.exception_class(item) for item in target]
+            return any(isinstance(value, klass) for klass in classes)
+        return isinstance(value, self.exception_class(target))
 
     def exec_With(self, node: Node, frame: Frame) -> None:
         self._exec_with(node["items"], 0, node["body"], frame, node)
@@ -737,7 +763,14 @@ class Interpreter:
             if exc.uncatchable:
                 raise
             # The third argument is always None, matching docs/limitations/with.md.
-            suppressed = self.call(exit_, (type(exc.value), exc.value, None), {}, frame)
+            try:
+                suppressed = self.call(exit_, (type(exc.value), exc.value, None), {}, frame)
+            except MontyExit as exit_exc:
+                if not exit_exc.uncatchable:
+                    # An ``__exit__`` that raises chains to the body's exception, as CPython
+                    # records the context while the body's error is still in flight.
+                    self.stamp_context(exit_exc.value, frame, handled=exc.value)
+                raise
             if not ops.truth(self, suppressed):
                 raise
         except BaseException as exc:
@@ -1018,8 +1051,10 @@ class Interpreter:
         return NativeFunction(name, hook)
 
     def _apply_decorators(self, node: Node, value: Any, frame: Frame) -> Any:
-        for decorator in reversed(node.get("decorator_list") or ()):
-            func = self.eval(decorator, frame)
+        # CPython evaluates the decorator expressions top-down and applies them bottom-up.
+        declared = list(node.get("decorator_list") or ())
+        decorators = [self.eval(item, frame) for item in declared]
+        for decorator, func in zip(reversed(declared), reversed(decorators), strict=True):
             value = self._call_decorator(func, value, decorator, frame)
         return value
 
@@ -1038,7 +1073,9 @@ class Interpreter:
 
     def qualified_name(self, name: str, frame: Frame) -> str:
         """``__qualname__`` of a function or class defined directly in ``frame``."""
-        if not frame.qualname:
+        if not frame.qualname or name in frame.scope.globals_decl:
+            # A ``def`` its enclosing scope declares ``global`` lands in the module's globals,
+            # so CPython qualifies it by its bare name.
             return name
         if frame.scope.kind in ("function", "lambda"):
             return f"{frame.qualname}.<locals>.{name}"
@@ -1082,12 +1119,8 @@ class Interpreter:
         if frame.scope.kind == "class":
             function.owner_class = frame.owner_class
         body = node.get("body")
-        if isinstance(body, list) and body:
-            first = body[0]
-            if first.kind == "Expr" and first["value"].kind == "Constant":
-                constant = first["value"]["value"]
-                if isinstance(constant, str):
-                    function.doc = constant
+        if isinstance(body, list):
+            function.doc = _docstring(body)
         return function
 
     def exec_Import(self, node: Node, frame: Frame) -> None:
@@ -1595,13 +1628,26 @@ class Interpreter:
 
     def _yield_from(self, generator: Any, sub: Any) -> Any:
         iterator = self.iterate(sub)
+        sent: Any = None
         while True:
-            ok, value, stop_value = self.next_or_stop(iterator)
-            if not ok:
-                return stop_value
+            if sent is None:
+                ok, value, stop_value = self.next_or_stop(iterator)
+                if not ok:
+                    return stop_value
+            else:
+                # A resumed ``yield from`` forwards the sent value to the sub-iterator itself,
+                # so one send resumes it once; a plain iterator has no ``send`` to resume. A
+                # ``StopIteration`` from that send is the sub-iterator's exhaustion, its value
+                # becoming the ``yield from`` result.
+                try:
+                    value = self.call(self.getattr(sub, "send"), (sent,), {}, None)
+                except MontyExit as exc:
+                    if isinstance(exc.value, StopIteration):
+                        return exc.value.value
+                    raise
+                except StopIteration as stop:
+                    return stop.value
             sent = generator.yield_value(value)
-            if sent is not None:
-                self.call(self.getattr(sub, "send"), (sent,), {}, None)
 
     def next_or_stop(self, iterator: Any) -> tuple[bool, Any, Any]:
         """``next()`` returning exhaustion instead of raising, keeping ``StopIteration.value``."""
@@ -1947,6 +1993,9 @@ class Interpreter:
     def call_display_name(self, func: Any) -> str:
         """How a call-site error names ``func``: ``module.qualname``, as CPython's does."""
         if isinstance(func, BoundMethod):
+            if isinstance(func.func, NativeFunction):
+                # A bound native method is named for its receiver: ``list.sort()``.
+                return f"{self.type_name(func.self_obj)}.{func.func.name}"
             return self.call_display_name(func.func)
         if isinstance(func, SandboxFunction):
             module = function_module(func) or "__main__"
@@ -2039,17 +2088,31 @@ class Interpreter:
                 # exception_private.rs keeps the older ``T.index(x): x not in T`` wording and names
                 # the type that owns ``index``, so a namedtuple reports ``tuple`` as CPython does.
                 receiver = func.__self__
-                kind = "list" if isinstance(receiver, list) else "tuple"
+                label = interp_type_name(receiver)
                 raise MontyExit(
-                    EXCEPTION_CLASSES["ValueError"](f"{kind}.index(x): x not in {kind}"),
+                    EXCEPTION_CLASSES["ValueError"](f"{label}.index(x): x not in {label}"),
                     [] if frame is None else [frame.entry()],
                 ) from None
-            error = ops.reword_argument_type_error(
-                self, ops.reword_bound_hash_error(func, exc), args
+            if isinstance(exc, TypeError) and "slice indices must be integers" in str(exc):
+                # The host spells a str/bytes bound check with 3.12's "or None or"; the
+                # reference drops it, a ``None`` bound never reaching here.
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        "slice indices must be integers or have an __index__ method"
+                    ),
+                    [] if frame is None else [frame.entry()],
+                ) from None
+            error = self.stamp_context(
+                _modernise(
+                    ops.reword_argument_type_error(
+                        self, ops.reword_bound_hash_error(func, exc), args
+                    )
+                ),
+                frame,
             )
             if frame is not None:
-                raise MontyExit(_modernise(error), [frame.entry()]) from None
-            raise MontyExit(_modernise(error)) from None
+                raise MontyExit(error, [frame.entry()]) from None
+            raise MontyExit(error) from None
         finally:
             _CURRENT.interp = previous
 
@@ -2424,7 +2487,7 @@ class Interpreter:
                 slot = getattr(obj.cls, name, None)
                 if slot is not None and not isinstance(slot, type):
                     # Cached so ``list.__lt__ is list.__lt__``, as CPython's slot wrappers are.
-                    member = NativeFunction(name, slot)
+                    member = NativeFunction(name, slot, qualname=f"{obj.name}.{name}")
                     obj.extra[name] = member
                     return member
             if obj.cls is str and name == "maketrans":
@@ -2470,6 +2533,8 @@ class Interpreter:
                     f"module '{obj.name}' has no attribute '{name}'"
                 )
             )
+        if isinstance(obj, range) and name == "index":
+            return NativeFunction("index", _range_index(obj), "range.index")
         return self.getattr_host_value(obj, name)
 
     def getattr_instance(self, instance: SandboxInstance, name: str) -> Any:
@@ -2663,12 +2728,8 @@ class Interpreter:
                 return NativeFunction(
                     f"{cls.bare_name()}.{name}", lambda *a, **k: hook(cls, *a, **k)
                 )
-            return NativeFunction(f"object.{name}", fallback(self))
-        raise MontyExit(
-            EXCEPTION_CLASSES["AttributeError"](
-                f"type object '{cls.name}' has no attribute '{name}'"
-            )
-        )
+            return NativeFunction(name, fallback(self), qualname=f"object.{name}")
+        raise type_attribute_error(cls, name)
 
     def getattr_super_proxy(self, proxy: SuperProxy, name: str) -> Any:
         # CPython's ``super.__getattribute__`` searches the receiver's MRO first and only then
@@ -2751,9 +2812,9 @@ class Interpreter:
         if name in ("__init__", "__setattr__"):
             receiver = proxy.objtype if proxy.obj is None else proxy.obj
             return True, NativeFunction(
-                f"object.{name}", lambda *a, **k: member(receiver, *a, **k)
+                name, lambda *a, **k: member(receiver, *a, **k), qualname=f"object.{name}"
             )
-        return True, NativeFunction(f"object.{name}", member)
+        return True, NativeFunction(name, member, qualname=f"object.{name}")
 
     def getattr_function(self, function: SandboxFunction, name: str) -> Any:
         if name == "__annotations__":
@@ -2761,9 +2822,23 @@ class Interpreter:
 
             return typing_rt.function_annotations(self, function)
         if name == "__annotate__":
-            # Monty does not expose the compiler's generated annotation function
-            # (``typing.md``), so the attribute reads ``None`` unless one was supplied.
-            return None
+            # PEP 649's ``__annotate__(format)``: Monty keeps annotations in the compiled spec
+            # rather than a generated code object, so only the two VALUE formats are answered
+            # and the forward-ref ones raise, as CPython's own lazy function does.
+            from pymonty.rt import typing_rt
+
+            spec = function.annotations
+            if not isinstance(spec, typing_rt._AnnotationSpec) or not len(spec):
+                return None
+
+            def annotate(format_: Any = typing_rt.VALUE) -> Any:
+                if format_ in (typing_rt.VALUE, typing_rt.VALUE_WITH_FAKE_GLOBALS):
+                    return spec.evaluate(typing_rt.VALUE, function)
+                raise MontyExit(EXCEPTION_CLASSES["NotImplementedError"](""))
+
+            return NativeFunction(
+                "__annotate__", annotate, qualname=f"{function.qualname}.__annotate__"
+            )
         if name == "__name__":
             return function.name
         if name == "__qualname__":
@@ -2808,6 +2883,13 @@ class Interpreter:
     def getattr_native_function(self, function: NativeFunction, name: str) -> Any:
         if name == "__name__":
             return function.name
+        if name == "__qualname__":
+            # A builtin has no nested spelling: its qualname is its name.
+            return getattr(function, "qualname_override", None) or function.name
+        if name == "__module__":
+            # A reimplemented module's function belongs to that module, a port builtin to
+            # ``builtins``.
+            return getattr(function, "module", None) or "builtins"
         if name == "__doc__":
             return function.doc
         raise MontyExit(
@@ -2824,6 +2906,8 @@ class Interpreter:
             "__module__",
             "__defaults__",
             "__kwdefaults__",
+            "__annotations__",
+            "__annotate__",
         ):
             if isinstance(method.func, SandboxFunction):
                 return self.getattr_function(method.func, name)
@@ -3305,7 +3389,8 @@ class Interpreter:
     # -- iteration
     def iterate(self, value: Any) -> Any:
         if isinstance(value, SandboxGenerator):
-            return _GeneratorIterator(self, value)
+            # A generator is its own iterator: ``iter(g) is g``.
+            return value
         if isinstance(value, SandboxInstance):
             found, member = value.cls.lookup("__iter__")
             if found and member is None:
@@ -3464,7 +3549,24 @@ class Interpreter:
     def fail(self, exc: BaseException) -> MontyExit:
         """Wrap a native exception as a sandbox exception carrying this frame's position."""
         frame = self.current_frame
-        return MontyExit(_modernise(exc), [frame.entry()] if frame is not None else [])
+        value = self.stamp_context(_modernise(exc), frame)
+        return MontyExit(value, [frame.entry()] if frame is not None else [])
+
+    def stamp_context(
+        self, value: BaseException, frame: Frame | None, handled: BaseException | None = None
+    ) -> BaseException:
+        """CPython's implicit chaining: the exception being handled is the new one's context.
+
+        The host may have stamped its own wrapper instead, so that link is unwrapped here.
+        """
+        context = getattr(value, "__context__", None)
+        if isinstance(context, MontyExit):
+            value.__context__ = context.value
+        if handled is None:
+            handled = self.handled_exception(frame)
+        if value.__context__ is None and handled is not None and handled is not value:
+            value.__context__ = handled
+        return value
 
     def is_sandbox_instance(self, value: Any) -> bool:
         return isinstance(value, SandboxInstance)
@@ -3830,12 +3932,22 @@ class _HostIterator:
 class _GeneratedExpression:
     """A generator expression: lazy, like CPython's."""
 
-    __slots__ = ("_closed", "_first", "_iterator", "_running", "frame", "interp", "node")
+    __slots__ = (
+        "_closed",
+        "_first",
+        "_iterator",
+        "_running",
+        "frame",
+        "interp",
+        "node",
+        "qualname",
+    )
 
     def __init__(self, interp: Interpreter, node: Node, frame: Frame) -> None:
         self.interp = interp
         self.node = node
         self.frame = frame
+        self.qualname = interp.qualified_name("<genexpr>", frame)
         self._iterator: Any = None
         self._running = False
         self._closed = False
@@ -3865,14 +3977,23 @@ class _GeneratedExpression:
         if self._iterator is None:
             scope = self.node.scope
             assert scope is not None  # the scope analyser sets one for every genexp
+            # A genexpr written at module level is compiled as a function of its globals, so a
+            # runtime ``eval`` whose locals differ from its globals must not leak them in: the
+            # frame hangs off a module frame over the globals, which is where a walrus written
+            # inside it binds too.
+            parent = self.frame
+            if parent.parent is None and parent.locals is not parent.globals:
+                parent = Frame(
+                    "<module>", parent.scope, parent.globals, parent.globals, None, self.interp
+                )
             comp_frame = Frame(
                 "<genexpr>",
                 scope,
                 {},
                 self.frame.globals,
-                self.frame,
+                parent,
                 self.interp,
-                qualname=self.interp.qualified_name("<genexpr>", self.frame),
+                qualname=self.qualname,
             )
             self._iterator = self.interp._comp_iter(self.node, comp_frame, first=self._first)
         try:
@@ -3901,7 +4022,7 @@ class _GeneratedExpression:
         raise exc
 
     def __repr__(self) -> str:
-        return "<generator object <genexpr>>"
+        return f"<generator object {self.qualname} at {hex(id(self))}>"
 
 
 class _Sentinel:
@@ -3935,12 +4056,54 @@ class _IteratorType:
 _ITERATOR_TYPE = NativeClass("iterator", _IteratorType)
 
 
+def _break_context_cycle(value: BaseException, context: BaseException) -> None:
+    """Cut a context link that would loop, as CPython does before recording a new context."""
+    node = context
+    while node is not None:
+        following = getattr(node, "__context__", None)
+        if following is value:
+            node.__context__ = None
+            return
+        node = following
+
+
+def _range_index(value: range) -> Any:
+    """``range.index``: the reference names the method and the sequence it searched."""
+
+    def index(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return value.index(*args, **kwargs)
+        except ValueError:
+            raise MontyExit(
+                EXCEPTION_CLASSES["ValueError"]("range.index(x): x not in range")
+            ) from None
+
+    return index
+
+
 def _docstring(body: list[Node]) -> str | None:
     if body and body[0].kind == "Expr":
         value = body[0]["value"]
         if value.kind == "Constant" and isinstance(value["value"], str):
-            return value["value"]
+            return _clean_doc(value["value"])
     return None
+
+
+def _clean_doc(doc: str) -> str:
+    """The docstring the compiler stores: tabs expanded, first line flushed, indent removed."""
+    import sys
+
+    lines = doc.expandtabs().split("\n")
+    lines[0] = lines[0].lstrip()
+    margin = sys.maxsize
+    for line in lines[1:]:
+        content = len(line.lstrip())
+        if content:
+            margin = min(margin, len(line) - content)
+    if margin < sys.maxsize:
+        for index in range(1, len(lines)):
+            lines[index] = lines[index][margin:]
+    return "\n".join(lines)
 
 
 def function_module(function: SandboxFunction) -> str | None:
