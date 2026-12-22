@@ -56,6 +56,16 @@ answers it, and `dump` / `load_session` / `load_snapshot` replay a session or a 
 What remains — mounts and the virtual filesystem, resource-limit enforcement, async and type checking — raises
 `NotImplementedError` naming the phase that covers it, in line with `docs/limitations/` in the Monty repository.
 
+### What a dump is here
+
+The reference serialises its worker's heap. A paused tree-walker is a parked thread and cannot be serialised, so a
+pymonty dump is a **journal**: the feed sources, their inputs and every host answer already given. Restoring replays
+that journal and stops on the recorded park, which is faithful because the sandbox is deterministic between host
+calls — and restoring costs one replay of the feed's host calls rather than a heap load, growing with the session's
+feed history instead of its live objects. Nothing host-side repeats: the journal answers before any callable runs.
+Because the dump is JSON, a suspension holding a value JSON cannot carry — `bytes` in flight, say — refuses to dump
+with `RuntimeError: cannot dump the session: …` and stays resumable in place.
+
 ## Behaviour notes
 
 Everything the subset implements is meant to behave like CPython 3.15, and a differential harness run against CPython

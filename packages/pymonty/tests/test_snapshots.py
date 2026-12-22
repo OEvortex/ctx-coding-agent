@@ -460,14 +460,22 @@ def test_resumed_dump_copies_the_session_dump(pool: Monty):
             session.load_snapshot(blob)
 
 
-def test_unserialisable_state_fails_the_dump_cleanly(pool: Monty):
-    """A dump is JSON, so a bytes argument cannot travel; the suspension stays answerable."""
+def test_a_suspension_holding_bytes_refuses_to_dump(pool: Monty):
+    """A dump is JSON: a value it cannot carry refuses, and the suspension stays answerable."""
     with pool.checkout() as session:
         snap = snapshot_of(session, "f(b'bytes')")
         assert snap.args == (b"bytes",)
-        with pytest.raises(RuntimeError, match="cannot dump the session"):
+        with pytest.raises(RuntimeError) as exc_info:
             snap.dump()
+        message = str(exc_info.value)
+        assert message.startswith("cannot dump the session:")
+        assert "bytes" in message
         assert snap.resume({"return_value": "ok"}).output == "ok"
+
+        payload = snapshot_of(session, "kept = b'bytes'\nf()")
+        with pytest.raises(RuntimeError, match="cannot dump the session"):
+            payload.dump()
+        assert payload.resume({"return_value": None}).output is None
 
 
 def test_load_snapshot_on_a_corrupted_dump_poisones_the_session(pool: Monty):
@@ -612,3 +620,37 @@ def test_a_dump_replays_an_unhandled_call_as_a_name_error(pool: Monty):
     with pool.checkout() as session:
         loaded = session.load_snapshot(blob)
         assert loaded.resume({"return_value": None}).output == 1
+
+
+def test_a_restore_lands_on_the_same_park_as_the_original(pool: Monty):
+    """The replay stops on the recorded suspension, so the position is the original one."""
+    code = "def scale(n):\n    return factor(n) * 2\n\nscale(3)"
+    with pool.checkout() as session:
+        snap = snapshot_of(session, code)
+        assert snap.function_name == "factor"
+        original = snap.position
+        blob = snap.dump()
+        assert snap.resume({"return_value": 1}).output == 2
+
+    with pool.checkout() as session:
+        loaded = session.load_snapshot(blob)
+        assert loaded.function_name == "factor"
+        assert loaded.position == original
+        assert loaded.position is not None
+        assert code.encode()[loaded.position.start : loaded.position.end] == b"factor(n)"
+
+
+def test_a_restore_lands_on_the_second_park_of_a_feed(pool: Monty):
+    """Journal replay walks the answered parks and stops on the one the dump was taken at."""
+    with pool.checkout() as session:
+        first = snapshot_of(session, "a = f(1)\nb = g(a + 1)\nb")
+        second = first.resume({"return_value": 10})
+        assert isinstance(second, FunctionSnapshot)
+        blob = second.dump()
+
+    with pool.checkout() as session:
+        loaded = session.load_snapshot(blob)
+        assert (loaded.function_name, loaded.args) == ("g", (11,))
+        assert loaded.position == second.position
+        assert loaded.call_id == second.call_id
+        assert loaded.resume({"return_value": 5}).output == 5

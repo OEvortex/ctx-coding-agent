@@ -463,10 +463,20 @@ def _filename(index: int) -> str:
     return f"<python-input-{index}>"
 
 
-def _snapshot_from_park(state: SessionState, driver: FeedDriver, request: ParkRequest) -> Any:
-    """Wrap one parked request in the snapshot object the host sees."""
-    state.call_id += 1
-    cursor = _Cursor(state, driver, request, state.call_id)
+def _snapshot_from_park(
+    state: SessionState, driver: FeedDriver, request: ParkRequest, call_id: int | None = None
+) -> Any:
+    """Wrap one parked request in the snapshot object the host sees.
+
+    ``call_id`` is supplied when a restored dump re-announces the call it was taken at, so the
+    restored snapshot names the same suspension as the original.
+    """
+    if call_id is None:
+        state.call_id += 1
+        call_id = state.call_id
+    else:
+        state.call_id = max(state.call_id, call_id)
+    cursor = _Cursor(state, driver, request, call_id)
     if request.kind == NAME_LOOKUP:
         return NameLookupSnapshot(
             variable_name=request.variable_name or "",
@@ -849,8 +859,9 @@ def _restore(session: Any, payload: dict[str, Any], stop: dict[str, Any] | None)
                         "the dump cannot be replayed: the feed parked at "
                         f"{body.kind} {body.name!r}, not {stop.get('kind')} {stop.get('name')!r}"
                     )
-                state.call_id = max(state.call_id, int(stop.get("call_id") or 0))
-                result = _snapshot_from_park(state, driver, body)
+                result = _snapshot_from_park(
+                    state, driver, body, call_id=int(stop.get("call_id") or 0) or None
+                )
                 break
             raise RuntimeError(
                 f"the dump cannot be replayed: {body.kind} {body.name!r} has no recorded answer"
