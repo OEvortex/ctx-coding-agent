@@ -1,0 +1,292 @@
+"""The validators: a hint becomes a small tree, and a value walks it.
+
+Only the scalar leaves exist so far; the containers and dataclasses follow the same shape, as in
+the reference's ``validate.rs``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pymonty.rt.stdlib.pydantic_rt import coerce
+from pymonty.rt.stdlib.pydantic_rt.catalogue import LineError, line
+
+
+class ValidationFailure(Exception):
+    """One validator's refusal, carrying the line error the caller records."""
+
+    def __init__(self, error: LineError) -> None:
+        self.error = error
+
+
+class State:
+    """``strict=`` from the call, and the recursion guard."""
+
+    __slots__ = ("recursion", "strict")
+
+    def __init__(self, strict: bool) -> None:
+        self.strict = strict
+        self.recursion: list[tuple[int, int]] = []
+
+
+def _decimal_value(value: Any) -> Any:
+    """The ``_D`` behind a sandbox ``Decimal`` instance, or ``None``."""
+    from pymonty.rt.stdlib.maths import _D, _DecInstance
+
+    if isinstance(value, _DecInstance):
+        return value.decimal
+    del _D
+    return None
+
+
+def _decimal_class(interp: Any) -> Any:
+    from pymonty.rt.modules import import_module
+
+    return import_module(interp, "decimal").attrs["Decimal"]
+
+
+class Validator:
+    """One node of a hint's validator tree."""
+
+    __slots__ = ("kind",)
+
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+
+    def name(self) -> str:
+        return self.kind
+
+    def validate(self, value: Any, state: State, interp: Any) -> Any:
+        handler = _SCALARS.get(self.kind)
+        if handler is None:  # pragma: no cover - the container kinds arrive next
+            raise NotImplementedError(f"no validator for {self.kind}")
+        return handler(self, value, state, interp)
+
+    def fail(self, error_type: str, value: Any, **ctx: Any) -> None:
+        raise ValidationFailure(line(error_type, value, **ctx))
+
+
+def _any(validator: Validator, value: Any, state: State, interp: Any) -> Any:
+    del validator, state, interp
+    return value
+
+
+def _none(validator: Validator, value: Any, state: State, interp: Any) -> Any:
+    del state, interp
+    if value is not None:
+        validator.fail("none_required", value)
+    return None
+
+
+def _bool(validator: Validator, value: Any, state: State, interp: Any) -> bool:
+    del interp
+    if isinstance(value, bool):
+        return value
+    if not state.strict:
+        text = _text_of(value)
+        if text is not None:
+            found, why = coerce.str_as_bool(text)
+            if why is None:
+                return bool(found)
+            validator.fail(why, value)
+        integer = _as_int(value)
+        if integer is not None:
+            found, why = coerce.int_as_bool(integer)
+            if why is None:
+                return bool(found)
+            validator.fail(why, value)
+        whole = _as_float(value)
+        if whole is not None:
+            integer, why = coerce.float_as_int(whole)
+            if why is None:
+                found, why = coerce.int_as_bool(integer)
+                if why is None:
+                    return bool(found)
+                validator.fail(why, value)
+    validator.fail("bool_type", value)
+
+
+def _int(validator: Validator, value: Any, state: State, interp: Any) -> int:
+    if isinstance(value, bool):
+        if state.strict:
+            validator.fail("int_type", value)
+        return int(value)
+    if isinstance(value, int):
+        return value
+    if not state.strict:
+        text = _text_of(value)
+        if text is not None:
+            found, why = coerce.str_as_int(text)
+            if why is None:
+                return found
+            validator.fail(why, value)
+        if isinstance(value, float):
+            found, why = coerce.float_as_int(value)
+            if why is None:
+                return found
+            validator.fail(why, value)
+        decimal = _decimal_value(value)
+        if decimal is not None:
+            if not decimal.is_finite():
+                validator.fail("finite_number", value)
+            integer = _decimal_as_int(decimal)
+            if integer is None:
+                validator.fail("int_from_float", value)
+            return integer
+    del interp
+    validator.fail("int_type", value)
+
+
+def _float(validator: Validator, value: Any, state: State, interp: Any) -> float:
+    del interp
+    if isinstance(value, float):
+        return value
+    if not state.strict:
+        text = _text_of(value)
+        if text is not None:
+            found, why = coerce.str_as_float(text)
+            if why is None:
+                return found
+            validator.fail(why, value)
+    whole = _as_float(value)
+    if whole is not None:
+        if isinstance(value, bool) and state.strict:
+            validator.fail("float_type", value)
+        return whole
+    validator.fail("float_type", value)
+
+
+def _str(validator: Validator, value: Any, state: State, interp: Any) -> str:
+    del interp
+    if isinstance(value, str):
+        return value
+    if not state.strict and isinstance(value, bytes):
+        try:
+            return value.decode()
+        except UnicodeDecodeError:
+            validator.fail("string_unicode", value)
+    validator.fail("string_type", value)
+
+
+def _bytes(validator: Validator, value: Any, state: State, interp: Any) -> bytes:
+    del interp
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, bytearray):
+        return bytes(value)
+    if not state.strict and isinstance(value, str):
+        return value.encode()
+    validator.fail("bytes_type", value)
+
+
+def _decimal(validator: Validator, value: Any, state: State, interp: Any) -> Any:
+    decimal = _decimal_value(value)
+    if decimal is not None:
+        if not decimal.is_finite():
+            validator.fail("finite_number", value)
+        return value
+    if state.strict:
+        validator.fail("is_instance_of", value, **{"class": "Decimal"})
+    text = _text_of(value)
+    if text is not None:
+        made = _make_decimal(interp, text)
+        if made is None:
+            validator.fail("decimal_parsing", value)
+        if not _decimal_value(made).is_finite():
+            validator.fail("finite_number", value)
+        return made
+    if isinstance(value, bool):
+        validator.fail("decimal_type", value)
+    if isinstance(value, int):
+        made = _make_decimal(interp, value)
+        return made
+    if isinstance(value, float):
+        made = _make_decimal(interp, repr(value))
+        return made
+    if isinstance(value, tuple) and len(value) == 3:
+        made = _tuple_decimal(interp, value)
+        if made is None:
+            validator.fail("decimal_type", value)
+        if not _decimal_value(made).is_finite():
+            validator.fail("finite_number", value)
+        return made
+    validator.fail("decimal_type", value)
+
+
+def _make_decimal(interp: Any, value: Any) -> Any:
+    """``decimal.Decimal(value)`` inside the sandbox, or ``None`` when it refuses."""
+    from pymonty.rt.exceptions import MontyExit
+
+    cls = _decimal_class(interp)
+    try:
+        return interp.call(cls, (value,), {}, None)
+    except MontyExit:
+        return None
+
+
+def _tuple_decimal(interp: Any, value: tuple[Any, ...]) -> Any:
+    from pymonty.rt.exceptions import MontyExit
+
+    cls = _decimal_class(interp)
+    try:
+        return interp.call(cls, (value,), {}, None)
+    except MontyExit:
+        return None
+
+
+def _text_of(value: Any) -> str | None:
+    """The text a lax coercion reads: a ``str``, or ``bytes`` decoded as UTF-8."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bytes):
+        try:
+            return value.decode()
+        except UnicodeDecodeError:
+            return None
+    return None
+
+
+def _as_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    return None
+
+
+def _as_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    if isinstance(value, (int, float)):
+        return coerce.float_as_f64(value)
+    decimal = _decimal_value(value)
+    if decimal is not None and decimal.is_finite():
+        try:
+            return coerce.float_as_f64(int(decimal.coeff)) / (10 ** decimal.exp)
+        except (OverflowError, ValueError):
+            return None
+    return None
+
+
+def _decimal_as_int(decimal: Any) -> int | None:
+    """A finite decimal's integer value when it has no fraction, as ``int(Decimal)``."""
+    if not decimal.is_finite():
+        return None
+    if decimal.exp >= 0:
+        return decimal.sign * decimal.coeff * 10**decimal.exp
+    divisor = 10 ** (-decimal.exp)
+    if decimal.coeff % divisor:
+        return None
+    return decimal.sign * (decimal.coeff // divisor)
+
+
+_SCALARS = {
+    "any": _any,
+    "none": _none,
+    "bool": _bool,
+    "int": _int,
+    "float": _float,
+    "str": _str,
+    "bytes": _bytes,
+    "decimal": _decimal,
+}
