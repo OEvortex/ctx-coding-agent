@@ -9,6 +9,7 @@ from ctx.code.tools import search
 from ctx.code.tools.search import SearchParams, SearchTool
 from ctx.code.tools.search import ast as search_ast
 from ctx.code.tools.search import shared as search_shared
+from ctx.code.tools.search.backends import _split_glob_union
 
 TOOL = SearchTool()
 
@@ -236,6 +237,16 @@ class TestAlternatives:
         assert SearchParams(pattern="a|").alternatives() == []
         assert SearchParams(pattern="a[|]b").alternatives() == []
 
+    def test_glob_union_splits_on_pipe(self):
+        assert _split_glob_union("a|b") == ["a", "b"]
+        assert _split_glob_union("CHANGELOG|changelog") == ["CHANGELOG", "changelog"]
+        assert _split_glob_union("*.py|*.md") == ["*.py", "*.md"]
+        assert _split_glob_union("a[|]b") == ["a[|]b"]
+        assert _split_glob_union("[a|b]") == ["[a|b]"]
+        assert _split_glob_union("a{b|c}d") == ["a{b|c}d"]
+        assert _split_glob_union("no-pipe") == ["no-pipe"]
+        assert _split_glob_union("a||b") == ["a", "b"]
+
     def test_patterns_are_escaped_and_joined(self):
         params = SearchParams(pattern=["a.c", "b(c"], literal=True)
         assert params.query() == r"a\.c|b\(c"
@@ -436,6 +447,20 @@ class TestPatternLists:
         assert result.ui_data["backend"] == "fd"
         names = sorted(Path(path).name for path in result.ui_data["files"])
         assert names == ["alpha.py", "gamma.py"]
+
+    def test_files_mode_pipe_means_or_not_a_literal_pipe(self, tree: Path, monkeypatch):
+        # ``CHANGELOG|changelog`` is a union of two names, not one literal name
+        # containing a pipe. fd, rg, and the Python floor all treat ``|`` as
+        # literal in a glob, so before the fix this answered "no files".
+        (tree / "CHANGELOG.md").write_text("changelog\n")
+        (tree / "changelog.md").write_text("changelog\n")
+        (tree / "not-a-match.txt").write_text("nope\n")
+        for hide_these in (("rg", "git"), ("rg", "git", "fd")):
+            monkeypatch.setattr(search_shared, "_which", hide(*hide_these))
+            result = find(mode="files", pattern="CHANGELOG|changelog", path=str(tree))
+            assert result.success, result.ui_data
+            names = sorted(Path(path).name for path in result.ui_data["files"])
+            assert names == ["CHANGELOG.md", "changelog.md"], (result.ui_data["backend"], names)
 
 
 class TestEmptyStates:

@@ -110,6 +110,28 @@ def _git_files(scope: Path) -> list[Path] | None:
     return out
 
 
+def _split_glob_union(pattern: str) -> list[str]:
+    """Split a glob on top-level ``|`` so ``a|b`` names two files, not one.
+
+    ``|`` inside ``[...]`` or ``{...}`` is literal and is not split.
+    """
+    parts: list[str] = []
+    current: list[str] = []
+    depth = 0
+    for char in pattern:
+        if char in "[{":
+            depth += 1
+        elif char in "}]":
+            depth = max(0, depth - 1)
+        elif char == "|" and depth == 0:
+            parts.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    parts.append("".join(current))
+    return [part for part in parts if part]
+
+
 def _name_globs(params: SearchParams) -> list[str]:
     """Files mode name filter(s): `footer` should find footer.py.
 
@@ -120,7 +142,10 @@ def _name_globs(params: SearchParams) -> list[str]:
     if params.mode != "files":
         return [params.glob] if params.glob else []
     wants = params.pattern_list() or ([params.glob] if params.glob else [])
-    return [want if any(char in want for char in "*?[") else f"*{want}*" for want in wants]
+    expanded: list[str] = []
+    for want in wants:
+        expanded.extend(_split_glob_union(want))
+    return [want if any(char in want for char in "*?[") else f"*{want}*" for want in expanded]
 
 
 def _wanted(name: str, params: SearchParams) -> bool:

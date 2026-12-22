@@ -116,9 +116,10 @@ class RunPythonTool(BaseTool):
         except SandboxSyntaxError as exc:
             return self._failure(
                 f"{exc}. Supported: assignments, if/while/for, match, functions, classes, "
-                "generators, comprehensions, f-strings, try/except/except*, with, "
-                "global/nonlocal, del, imports from the allowlist. Not supported: "
-                "async generators, type aliases, positional-only parameters."
+                "generators, async generators, comprehensions, f-strings, "
+                "try/except/except*, with, async with, global/nonlocal, del, imports "
+                "from the allowlist. Not supported: type aliases, positional-only "
+                "parameters."
             )
         except SandboxLimitError as exc:
             return self._failure(f"{exc} (budget: {params.timeout_s:g} s)")

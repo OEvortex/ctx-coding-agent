@@ -128,9 +128,9 @@ def test_tool_failure_surfaces_as_a_catchable_exception():
 
 def test_refused_syntax_names_the_construct_and_the_alternative():
     tool = build(ReadStub())
-    result = run(tool, "async def gen():\n    yield 1")
+    result = run(tool, "def f(a, /):\n    return a")
     assert not result.success
-    assert "async generators are not supported" in result.result
+    assert "positional-only parameters are not supported" in result.result
     assert "Not supported" in result.result
 
 
