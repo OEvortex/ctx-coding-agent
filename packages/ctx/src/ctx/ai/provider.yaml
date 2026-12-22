@@ -775,23 +775,6 @@ providers:
     model_parser:
       cooldown_minutes: 60
 
-  - slug: deepai
-    display_name: DeepAI Code
-    description: "DeepAI Code desktop app upstream API (OpenAI-compatible with lane protocol)."
-    family: openai_compat
-    base_url: https://api.deepai.org/deepai_code
-    api_key_env: DEEPAI_API_KEY
-    known_models:
-      - glm-5.3-flash
-    fetch_models: true
-    # deepai's catalog marks the models that are served on /responses
-    # (`api: openai-responses`); the dynamic catalog carries that per-model
-    # override, so only those models leave via /responses. Everything else
-    # 400s there with model_not_found.
-    models_endpoint: /models
-    model_parser:
-      cooldown_minutes: 60
-
   - slug: subq
     display_name: SubQ
     description: "SubQ OpenAI-compatible API (OpenAI Responses endpoint)."

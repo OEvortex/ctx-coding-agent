@@ -357,6 +357,20 @@ class TestWrapping:
                     rows = diff.render(old, new, cols, style=style)
                     assert all(ansi.width(row) <= cols for row in rows), (style, cols, old, new)
 
+    @pytest.mark.parametrize("style", diff.STYLES)
+    def test_no_row_passes_a_pane_narrower_than_the_gutter(self, style):
+        # The gutter, the marker and a box edge are pinned cells: below the
+        # width they need there is no text column left, and the row used to
+        # run one to three cells past the pane and wrap on the terminal.
+        old, new = "a\nb\nc\nd\n", "a\nB\nc\nE\n"
+        window = [(" ", 1, "one"), ("-", 12345, "old"), ("+", 12346, "new"), ("~", 3, "x")]
+        for cols in range(1, 20):
+            for rows in (
+                diff.render(old, new, cols, path="a.py", style=style),
+                diff.render_rows(window, cols, path="a.py", style=style),
+            ):
+                assert all(ansi.width(row) <= cols for row in rows), (style, cols)
+
 
 class TestSanitising:
     def test_escapes_from_content_never_reach_the_terminal(self):

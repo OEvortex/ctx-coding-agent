@@ -198,7 +198,7 @@ ERROR_CASES = [
     ("len(1)", "TypeError", "object of type 'int' has no len()"),
     ("map()", "TypeError", "map() must have at least two arguments."),
     ("map(len)", "TypeError", "map() must have at least two arguments."),
-    ("filter(None)", "TypeError", "filter expected 2 arguments, got 0"),
+    ("filter(None)", "TypeError", "filter expected 2 arguments, got 1"),
     ("max()", "TypeError", "max expected at least 1 argument, got 0"),
     ("min()", "TypeError", "min expected at least 1 argument, got 0"),
     (
@@ -245,7 +245,28 @@ ERROR_CASES = [
     ("exec('1', {}, {}, closure=1)", "TypeError", "exec() closure must be None"),
     ("locals(1)", "TypeError", "locals() takes no arguments (1 given)"),
     ("callable()", "TypeError", "callable() takes exactly one argument (0 given)"),
+    ("callable(1, 2)", "TypeError", "callable() takes exactly one argument (2 given)"),
+    ("callable(obj=len)", "TypeError", "callable() takes no keyword arguments"),
     ("ascii()", "TypeError", "ascii() takes exactly one argument (0 given)"),
+    ("getattr()", "TypeError", "getattr expected at least 2 arguments, got 0"),
+    ("getattr(1)", "TypeError", "getattr expected at least 2 arguments, got 1"),
+    ("getattr(1, 'a', 2, 3)", "TypeError", "getattr expected at most 3 arguments, got 4"),
+    ("getattr(1, kwarg=1)", "TypeError", "getattr() takes no keyword arguments"),
+    ("hasattr()", "TypeError", "hasattr expected 2 arguments, got 0"),
+    ("hasattr(1, 'a', 2)", "TypeError", "hasattr expected 2 arguments, got 3"),
+    ("delattr(1)", "TypeError", "delattr expected 2 arguments, got 1"),
+    ("sum([1], 2, 3)", "TypeError", "sum() takes at most 2 arguments (3 given)"),
+    ("type(None, (), {})", "TypeError", "type.__new__() argument 1 must be str, not None"),
+    ("type(1, (), {})", "TypeError", "type.__new__() argument 1 must be str, not int"),
+    ("type('A', [], {})", "TypeError", "type.__new__() argument 2 must be tuple, not list"),
+    (
+        "type('A', (), [])",
+        "TypeError",
+        "type.__new__() argument 3 must be dict or frozendict, not list",
+    ),
+    ("type('A', (), {1: 2})", "TypeError", "non-string key (int) in the namespace of class 'A'"),
+    ("type(1, x=1)", "TypeError", "type() takes no keyword arguments"),
+    ("type('A', (), {}, x=1)", "TypeError", "A.__init_subclass__() takes no keyword arguments"),
 ]
 
 
@@ -280,6 +301,145 @@ def test_errors_match_cpython(
     assert exc_info.value.exc_type == exc_type
     if message is not None:
         assert str(exc_info.value) == f"{exc_type}: {message}"
+
+
+def test_print_file_accepts_only_the_documented_targets(monty_run: RunMonty) -> None:
+    """print.md: ``None``, ``sys.stdout``, ``sys.stderr`` and an ``io`` buffer; nothing else."""
+    code = """
+import io, sys
+buf = io.StringIO()
+print('a', 'b', sep='-', file=buf)
+written = buf.getvalue()
+(print('x', file=sys.stdout) is None, print('y', file=sys.stderr) is None, written)
+"""
+    assert monty_run(code) == (True, True, "a-b\n")
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("import io\nprint('x', file=io.BytesIO())")
+    assert str(exc_info.value) == "TypeError: a bytes-like object is required, not 'str'"
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("print('x', file=object())")
+    assert str(exc_info.value) == (
+        "TypeError: print() 'file' argument must be sys.stdout, sys.stderr, io.StringIO or "
+        "io.BytesIO, not object"
+    )
+
+
+def test_isinstance_and_issubclass_know_object(monty_run: RunMonty) -> None:
+    """A native value is an ``object``, and every class object is an instance of ``type``."""
+    code = """
+(isinstance(1, object), isinstance(1, (object,)), isinstance(int, type), isinstance(1, type),
+ issubclass(int, object), issubclass(int, (str, object)), issubclass(object, int))
+"""
+    assert monty_run(code) == (True, True, True, False, True, True, False)
+
+
+def test_map_and_filter_are_lazy_iterators(monty_run: RunMonty) -> None:
+    """builtins.md: both are lazy and their own type, and sources are acquired once."""
+    code = """
+events = []
+class Source:
+    def __init__(self, items):
+        self.items = iter(items)
+    def __iter__(self):
+        events.append('iter')
+        return self
+    def __next__(self):
+        events.append('next')
+        return next(self.items)
+mapped = map(abs, Source([-1, -2]))
+filtered = filter(None, [0, 1])
+(type(mapped) is map, isinstance(mapped, map), iter(mapped) is mapped, events,
+ type(filtered) is filter, isinstance(filtered, filter), filter.__name__, map.__name__)
+"""
+    assert monty_run(code) == (True, True, True, ["iter"], True, True, "filter", "map")
+    assert monty_run("list(map(abs, [-1, 2])), list(filter(None, [0, 2]))") == ([1, 2], [2])
+
+
+def test_map_strict_lengths_and_leftover_sources(monty_run: RunMonty) -> None:
+    """A short source leaves the rest of the longer one, and strict names the uneven argument."""
+    code = """
+left = iter([1, 2, 3])
+right = iter([4])
+out = list(map(pow, left, right))
+(out, next(left))
+"""
+    assert monty_run(code) == ([1], 3)
+    assert monty_run("list(map(pow, [2, 3], [3, 2], strict=True))") == [8, 9]
+    for code, message in [
+        (
+            "list(map(pow, [1], [], strict=True))",
+            "ValueError: map() argument 2 is shorter than argument 1",
+        ),
+        (
+            "list(map(abs, [], [1], strict=True))",
+            "ValueError: map() argument 2 is longer than argument 1",
+        ),
+        (
+            "list(map(lambda *a: a, [1], [2], [], strict=True))",
+            "ValueError: map() argument 3 is shorter than arguments 1-2",
+        ),
+        (
+            "list(map(lambda *a: a, [], [], [1], strict=True))",
+            "ValueError: map() argument 3 is longer than arguments 1-2",
+        ),
+        ("map(bad=True)", "TypeError: map() got an unexpected keyword argument 'bad'"),
+        (
+            "map(abs, [], strict=True, other=1)",
+            "TypeError: map() takes at most 1 keyword argument (2 given)",
+        ),
+    ]:
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            monty_run(code)
+        assert str(exc_info.value) == message, code
+
+
+def test_a_callback_stop_iteration_ends_only_its_step(monty_run: RunMonty) -> None:
+    """map/filter keep their source position when the callback raises ``StopIteration``."""
+    code = """
+def sometimes(item):
+    if item == 1:
+        raise StopIteration('stop')
+    return item
+mapped = map(sometimes, [1, 2, 3])
+filtered = filter(sometimes, [1, 2, 3])
+(next(mapped, 'end'), next(mapped), next(filtered, 'end'), next(filtered))
+"""
+    assert monty_run(code) == ("end", 2, "end", 2)
+
+
+def test_sum_keeps_cpythons_compensated_totals(monty_run: RunMonty) -> None:
+    """CPython's ``sum()`` compensates floats, so ten tenths add up to exactly one."""
+    assert monty_run("sum([0.1] * 10) == 1.0") is True
+    assert monty_run("sum([0.1] * 10)") == 1.0
+    assert monty_run("sum((1 + 2j, 3))") == complex(4, 2)
+    assert monty_run("sum([1, 2], start=3)") == 6
+    assert monty_run("sum([], 5)") == 5
+
+
+def test_a_sandbox_total_stops_the_numeric_fast_paths(monty_run: RunMonty) -> None:
+    """An item that fits no numeric path goes through ``+``, so a sandbox ``__add__`` runs."""
+    code = """
+class Tally:
+    def __init__(self, value):
+        self.value = value
+    def __add__(self, other):
+        return Tally(self.value + other.value)
+sum([Tally(1), Tally(2)], Tally(0)).value
+"""
+    assert monty_run(code) == 3
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("sum([1, 2], '')")
+    assert str(exc_info.value) == "TypeError: sum() can't sum strings [use ''.join(seq) instead]"
+
+
+def test_type_three_arg_form_names_the_rejected_argument(monty_run: RunMonty) -> None:
+    """classes.md: the 3-arg form validates name, bases, namespace in CPython's order."""
+    code = """
+A = type('A', (object,), {'x': 1})
+a = A()
+(type(a) is A, isinstance(a, A), a.x, A.__name__, A.__doc__)
+"""
+    assert monty_run(code) == (True, True, 1, "A", None)
 
 
 def test_eager_builtins_return_lists(monty_run: RunMonty) -> None:

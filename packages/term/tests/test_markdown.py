@@ -818,3 +818,30 @@ class TestPathologicalShapes:
     def test_wide_pipe_line(self):
         wide = ("| " + " | ".join(f"column_{i}" for i in range(200)) + " |") * 20
         self._renders_quickly(wide)
+
+
+class TestAStreamedReply:
+    """A reply that arrives a few characters at a time, frame by frame.
+
+    The host re-renders the whole open paragraph on every token. The wrap of
+    the part that has settled is kept between frames, so the frame costs the
+    tail -- but the rows must be the ones a cold render of the same text gives.
+    """
+
+    def test_a_growing_unbroken_reply_renders_as_a_cold_render_does(self):
+        text = (
+            "The quick brown fox jumps over the lazy dog while the terminal "
+            "renders **bold**, `code` and *italic* spans into one unbroken "
+            "paragraph with no blank line anywhere in it, which is the shape "
+            "a streamed reply has until it closes.\n"
+        )
+        from ctx.term import cache
+
+        ansi._lane = None
+        for cut in range(0, len(text) + 1):
+            streamed = markdown.render(text[:cut], 40)
+            cache.bump_generation()
+            ansi._lane = None
+            ansi._wrap_cached.cache_clear()
+            markdown._inline_cached.cache_clear()
+            assert streamed == markdown.render(text[:cut], 40), cut

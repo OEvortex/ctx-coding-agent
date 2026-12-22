@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from functools import lru_cache
 
 from .environments import (
     _ANY_ENV_RE,
@@ -609,5 +610,13 @@ def _convert_math_impl(tex: str) -> str:
     return re.sub(r"[ \t]+", " ", s).strip()
 
 
+@lru_cache(maxsize=4096)
 def _convert_math(tex: str) -> str:
+    """One math span converted, memoized on the span itself.
+
+    A reply that streams re-converts every span in it on every frame, and the
+    ones before the growing tail are the same strings each time. The result
+    depends on nothing but the text (the unicode/ASCII choice is applied to
+    the whole part afterwards), so the span is the whole key.
+    """
     return _convert_math_impl(tex).replace("\u00a0", " ")

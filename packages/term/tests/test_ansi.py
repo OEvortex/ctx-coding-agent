@@ -373,6 +373,57 @@ class TestWrap:
         assert [plain(r) for r in ansi.hard_wrap("a\tb", 9)] == ["a\tb"]
         assert [plain(r) for r in ansi.hard_wrap("a\tb", 8)] == ["a\t", "b"]
 
+    def test_a_grown_paragraph_wraps_like_a_full_one(self):
+        # A streamed reply hands the same paragraph back a few characters
+        # longer on every frame. Resuming the layout must give exactly the
+        # rows a full wrap gives, for every kind of row content.
+        import random
+
+        pieces = [
+            "alpha",
+            "beta",
+            "supercalifragilistic",
+            "漢字",
+            "テキスト",
+            "\x1b[1mbold\x1b[0m",
+            "\x1b[31mred",
+            "e\u0301cole",
+            "🚀",
+            "👨\u200d👩\u200d👧",
+            "a\tb",
+            "",
+        ]
+        rng = random.Random(5)
+        for _ in range(120):
+            parts = [rng.choice(pieces) for _ in range(rng.randint(1, 12))]
+            text = rng.choice([" ", "", "  "]).join(parts)
+            for limit in (1, 3, 8, 13, 40):
+                ansi._lane = None
+                for cut in range(len(text) + 1):
+                    assert ansi.wrap_cached(text[:cut], limit) == tuple(
+                        ansi.wrap(text[:cut], limit)
+                    ), (text[:cut], limit)
+
+    def test_a_grown_paragraph_resumes_instead_of_relaying_it(self):
+        # The layout of the settled part is kept: growing a paragraph by one
+        # word must not be a full re-wrap, which is what a live reply's frame
+        # would otherwise pay on every token.
+        ansi._lane = None
+        paragraph = " ".join(["word"] * 400)
+        ansi.wrap_cached(paragraph, 40)
+        grown = ansi.wrap_cached(paragraph + " more", 40)
+        assert grown == tuple(ansi.wrap(paragraph + " more", 40))
+        assert ansi._lane is not None and ansi._lane[1] == paragraph + " more"
+
+    def test_a_glyph_wider_than_the_row_gets_no_blank_row_before_it(self):
+        # Neither wrap can fit a two-cell glyph in one cell. It rides its own
+        # row instead of being pushed behind an empty one, which would paint a
+        # blank line nobody asked for.
+        assert ansi.wrap("漢字", 1) == ["漢", "字"]
+        assert ansi.hard_wrap("漢字", 1) == ["漢", "字"]
+        assert [plain(r) for r in ansi.hard_wrap("\x1b[31m漢字\x1b[0m", 1)] == ["漢", "字"]
+        assert all(r.startswith("\x1b[31m") for r in ansi.hard_wrap("\x1b[31m漢字\x1b[0m", 1))
+
 
 class TestMarkupToAnsi:
     def test_plain_passthrough(self):

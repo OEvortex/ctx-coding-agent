@@ -69,7 +69,10 @@ class SwarmPage:
             # hook is re-installed every frame because a killed swarm takes its
             # engine with it and a new one gets a fresh object.
             engine.approval_hook = self._hook
-        board.view = snapshot_from_engine(engine)
+        # The previous snapshot is offered as a starting point: posts and
+        # finished calls carry over, so a redraw costs what changed, not the
+        # whole room's history.
+        board.view = snapshot_from_engine(engine, previous=board.view)
         board.now = time.monotonic()
         if board.follow:
             board.seen_head = board.view.head

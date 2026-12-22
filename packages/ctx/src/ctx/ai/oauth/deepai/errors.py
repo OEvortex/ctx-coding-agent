@@ -1,10 +1,11 @@
-"""Upstream error taxonomy (mirrors the Go gateway's ``HTTPError``)."""
+"""Upstream error taxonomy for DeepAI Code (CLI 0.3.61 wire shape)."""
 
 from __future__ import annotations
 
 import contextlib
 import json
 import time
+from datetime import datetime
 from typing import Any
 
 from .constants import (
@@ -31,10 +32,9 @@ from .constants import (
 class DeepAIHTTPError(Exception):
     """A non-2xx response from the DeepAI upstream.
 
-    The upstream reports failures as ``{"error": {"message", "type", "code"}}``;
-    the classifiers below mirror the Go gateway's scheduling decisions so callers
-    can tell terminal states (wrong lane, blocked account, exhausted quota)
-    from retryable ones (capacity, rate limit, 5xx).
+    Failures use ``{"error": {"message", "type", "code"}}``; the classifiers
+    tell terminal states (wrong lane, blocked account, exhausted quota) from
+    retryable ones (capacity, rate limit, 5xx).
     """
 
     def __init__(self, op: str, status: int, body: bytes | str = b"") -> None:
@@ -42,8 +42,6 @@ class DeepAIHTTPError(Exception):
         self.status = status
         self.body = body.encode("utf-8", "replace") if isinstance(body, str) else (body or b"")
         super().__init__(self._render())
-
-    # -- payload access -----------------------------------------------------
 
     def _payload(self) -> dict[str, Any]:
         try:
@@ -74,14 +72,9 @@ class DeepAIHTTPError(Exception):
             return f"{self.op}: HTTP {self.status}: {msg}"
         return f"{self.op}: HTTP {self.status}"
 
-    # -- classifiers ---------------------------------------------------------
-
     @property
     def retryable(self) -> bool:
-        """Worth retrying / failing over: capacity, rate limit, auth, 5xx.
-
-        400 / 404 / 422 are request problems; the policy codes are terminal.
-        """
+        """Worth retrying / failing over: capacity, rate limit, auth, 5xx."""
         if self.code in (
             CODE_SOCIAL_LOGIN,
             CODE_MACHINE_REQUIRED,
@@ -136,11 +129,7 @@ class DeepAIHTTPError(Exception):
 
     @property
     def body_rejected(self) -> bool:
-        """Upstream rejected the request *shape* (not a DeepAI Code body).
-
-        Two measured wordings plus a ``invalid_request_error`` 400 fallback;
-        the chat path uses this to retry with a desktop-shaped body.
-        """
+        """Upstream rejected the request shape (not a DeepAI Code body)."""
         if self.status != 400:
             return False
         lowered = self.body.decode("utf-8", "replace").lower()
@@ -150,17 +139,14 @@ class DeepAIHTTPError(Exception):
 
     @property
     def quota_exhausted(self) -> bool:
-        """Account's daily quota is spent (paid models / negative balance)."""
         return self.code in (CODE_THEOS_EXHAUSTED, CODE_THEOS_INSUFFICIENT)
 
     @property
     def check_in_refused(self) -> bool:
-        """Daily check-in restart budget exhausted; inference still works."""
         return self.code == CODE_CHECK_IN_REFUSED
 
     @property
     def capacity_waiting(self) -> bool:
-        """409 ``session_busy`` + Retry-After: the account is busy, retry later."""
         return self.status == 409 and self.code == CODE_SESSION_BUSY
 
     def quota_reset_at(self, fallback_seconds: float = 6 * 3600) -> float:
@@ -168,8 +154,6 @@ class DeepAIHTTPError(Exception):
         raw = str(self.error_obj.get("refresh_at") or "")
         if raw:
             with contextlib.suppress(ValueError, OverflowError):
-                from datetime import datetime
-
                 ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
                 if ts > time.time():
                     return ts

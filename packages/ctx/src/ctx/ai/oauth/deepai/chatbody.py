@@ -1,8 +1,8 @@
-"""Desktop request-shape helpers.
+"""CLI request-shape helpers for the chat-completions endpoint.
 
-The upstream rejects bodies that a real DeepAI Code client would not send
+The upstream rejects bodies a DeepAI Code 0.3.61 client would not send
 (``400 This request cannot be accepted``). These helpers converge a body onto
-the desktop's field set without touching sampling semantics.
+the CLI's field set without touching sampling semantics.
 """
 
 from __future__ import annotations
@@ -39,11 +39,10 @@ def ensure_system_message(
 
 
 def chat_body_fallback(body: dict[str, Any], system_prompt: str = "") -> dict[str, Any] | None:
-    """Converge a chat body to the desktop shape after a 400 shape rejection.
+    """Converge a chat body to the CLI shape after a 400 shape rejection.
 
-    Keeps only the desktop whitelist fields and guarantees a leading system
-    message. Returns ``None`` when the body cannot be reshaped (retry is
-    pointless). Mirrors the Go ``ChatBodyFallback``.
+    Keeps only whitelist fields and guarantees a leading system message.
+    Returns ``None`` when the body cannot be reshaped (retry is pointless).
     """
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages:

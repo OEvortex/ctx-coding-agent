@@ -30,15 +30,6 @@ MIN_ROWS = 10
 ROSTER_MIN = 28
 ROSTER_MAX = 44
 
-#: Below this a board is a diagram of a board: it says what it needs instead.
-MIN_COLS = 52
-MIN_ROWS = 10
-
-#: The roster column: wide enough for a name and its numbers, never a third of
-#: the room. The activity column is where the words are.
-ROSTER_MIN = 28
-ROSTER_MAX = 44
-
 
 @dataclass
 class SwarmBoard:
@@ -63,6 +54,11 @@ class SwarmBoard:
     seen_head: int = 0
     #: The worker's pending tool call, when one is waiting on a human.
     ask: Ask | None = None
+    #: The member list a roster index was built from, and that index: a colour
+    #: is a member's roster position, and it used to be recomputed per row.
+    _roster_index: tuple[list[MemberView], dict[str, int]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     # -- page --------------------------------------------------------------
 
@@ -237,9 +233,13 @@ class SwarmBoard:
 
     def _person(self, name: str) -> str:
         """A member's colour by roster position: the room reads as a set of people."""
-        order = [member.name for member in self.view.members]
-        index = order.index(name) if name in order else None
-        return person_style(name, index)
+        members = self.view.members
+        cached = self._roster_index
+        if cached is None or cached[0] is not members:
+            index = {member.name: position for position, member in enumerate(members)}
+            cached = (members, index)
+            self._roster_index = cached
+        return person_style(name, cached[1].get(name))
 
     # -- the body ----------------------------------------------------------
 

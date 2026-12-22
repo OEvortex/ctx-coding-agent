@@ -50,6 +50,8 @@ class TestPKCE:
 
 class TestExchange:
     def _post(self, monkeypatch, responses):
+        monkeypatch.delenv("DEEPAI_API_ORIGIN", raising=False)
+        monkeypatch.delenv("T3CODE_DEEPAI_API2", raising=False)
         calls: list[tuple[str, dict]] = []
 
         def fake(url, payload, timeout):
@@ -65,7 +67,7 @@ class TestExchange:
         )
         assert deepai.exchange_code("code", "verifier")["api_key"] == "sk-1"
         assert [c[0] for c in calls] == [
-            "https://api.deepai.org/deepai_code/desktop_auth/exchange/v2/"
+            "https://api2.deepai.org/deepai_code/desktop_auth/exchange/v2/"
         ]
         assert calls[0][1] == {"code": "code", "code_verifier": "verifier"}
 
@@ -75,8 +77,8 @@ class TestExchange:
         )
         assert deepai.exchange_code("code", "verifier")["api_key"] == "sk-2"
         assert [c[0] for c in calls] == [
-            "https://api.deepai.org/deepai_code/desktop_auth/exchange/v2/",
-            "https://api.deepai.org/deepai_code/desktop_auth/exchange/",
+            "https://api2.deepai.org/deepai_code/desktop_auth/exchange/v2/",
+            "https://api2.deepai.org/deepai_code/desktop_auth/exchange/",
         ]
         # The fallback keeps the verifier in the body (the desktop and the Go
         # gateway re-post the same payload; the legacy endpoint ignores it).
@@ -106,6 +108,92 @@ class TestExchange:
         self._post(monkeypatch, [(200, b"{}")])
         with pytest.raises(deepai.LoginError):
             deepai.exchange_code("code", "verifier")
+
+    def test_legacy_ids_must_include_the_key_hash(self, monkeypatch):
+        body = json.dumps(
+            {"api_key": "sk-4", "account_id": "123", "legacy_account_ids": ["a" * 64]}
+        ).encode()
+        self._post(monkeypatch, [(200, body)])
+        with pytest.raises(deepai.LoginError):
+            deepai.exchange_code("code", "verifier")
+
+    def test_legacy_ids_with_the_key_hash_are_accepted(self, monkeypatch):
+        key = "sk-5"
+        body = json.dumps(
+            {
+                "api_key": key,
+                "account_id": "123",
+                "legacy_account_ids": [hashlib.sha256(key.encode()).hexdigest()],
+            }
+        ).encode()
+        self._post(monkeypatch, [(200, body)])
+        assert deepai.exchange_code("code", "verifier")["api_key"] == key
+
+
+class TestDeviceSignIn:
+    def test_start_returns_the_user_code_and_cli_approval_url(self, monkeypatch):
+        monkeypatch.delenv("DEEPAI_API_ORIGIN", raising=False)
+        monkeypatch.delenv("T3CODE_DEEPAI_API2", raising=False)
+
+        def fake(url, payload, timeout):
+            assert url == "https://api2.deepai.org/deepai_code/device_auth/"
+            assert payload == {}
+            return (
+                200,
+                json.dumps(
+                    {
+                        "device_code": "a" * 32,
+                        "user_code": "ABCD-EFGH",
+                        "expires_in": 600,
+                        "interval": 5,
+                    }
+                ).encode(),
+            )
+
+        monkeypatch.setattr(deepai.signin, "_post_json", fake)
+        flow = deepai.start_device_sign_in()
+        assert flow.user_code == "ABCD-EFGH"
+        assert flow.interval_seconds == 5
+        assert flow.expires_in_seconds == 600
+        assert flow.url == "https://api.deepai.org/deepai_code/device/?code=ABCD-EFGH"
+
+    def test_poll_maps_pending_and_approved(self, monkeypatch):
+        monkeypatch.delenv("DEEPAI_API_ORIGIN", raising=False)
+        monkeypatch.delenv("T3CODE_DEEPAI_API2", raising=False)
+        responses = [
+            (400, json.dumps({"error": "authorization_pending"}).encode()),
+            (200, json.dumps({"api_key": "sk-dev", "username": "dev"}).encode()),
+        ]
+        seen: list[tuple[str, dict]] = []
+
+        def fake(url, payload, timeout):
+            seen.append((url, dict(payload)))
+            return responses.pop(0)
+
+        monkeypatch.setattr(deepai.signin, "_post_json", fake)
+        pending = deepai.poll_device_sign_in("d" * 32)
+        assert pending.state == "pending"
+        assert pending.credentials is None
+
+        approved = deepai.poll_device_sign_in("d" * 32)
+        assert approved.state == "approved"
+        assert approved.credentials["api_key"] == "sk-dev"
+        assert approved.credentials["username"] == "dev"
+        assert seen[1][0] == "https://api2.deepai.org/deepai_code/device_auth/token/"
+        assert seen[1][1] == {"device_code": "d" * 32}
+
+    def test_the_api2_switch_moves_the_exchange_to_the_primary_host(self, monkeypatch):
+        monkeypatch.delenv("DEEPAI_API_ORIGIN", raising=False)
+        monkeypatch.setenv("T3CODE_DEEPAI_API2", "false")
+        calls: list[str] = []
+
+        def fake(url, payload, timeout):
+            calls.append(url)
+            return 200, json.dumps({"api_key": "sk-1"}).encode()
+
+        monkeypatch.setattr(deepai.signin, "_post_json", fake)
+        assert deepai.exchange_code("code", "verifier")["api_key"] == "sk-1"
+        assert calls == ["https://api.deepai.org/deepai_code/desktop_auth/exchange/v2/"]
 
 
 class TestLoopbackLogin:

@@ -136,14 +136,21 @@ class Sidebar:
         body = max(0, height - 1)
         floor = 0 if not show_tasks else (2 if not self.todos_open else 3)
         jobs_h = min(self._jobs_height(), max(0, body - floor))
-        jobs = self._terminals(width, jobs_h)  # size the section
-        self.job_hits = {}  # the sizing pass used base 0; the real one sets it
+        # The section is drawn before the plan because the plan's height is
+        # what the terminals are not using; its hit rows and header land at 0
+        # and are moved down once the plan above it is known.
+        jobs = self._terminals(width, jobs_h)
         out: list[str] = []
         if show_tasks:
             out.extend(self._tasks(width, body - len(jobs)))
         else:
             self.tasks_header_row = None
-        out.extend(self._terminals(width, jobs_h, base=len(out)))
+        offset = len(out)
+        if jobs and offset:
+            self.job_hits = {row + offset: job for row, job in self.job_hits.items()}
+            if self.jobs_header_row is not None:
+                self.jobs_header_row += offset
+        out.extend(jobs)
         while len(out) < height:
             out.append("")
         # The stats are one quiet line at the foot of the panel, not a section.
@@ -314,7 +321,7 @@ class Sidebar:
             # the list ended, and never let that line eat the hint's row.
             if len(out) - 1 >= room and len(out) > 1:
                 out.pop()
-            out.append(f"{t.dim_style}{len(self.todos) - shown} more…{ansi.RESET}")
+            out.append(f" {t.dim_style}{len(self.todos) - shown} more…{ansi.RESET}")
         return out
 
     # -- the background terminals -----------------------------------------
@@ -355,7 +362,7 @@ class Sidebar:
             rows.append(self._job_row(job, width))
             shown += 1
         if shown < len(self.jobs):
-            rows.append(f"{t.dim_style}{len(self.jobs) - shown} more…{ansi.RESET}")
+            rows.append(f" {t.dim_style}{len(self.jobs) - shown} more…{ansi.RESET}")
         return rows
 
     def _job_row(self, job: JobRow, width: int) -> str:

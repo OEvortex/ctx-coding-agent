@@ -78,6 +78,26 @@ class TestPainter:
         # rows instead of every cursor move as it arrives.
         assert out.startswith("\x1b[?2026h")
         assert out.endswith("\x1b[?2026l")
+
+    def test_a_row_that_leaves_a_style_open_is_closed(self):
+        # Rows are written at absolute positions, so a row that ends mid-style
+        # lights the row written after it. The painter seals the row instead.
+        out = Painter().paint(["\x1b[1mbold", "next"], 5)
+        first = out.split("\x1b[2;1H")[0]
+        assert first.endswith("\x1b[1mbold\x1b[0m ")
+
+    def test_a_row_that_leaves_a_link_open_is_closed(self):
+        out = Painter().paint(["\x1b]8;;https://a.test\x1b\\link", "next"], 6)
+        first = out.split("\x1b[2;1H")[0]
+        # The hyperlink is closed at the end of the row, or the row below would
+        # be clickable.
+        assert "link\x1b]8;;\x1b\\\x1b[0m" in first
+
+    def test_a_row_that_closes_what_it_opened_is_not_touched(self):
+        for row in ("\x1b[1mbold\x1b[0m", "\x1b[31mred\x1b[39m", "plain", ""):
+            out = Painter().paint([row], 12)
+            assert "\x1b[0m\x1b[0m" not in out
+            assert out.count("\x1b[0m") <= 1
         assert out.count("\x1b[?2026h") == 1
 
     def test_cursor_visibility_is_a_transition(self):

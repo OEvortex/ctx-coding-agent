@@ -56,9 +56,21 @@ def _gutter(rows: list[str], width: int) -> list[str]:
     return [lead + r if r else "" for r in rows]
 
 
+#: Widths whose rows a block keeps between renders. The viewport's own cache
+#: holds one width, so this is what makes a resize back to a width the block
+#: has already drawn -- alt+t toggling the sidebar, a terminal restored after
+#: being maximized -- a dict lookup instead of a re-render.
+MEMO_WIDTHS = 3
+
+
 @dataclass
 class Block(cache.Revisioned):
     kind: str = "notice"
+    #: Rows already built, per width, with the revision and paint generation
+    #: they were built from. Mutated in place so storing rows bumps no revision.
+    _width_rows: dict[int, tuple[int, int, list[str]]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     def rows(self, width: int) -> list[str]:
         raise NotImplementedError
@@ -77,6 +89,30 @@ class Block(cache.Revisioned):
         if not parts:
             return (self._rev,)
         return (self._rev, tuple(part.signature() for part in parts))
+
+    def _recall(self, width: int, *extra: object) -> list[str] | None:
+        """Rows built at this width and still current, or ``None``.
+
+        The key is the one the viewport validates with -- the block's revision
+        and the paint generation -- plus whatever module state this block's rows
+        read besides its fields (``extra``). Caching a width the viewport has
+        moved past is what makes a resize oscillating between two widths cost
+        nothing on the way back.
+        """
+        entry = self._width_rows.get(width)
+        if entry is None:
+            return None
+        rev, generation, extra_key, rows = entry
+        if rev != self._rev or generation != cache.generation() or extra_key != extra:
+            return None
+        return rows
+
+    def _remember(self, width: int, rows: list[str], *extra: object) -> list[str]:
+        """Keep rows for this width, dropping the oldest width past the budget."""
+        if len(self._width_rows) >= MEMO_WIDTHS and width not in self._width_rows:
+            self._width_rows.pop(next(iter(self._width_rows)))
+        self._width_rows[width] = (self._rev, cache.generation(), extra, rows)
+        return rows
 
 
 @dataclass
@@ -126,7 +162,7 @@ class UserTurn(Block):
 _FENCE_LINE_RE = re.compile(r"(?m)^ {0,3}(`{3,}|~{3,})([^\n]*)$")
 
 
-def _settled_boundary(text: str) -> int:
+def _settled_boundary(text: str, start: int = 0) -> int:
     """Offset just past the last blank-line run where *text* splits cleanly.
 
     The prefix before the offset renders exactly as it will in the finished
@@ -136,23 +172,30 @@ def _settled_boundary(text: str) -> int:
     blank line ends a paragraph, table, or quote in the renderer, which is
     what makes the split safe; the checks reject the constructs that can
     span one.
+
+    ``start`` is an offset already known to be such a split, and searching from
+    it is exact: every check below is a property of the state since the last
+    open construct, which is closed at ``start``. A streaming block passes the
+    boundary it settled last frame so the scan covers only the text that
+    arrived since -- scanning the whole reply was O(reply) per frame, and on a
+    20 KB answer it cost more than the rest of the frame together.
     """
     end = len(text)
     while True:
-        at = text.rfind("\n\n", 0, end)
+        at = text.rfind("\n\n", start, end)
         if at == -1:
-            return 0
+            return start
         stop = at + 2
         while stop < len(text) and text[stop] == "\n":
             stop += 1
-        if _boundary_settled(text, at):
+        if _boundary_settled(text, at, start):
             return stop
         end = at
 
 
-def _boundary_settled(text: str, at: int) -> bool:
+def _boundary_settled(text: str, at: int, start: int = 0) -> bool:
     """Whether the blank-line run at *at* is a safe render split."""
-    prefix = text[:at]
+    prefix = text[start:at]
     # Inside a fence, blank lines are code content, not separators.
     marker: str | None = None
     for m in _FENCE_LINE_RE.finditer(prefix):
@@ -197,21 +240,38 @@ class Assistant(Block):
     _genui_sources: list[str] = field(default_factory=list, repr=False, compare=False)
     _genui_uis: list = field(default_factory=list, repr=False, compare=False)
     _genui_spans: list[tuple[int, int]] = field(default_factory=list, repr=False, compare=False)
+    #: The text the segment split was taken from, and that split, so a render
+    #: of unchanged text never rescans the reply.
+    _genui_text: str | None = field(default=None, repr=False, compare=False)
+    _genui_segments: list[tuple[str, str, bool]] = field(
+        default_factory=list, repr=False, compare=False
+    )
 
     def _sync_genui(self) -> list[tuple[str, str, bool]]:
-        """Split the reply into prose and genui programs, reusing ``GenUI``."""
+        """Split the reply into prose and genui programs, reusing ``GenUI``.
+
+        The split is a scan of the whole reply, and this runs on every render
+        of a reply that contains a fence -- so it is remembered against the
+        text object it was taken from. Strings are immutable, so the same
+        object is the same text.
+        """
         from ctx.term import genui as _genui
 
-        segments = _genui.extract_segments(self.text)
-        sources = [segment.text for segment in segments if segment.kind == "genui"]
-        if sources != self._genui_sources:
-            uis = []
-            for segment in segments:
-                if segment.kind == "genui":
-                    uis.append(_genui.GenUI(segment.text))
-            object.__setattr__(self, "_genui_sources", sources)
-            object.__setattr__(self, "_genui_uis", uis)
-        return [(segment.kind, segment.text, segment.closed) for segment in segments]
+        if self._genui_text is not self.text:
+            segments = _genui.extract_segments(self.text)
+            object.__setattr__(self, "_genui_text", self.text)
+            object.__setattr__(
+                self, "_genui_segments", [(s.kind, s.text, s.closed) for s in segments]
+            )
+            sources = [segment.text for segment in segments if segment.kind == "genui"]
+            if sources != self._genui_sources:
+                uis = []
+                for segment in segments:
+                    if segment.kind == "genui":
+                        uis.append(_genui.GenUI(segment.text))
+                object.__setattr__(self, "_genui_sources", sources)
+                object.__setattr__(self, "_genui_uis", uis)
+        return self._genui_segments
 
     def genui_units(self) -> list:
         """The ``GenUI`` objects for this reply's fenced genui programs."""
@@ -261,6 +321,9 @@ class Assistant(Block):
         return out
 
     def rows(self, width: int) -> list[str]:
+        memo = self._recall(width)
+        if memo is not None:
+            return memo
         body_width = max(1, width - GUTTER)
         if self.streaming:
             rendered = self._streaming_rows(body_width)
@@ -270,7 +333,7 @@ class Assistant(Block):
             rendered = markdown.render(self.text, body_width)
         if not rendered:
             return []
-        return _gutter(rendered, width)
+        return self._remember(width, _gutter(rendered, width))
 
     def _streaming_rows(self, body_width: int) -> list[str]:
         """Settled prefix from the cache, still-arriving tail rendered fresh.
@@ -282,40 +345,49 @@ class Assistant(Block):
         When the settled prefix grows, only the newly settled chunk renders
         and its rows append to the cached ones, so each character is
         rendered once as part of the prefix, not once per paragraph.
+
+        The boundary search starts where it settled last frame, so the scan
+        covers the text that arrived since rather than the whole reply.
         """
         text = self.text
-        boundary = _settled_boundary(text)
+        generation = cache.generation()
+        settled_text = self._settled_text
+        settled_end = self._settled_end
+        reusable = (
+            settled_text is not None
+            and body_width == self._settled_width
+            and generation == self._settled_gen
+            and settled_end <= len(text)
+            and text.startswith(settled_text)
+        )
+        boundary = _settled_boundary(text, settled_end if reusable else 0)
         if boundary <= 0:
             return markdown.render(text, body_width, streaming=True)
-        generation = cache.generation()
-        settled = self._settled_rows
+        settled = self._settled_rows if reusable else []
         # Cache bookkeeping, not content: bypass the revision bump when
         # storing, or the viewport's captured signature never matches again
         # and the block re-renders every frame anyway.
-        if (
-            body_width != self._settled_width
-            or generation != self._settled_gen
-            or self._settled_text is None
-            or boundary < self._settled_end
-            or text[: self._settled_end] != self._settled_text
-        ):
+        if not reusable or boundary < settled_end:
             settled = markdown.render(text[:boundary], body_width)
-            object.__setattr__(self, "_settled_text", text[:boundary])
-            object.__setattr__(self, "_settled_end", boundary)
-            object.__setattr__(self, "_settled_width", body_width)
-            object.__setattr__(self, "_settled_gen", generation)
-            object.__setattr__(self, "_settled_rows", settled)
-        elif boundary > self._settled_end:
-            chunk = markdown.render(text[self._settled_end : boundary], body_width)
+            self._store_settled(text, boundary, body_width, generation, settled)
+        elif boundary > settled_end:
+            chunk = markdown.render(text[settled_end:boundary], body_width)
             if chunk:
                 settled = [*settled, "", *chunk] if settled else chunk
-            object.__setattr__(self, "_settled_text", text[:boundary])
-            object.__setattr__(self, "_settled_end", boundary)
-            object.__setattr__(self, "_settled_rows", settled)
+            self._store_settled(text, boundary, body_width, generation, settled)
         tail = markdown.render(text[boundary:], body_width, streaming=True)
         if settled and tail:
             return [*settled, "", *tail]
         return settled + tail
+
+    def _store_settled(
+        self, text: str, boundary: int, body_width: int, generation: int, rows: list[str]
+    ) -> None:
+        object.__setattr__(self, "_settled_text", text[:boundary])
+        object.__setattr__(self, "_settled_end", boundary)
+        object.__setattr__(self, "_settled_width", body_width)
+        object.__setattr__(self, "_settled_gen", generation)
+        object.__setattr__(self, "_settled_rows", rows)
 
 
 @lru_cache(maxsize=8192)
@@ -340,7 +412,11 @@ def thinking_line_budget() -> int | None:
     """
     from ctx.core.config import config
 
-    setting = str(config.ui.thinking_lines)
+    return _budget_of(str(config.ui.thinking_lines))
+
+
+@lru_cache(maxsize=8)
+def _budget_of(setting: str) -> int | None:
     if setting == "none":
         return None
     try:
@@ -375,20 +451,29 @@ class Thinking(Block):
         return out
 
     def rows(self, width: int) -> list[str]:
+        budget = sys.modules[__package__ or "ctx.code.tui.blocks"].thinking_line_budget()
+        memo = self._recall(width, budget)
+        if memo is not None:
+            return memo
         t = _theme.current()
         head = f"{t.dim_style}● Thinking{ansi.RESET}"
         if self.elapsed is not None and not self.streaming:
             head += f"{t.dim_style} · {formatting.duration(self.elapsed)}{ansi.RESET}"
+        # A pane narrower than the header itself used to draw it past the edge
+        # and wrap the frame under the composer.
+        head = ansi.clip(head, width)
         body = self._rows(width)
         if not body:
-            return [head]
+            return self._remember(width, [head], budget)
 
         if self.streaming:
-            return [head] + [
-                f"{t.dim_style}│{ansi.RESET} {t.dim_style}{row}{ansi.RESET}" for row in body
-            ]
+            return self._remember(
+                width,
+                [head]
+                + [f"{t.dim_style}│{ansi.RESET} {t.dim_style}{row}{ansi.RESET}" for row in body],
+                budget,
+            )
 
-        budget = sys.modules[__package__ or "ctx.code.tui.blocks"].thinking_line_budget()
         shown = body if budget is None else body[:budget]
         hidden = len(body) - len(shown)
         out = [head]
@@ -401,7 +486,7 @@ class Thinking(Block):
             out.append(
                 ansi.clip_ellipsis(f"{t.dim_style}└ ... ({hidden} more {noun}){ansi.RESET}", width)
             )
-        return out
+        return self._remember(width, out, budget)
 
 
 @dataclass

@@ -207,6 +207,10 @@ Before finishing, confirm:
   are welcome; put questions and the final answer in the final reply, not mid-work.
 - Cite code locations as `path:line` (or `path:start-end`) and use language-tagged
   fenced blocks for code snippets or commands.
+- Fenced `mermaid` blocks are drawn as diagrams in this terminal: `flowchart`
+  or `graph` (TD/TB/LR/RL) and `sequenceDiagram` are supported; other mermaid
+  diagram types fall back to plain code. Use them with short labels instead of
+  hand-drawn ASCII diagrams when a flow or sequence is clearer than prose.
 - Put a blank line before any list, and do not wrap links in backticks.
 - Quote key failure output verbatim when diagnosing bugs or test failures.
 - Use plain, direct prose: no preamble, no filler, no emoji, and no em dashes.""",
@@ -422,6 +426,8 @@ depend on another's output.""",
         body="""\
 - Lead with the outcome; keep detail concise and scannable.
 - Use `path:line` for code references and tagged fenced blocks for code.
+- Fenced `mermaid` blocks draw diagrams (`flowchart`/`graph` TD/LR and
+  `sequenceDiagram`); prefer them over ASCII art for flows and sequences.
 - Plain, direct prose: no preamble, emoji, or em dashes.""",
     ),
     PromptBlock(

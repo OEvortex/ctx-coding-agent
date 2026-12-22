@@ -103,6 +103,12 @@ class TestLazyRules:
             assert part in body, part
         assert "shortcut:" in body
 
+    def test_mermaid_guidance_names_the_supported_diagrams(self):
+        for blocks in (prompts.VX_CORE, prompts.VX_LITE_BLOCKS):
+            text = " ".join(block.body for block in blocks if block.name == "output")
+            assert "mermaid" in text
+            assert "flowchart" in text and "sequenceDiagram" in text
+
     def test_done_asks_for_a_check_and_reports_risks(self):
         body = " ".join(next(b.body for b in prompts.VX_CORE if b.name == "done").split())
         assert "small test or self-check" in body

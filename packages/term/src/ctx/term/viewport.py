@@ -15,8 +15,10 @@ here imports the agent, the CLI, or an application's config.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Protocol
 
 from ctx.term import ansi, cache
@@ -119,13 +121,17 @@ class Scroll(int):
         self._owner._bottom()
 
 
-def _glyph_spans(plain: str) -> list[tuple[int, int, int, int]]:
+@lru_cache(maxsize=4096)
+def _glyph_spans(plain: str) -> tuple[tuple[int, int, int, int], ...]:
     """Each drawn glyph as ``(start, end, cell, cells)`` in plain text.
 
     A glyph is what a terminal moves the cursor for: a wide character, a base
     plus its combining marks, an emoji with its variation selector and ZWJ
     joiners. Cell columns follow :func:`ctx.term.ansi.width` exactly, so a
     slice by cells and a highlight by cells agree.
+
+    Memoized on the plain row: a selection or a search re-measures the same
+    rows on every frame of a drag, and the walk is the expensive half.
     """
     spans: list[tuple[int, int, int, int]] = []
     cell = 0
@@ -164,7 +170,7 @@ def _glyph_spans(plain: str) -> list[tuple[int, int, int, int]]:
         i += 1
     if glyph_cells:
         spans.append((start, n, cell, glyph_cells))
-    return spans
+    return tuple(spans)
 
 
 def _cells_text(plain: str, low: int, high: int) -> str:
@@ -245,6 +251,16 @@ def _pick(styles: Sequence[tuple[str, str]], active: set[str]) -> tuple[str, str
 def _overlay(
     text: str, spans: Sequence[tuple[int, int]], styles: Sequence[tuple[str, str]]
 ) -> str:
+    """``_overlay_cached``, with the unhashable caller arguments normalized."""
+    if not spans or not styles:
+        return text
+    return _overlay_cached(text, tuple(spans), tuple(styles))
+
+
+@lru_cache(maxsize=4096)
+def _overlay_cached(
+    text: str, spans: tuple[tuple[int, int], ...], styles: tuple[tuple[str, str], ...]
+) -> str:
     """Lay ``styles`` over the glyphs of a styled row whose start cell is in a span.
 
     A glyph is covered when its first cell falls in ``[low, high)``, so a wide
@@ -255,18 +271,21 @@ def _overlay(
     cell, and a hit laid over a selection still shows because reverse is
     already on and underline is not. Escapes are copied through untouched.
     """
-    if not spans or not styles:
-        return text
     plain = ansi.strip_ansi(text)
     if not plain:
         return text
+    glyphs = _glyph_spans(plain)
     covered = bytearray(len(plain))
     touched = False
-    for low, high in spans:
+    # One sweep over the row's glyphs for the whole span set, not one per
+    # span: a row with twenty search hits used to walk it twenty times.
+    for low, high in sorted(spans):
         if high <= low:
             continue
-        for start, end, cell, _cells in _glyph_spans(plain):
-            if low <= cell < high:
+        for start, end, cell, _cells in glyphs:
+            if cell >= high:
+                break
+            if cell >= low:
                 covered[start:end] = b"\x01" * (end - start)
                 touched = True
     if not touched:
@@ -319,9 +338,10 @@ class SelectionSource(Protocol):
     """
 
     _rows: list[str]
-    _row_blocks: list[tuple[Block | None, int]]
     _width: int
     _view_size: tuple[int, int] | None
+
+    def _row_at(self, doc_row: int) -> tuple[Block | None, int] | None: ...
 
     @property
     def _window(self) -> list[int | None]: ...
@@ -342,10 +362,11 @@ class _Rows:
     def __init__(self, rows: list[str]) -> None:
         self._rows = rows
         self._view_size: tuple[int, int] | None = (0, 0)
-        #: Rows have no block or wrap structure, so an empty list is what
-        #: ``_join_between`` reads as "every boundary is a newline".
-        self._row_blocks: list[tuple[Block | None, int]] = []
         self._width = 0
+
+    def _row_at(self, doc_row: int) -> tuple[Block | None, int] | None:
+        #: Rows have no block or wrap structure, so a boundary is a newline.
+        return None
 
     @property
     def _window(self) -> list[int | None]:
@@ -482,7 +503,7 @@ class Selection:
             return ""
         (start_row, start_col), (end_row, end_col) = span
         rows = self._owner._rows
-        blocks = self._owner._row_blocks
+        row_at = self._owner._row_at
         cols = self._owner._width
         start_row = max(0, start_row)
         end_row = min(len(rows) - 1, end_row)
@@ -503,7 +524,7 @@ class Selection:
                 # The rows arrive styled and the join needs their plain text:
                 # pass the line this loop already stripped rather than letting
                 # the join strip both rows of every boundary a second time.
-                join = _join_between(previous_plain, line, blocks, doc - 1, doc, cols)
+                join = _join_between(previous_plain, line, row_at, doc - 1, doc, cols)
                 if join != "\n":
                     # A wrapped continuation keeps its own indent in front of
                     # the text; the join is the separator, so the indent goes.
@@ -587,7 +608,7 @@ def _soft_wrapped(previous: str, following: str, cols: int) -> bool:
 def _join_between(
     before_plain: str,
     after_plain: str,
-    blocks: list[tuple[Block | None, int]],
+    row_at: Callable[[int], tuple[Block | None, int] | None],
     previous: int,
     current: int,
     cols: int,
@@ -603,9 +624,11 @@ def _join_between(
     no space to keep (CJK prose carries none), which also keeps an emoji or a
     hard-split token from being torn apart by an invented one.
     """
-    if previous < 0 or current >= len(blocks) or cols <= 0:
+    if previous < 0 or cols <= 0:
         return "\n"
-    before, after = blocks[previous], blocks[current]
+    before, after = row_at(previous), row_at(current)
+    if before is None or after is None:
+        return "\n"
     if before[0] is None or before[0] is not after[0] or after[1] != before[1] + 1:
         return "\n"
     if _edge(before_plain, 1) or _edge(after_plain, 0):
@@ -629,6 +652,27 @@ def _join_between(
         # A wide glyph or an emoji edge: the break carried no space.
         return ""
     return " "
+
+
+@lru_cache(maxsize=32768)
+def _row_matches(row: str, needle: str) -> tuple[tuple[int, int], ...]:
+    """Where ``needle`` (already lowercased) occurs in *row*'s plain text.
+
+    Memoized per row: a search re-runs on every rebuild -- every streamed
+    token -- and stripping and lower-casing the whole transcript each time
+    was what made a search on a long transcript cost milliseconds a frame.
+    The key is the row itself, so an edited row is a miss, never a stale hit.
+    """
+    plain = ansi.strip_ansi(row).lower()
+    out: list[tuple[int, int]] = []
+    start = 0
+    step = max(1, len(needle))
+    while True:
+        found = plain.find(needle, start)
+        if found < 0:
+            return tuple(out)
+        out.append((found, found + len(needle)))
+        start = found + step
 
 
 class Viewport:
@@ -685,8 +729,17 @@ class Viewport:
         #: for the terminal's colour mode (reverse, or underline on a reversed
         #: cell; bold with colour off).
         self.match_styles: Sequence[tuple[str, str]] | None = None
-        #: Which block and local row each full-transcript row belongs to.
-        self._row_blocks: list[tuple[Block | None, int]] = []
+        #: The block behind each run of transcript rows: ``(first_row, block,
+        #: local_start)``. A block's rows are contiguous, so one entry per
+        #: block -- plus one per spacing gap, with ``block`` None -- answers
+        #: "which block is at this row" without a tuple per row, which used
+        #: to be most of the cost of a rebuild on a long transcript.
+        self._segments: list[tuple[int, Block | None, int]] = []
+        #: ``_segments``' first and one-past-last rows, for ``_row_at``: the
+        #: bisect finds the run and the ends bound it, so a row past the
+        #: transcript is answered without asking the row list its length.
+        self._segment_starts: list[int] = []
+        self._segment_ends: list[int] = []
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name == "scroll":
@@ -737,7 +790,9 @@ class Viewport:
         self._window = []
         self._window_size = None
         self._window_scroll = 0
-        self._row_blocks = []
+        self._segments = []
+        self._segment_starts = []
+        self._segment_ends = []
         self.selection.clear()
 
     def limit_history(self, rows: int) -> None:
@@ -765,7 +820,9 @@ class Viewport:
 
     # -- measurement -------------------------------------------------------
 
-    def _build(self, width: int) -> tuple[list[str], list[int], list[tuple[Block | None, int]]]:
+    def _build(
+        self, width: int
+    ) -> tuple[list[str], list[int], list[tuple[int, Block | None, int]]]:
         """Rows, and how many rows each block (plus its gap) took.
 
         Rows are reused from the cache while the block's signature, the width
@@ -774,7 +831,7 @@ class Viewport:
         Textual widget gets from its own buffer.
         """
         rows: list[str] = []
-        row_blocks: list[tuple[Block | None, int]] = []
+        segments: list[tuple[int, Block | None, int]] = []
         heights: list[int] = []
         previous: str | None = None
         generation = cache.generation()
@@ -808,26 +865,26 @@ class Viewport:
             gap = self._spacing(previous, block.kind)
             heights.append(gap + len(block_rows))
             for _ in range(gap):
+                segments.append((len(rows), None, -1))
                 rows.append("")
-                row_blocks.append((None, -1))
+            segments.append((len(rows), block, 0))
             rows.extend(block_rows)
-            row_blocks.extend((block, index) for index in range(len(block_rows)))
             previous = block.kind
         if len(self._cache) != cacheable:
             # Blocks that left (a prune, a replaced block) take their rows with
             # them; the sweep is rare enough to be free when it is a no-op.
             self._cache = {key: entry for key, entry in self._cache.items() if key in live}
-        return rows, heights, row_blocks
+        return rows, heights, segments
 
     def _rebuild(self, width: int) -> None:
-        rows, heights, row_blocks = self._build(width)
+        rows, heights, segments = self._build(width)
         dropped = 0
         if self.history_rows and len(rows) > self.history_rows:
             # The fold marker is added by the prune, so it has to fit too.
             excess = len(rows) - self.history_rows + (0 if self.fold is not None else 2)
             dropped = self._prune(width, excess, heights)
             if dropped:
-                rows, _, row_blocks = self._build(width)
+                rows, _, segments = self._build(width)
         reflowed = width != self._width
         # Rows appended below the window are what moves the reader's text down;
         # rows dropped above it shift every index but not what is on screen, so
@@ -839,16 +896,33 @@ class Viewport:
             self.scroll = Scroll(self, max(0, self.scroll + grown))
             self.unseen += max(0, grown)
         self._rows = rows
-        self._row_blocks = row_blocks
+        self._segments = segments
+        starts = [start for start, _block, _local in segments]
+        self._segment_starts = starts
+        self._segment_ends = [*starts[1:], len(rows)]
         self._width = width
         self._dirty = False
         self._find_matches()
 
+    def _row_at(self, doc_row: int) -> tuple[Block | None, int] | None:
+        """The block and its local row for a full-transcript row, if any.
+
+        A spacing gap, a row past the end and the marker standing in for
+        pruned blocks answer ``None``.
+        """
+        if doc_row < 0:
+            return None
+        index = bisect_right(self._segment_starts, doc_row) - 1
+        if index < 0 or doc_row >= self._segment_ends[index]:
+            return None
+        start, block, local = self._segments[index]
+        if block is None:
+            return None
+        return block, local + doc_row - start
+
     def block_row_at(self, doc_row: int) -> tuple[Block | None, int] | None:
         """The block and its local row for a full-transcript row, if any."""
-        if 0 <= doc_row < len(self._row_blocks):
-            return self._row_blocks[doc_row]
-        return None
+        return self._row_at(doc_row)
 
     def _first_droppable(self) -> int:
         """Index of the first block the limit may drop.
@@ -901,15 +975,10 @@ class Viewport:
         self.search_matches = []
         if query:
             needle = query.lower()
+            matches = self.search_matches
             for row_index, row in enumerate(self._rows):
-                plain = ansi.strip_ansi(row).lower()
-                start = 0
-                while True:
-                    found = plain.find(needle, start)
-                    if found < 0:
-                        break
-                    self.search_matches.append((row_index, found, found + len(needle)))
-                    start = found + max(1, len(needle))
+                for start, end in _row_matches(row, needle):
+                    matches.append((row_index, start, end))
         self.search_index = min(self.search_index, max(0, len(self.search_matches) - 1))
 
     def set_search(self, query: str, width: int) -> None:
@@ -1065,10 +1134,7 @@ class Viewport:
         if row < 0 or col < 0 or row >= len(self._window):
             return None
         doc = self._window[row]
-        if doc is None or not 0 <= doc < len(self._row_blocks):
-            return None
-        block, _ = self._row_blocks[doc]
-        if block is None:
+        if doc is None or self._row_at(doc) is None:
             return None
         return doc, min(col, ansi.width(self._rows[doc]))
 
@@ -1091,9 +1157,10 @@ class Viewport:
         if point is None:
             return None
         doc, local_col = point
-        block, local_row = self._row_blocks[doc]
-        if block is None:
+        entry = self._row_at(doc)
+        if entry is None or entry[0] is None:
             return None
+        block, local_row = entry
         return block, local_row, local_col
 
     def _nearest_point(self, row: int, col: int) -> tuple[int, int] | None:
@@ -1106,10 +1173,8 @@ class Viewport:
         order = sorted(range(len(self._window)), key=lambda index: abs(index - row))
         for index in order:
             doc = self._window[index]
-            if doc is None or not 0 <= doc < len(self._row_blocks):
-                continue
-            block, _ = self._row_blocks[doc]
-            if block is None:
+            entry = None if doc is None else self._row_at(doc)
+            if entry is None or entry[0] is None:
                 continue
             line_width = ansi.width(self._rows[doc])
             if index < row:
@@ -1224,14 +1289,7 @@ class Viewport:
         width, height = self._resolve_size(width, height)
         block = self.blocks[index] if isinstance(index, int) else index
         rows = self.lines(width)
-        row = next(
-            (
-                position
-                for position, (owner, _local) in enumerate(self._row_blocks)
-                if owner is block
-            ),
-            None,
-        )
+        row = next((start for start, owner, _local in self._segments if owner is block), None)
         if row is None:
             return False
         body = max(1, height - 1)

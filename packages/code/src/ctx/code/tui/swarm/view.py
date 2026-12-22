@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 from ctx.term import ansi
 
 from .helpers import STATE_ORDER, STATES
+
+#: Distinguishes "no such key" from a cached value that happens to be falsy.
+_MISSING = object()
 
 
 @dataclass
@@ -29,6 +33,10 @@ class EventView:
     secs: float = 0.0
     channel: str = "main"
     seq: int = 0
+    #: The engine record this was drawn from, so the next snapshot can reuse
+    #: this view instead of converting the record again (see
+    #: :func:`snapshot_from_engine`).
+    source: Any = field(default=None, repr=False, compare=False)
 
     @property
     def running(self) -> bool:
@@ -113,6 +121,27 @@ class SwarmView:
     dir: str = ""
     #: How long the swarm has been up, in seconds, as of the snapshot.
     elapsed: float = 0.0
+    #: The engine this was read from, so a later snapshot knows whether the
+    #: views it carries still describe the same room.
+    engine: Any = field(default=None, repr=False, compare=False)
+
+    #: Derived lists the page asks for more than once a frame. A snapshot is
+    #: rebuilt every frame, so this only ever saves work inside one render --
+    #: but the roster is drawn three times and each rebuild sorted it again.
+    _derived: dict[tuple, object] = field(default_factory=dict, repr=False, compare=False)
+
+    def _cached(self, key: tuple, build: Any) -> Any:
+        """``build()`` once per snapshot per key, however many callers ask.
+
+        The key carries the identity and length of the lists the answer came
+        from, so a caller that appends to ``members`` or ``posts`` after a read
+        still gets a fresh answer.
+        """
+        cached = self._derived.get(key, _MISSING)
+        if cached is _MISSING:
+            cached = build()
+            self._derived[key] = cached
+        return cached
 
     @property
     def exists(self) -> bool:
@@ -139,6 +168,9 @@ class SwarmView:
 
     def ordered(self) -> list[MemberView]:
         """Working first, then waiting, idle, killed; helpers under their author."""
+        return self._cached(("ordered", id(self.members), len(self.members)), self._ordered)
+
+    def _ordered(self) -> list[MemberView]:
         depths: dict[str, int] = {}
 
         def depth_of(member: MemberView, seen: frozenset[str] = frozenset()) -> int:
@@ -161,6 +193,9 @@ class SwarmView:
 
     def events(self) -> list[EventView]:
         """Tool calls and posts, oldest first: the room's own history."""
+        return self._cached(("events", *self._event_key()), self._events)
+
+    def _events(self) -> list[EventView]:
         out: list[EventView] = []
         for member in self.members:
             out.extend(member.events)
@@ -179,6 +214,14 @@ class SwarmView:
         return sorted(out, key=_event_order)
 
     def timeline(self, channel: str = "all") -> list[EventView]:
+        return self._cached(
+            ("timeline", channel, *self._event_key()), lambda: self._timeline(channel)
+        )
+
+    def _event_key(self) -> tuple:
+        return (id(self.members), len(self.members), id(self.posts), len(self.posts))
+
+    def _timeline(self, channel: str) -> list[EventView]:
         events = self.events()
         if channel not in ("all", ""):
             events = [event for event in events if event.channel == channel]
@@ -227,8 +270,13 @@ class SwarmView:
         return recent * 60.0 / span
 
 
+@lru_cache(maxsize=4096)
 def _clock_seconds(clock: str) -> float:
-    """``HH:MM:SS`` as seconds of the day; unreadable clocks sort first."""
+    """``HH:MM:SS`` as seconds of the day; unreadable clocks sort first.
+
+    Memoized: the timeline's sort key parses every event's clock, and a room
+    of nine hundred events shares a handful of distinct stamps.
+    """
     parts = (clock or "").split(":")
     try:
         numbers = [int(part) for part in parts if part.strip()]
@@ -290,21 +338,71 @@ def _event_from_activity(event: Any, *, now: float) -> EventView:
         at=started,
         secs=took,
         channel=str(getattr(event, "channel", "main") or "main"),
+        source=event,
     )
 
 
-def snapshot_from_engine(engine: Any, *, now: float | None = None) -> SwarmView:
-    """Read a live :class:`ctx.code.swarm.SwarmEngine` into the page's own shape."""
+def _reused_events(previous: SwarmView | None, engine: Any) -> dict[str, dict[int, EventView]]:
+    """The previous snapshot's events per member, keyed by the record they came from.
+
+    A finished tool call never changes, so a snapshot taken a frame later can
+    carry the view it already built instead of converting four hundred records
+    again. A running call is left out: its elapsed time is what changes.
+    """
+    out: dict[str, dict[int, EventView]] = {}
+    if previous is None or previous.engine is not engine:
+        return out
+    for member in previous.members:
+        out[member.name] = {
+            id(event.source): event
+            for event in member.events
+            if event.source is not None and not event.running
+        }
+    return out
+
+
+def _reused_posts(previous: SwarmView | None, engine: Any) -> dict[int, PostView]:
+    """The previous snapshot's posts by sequence number, when it is the same room."""
+    if previous is None or previous.engine is not engine:
+        return {}
+    return {post.seq: post for post in previous.posts}
+
+
+def snapshot_from_engine(
+    engine: Any, *, now: float | None = None, previous: SwarmView | None = None
+) -> SwarmView:
+    """Read a live :class:`ctx.code.swarm.SwarmEngine` into the page's own shape.
+
+    ``previous`` is the last snapshot taken from the same engine. Posts are
+    written once and finished calls never change, so their views are carried
+    over rather than rebuilt: the page redraws twenty times a second, and
+    re-converting every post it has ever shown was most of that cost.
+    """
     if engine is None:
         return SwarmView()
     now = time.time() if now is None else now
     board = engine.board
+    seen_events = _reused_events(previous, engine)
     members: list[MemberView] = []
     for name, live in engine.members.items():
         row = live.row
         started = getattr(live, "started_at", 0.0) or 0.0
         channel = row.channels[0] if row.channels else "main"
-        events = [_event_from_activity(event, now=now) for event in getattr(live, "activity", ())]
+        seen = seen_events.get(name, {})
+        events: list[EventView] = []
+        for event in getattr(live, "activity", ()):
+            # Only a record that is still the one the view was built from, and
+            # still in the state it was drawn in, may be carried over.
+            cached = seen.get(id(event))
+            still_current = (
+                cached is not None
+                and cached.source is event
+                and cached.status == getattr(event, "status", "ok")
+            )
+            if still_current:
+                events.append(cached)
+            else:
+                events.append(_event_from_activity(event, now=now))
         current = getattr(live, "current", None)
         if current is not None:
             running = _event_from_activity(current, now=now)
@@ -337,16 +435,22 @@ def snapshot_from_engine(engine: Any, *, now: float | None = None) -> SwarmView:
                 fails=int(getattr(live, "fails", 0) or 0),
             )
         )
-    posts = [
-        PostView(
-            post.seq,
-            post.agent,
-            post.text,
-            post.channel,
-            post.time[-8:] if len(post.time) >= 8 else post.time[-5:],
+    seen_posts = _reused_posts(previous, engine)
+    posts: list[PostView] = []
+    for post in board.since(0):
+        cached = seen_posts.get(post.seq)
+        if cached is not None and cached.agent == post.agent and cached.text == post.text:
+            posts.append(cached)
+            continue
+        posts.append(
+            PostView(
+                post.seq,
+                post.agent,
+                post.text,
+                post.channel,
+                post.time[-8:] if len(post.time) >= 8 else post.time[-5:],
+            )
         )
-        for post in board.since(0)
-    ]
     return SwarmView(
         title=engine.board.title or "swarm",
         members=members,
@@ -357,6 +461,7 @@ def snapshot_from_engine(engine: Any, *, now: float | None = None) -> SwarmView:
         },
         dir=str(engine.dir),
         elapsed=max(0.0, now - float(getattr(engine, "created_at", 0.0) or now)),
+        engine=engine,
     )
 
 
