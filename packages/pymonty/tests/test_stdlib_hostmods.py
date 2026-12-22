@@ -727,6 +727,20 @@ def test_typing_lacks_the_names_monty_leaves_out(monty_run: RunMonty, name: str)
     assert exc_info.value.exc_type == "AttributeError"
 
 
+def test_annotationlib_reports_its_public_class_names(monty_run: RunMonty) -> None:
+    """``class__type_introspection.py``: the public name and home, never this file's prefixes."""
+    assert monty_run(
+        "import annotationlib\n"
+        "[(ty.__name__, ty.__qualname__, ty.__module__) for ty in "
+        "(annotationlib.ForwardRef, annotationlib.Format)]"
+    ) == [("ForwardRef", "ForwardRef", "annotationlib"), ("Format", "Format", "annotationlib")]
+    assert monty_run(
+        "import annotationlib, typing\n"
+        "(typing.ForwardRef is annotationlib.ForwardRef, str(annotationlib.ForwardRef), "
+        "str(annotationlib.Format))"
+    ) == (True, "<class 'annotationlib.ForwardRef'>", "<class 'annotationlib.Format'>")
+
+
 @pytest.mark.parametrize(
     ("call", "expected"),
     [("typing.get_type_hints(int)", {}), ("repr(typing.ForwardRef('X'))", "ForwardRef('X')")],
