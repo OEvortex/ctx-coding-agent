@@ -12,7 +12,6 @@ adaptors are opaque values whose values, ``repr`` and errors already match.
 
 from __future__ import annotations
 
-import itertools as _host_itertools
 import keyword
 from typing import Any
 
@@ -28,6 +27,7 @@ from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 from pymonty.rt.generators import SandboxGenerator
 from pymonty.rt.stdlib._facade import SandboxModule, fn, klass, module
 
+_MISSING = object()
 _I64_MAX = 2**63 - 1
 _I64_MIN = -(2**63)
 _U64_MAX = 2**64 - 1
@@ -115,32 +115,1311 @@ def _bound_self(next_callable: Any, fallback: Any) -> Any:
 # -- itertools -----------------------------------------------------------------------------------
 
 
+class _IteratorBase:
+    """An adaptor: its own iterator, unhashable, and reprd by its sandbox address."""
+
+    __slots__ = ("_interp",)
+
+    type_name = "itertools._iterator"
+
+    def __init__(self, interp: Any) -> None:
+        self._interp = interp
+
+    def __iter__(self) -> Any:
+        return self
+
+    def __repr__(self) -> str:
+        return f"<{self.type_name} object at {hex(id(self))}>"
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class _Count(_IteratorBase):
+    """``itertools.count``: an unbounded arithmetic progression."""
+
+    __slots__ = ("current", "step")
+
+    type_name = "itertools.count"
+
+    def __init__(self, interp: Any, start: Any, step: Any) -> None:
+        super().__init__(interp)
+        self.current = start
+        self.step = step
+
+    def __next__(self) -> Any:
+        from pymonty.rt.ops import binop
+
+        item = self.current
+        self.current = binop(self._interp, "Add", item, self.step)
+        return item
+
+    def __repr__(self) -> str:
+        current = self._interp.repr_value(self.current)
+        if isinstance(self.step, int) and self.step == 1:
+            return f"count({current})"
+        return f"count({current}, {self._interp.repr_value(self.step)})"
+
+
+class _Repeat(_IteratorBase):
+    """``itertools.repeat``: one object, ``remaining`` more times or for ever."""
+
+    __slots__ = ("obj", "remaining")
+
+    type_name = "itertools.repeat"
+
+    def __init__(self, interp: Any, obj: Any, remaining: int | None) -> None:
+        super().__init__(interp)
+        self.obj = obj
+        self.remaining = remaining
+
+    def __next__(self) -> Any:
+        if self.remaining == 0:
+            raise StopIteration
+        if self.remaining is not None:
+            self.remaining -= 1
+        return self.obj
+
+    def __repr__(self) -> str:
+        text = f"repeat({self._interp.repr_value(self.obj)}"
+        if self.remaining is not None:
+            return f"{text}, {self.remaining})"
+        return f"{text})"
+
+
+class _Pairwise(_IteratorBase):
+    """``itertools.pairwise``: successive overlapping pairs of one source."""
+
+    __slots__ = ("previous", "source")
+
+    type_name = "itertools.pairwise"
+
+    def __init__(self, interp: Any, source: Any) -> None:
+        super().__init__(interp)
+        self.source = source
+        self.previous = _MISSING
+
+    def __next__(self) -> Any:
+        if self.source is _MISSING:
+            raise StopIteration
+        if self.previous is _MISSING:
+            first = self._drive()
+            if first is _MISSING:
+                raise StopIteration
+            self.previous = first
+            if self.source is _MISSING:
+                self.previous = _MISSING
+                raise StopIteration
+        first = self.previous
+        second = self._drive()
+        if second is _MISSING:
+            raise StopIteration
+        self.previous = second
+        return (first, second)
+
+    def _drive(self) -> Any:
+        source = self.source
+        if source is _MISSING:
+            return _MISSING
+        found, item = _step(self._interp, source)
+        if found:
+            return item
+        self.source = _MISSING
+        self.previous = _MISSING
+        return _MISSING
+
+
+class _Compress(_IteratorBase):
+    """``itertools.compress``: the data items whose parallel selector is truthy."""
+
+    __slots__ = ("data", "done", "selectors")
+
+    type_name = "itertools.compress"
+
+    def __init__(self, interp: Any, data: Any, selectors: Any) -> None:
+        super().__init__(interp)
+        self.data = data
+        self.selectors = selectors
+        self.done = False
+
+    def __next__(self) -> Any:
+        interp = self._interp
+        while True:
+            if self.done:
+                raise StopIteration
+            found, item = _step(interp, self.data)
+            if not found:
+                self.done = True
+                raise StopIteration
+            found, selector = _step(interp, self.selectors)
+            if not found:
+                self.done = True
+                raise StopIteration
+            if interp.truth(selector):
+                return item
+
+
+class _Islice(_IteratorBase):
+    """``itertools.islice``: the items at ``start, start+step, …`` below ``stop``."""
+
+    __slots__ = ("consumed", "next_index", "source", "step", "stop")
+
+    type_name = "itertools.islice"
+
+    def __init__(self, interp: Any, source: Any, start: int, stop: Any, step: int) -> None:
+        super().__init__(interp)
+        self.source = source
+        self.consumed = 0
+        self.next_index = start
+        self.stop = stop
+        self.step = step
+
+    def __next__(self) -> Any:
+        interp = self._interp
+        while True:
+            reached_stop = self.stop is not None and self.consumed >= self.stop
+            skipping = self.consumed < self.next_index
+            if reached_stop or self.source is _MISSING:
+                self.source = _MISSING
+                raise StopIteration
+            found, item = _step(interp, self.source)
+            if not found:
+                self.source = _MISSING
+                raise StopIteration
+            self.consumed += 1
+            if skipping:
+                continue
+            self.next_index += self.step
+            return item
+
+
+class _ChainSources:
+    """Where a chain's sources come from: the passed arguments, or one outer iterator."""
+
+    __slots__ = ("iterables", "next_index", "outer")
+
+    def __init__(self, iterables: list[Any] | None = None, outer: Any = _MISSING) -> None:
+        self.iterables = iterables or []
+        self.next_index = 0
+        self.outer = outer
+
+    def take_next(self) -> Any:
+        if self.outer is not _MISSING or self.next_index >= len(self.iterables):
+            return _MISSING
+        raw = self.iterables[self.next_index]
+        self.next_index += 1
+        return raw
+
+
+class _Chain(_IteratorBase):
+    """``itertools.chain`` and ``chain.from_iterable``."""
+
+    __slots__ = ("current", "done", "sources")
+
+    type_name = "itertools.chain"
+
+    def __init__(self, interp: Any, sources: _ChainSources) -> None:
+        super().__init__(interp)
+        self.sources = sources
+        self.current = _MISSING
+        self.done = False
+
+    def __next__(self) -> Any:
+        interp = self._interp
+        while True:
+            # The chain ends only where it starts a pass: a source resolved in this pass still
+            # yields one item, even when the call that resolved it ended the chain.
+            if self.done:
+                raise StopIteration
+            if self.current is _MISSING:
+                self.current = self._take_source()
+            found, item = _step(interp, self.current)
+            if found:
+                return item
+            self.current = _MISSING
+
+    def _take_source(self) -> Any:
+        interp = self._interp
+        outer = self.sources.outer
+        if outer is _MISSING:
+            raw = self.sources.take_next()
+        else:
+            try:
+                found, raw = _step(interp, outer)
+            except MontyExit:
+                self._finish()
+                raise
+            if not found:
+                self._finish()
+                raise StopIteration
+        if raw is _MISSING:
+            self._finish()
+            raise StopIteration
+        try:
+            return _iter_once(interp, raw)
+        except MontyExit:
+            self._finish()
+            raise
+
+    def _finish(self) -> None:
+        self.done = True
+        self.sources = _ChainSources()
+        self.current = _MISSING
+
+
+class _Cycle(_IteratorBase):
+    """``itertools.cycle``: the source's items, then the saved copy for ever."""
+
+    __slots__ = ("index", "saved", "source")
+
+    type_name = "itertools.cycle"
+
+    def __init__(self, interp: Any, source: Any) -> None:
+        super().__init__(interp)
+        self.source = source
+        self.saved: list[Any] = []
+        self.index = 0
+
+    def __next__(self) -> Any:
+        if self.source is not _MISSING:
+            found, item = _step(self._interp, self.source)
+            if found:
+                self.saved.append(item)
+                return item
+            self.source = _MISSING
+        if not self.saved:
+            raise StopIteration
+        item = self.saved[self.index]
+        self.index = (self.index + 1) % len(self.saved)
+        return item
+
+
+class _TakeWhile(_IteratorBase):
+    """``itertools.takewhile``: the leading run the predicate accepts."""
+
+    __slots__ = ("predicate", "source")
+
+    type_name = "itertools.takewhile"
+
+    def __init__(self, interp: Any, predicate: Any, source: Any) -> None:
+        super().__init__(interp)
+        self.predicate = predicate
+        self.source = source
+
+    def __next__(self) -> Any:
+        if self.predicate is _MISSING or self.source is _MISSING:
+            raise StopIteration
+        interp = self._interp
+        found, item = _step(interp, self.source)
+        if not found:
+            raise StopIteration
+        if interp.truth(_invoke(interp, self.predicate, (item,))):
+            return item
+        self.predicate = _MISSING
+        self.source = _MISSING
+        raise StopIteration
+
+
+class _DropWhile(_IteratorBase):
+    """``itertools.dropwhile``: everything past the run the predicate accepts."""
+
+    __slots__ = ("dropping", "predicate", "source")
+
+    type_name = "itertools.dropwhile"
+
+    def __init__(self, interp: Any, predicate: Any, source: Any) -> None:
+        super().__init__(interp)
+        self.predicate = predicate
+        self.source = source
+        self.dropping = True
+
+    def __next__(self) -> Any:
+        interp = self._interp
+        while True:
+            found, item = _step(interp, self.source)
+            if not found:
+                raise StopIteration
+            if not self.dropping:
+                return item
+            if not interp.truth(_invoke(interp, self.predicate, (item,))):
+                self.dropping = False
+                return item
+
+
+class _FilterFalse(_IteratorBase):
+    """``itertools.filterfalse``: the items the predicate rejects."""
+
+    __slots__ = ("predicate", "source")
+
+    type_name = "itertools.filterfalse"
+
+    def __init__(self, interp: Any, predicate: Any, source: Any) -> None:
+        super().__init__(interp)
+        self.predicate = predicate
+        self.source = source
+
+    def __next__(self) -> Any:
+        interp = self._interp
+        while True:
+            found, item = _step(interp, self.source)
+            if not found:
+                raise StopIteration
+            if self.predicate is None:
+                rejected = not interp.truth(item)
+            else:
+                rejected = not interp.truth(_invoke(interp, self.predicate, (item,)))
+            if rejected:
+                return item
+
+
+class _StarMap(_IteratorBase):
+    """``itertools.starmap``: each item spread as the callable's arguments."""
+
+    __slots__ = ("function", "source")
+
+    type_name = "itertools.starmap"
+
+    def __init__(self, interp: Any, function: Any, source: Any) -> None:
+        super().__init__(interp)
+        self.function = function
+        self.source = source
+
+    def __next__(self) -> Any:
+        interp = self._interp
+        found, item = _step(interp, self.source)
+        if not found:
+            raise StopIteration
+        return _invoke(interp, self.function, tuple(interp.to_list(item)))
+
+
+class _Accumulate(_IteratorBase):
+    """``itertools.accumulate``: the running total of a source."""
+
+    __slots__ = ("func", "pending", "source", "total")
+
+    type_name = "itertools.accumulate"
+
+    def __init__(self, interp: Any, source: Any, func: Any, initial: Any) -> None:
+        super().__init__(interp)
+        self.source = source
+        self.func = func
+        self.pending = initial is not _MISSING
+        self.total = initial
+
+    def __next__(self) -> Any:
+        from pymonty.rt.ops import binop
+
+        interp = self._interp
+        if self.pending:
+            self.pending = False
+            return self.total
+        found, item = _step(interp, self.source)
+        if not found:
+            raise StopIteration
+        total = self.total
+        if total is _MISSING:
+            combined = item
+        elif self.func is None:
+            combined = binop(interp, "Add", total, item)
+        else:
+            combined = _invoke(interp, self.func, (total, item))
+        self.total = combined
+        return combined
+
+
+class _Batched(_IteratorBase):
+    """``itertools.batched``: consecutive ``n``-tuples of a source."""
+
+    __slots__ = ("n", "source", "strict")
+
+    type_name = "itertools.batched"
+
+    def __init__(self, interp: Any, source: Any, n: int, strict: bool) -> None:
+        super().__init__(interp)
+        self.source = source
+        self.n = n
+        self.strict = strict
+
+    def __next__(self) -> Any:
+        if self.source is _MISSING:
+            raise StopIteration
+        batch: list[Any] = []
+        while len(batch) < self.n:
+            found, item = _step(self._interp, self.source)
+            if not found:
+                break
+            batch.append(item)
+        empty = not batch
+        short = len(batch) < self.n
+        if empty or (short and self.strict):
+            self.source = _MISSING
+        if empty:
+            raise StopIteration
+        if short and self.strict:
+            raise _error("ValueError", "batched(): incomplete batch")
+        return tuple(batch)
+
+
+class _ZipLongest(_IteratorBase):
+    """``itertools.zip_longest``: zip up to the longest source, padding the rest."""
+
+    __slots__ = ("active", "fillvalue", "sources")
+
+    type_name = "itertools.zip_longest"
+
+    def __init__(self, interp: Any, sources: list[Any], fillvalue: Any) -> None:
+        super().__init__(interp)
+        self.sources = sources
+        self.fillvalue = fillvalue
+        self.active = len(sources)
+
+    def __next__(self) -> Any:
+        interp = self._interp
+        if self.active == 0:
+            raise StopIteration
+        active = self.active
+        row: list[Any] = []
+        for slot in range(len(self.sources)):
+            item = _MISSING
+            if self.sources[slot] is not _MISSING:
+                found, item = _step(interp, self.sources[slot])
+                if not found:
+                    self.sources[slot] = _MISSING
+                    self.active -= 1
+                    active -= 1
+                    item = _MISSING
+            row.append(self.fillvalue if item is _MISSING else item)
+        if active == 0:
+            raise StopIteration
+        return tuple(row)
+
+
+class _Combinations(_IteratorBase):
+    """``itertools.combinations`` and its ``_with_replacement`` twin."""
+
+    __slots__ = ("indices", "phase", "pool", "replacement")
+
+    type_name = "itertools.combinations"
+
+    def __init__(self, interp: Any, pool: list[Any], r: int, replacement: bool) -> None:
+        super().__init__(interp)
+        self.pool = pool
+        self.replacement = replacement
+        size = len(pool)
+        stopped = (size == 0 and r > 0) if replacement else r > size
+        if stopped:
+            self.indices: list[int] = []
+            self.phase = "done"
+        elif replacement:
+            self.indices = [0] * r
+            self.phase = "fresh"
+        else:
+            self.indices = list(range(r))
+            self.phase = "fresh"
+
+    def _advance(self) -> bool:
+        if self.phase == "done":
+            return False
+        if self.phase == "fresh":
+            self.phase = "running"
+            return True
+        size = len(self.pool)
+        count = len(self.indices)
+        pivot = None
+        for index in range(count - 1, -1, -1):
+            ceiling = size - 1 if self.replacement else index + size - count
+            if self.indices[index] != ceiling:
+                pivot = index
+                break
+        if pivot is None:
+            self.phase = "done"
+            return False
+        stepped = self.indices[pivot] + 1
+        for offset in range(pivot, count):
+            self.indices[offset] = stepped if self.replacement else stepped + offset - pivot
+        return True
+
+    def __next__(self) -> Any:
+        if not self._advance():
+            raise StopIteration
+        return tuple(self.pool[index] for index in self.indices)
+
+
+class _CombinationsWithReplacement(_Combinations):
+    """The ``_with_replacement`` flavour: one pool, and ``r`` may repeat an index."""
+
+    __slots__ = ()
+
+    type_name = "itertools.combinations_with_replacement"
+
+
+class _Permutations(_IteratorBase):
+    """``itertools.permutations``: the ``r``-length orderings of a pool."""
+
+    __slots__ = ("cycles", "indices", "phase", "pool", "r")
+
+    type_name = "itertools.permutations"
+
+    def __init__(self, interp: Any, pool: list[Any], r: int) -> None:
+        super().__init__(interp)
+        self.pool = pool
+        self.r = r
+        size = len(pool)
+        if r > size:
+            self.indices: list[int] = []
+            self.cycles: list[int] = []
+            self.phase = "done"
+        else:
+            self.indices = list(range(size))
+            self.cycles = list(range(size - r + 1, size + 1))[::-1]
+            self.phase = "fresh"
+
+    def _advance(self) -> bool:
+        if self.phase == "done":
+            return False
+        if self.phase == "fresh":
+            self.phase = "running"
+            return True
+        size = len(self.indices)
+        for index in range(self.r - 1, -1, -1):
+            self.cycles[index] -= 1
+            if self.cycles[index] == 0:
+                tail = self.indices[index:]
+                self.indices[index:] = tail[1:] + tail[:1]
+                self.cycles[index] = size - index
+            else:
+                other = size - self.cycles[index]
+                self.indices[index], self.indices[other] = (
+                    self.indices[other],
+                    self.indices[index],
+                )
+                return True
+        self.phase = "done"
+        return False
+
+    def __next__(self) -> Any:
+        if not self._advance():
+            raise StopIteration
+        return tuple(self.pool[index] for index in self.indices[: self.r])
+
+
+class _Product(_IteratorBase):
+    """``itertools.product``: the cartesian product, rightmost slot fastest."""
+
+    __slots__ = ("indices", "phase", "pools")
+
+    type_name = "itertools.product"
+
+    def __init__(self, interp: Any, pools: list[list[Any]], slots: int) -> None:
+        super().__init__(interp)
+        self.pools = pools
+        if slots > 0 and any(not pool for pool in pools):
+            self.indices: list[int] = []
+            self.phase = "done"
+        else:
+            self.indices = [0] * slots
+            self.phase = "fresh"
+
+    def _advance(self) -> bool:
+        if self.phase == "done":
+            return False
+        if self.phase == "fresh":
+            self.phase = "running"
+            return True
+        width = len(self.pools)
+        for slot in range(len(self.indices) - 1, -1, -1):
+            self.indices[slot] += 1
+            if self.indices[slot] == len(self.pools[slot % width]):
+                self.indices[slot] = 0
+            else:
+                return True
+        self.phase = "done"
+        return False
+
+    def __next__(self) -> Any:
+        if not self._advance():
+            raise StopIteration
+        width = len(self.pools)
+        return tuple(self.pools[slot % width][index] for slot, index in enumerate(self.indices))
+
+
+class _GroupBy(_IteratorBase):
+    """``itertools.groupby``: ``(key, group)`` per run of equal keys."""
+
+    __slots__ = (
+        "current_grouper",
+        "current_key",
+        "current_value",
+        "keyfunc",
+        "source",
+        "target_key",
+    )
+
+    type_name = "itertools.groupby"
+
+    def __init__(self, interp: Any, source: Any, keyfunc: Any) -> None:
+        super().__init__(interp)
+        self.source = source
+        self.keyfunc = keyfunc
+        self.target_key = _MISSING
+        self.current_key = _MISSING
+        self.current_value = _MISSING
+        self.current_grouper: Any = None
+
+    def __next__(self) -> Any:
+
+        interp = self._interp
+        self.current_grouper = None
+        while True:
+            current = self.current_key
+            target = self.target_key
+            if current is _MISSING:
+                same_group = True
+            elif target is _MISSING:
+                same_group = False
+            else:
+                same_group = _key_equals(interp, target, current)
+            if not same_group and self.current_key is not _MISSING:
+                break
+            if not self._read():
+                raise StopIteration
+        key = self.current_key
+        grouper = _new(self.grouper_cls, _interp=interp, parent=self, target_key=key)
+        self.current_grouper = grouper
+        self.target_key = key
+        return (key, grouper)
+
+    def _read(self) -> bool:
+        interp = self._interp
+        found, item = _step(interp, self.source)
+        if not found:
+            return False
+        self.current_key = item if self.keyfunc is None else _invoke(interp, self.keyfunc, (item,))
+        self.current_value = item
+        return True
+
+
+def _invoke(interp: Any, func: Any, args: tuple[Any, ...]) -> Any:
+    """Call a user callback, keeping a ``StopIteration`` it raises as the callback's own.
+
+    A callback's ``StopIteration`` must reach the consumer as that exception (with its value),
+    not as the adaptor's end of iteration — which is why it surfaces as a host ``StopIteration``
+    rather than the interpreter's signal.
+    """
+    try:
+        return interp.call(func, args, {}, None)
+    except MontyExit as exc:
+        if isinstance(exc.value, StopIteration):
+            raise StopIteration(exc.value.value) from None
+        raise
+
+
+def _key_equals(interp: Any, target: Any, current: Any) -> bool:
+    """CPython's ``PyObject_RichCompareBool``: identical keys match without ``__eq__``."""
+    if target is current:
+        return True
+    from pymonty.rt.ops import compare
+
+    return compare(interp, "Eq", target, current)
+
+
+class _Grouper(_IteratorBase):
+    """One group of a ``groupby``: the items sharing its key."""
+
+    __slots__ = ("parent", "target_key")
+
+    type_name = "itertools._grouper"
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        raise _error("TypeError", f"cannot create '{cls.type_name}' instances")
+
+    def __next__(self) -> Any:
+
+        parent = self.parent
+        if parent.current_grouper is not self:
+            raise StopIteration
+        if parent.current_value is _MISSING and not parent._read():
+            raise StopIteration
+        if parent.current_key is _MISSING:
+            raise StopIteration
+        if not _key_equals(self._interp, self.target_key, parent.current_key):
+            raise StopIteration
+        value = parent.current_value
+        parent.current_value = _MISSING
+        parent.current_key = _MISSING
+        return value
+
+
+class _TeeBlock:
+    """One link of a ``tee`` group's read-ahead chain: CPython's ``_tee_dataobject``."""
+
+    __slots__ = ("items", "next", "running", "source")
+
+    def __init__(self, source: Any) -> None:
+        self.source = source
+        self.items: list[Any] = []
+        self.next: _TeeBlock | None = None
+        self.running = False
+
+
+class _Tee(_IteratorBase):
+    """``itertools._tee``: one consumer of a ``tee`` group's block chain."""
+
+    __slots__ = ("block", "index")
+
+    type_name = "itertools._tee"
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        raise _error("TypeError", f"cannot create '{cls.type_name}' instances")
+
+    def __next__(self) -> Any:
+        while True:
+            block = self.block
+            if self.index < len(block.items):
+                item = block.items[self.index]
+                self.index += 1
+                return item
+            if self.index == _TEE_BLOCK:
+                if block.next is None:
+                    block.next = _TeeBlock(block.source)
+                self.block = block.next
+                self.index = 0
+                continue
+            if not self._fill(block):
+                raise StopIteration
+
+    def _fill(self, block: _TeeBlock) -> bool:
+        if block.running:
+            raise _error("RuntimeError", "cannot re-enter the tee iterator")
+        block.running = True
+        try:
+            found, item = _step(self._interp, block.source)
+        finally:
+            block.running = False
+        if found:
+            block.items.append(item)
+        return found
+
+
+_TEE_BLOCK = 57
+
+
+class _TeeDataObject:
+    """The ``_tee_dataobject`` type, which a snippet can name but never build."""
+
+    __slots__ = ()
+
+    type_name = "itertools._tee_dataobject"
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        raise _error("TypeError", f"cannot create '{cls.type_name}' instances")
+
+
+class _GenericAliasOf:
+    """``itertools.chain[int]``: the alias a subscripted adaptor type produces."""
+
+    __slots__ = ("text",)
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __repr__(self) -> str:
+        return self.text
+
+    def __str__(self) -> str:
+        return self.text
+
+
+class _ItType(NativeClass):
+    """An ``itertools`` type object: only ``chain`` is subscriptable."""
+
+    __slots__ = ()
+
+    def __getitem__(self, item: Any) -> Any:
+        if self.name == "chain":
+            return _GenericAliasOf(f"itertools.chain[{_alias_arg(item)}]")
+        raise _error("TypeError", f"type '{self.qualified()}' is not subscriptable")
+
+
+def _alias_arg(item: Any) -> str:
+    if isinstance(item, NativeClass):
+        return item.name
+    if isinstance(item, type):
+        return item.__name__
+    return repr(item)
+
+
+class _ClassOnly:
+    """A method reachable through the type only, as ``chain.from_iterable`` is."""
+
+    __slots__ = ("func",)
+
+    def __init__(self, func: Any) -> None:
+        self.func = func
+
+    def __get__(self, obj: Any, owner: Any = None) -> Any:
+        del owner
+        if obj is not None:
+            raise _error(
+                "AttributeError", "'itertools.chain' object has no attribute 'from_iterable'"
+            )
+        return self.func
+
+
+def _new(cls: Any, **state: Any) -> Any:
+    """Build an adaptor directly, skipping its sandbox-facing constructor."""
+    instance = object.__new__(cls)
+    for name, value in state.items():
+        object.__setattr__(instance, name, value)
+    return instance
+
+
 def build_itertools(interp: Any) -> SandboxModule:
-    names = [name for name in dir(_host_itertools) if not name.startswith("__")]
-    attrs = {name: getattr(_host_itertools, name) for name in names}
-    for name in ("accumulate", "dropwhile", "filterfalse", "groupby", "starmap", "takewhile"):
-        attrs[name] = fn(name, _callback_wrapper(interp, getattr(_host_itertools, name), name))
-    for name, value in list(attrs.items()):
-        if callable(value) and not isinstance(value, type):
-            attrs[name] = fn(name, value)
+    attrs: dict[str, Any] = {}
+
+    def expose(name: str, base: type, init: Any) -> None:
+        cls = type(
+            name, (base,), {"__slots__": (), "__init__": init, "type_name": f"itertools.{name}"}
+        )
+        wrapper = _ItType(name, cls)
+        interp.native_classes.setdefault(cls, wrapper)
+        interp.mark_readonly(cls)
+        attrs[name] = wrapper
+        return wrapper
+
+    expose("count", _Count, _init_count(interp, _Count))
+    expose("repeat", _Repeat, _init_repeat(interp, _Repeat))
+    expose("pairwise", _Pairwise, _init_pairwise(interp, _Pairwise))
+    expose("compress", _Compress, _init_compress(interp, _Compress))
+    expose("islice", _Islice, _init_islice(interp, _Islice))
+    chain_type = expose("chain", _Chain, _init_chain(interp, _Chain, _ChainSources))
+    chain_type.cls.from_iterable = _ClassOnly(
+        _chain_from_iterable(interp, chain_type.cls, _ChainSources)
+    )
+    expose("cycle", _Cycle, _init_cycle(interp, _Cycle))
+    expose("takewhile", _TakeWhile, _init_predicate(interp, _TakeWhile, "takewhile"))
+    expose("dropwhile", _DropWhile, _init_predicate(interp, _DropWhile, "dropwhile"))
+    expose("filterfalse", _FilterFalse, _init_predicate(interp, _FilterFalse, "filterfalse"))
+    expose("starmap", _StarMap, _init_starmap(interp, _StarMap))
+    expose("accumulate", _Accumulate, _init_accumulate(interp, _Accumulate))
+    expose("batched", _Batched, _init_batched(interp, _Batched))
+    expose("zip_longest", _ZipLongest, _init_zip_longest(interp, _ZipLongest))
+    expose(
+        "combinations", _Combinations, _init_combinations(interp, _Combinations, "combinations")
+    )
+    expose(
+        "combinations_with_replacement",
+        _CombinationsWithReplacement,
+        _init_combinations(interp, _CombinationsWithReplacement, "combinations_with_replacement"),
+    )
+    expose("permutations", _Permutations, _init_permutations(interp, _Permutations))
+    expose("product", _Product, _init_product(interp, _Product))
+    groupby_type = expose("groupby", _GroupBy, _init_groupby(interp, _GroupBy))
+    grouper_type = expose("_grouper", _Grouper, _unconstructible)
+    tee_type = expose("_tee", _Tee, _unconstructible)
+    expose("_tee_dataobject", _TeeDataObject, _unconstructible)
+    groupby_type.cls.grouper_cls = grouper_type.cls
+    attrs["tee"] = fn("tee", _tee_function(interp, tee_type.cls, _TeeBlock))
     attrs["__name__"] = "itertools"
     return module("itertools", attrs)
 
 
-def _callback_wrapper(interp: Any, host: Any, name: str) -> Any:
-    def wrapper(*args: Any, **kwargs: Any) -> Any:
-        for key in ("func", "key", "predicate"):
-            if key in kwargs and kwargs[key] is not None:
-                kwargs[key] = _via_interp(interp, kwargs[key])
-        if args:
-            first = list(args)
-            for index, value in enumerate(first):
-                if _is_sandbox_callable(value):
-                    first[index] = _via_interp(interp, value)
-            args = tuple(first)
-        return host(*args, **kwargs)
+def _unconstructible(self: Any, *args: Any, **kwargs: Any) -> None:
+    del self, args, kwargs
 
-    return _named(name, wrapper)
+
+# -- itertools: argument binding --------------------------------------------------------------
+
+
+def _total_arity(name: str, args: tuple[Any, ...], kwargs: dict[str, Any], most: int) -> None:
+    total = len(args) + len(kwargs)
+    if total > most:
+        raise _error("TypeError", f"{name}() takes at most {most} arguments ({total} given)")
+
+
+def _by_name_and_position(name: str, param: str, index: int) -> MontyExit:
+    return _error(
+        "TypeError", f"argument for {name}() given by name ('{param}') and position ({index})"
+    )
+
+
+def _bind_named(
+    name: str,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    required: tuple[str, ...],
+    optional: tuple[str, ...] = (),
+    kwonly: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Clinic-style binding: total count, missing, duplicate, then unknown keywords."""
+    _total_arity(name, args, kwargs, len(required) + len(optional) + len(kwonly))
+    values: dict[str, Any] = {}
+    for index, param in enumerate(required):
+        if index < len(args):
+            if param in kwargs:
+                raise _by_name_and_position(name, param, index + 1)
+            values[param] = args[index]
+        elif param in kwargs:
+            values[param] = kwargs.pop(param)
+        else:
+            raise _error(
+                "TypeError", f"{name}() missing required argument '{param}' (pos {index + 1})"
+            )
+    extra = args[len(required) :]
+    for offset, param in enumerate(optional):
+        if offset < len(extra):
+            if param in kwargs:
+                raise _by_name_and_position(name, param, len(required) + offset + 1)
+            values[param] = extra[offset]
+        elif param in kwargs:
+            values[param] = kwargs.pop(param)
+        else:
+            values[param] = _MISSING
+    for param in kwonly:
+        values[param] = kwargs.pop(param, _MISSING)
+    for key in kwargs:
+        raise _error("TypeError", f"{name}() got an unexpected keyword argument '{key}'")
+    return values
+
+
+def _unpack(
+    name: str,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    least: int = 1,
+    most: int | None = None,
+) -> tuple[Any, ...]:
+    """``PyArg_UnpackTuple``: positional-only slots with CPython's arity wording."""
+    if kwargs:
+        raise _error("TypeError", f"{name}() takes no keyword arguments")
+    plural = "" if least == 1 else "s"
+    if len(args) < least:
+        if most is None:
+            raise _error("TypeError", f"{name} expected {least} argument{plural}, got {len(args)}")
+        raise _error(
+            "TypeError", f"{name} expected at least {least} argument{plural}, got {len(args)}"
+        )
+    if most is None:
+        if len(args) > least:
+            raise _error("TypeError", f"{name} expected {least} argument{plural}, got {len(args)}")
+    elif len(args) > most:
+        raise _error("TypeError", f"{name} expected at most {most} arguments, got {len(args)}")
+    return args
+
+
+def _as_ssize(interp: Any, value: Any) -> int:
+    index = _as_index(interp, value)
+    if index is None:
+        raise _error(
+            "TypeError", f"'{interp.type_name(value)}' object cannot be interpreted as an integer"
+        )
+    if not _I64_MIN <= index <= _I64_MAX:
+        raise _error("OverflowError", "Python int too large to convert to C ssize_t")
+    return index
+
+
+def _index_bytes_fit(count: int) -> bool:
+    return count * 8 <= _I64_MAX
+
+
+# -- itertools: the sandbox constructors ------------------------------------------------------
+
+
+def _init_count(interp: Any, base: type) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        values = _bind_named("count", args, kwargs, (), ("start", "step"))
+        start = 0 if values["start"] is _MISSING else values["start"]
+        step = 1 if values["step"] is _MISSING else values["step"]
+        if not isinstance(start, int | float | complex) or not isinstance(
+            step, int | float | complex
+        ):
+            raise _error("TypeError", "a number is required")
+        base.__init__(self, interp, _widen_bool(start), _widen_bool(step))
+
+    return init
+
+
+def _widen_bool(value: Any) -> Any:
+    return int(value) if isinstance(value, bool) else value
+
+
+def _init_repeat(interp: Any, base: type) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        values = _bind_named("repeat", args, kwargs, ("object",), ("times",))
+        times = values["times"]
+        remaining = None
+        if times is not _MISSING:
+            remaining = max(_as_ssize(interp, times), 0)
+        base.__init__(self, interp, values["object"], remaining)
+
+    return init
+
+
+def _init_pairwise(interp: Any, base: type) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        (iterable,) = _unpack("pairwise", args, kwargs)
+        base.__init__(self, interp, _iter_once(interp, iterable))
+
+    return init
+
+
+def _init_compress(interp: Any, base: type) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        values = _bind_named("compress", args, kwargs, ("data", "selectors"))
+        base.__init__(
+            self,
+            interp,
+            _iter_once(interp, values["data"]),
+            _iter_once(interp, values["selectors"]),
+        )
+
+    return init
+
+
+def _init_islice(interp: Any, base: type) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        slots = _unpack("islice", args, kwargs, 2, 4)
+        start, stop, step = _islice_bounds(interp, slots[1:])
+        base.__init__(self, interp, _iter_once(interp, slots[0]), start, stop, step)
+
+    return init
+
+
+def _islice_bounds(interp: Any, slots: tuple[Any, ...]) -> tuple[int, Any, int]:
+    if len(slots) == 1:
+        bound = _islice_index(interp, slots[0])
+        if bound is None:
+            raise _error(
+                "ValueError",
+                "Stop argument for islice() must be None or an integer: 0 <= x <= sys.maxsize.",
+            )
+        return 0, (None if bound is _MISSING else bound), 1
+    start = _islice_index(interp, slots[0])
+    stop = _islice_index(interp, slots[1])
+    if start is None or stop is None:
+        raise _error(
+            "ValueError", "Indices for islice() must be None or an integer: 0 <= x <= sys.maxsize."
+        )
+    if len(slots) > 2:
+        step = _islice_index(interp, slots[2])
+        if step is _MISSING:
+            step = 1
+        elif step is None or step == 0:
+            raise _error("ValueError", "Step for islice() must be a positive integer or None.")
+    else:
+        step = 1
+    return (0 if start is _MISSING else start), (None if stop is _MISSING else stop), step
+
+
+def _islice_index(interp: Any, value: Any) -> Any:
+    """One ``islice`` bound: ``_MISSING`` for ``None``, ``None`` when it is invalid."""
+    if value is None:
+        return _MISSING
+    index = _as_index(interp, value)
+    if index is None or index < 0 or index > _I64_MAX:
+        return None
+    return index
+
+
+def _init_chain(interp: Any, base: type, sources_cls: Any) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        if kwargs:
+            raise _error("TypeError", "chain() takes no keyword arguments")
+        base.__init__(self, interp, sources_cls(list(args)))
+
+    return init
+
+
+def _chain_from_iterable(interp: Any, cls: Any, sources_cls: Any) -> Any:
+    def from_iterable(*args: Any, **kwargs: Any) -> Any:
+        if kwargs:
+            raise _error("TypeError", "chain.from_iterable() takes no keyword arguments")
+        if len(args) != 1:
+            raise _error(
+                "TypeError",
+                f"chain.from_iterable() takes exactly one argument ({len(args)} given)",
+            )
+        outer = _iter_once(interp, args[0])
+        return _new(
+            cls, _interp=interp, sources=sources_cls(outer=outer), current=_MISSING, done=False
+        )
+
+    return from_iterable
+
+
+def _init_cycle(interp: Any, base: type) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        (iterable,) = _unpack("cycle", args, kwargs)
+        base.__init__(self, interp, _iter_once(interp, iterable))
+
+    return init
+
+
+def _init_predicate(interp: Any, base: type, name: str) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        callable_, iterable = _unpack(name, args, kwargs, 2)
+        base.__init__(self, interp, callable_, _iter_once(interp, iterable))
+
+    return init
+
+
+def _init_starmap(interp: Any, base: type) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        function, iterable = _unpack("starmap", args, kwargs, 2)
+        base.__init__(self, interp, function, _iter_once(interp, iterable))
+
+    return init
+
+
+def _init_accumulate(interp: Any, base: type) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        if len(args) > 2:
+            if kwargs:
+                raise _error(
+                    "TypeError",
+                    f"accumulate() takes at most 3 arguments ({len(args) + len(kwargs)} given)",
+                )
+            raise _error(
+                "TypeError",
+                f"accumulate() takes at most 2 positional arguments ({len(args)} given)",
+            )
+        values = _bind_named("accumulate", args, kwargs, ("iterable",), ("func",), ("initial",))
+        func = values["func"]
+        initial = values["initial"]
+        base.__init__(
+            self,
+            interp,
+            _iter_once(interp, values["iterable"]),
+            None if func is _MISSING else func,
+            _MISSING if initial is None else initial,
+        )
+
+    return init
+
+
+def _init_batched(interp: Any, base: type) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        if len(args) > 2:
+            raise _error(
+                "TypeError", f"batched() takes exactly 2 positional arguments ({len(args)} given)"
+            )
+        values = _bind_named("batched", args, kwargs, ("iterable", "n"), (), ("strict",))
+        size = _as_ssize(interp, values["n"])
+        if size < 1:
+            raise _error("ValueError", "n must be at least one")
+        strict = values["strict"] is not _MISSING and interp.truth(values["strict"])
+        base.__init__(self, interp, _iter_once(interp, values["iterable"]), size, strict)
+
+    return init
+
+
+def _init_zip_longest(interp: Any, base: type) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        fillvalue = None
+        for key in list(kwargs):
+            if key == "fillvalue":
+                fillvalue = kwargs.pop(key)
+            else:
+                raise _error(
+                    "TypeError", f"zip_longest() got an unexpected keyword argument '{key}'"
+                )
+        base.__init__(self, interp, [_iter_once(interp, value) for value in args], fillvalue)
+
+    return init
+
+
+def _init_combinations(interp: Any, base: type, name: str) -> Any:
+    replacement = name != "combinations"
+
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        values = _bind_named(name, args, kwargs, ("iterable", "r"))
+        r = _as_ssize(interp, values["r"])
+        if r < 0:
+            raise _error("ValueError", "r cannot be negative")
+        pool = interp.to_list(values["iterable"])
+        if replacement and pool and not _index_bytes_fit(r):
+            raise _error("MemoryError", "")
+        base.__init__(self, interp, pool, r, replacement)
+
+    return init
+
+
+def _init_permutations(interp: Any, base: type) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        values = _bind_named("permutations", args, kwargs, ("iterable",), ("r",))
+        pool = interp.to_list(values["iterable"])
+        r = values["r"]
+        if r is _MISSING or r is None:
+            size = len(pool)
+        elif isinstance(r, int):
+            size = _as_ssize(interp, r)
+            if size < 0:
+                raise _error("ValueError", "r must be non-negative")
+        else:
+            raise _error("TypeError", "Expected int as r")
+        base.__init__(self, interp, pool, size)
+
+    return init
+
+
+def _init_product(interp: Any, base: type) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        repeat = 1
+        for key in list(kwargs):
+            if key == "repeat":
+                repeat = kwargs.pop(key)
+            else:
+                raise _error("TypeError", f"product() got an unexpected keyword argument '{key}'")
+        count = _as_ssize(interp, repeat)
+        if count < 0:
+            raise _error("ValueError", "repeat argument cannot be negative")
+        width = 0 if count == 0 else len(args)
+        slots = width * count
+        if not _index_bytes_fit(slots):
+            raise _error("OverflowError", "repeat argument too large")
+        base.__init__(self, interp, [interp.to_list(value) for value in args[:width]], slots)
+
+    return init
+
+
+def _init_groupby(interp: Any, base: type) -> Any:
+    def init(self: Any, *args: Any, **kwargs: Any) -> None:
+        values = _bind_named("groupby", args, kwargs, ("iterable",), ("key",))
+        key = values["key"]
+        base.__init__(
+            self, interp, _iter_once(interp, values["iterable"]), None if key is _MISSING else key
+        )
+
+    return init
+
+
+def _tee_function(interp: Any, tee_type: type, block_type: type) -> Any:
+    def construct(*args: Any, **kwargs: Any) -> Any:
+        if kwargs:
+            raise _error("TypeError", "itertools.tee() takes no keyword arguments")
+        if not args:
+            raise _error("TypeError", "tee expected at least 1 argument, got 0")
+        if len(args) > 2:
+            raise _error("TypeError", f"tee expected at most 2 arguments, got {len(args)}")
+        consumers = 2 if len(args) == 1 else _as_ssize(interp, args[1])
+        if consumers < 0:
+            raise _error("ValueError", "n cannot be negative")
+        if consumers * 64 > _I64_MAX:
+            raise _error("MemoryError", "")
+        if consumers == 0:
+            return ()
+        source = _iter_once(interp, args[0])
+        if isinstance(source, tee_type):
+            block, index = source.block, source.index
+        else:
+            block, index = block_type(source), 0
+        return tuple(
+            _new(tee_type, _interp=interp, block=block, index=index) for _ in range(consumers)
+        )
+
+    return _named("tee", construct)
 
 
 # -- functools -----------------------------------------------------------------------------------
@@ -301,9 +1580,6 @@ def _reduce(interp: Any) -> Any:
             accumulator = interp.call(function, (accumulator, item), {}, None)
 
     return reduce_
-
-
-_MISSING = object()
 
 
 def _partial_class(interp: Any) -> type:
