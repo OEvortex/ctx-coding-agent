@@ -108,8 +108,8 @@ def make_builtins(interp: Any) -> dict[str, Any]:
     builtins["sum"] = NativeFunction("sum", _sum(interp))
     builtins["enumerate"] = NativeFunction("enumerate", _enumerate(interp))
     builtins["zip"] = NativeFunction("zip", _zip(interp))
-    builtins["map"] = NativeFunction("map", _map(interp))
-    builtins["filter"] = NativeFunction("filter", _filter(interp))
+    builtins["map"] = _iterator_type(interp, "map", _map_argument())
+    builtins["filter"] = _iterator_type(interp, "filter", _filter_argument())
     builtins["reversed"] = NativeFunction("reversed", _reversed(interp))
     builtins["all"] = NativeFunction("all", _all(interp))
     builtins["any"] = NativeFunction("any", _any(interp))
@@ -122,6 +122,23 @@ def make_builtins(interp: Any) -> dict[str, Any]:
 
     builtins["open"] = NativeFunction("open", _open(interp))
     return builtins
+
+
+def _iterator_type(interp: Any, name: str, binding: Any) -> SandboxClass:
+    """``map`` and ``filter`` as type objects whose ``__new__`` builds the lazy iterator.
+
+    Both are types in CPython (``type(map(f, xs)) is map``), so the name has to hold a class
+    rather than a function. Building in ``__new__`` keeps construction in one place: the
+    iterator is not a ``SandboxInstance``, so ``instantiate`` returns it as it stands.
+    """
+
+    def new(cls: Any, *args: Any, **kwargs: Any) -> Any:
+        del cls
+        return binding(interp, args, kwargs)
+
+    return SandboxClass(
+        name, name, (interp.object_class,), {"__new__": NativeFunction("__new__", new)}, interp
+    )
 
 
 def _is_sandbox(interp: Any, value: Any) -> bool:
@@ -268,6 +285,9 @@ def _type(interp: Any) -> Any:
 
 def _type_of(interp: Any, value: Any) -> Any:
     """The 1-arg form: the class object a value belongs to."""
+    own = _own_type(interp, value)
+    if own is not None:
+        return own
     if isinstance(value, SandboxInstance):
         return value.cls
     if isinstance(value, SandboxClass | NativeClass) or value is interp.builtins.get("type"):
@@ -279,9 +299,15 @@ def _type_of(interp: Any, value: Any) -> Any:
         return _BUILTIN_FUNCTION_TYPE
     if isinstance(value, SandboxGenerator):
         return _GENERATOR_TYPE
-    if isinstance(value, SuperProxy):
-        return interp.builtins["super"]
     return interp.native_classes.get(type(value), type(value))
+
+
+def _own_type(interp: Any, value: Any) -> Any:
+    """The type object of a value this port owns but models outside the ordinary class path."""
+    for host_type, name in _OWN_TYPES:
+        if isinstance(value, host_type):
+            return interp.builtins[name]
+    return None
 
 
 def _reject_argument(interp: Any, position: int, wanted: str, value: Any) -> None:
@@ -325,8 +351,9 @@ def _isinstance(interp: Any) -> Any:
         if cls is interp.builtins.get("type"):
             # Every class object is an instance of ``type``, the metaclass of ordinary classes.
             return _is_class_object(interp, obj)
-        if isinstance(obj, SuperProxy) and cls is interp.builtins.get("super"):
-            return True
+        for host_type, name in _OWN_TYPES:
+            if cls is interp.builtins.get(name):
+                return isinstance(obj, host_type)
         return interp.isinstance_(obj, cls)
 
     return isinstance_
@@ -935,47 +962,148 @@ def _zip(interp: Any) -> Any:
     return zip_
 
 
-def _map(interp: Any) -> Any:
-    def map_(func: Any = _MISSING, *iterables: Any) -> Any:
-        if func is _MISSING or not iterables:
+def _callback(interp: Any, func: Any, args: tuple[Any, ...]) -> Any:
+    """Run one map/filter callback: a ``StopIteration`` it raises ends the step, not the walk.
+
+    Consumers reach these iterators through the host protocol (``list()``, ``next()``), which
+    only understands a host ``StopIteration``, so the sandbox exception is unwrapped here.
+    """
+    try:
+        return interp.call(func, args, {}, None)
+    except MontyExit as exc:
+        if isinstance(exc.value, StopIteration):
+            raise StopIteration from None
+        raise
+
+
+class _MapIterator:
+    """``map()``'s lazy iterator: every source advances only when a row is asked for.
+
+    A row pulls one item from each source in order, so the sources a later row never reaches
+    keep their items (``map(pow, left, right)`` with a short ``right`` leaves the rest of
+    ``left``), and a callback error of ``StopIteration`` ends only the current step.
+    """
+
+    __slots__ = ("func", "interp", "iterators", "strict")
+
+    def __init__(self, interp: Any, func: Any, iterables: tuple[Any, ...], strict: bool) -> None:
+        self.interp = interp
+        self.func = func
+        self.iterators = [interp.iterate(item) for item in iterables]
+        self.strict = strict
+
+    def __iter__(self) -> _MapIterator:
+        return self
+
+    def __next__(self) -> Any:
+        row: list[Any] = []
+        missing: int | None = None
+        last: int | None = None
+        for index, iterator in enumerate(self.iterators):
+            ok, value = self.interp.next_item(iterator)
+            if ok:
+                row.append(value)
+                last = index
+            elif missing is None:
+                missing = index
+        if missing is None:
+            return _callback(self.interp, self.func, tuple(row))
+        if not self.strict:
+            raise StopIteration
+        if missing:
+            raise MontyExit(
+                EXCEPTION_CLASSES["ValueError"](
+                    f"map() argument {missing + 1} is shorter than {_argument_range(missing)}"
+                )
+            )
+        if last is not None:
+            raise MontyExit(
+                EXCEPTION_CLASSES["ValueError"](
+                    f"map() argument {last + 1} is longer than {_argument_range(last)}"
+                )
+            )
+        raise StopIteration
+
+
+def _argument_range(index: int) -> str:
+    """``argument 1`` for the second source, ``arguments 1-2`` for the third, as CPython says."""
+    return "argument 1" if index == 1 else f"arguments 1-{index}"
+
+
+def _map_argument() -> Any:
+    """``map()``'s argument binding: keywords first, the positional arity, then the sources."""
+
+    def bind(interp: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        if len(kwargs) > 1:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"map() takes at most 1 keyword argument ({len(kwargs)} given)"
+                )
+            )
+        strict = False
+        if "strict" in kwargs:
+            strict = interp.truth(kwargs["strict"])
+        elif kwargs:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"map() got an unexpected keyword argument {next(iter(kwargs))!r}"
+                )
+            )
+        if len(args) < 2:
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"]("map() must have at least two arguments.")
             )
-        return _mapped(interp, func, iterables)
+        return _MapIterator(interp, args[0], args[1:], strict)
 
-    return map_
+    return bind
 
 
-def _mapped(interp: Any, func: Any, iterables: tuple[Any, ...]) -> Any:
-    iterators = [interp.iterate(item) for item in iterables]
-    while True:
-        row = []
-        for iterator in iterators:
-            ok, value = interp.next_item(iterator)
+class _FilterIterator:
+    """``filter()``'s lazy iterator: the source is acquired once, predicates run per item."""
+
+    __slots__ = ("interp", "iterator", "predicate")
+
+    def __init__(self, interp: Any, predicate: Any, iterable: Any) -> None:
+        self.interp = interp
+        self.predicate = predicate
+        self.iterator = interp.iterate(iterable)
+
+    def __iter__(self) -> _FilterIterator:
+        return self
+
+    def __next__(self) -> Any:
+        while True:
+            ok, value = self.interp.next_item(self.iterator)
             if not ok:
-                return
-            row.append(value)
-        yield interp.call(func, tuple(row), {}, None)
+                raise StopIteration
+            keep = (
+                self.interp.truth(value)
+                if self.predicate is None
+                else self.interp.truth(_callback(self.interp, self.predicate, (value,)))
+            )
+            if keep:
+                return value
 
 
-def _filter(interp: Any) -> Any:
-    def filter_(func: Any = _MISSING, iterable: Any = _MISSING) -> Any:
-        if func is _MISSING or iterable is _MISSING:
-            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("filter expected 2 arguments, got 0"))
-        return _filtered(interp, func, iterable)
+#: Builtins this port models as their own type, with the host class their values belong to.
+_OWN_TYPES: tuple[tuple[type, str], ...] = (
+    (SuperProxy, "super"),
+    (_MapIterator, "map"),
+    (_FilterIterator, "filter"),
+)
 
-    return filter_
 
+def _filter_argument() -> Any:
+    def bind(interp: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        if kwargs:
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("filter() takes no keyword arguments"))
+        if len(args) != 2:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"filter expected 2 arguments, got {len(args)}")
+            )
+        return _FilterIterator(interp, args[0], args[1])
 
-def _filtered(interp: Any, func: Any, iterable: Any) -> Any:
-    for item in interp.iterate(iterable):
-        keep = (
-            interp.truth(item)
-            if func is None
-            else interp.truth(interp.call(func, (item,), {}, None))
-        )
-        if keep:
-            yield item
+    return bind
 
 
 def _reversed(interp: Any) -> Any:

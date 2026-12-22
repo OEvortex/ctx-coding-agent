@@ -198,7 +198,7 @@ ERROR_CASES = [
     ("len(1)", "TypeError", "object of type 'int' has no len()"),
     ("map()", "TypeError", "map() must have at least two arguments."),
     ("map(len)", "TypeError", "map() must have at least two arguments."),
-    ("filter(None)", "TypeError", "filter expected 2 arguments, got 0"),
+    ("filter(None)", "TypeError", "filter expected 2 arguments, got 1"),
     ("max()", "TypeError", "max expected at least 1 argument, got 0"),
     ("min()", "TypeError", "min expected at least 1 argument, got 0"),
     (
@@ -301,6 +301,80 @@ def test_errors_match_cpython(
     assert exc_info.value.exc_type == exc_type
     if message is not None:
         assert str(exc_info.value) == f"{exc_type}: {message}"
+
+
+def test_map_and_filter_are_lazy_iterators(monty_run: RunMonty) -> None:
+    """builtins.md: both are lazy and their own type, and sources are acquired once."""
+    code = """
+events = []
+class Source:
+    def __init__(self, items):
+        self.items = iter(items)
+    def __iter__(self):
+        events.append('iter')
+        return self
+    def __next__(self):
+        events.append('next')
+        return next(self.items)
+mapped = map(abs, Source([-1, -2]))
+filtered = filter(None, [0, 1])
+(type(mapped) is map, isinstance(mapped, map), iter(mapped) is mapped, events,
+ type(filtered) is filter, isinstance(filtered, filter), filter.__name__, map.__name__)
+"""
+    assert monty_run(code) == (True, True, True, ["iter"], True, True, "filter", "map")
+    assert monty_run("list(map(abs, [-1, 2])), list(filter(None, [0, 2]))") == ([1, 2], [2])
+
+
+def test_map_strict_lengths_and_leftover_sources(monty_run: RunMonty) -> None:
+    """A short source leaves the rest of the longer one, and strict names the uneven argument."""
+    code = """
+left = iter([1, 2, 3])
+right = iter([4])
+out = list(map(pow, left, right))
+(out, next(left))
+"""
+    assert monty_run(code) == ([1], 3)
+    assert monty_run("list(map(pow, [2, 3], [3, 2], strict=True))") == [8, 9]
+    for code, message in [
+        (
+            "list(map(pow, [1], [], strict=True))",
+            "ValueError: map() argument 2 is shorter than argument 1",
+        ),
+        (
+            "list(map(abs, [], [1], strict=True))",
+            "ValueError: map() argument 2 is longer than argument 1",
+        ),
+        (
+            "list(map(lambda *a: a, [1], [2], [], strict=True))",
+            "ValueError: map() argument 3 is shorter than arguments 1-2",
+        ),
+        (
+            "list(map(lambda *a: a, [], [], [1], strict=True))",
+            "ValueError: map() argument 3 is longer than arguments 1-2",
+        ),
+        ("map(bad=True)", "TypeError: map() got an unexpected keyword argument 'bad'"),
+        (
+            "map(abs, [], strict=True, other=1)",
+            "TypeError: map() takes at most 1 keyword argument (2 given)",
+        ),
+    ]:
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            monty_run(code)
+        assert str(exc_info.value) == message, code
+
+
+def test_a_callback_stop_iteration_ends_only_its_step(monty_run: RunMonty) -> None:
+    """map/filter keep their source position when the callback raises ``StopIteration``."""
+    code = """
+def sometimes(item):
+    if item == 1:
+        raise StopIteration('stop')
+    return item
+mapped = map(sometimes, [1, 2, 3])
+filtered = filter(sometimes, [1, 2, 3])
+(next(mapped, 'end'), next(mapped), next(filtered, 'end'), next(filtered))
+"""
+    assert monty_run(code) == ("end", 2, "end", 2)
 
 
 def test_sum_keeps_cpythons_compensated_totals(monty_run: RunMonty) -> None:
