@@ -1791,7 +1791,9 @@ class Interpreter:
         except BaseException as exc:
             if isinstance(exc, BreakSignal | ContinueSignal | ReturnSignal | GeneratorExitSignal):
                 raise
-            error = ops.reword_bound_hash_error(func, exc)
+            error = ops.reword_argument_type_error(
+                self, ops.reword_bound_hash_error(func, exc), args
+            )
             if frame is not None:
                 raise MontyExit(_modernise(error), [frame.entry()]) from None
             raise MontyExit(_modernise(error)) from None
@@ -2531,6 +2533,11 @@ class Interpreter:
                     return getattr(obj, name)
                 except AttributeError:
                     raise type_attribute_error(obj, name) from None
+        if name == "replace" and isinstance(obj, bytes | bytearray):
+            # The reference's bytes methods take `count` as a keyword, which the host refuses.
+            from pymonty.rt.ops import bytes_replace
+
+            return NativeFunction("replace", bytes_replace(self, obj))
         if name == "__class__":
             # A native value reports the type the sandbox knows it by, never the host class.
             return self.native_classes.get(type(obj), type(obj))
@@ -3071,6 +3078,13 @@ class Interpreter:
         if isinstance(value, SandboxInstance):
             result = self.call_dunder(value, "__index__", ())
             if result is not _NOT_IMPLEMENTED:
+                if not isinstance(result, int):
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["TypeError"](
+                            f"{value.cls.bare_name()}.__index__() must return an int, "
+                            f"not {self.type_name(result)}"
+                        )
+                    )
                 return int(result)
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
