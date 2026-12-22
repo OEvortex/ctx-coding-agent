@@ -13,7 +13,6 @@ import base64
 import binascii
 import contextlib
 import re
-import tomllib
 from typing import Any
 
 from pymonty.rt import exceptions
@@ -28,6 +27,7 @@ from pymonty.rt.classes import (
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 from pymonty.rt.stdlib import _hash_core
 from pymonty.rt.stdlib._facade import SandboxModule, fn, module
+from pymonty.rt.stdlib.times import _Date, _DateTime, _Delta, _Time, _TimeZone
 
 _MISSING = object()
 
@@ -1901,24 +1901,767 @@ _BINASCII_NAMES = [
     "a2b_qp",
 ]
 
-_HASHLIB_NAMES = [
-    "md5",
-    "sha1",
-    "sha224",
-    "sha256",
-    "sha384",
-    "sha512",
-    "sha3_224",
-    "sha3_256",
-    "sha3_384",
-    "sha3_512",
-    "blake2b",
-    "blake2s",
-    "shake_128",
-    "shake_256",
-    "new",
-    "pbkdf2_hmac",
-]
+#: `sys.getrecursionlimit()`'s default, which the reference fixes a dotted key's part count at.
+_TOML_MAX_KEY_PARTS = 1000
+#: Nesting depth of inline arrays and tables before `RecursionError`.
+_TOML_MAX_NESTING = 100
+#: `Flags::FROZEN`: an inline array or table, immutable from then on.
+_TOML_FROZEN = 1
+#: `Flags::EXPLICIT_NEST`: a table created explicitly, which `[table]` may not open again.
+_TOML_EXPLICIT_NEST = 2
+_TOML_QUOTES = frozenset("'\"")
+_TOML_SPECIAL_FLOATS = (
+    ("inf", float("inf")),
+    ("nan", float("nan")),
+    ("-inf", float("-inf")),
+    ("+inf", float("inf")),
+    ("-nan", float("-nan")),
+    ("+nan", float("nan")),
+)
+
+
+class TOMLDecodeError(ValueError):
+    """``tomllib.TOMLDecodeError``: inside the sandbox it carries only its message."""
+
+    __slots__ = ()
+
+    def __init__(self, *args: Any) -> None:
+        if len(args) != 1:
+            raise TypeError("TOMLDecodeError takes a single message")
+        super().__init__(args[0])
+
+
+TOMLDecodeError.__module__ = "tomllib"
+TOMLDecodeError.__qualname__ = "TOMLDecodeError"
+TOMLDecodeError.__name__ = "TOMLDecodeError"
+exceptions._BY_CLASS.setdefault(TOMLDecodeError, "TOMLDecodeError")
+
+
+class _TomlDecode(Exception):
+    """A `TOMLDecodeError` about to be raised, carrying the character offset it points at."""
+
+    __slots__ = ("msg", "pos")
+
+    def __init__(self, msg: str, pos: int) -> None:
+        super().__init__(msg)
+        self.msg = msg
+        self.pos = pos
+
+
+def _toml_ws(char: str) -> bool:
+    return char == " " or char == "\t"
+
+
+def _toml_ws_or_newline(char: str) -> bool:
+    return char == " " or char == "\t" or char == "\n"
+
+
+def _toml_digit(char: str) -> bool:
+    return "0" <= char <= "9"
+
+
+def _toml_bare_key_char(char: str) -> bool:
+    return char.isascii() and (char.isalnum() or char == "-" or char == "_")
+
+
+def _toml_key_initial_char(char: str) -> bool:
+    return _toml_bare_key_char(char) or char in _TOML_QUOTES
+
+
+def _toml_illegal_basic_str_char(char: str) -> bool:
+    return (ord(char) < 0x20 and char != "\t") or ord(char) == 0x7F
+
+
+def _toml_illegal_multiline_basic_str_char(char: str) -> bool:
+    return _toml_illegal_basic_str_char(char) and char != "\n"
+
+
+def _toml_hour_pair(tens: int, ones: int) -> bool:
+    return tens <= 1 or (tens == 2 and ones <= 3)
+
+
+def _toml_format_key(key: list[str]) -> str:
+    """CPython's `repr()` of a dotted key as the tuple the messages show."""
+    parts = [repr(part) for part in key]
+    if len(parts) == 1:
+        return f"({parts[0]},)"
+    return "(" + ", ".join(parts) + ")"
+
+
+class _TomlFlagNode:
+    """One key part's flags: its own, those inherited beneath it, and the parts under it."""
+
+    __slots__ = ("flags", "nested", "recursive_flags")
+
+    def __init__(self) -> None:
+        self.flags = 0
+        self.recursive_flags = 0
+        self.nested: dict[str, _TomlFlagNode] = {}
+
+
+class _TomlFlags:
+    """Namespace flags keyed by dotted path: which tables were declared, which are frozen."""
+
+    __slots__ = ("pending", "root")
+
+    def __init__(self) -> None:
+        self.root: dict[str, _TomlFlagNode] = {}
+        #: Flags a dotted key/value pair sets on its path once the current section ends.
+        self.pending: list[tuple[list[str], int]] = []
+
+    def add_pending(self, key: list[str], flag: int) -> None:
+        self.pending.append((key, flag))
+
+    def finalize_pending(self) -> None:
+        pending, self.pending = self.pending, []
+        for key, flag in pending:
+            self.set(key, flag, False)
+
+    def unset_all(self, key: list[str]) -> None:
+        if not key:
+            return
+        cont = self.root
+        for part in key[:-1]:
+            node = cont.get(part)
+            if node is None:
+                return
+            cont = node.nested
+        cont.pop(key[-1], None)
+
+    def set(self, key: list[str], flag: int, recursive: bool) -> None:
+        if not key:
+            return
+        cont = self.root
+        for part in key[:-1]:
+            cont = cont.setdefault(part, _TomlFlagNode()).nested
+        node = cont.setdefault(key[-1], _TomlFlagNode())
+        if recursive:
+            node.recursive_flags |= flag
+        else:
+            node.flags |= flag
+
+    def is_(self, key: list[str], flag: int) -> bool:
+        if not key:
+            return False
+        cont = self.root
+        for part in key[:-1]:
+            node = cont.get(part)
+            if node is None:
+                return False
+            if node.recursive_flags & flag:
+                return True
+            cont = node.nested
+        node = cont.get(key[-1])
+        return node is not None and bool((node.flags | node.recursive_flags) & flag)
+
+
+def _toml_nest(table: dict[str, Any], key: list[str], access_lists: bool) -> dict[str, Any] | None:
+    """The table at ``key``, creating empty tables on the way; ``None`` where a value stands."""
+    cont = table
+    for part in key:
+        if part not in cont:
+            cont[part] = {}
+        entry = cont[part]
+        if isinstance(entry, dict):
+            cont = entry
+        elif isinstance(entry, list) and access_lists and entry and isinstance(entry[-1], dict):
+            cont = entry[-1]
+        else:
+            return None
+    return cont
+
+
+def _toml_date_valid(year: int, month: int, day: int) -> bool:
+    if not 1 <= year <= 9999:
+        return False
+    try:
+        _Date(year, month, day)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _toml_datetime(
+    date: tuple[int, int, int], time: tuple[int, int, int, int], offset_seconds: int | None
+) -> Any:
+    year, month, day = date
+    hour, minute, second, microsecond = time
+    if offset_seconds is None:
+        return _DateTime(year, month, day, hour, minute, second, microsecond)
+    zone = _TimeZone(_Delta._from_us(offset_seconds * 1_000_000))
+    return _DateTime(year, month, day, hour, minute, second, microsecond, zone)
+
+
+class _TomlParser:
+    """CPython's `tomllib` parser over a `\\r\\n`-normalised document, message for message."""
+
+    __slots__ = ("flags", "root", "text")
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.root: dict[str, Any] = {}
+        self.flags = _TomlFlags()
+
+    # -- positions
+
+    def fail(self, msg: str, pos: int) -> Any:
+        raise _TomlDecode(msg, pos)
+
+    def skip(self, pos: int, predicate: Any) -> int:
+        text = self.text
+        while pos < len(text) and predicate(text[pos]):
+            pos += 1
+        return pos
+
+    def skip_until(self, pos: int, expect: str, illegal: Any, error_on_eof: bool) -> int:
+        text = self.text
+        found = text.find(expect, pos)
+        if found < 0:
+            if error_on_eof:
+                return self.fail(f"Expected {expect!r}", len(text))
+            found = len(text)
+        for index in range(pos, found):
+            if illegal(text[index]):
+                return self.fail(f"Found invalid character {text[index]!r}", index)
+        return found
+
+    def skip_comment(self, pos: int) -> int:
+        if self.text[pos : pos + 1] == "#":
+            return self.skip_until(pos + 1, "\n", _toml_illegal_basic_str_char, False)
+        return pos
+
+    def skip_comments_and_array_ws(self, pos: int) -> int:
+        while True:
+            before = pos
+            pos = self.skip(pos, _toml_ws_or_newline)
+            pos = self.skip_comment(pos)
+            if pos == before:
+                return pos
+
+    def nested(self, depth: int) -> int:
+        if depth >= _TOML_MAX_NESTING:
+            raise EXCEPTION_CLASSES["RecursionError"]("maximum recursion depth exceeded")
+        return depth + 1
+
+    # -- document
+
+    def document(self) -> dict[str, Any]:
+        text = self.text
+        header: list[str] = []
+        pos = 0
+        while True:
+            pos = self.skip(pos, _toml_ws)
+            if pos >= len(text):
+                break
+            first = text[pos]
+            if first == "\n":
+                pos += 1
+                continue
+            if _toml_key_initial_char(first):
+                pos = self.key_value_rule(pos, header)
+                pos = self.skip(pos, _toml_ws)
+            elif first == "[":
+                self.flags.finalize_pending()
+                if text[pos + 1 : pos + 2] == "[":
+                    pos, header = self.list_rule(pos)
+                else:
+                    pos, header = self.dict_rule(pos)
+                pos = self.skip(pos, _toml_ws)
+            elif first != "#":
+                return self.fail("Invalid statement", pos)
+            pos = self.skip_comment(pos)
+            if pos >= len(text):
+                break
+            if text[pos] != "\n":
+                return self.fail("Expected newline or end of document after a statement", pos)
+            pos += 1
+        return self.root
+
+    def dict_rule(self, pos: int) -> tuple[int, list[str]]:
+        pos = self.skip(pos + 1, _toml_ws)
+        pos, key = self.parse_key(pos)
+        if self.flags.is_(key, _TOML_EXPLICIT_NEST) or self.flags.is_(key, _TOML_FROZEN):
+            return self.fail(f"Cannot declare {_toml_format_key(key)} twice", pos)
+        self.flags.set(key, _TOML_EXPLICIT_NEST, False)
+        if _toml_nest(self.root, key, True) is None:
+            return self.fail("Cannot overwrite a value", pos)
+        if self.text[pos : pos + 1] != "]":
+            return self.fail("Expected ']' at the end of a table declaration", pos)
+        return pos + 1, key
+
+    def list_rule(self, pos: int) -> tuple[int, list[str]]:
+        pos = self.skip(pos + 2, _toml_ws)
+        pos, key = self.parse_key(pos)
+        if self.flags.is_(key, _TOML_FROZEN):
+            return self.fail(f"Cannot mutate immutable namespace {_toml_format_key(key)}", pos)
+        # The namespace now points at another empty list item, but this key precisely stays
+        # prohibited from table declaration.
+        self.flags.unset_all(key)
+        self.flags.set(key, _TOML_EXPLICIT_NEST, False)
+        if not self.append_nest_to_list(key):
+            return self.fail("Cannot overwrite a value", pos)
+        if not self.text.startswith("]]", pos):
+            return self.fail("Expected ']]' at the end of an array declaration", pos)
+        return pos + 2, key
+
+    def append_nest_to_list(self, key: list[str]) -> bool:
+        cont = _toml_nest(self.root, key[:-1], True)
+        if cont is None:
+            return False
+        last = key[-1]
+        if last in cont:
+            items = cont[last]
+            if not isinstance(items, list):
+                return False
+            items.append({})
+            return True
+        cont[last] = [{}]
+        return True
+
+    def key_value_rule(self, pos: int, header: list[str]) -> int:
+        pos, key, value = self.key_value_pair(pos, 0)
+        key_stem = key[-1]
+        abs_key_parent = [*header, *key[:-1]]
+        for index in range(1, len(key)):
+            cont_key = [*header, *key[:index]]
+            # Dotted key syntax may not redefine an existing table...
+            if self.flags.is_(cont_key, _TOML_EXPLICIT_NEST):
+                return self.fail(f"Cannot redefine namespace {_toml_format_key(cont_key)}", pos)
+            # ...and the containers on its path cannot be opened by a later section.
+            self.flags.add_pending(cont_key, _TOML_EXPLICIT_NEST)
+        if self.flags.is_(abs_key_parent, _TOML_FROZEN):
+            return self.fail(
+                f"Cannot mutate immutable namespace {_toml_format_key(abs_key_parent)}", pos
+            )
+        nest = _toml_nest(self.root, abs_key_parent, True)
+        if nest is None:
+            return self.fail("Cannot overwrite a value", pos)
+        if key_stem in nest:
+            return self.fail("Cannot overwrite a value", pos)
+        # Inline table and array namespaces become recursively immutable.
+        if isinstance(value, dict | list):
+            self.flags.set([*header, *key], _TOML_FROZEN, True)
+        nest[key_stem] = value
+        return pos
+
+    def key_value_pair(self, pos: int, depth: int) -> tuple[int, list[str], Any]:
+        pos, key = self.parse_key(pos)
+        if self.text[pos : pos + 1] != "=":
+            return self.fail("Expected '=' after a key in a key/value pair", pos)
+        pos = self.skip(pos + 1, _toml_ws)
+        pos, value = self.value(pos, depth)
+        return pos, key, value
+
+    # -- keys
+
+    def parse_key(self, pos: int) -> tuple[int, list[str]]:
+        pos, part = self.parse_key_part(pos)
+        key = [part]
+        pos = self.skip(pos, _toml_ws)
+        while self.text[pos : pos + 1] == ".":
+            pos = self.skip(pos + 1, _toml_ws)
+            pos, part = self.parse_key_part(pos)
+            key.append(part)
+            if len(key) > _TOML_MAX_KEY_PARTS:
+                raise EXCEPTION_CLASSES["RecursionError"](
+                    f"TOML key has more than the allowed {_TOML_MAX_KEY_PARTS} parts"
+                )
+            pos = self.skip(pos, _toml_ws)
+        return pos, key
+
+    def parse_key_part(self, pos: int) -> tuple[int, str]:
+        char = self.text[pos : pos + 1]
+        if char and _toml_bare_key_char(char):
+            end = self.skip(pos, _toml_bare_key_char)
+            return end, self.text[pos:end]
+        if char == "'":
+            return self.literal_str(pos)
+        if char == '"':
+            return self.basic_str(pos + 1, False)
+        return self.fail("Invalid initial character for a key part", pos)
+
+    # -- values
+
+    def value(self, pos: int, depth: int) -> tuple[int, Any]:
+        text = self.text
+        rest = text[pos:]
+        if rest.startswith('"""'):
+            end, value = self.multiline_str(pos, False)
+            return end, value
+        if rest.startswith('"'):
+            end, value = self.basic_str(pos + 1, False)
+            return end, value
+        if rest.startswith("'''"):
+            end, value = self.multiline_str(pos, True)
+            return end, value
+        if rest.startswith("'"):
+            end, value = self.literal_str(pos)
+            return end, value
+        if rest.startswith("true"):
+            return pos + 4, True
+        if rest.startswith("false"):
+            return pos + 5, False
+        if rest.startswith("["):
+            return self.array(pos, self.nested(depth))
+        if rest.startswith("{"):
+            return self.inline_table(pos, self.nested(depth))
+        matched = self.match_datetime(pos)
+        if matched is not None:
+            end, date, time_and_offset = matched
+            if not _toml_date_valid(*date):
+                return self.fail("Invalid date or datetime", pos)
+            if time_and_offset is None:
+                return end, _Date(*date)
+            return end, _toml_datetime(date, *time_and_offset)
+        matched_time = self.match_time(pos)
+        if matched_time is not None:
+            end, time = matched_time
+            return end, _Time(*time)
+        matched_number = self.match_number(pos)
+        if matched_number is not None:
+            end, is_float = matched_number
+            return end, self.number(text[pos:end], is_float, pos)
+        for literal, value in _TOML_SPECIAL_FLOATS:
+            if rest.startswith(literal):
+                return pos + len(literal), value
+        return self.fail("Invalid value", pos)
+
+    def array(self, pos: int, depth: int) -> tuple[int, list[Any]]:
+        text = self.text
+        items: list[Any] = []
+        pos = self.skip_comments_and_array_ws(pos + 1)
+        if text[pos : pos + 1] == "]":
+            return pos + 1, items
+        while True:
+            pos, value = self.value(pos, depth)
+            items.append(value)
+            pos = self.skip_comments_and_array_ws(pos)
+            char = text[pos : pos + 1]
+            if char == "]":
+                return pos + 1, items
+            if char != ",":
+                return self.fail("Unclosed array", pos)
+            pos = self.skip_comments_and_array_ws(pos + 1)
+            if text[pos : pos + 1] == "]":
+                return pos + 1, items
+
+    def inline_table(self, pos: int, depth: int) -> tuple[int, dict[str, Any]]:
+        text = self.text
+        table: dict[str, Any] = {}
+        flags = _TomlFlags()
+        pos = self.skip_comments_and_array_ws(pos + 1)
+        if text[pos : pos + 1] == "}":
+            return pos + 1, table
+        while True:
+            pos, key, value = self.key_value_pair(pos, depth)
+            key_stem = key[-1]
+            if flags.is_(key, _TOML_FROZEN):
+                return self.fail(f"Cannot mutate immutable namespace {_toml_format_key(key)}", pos)
+            nest = _toml_nest(table, key[:-1], False)
+            if nest is None:
+                return self.fail("Cannot overwrite a value", pos)
+            if key_stem in nest:
+                return self.fail(f"Duplicate inline table key {key_stem!r}", pos)
+            is_container = isinstance(value, dict | list)
+            nest[key_stem] = value
+            pos = self.skip_comments_and_array_ws(pos)
+            char = text[pos : pos + 1]
+            if char == "}":
+                return pos + 1, table
+            if char != ",":
+                return self.fail("Unclosed inline table", pos)
+            pos = self.skip_comments_and_array_ws(pos + 1)
+            if text[pos : pos + 1] == "}":
+                return pos + 1, table
+            if is_container:
+                flags.set(key, _TOML_FROZEN, True)
+
+    # -- strings
+
+    def literal_str(self, pos: int) -> tuple[int, str]:
+        start = pos + 1
+        end = self.skip_until(start, "'", _toml_illegal_basic_str_char, True)
+        return end + 1, self.text[start:end]
+
+    def multiline_str(self, pos: int, literal: bool) -> tuple[int, str]:
+        text = self.text
+        pos += 3
+        if text[pos : pos + 1] == "\n":
+            pos += 1
+        if literal:
+            end = self.skip_until(pos, "'''", _toml_illegal_multiline_basic_str_char, True)
+            pos, result, delim = end + 3, text[pos:end], "'"
+        else:
+            pos, result = self.basic_str(pos, True)
+            delim = '"'
+        # A closing sequence of four or five quotes leaves one or two in the value.
+        for _ in range(2):
+            if text[pos : pos + 1] != delim:
+                break
+            pos += 1
+            result += delim
+        return pos, result
+
+    def basic_str(self, pos: int, multiline: bool) -> tuple[int, str]:
+        text = self.text
+        illegal = (
+            _toml_illegal_multiline_basic_str_char if multiline else _toml_illegal_basic_str_char
+        )
+        chunks: list[str] = []
+        start = pos
+        while True:
+            char = text[pos : pos + 1]
+            if not char:
+                return self.fail("Unterminated string", pos)
+            if char == '"':
+                if not multiline:
+                    chunks.append(text[start:pos])
+                    return pos + 1, "".join(chunks)
+                if text.startswith('"""', pos):
+                    chunks.append(text[start:pos])
+                    return pos + 3, "".join(chunks)
+                pos += 1
+            elif char == "\\":
+                chunks.append(text[start:pos])
+                pos, escaped = self.basic_str_escape(pos, multiline)
+                if escaped is not None:
+                    chunks.append(escaped)
+                start = pos
+            elif illegal(char):
+                return self.fail(f"Illegal character {char!r}", pos)
+            else:
+                pos += 1
+
+    def basic_str_escape(self, pos: int, multiline: bool) -> tuple[int, str | None]:
+        text = self.text
+        # CPython steps over two characters: past the end for a trailing backslash.
+        escape = text[pos : pos + 2]
+        pos += 2
+        if multiline and escape in ("\\ ", "\\\t", "\\\n"):
+            # Skip whitespace until the next non-whitespace character or the end of the
+            # document; anything but a newline before that is an error.
+            if escape != "\\\n":
+                pos = self.skip(pos, _toml_ws)
+                if pos >= len(text):
+                    return pos, None
+                if text[pos] != "\n":
+                    return self.fail("Unescaped '\\' in a string", pos)
+                pos += 1
+            return self.skip(pos, _toml_ws_or_newline), None
+        if escape == "\\x":
+            return self.hex_char(pos, 2)
+        if escape == "\\u":
+            return self.hex_char(pos, 4)
+        if escape == "\\U":
+            return self.hex_char(pos, 8)
+        replacements = {
+            "\\b": "\b",
+            "\\e": "\x1b",
+            "\\t": "\t",
+            "\\n": "\n",
+            "\\f": "\f",
+            "\\r": "\r",
+            '\\"': '"',
+            "\\\\": "\\",
+        }
+        if escape in replacements:
+            return pos, replacements[escape]
+        return self.fail("Unescaped '\\' in a string", pos)
+
+    def hex_char(self, pos: int, length: int) -> tuple[int, str]:
+        digits = self.text[pos : pos + length]
+        if len(digits) != length or not all(char in "0123456789abcdefABCDEF" for char in digits):
+            return self.fail("Invalid hex value", pos)
+        code = int(digits, 16)
+        # The escapes name a Unicode scalar value: no surrogates, nothing past U+10FFFF.
+        if 0xD800 <= code <= 0xDFFF or code > 0x10FFFF:
+            return self.fail("Escaped character is not a Unicode scalar value", pos + length)
+        return pos + length, chr(code)
+
+    # -- numbers
+
+    def number(self, token: str, is_float: bool, pos: int) -> Any:
+        """The matched token, as `float()` or `int(s, 0)` would convert it."""
+        digits = token.replace("_", "") if "_" in token else token
+        if is_float:
+            try:
+                return float(digits)
+            except ValueError:
+                return self.fail("Invalid value", pos)
+        negative = False
+        if digits.startswith("0x"):
+            radix, body = 16, digits[2:]
+        elif digits.startswith("0o"):
+            radix, body = 8, digits[2:]
+        elif digits.startswith("0b"):
+            radix, body = 2, digits[2:]
+        elif digits.startswith("-"):
+            radix, body, negative = 10, digits[1:], True
+        else:
+            radix, body = 10, digits[1:] if digits.startswith("+") else digits
+        # `int()` refuses decimal literals past `sys.int_info.str_digits_check_threshold` with
+        # CPython's own `ValueError`, which the reference lets through as it is.
+        magnitude = int(body, radix)
+        return -magnitude if negative else magnitude
+
+    # -- dates and times
+
+    def digit_pair(self, pos: int, valid: Any) -> int | None:
+        text = self.text
+        tens, ones = text[pos : pos + 1], text[pos + 1 : pos + 2]
+        if not (tens and _toml_digit(tens) and ones and _toml_digit(ones)):
+            return None
+        high, low = ord(tens) - 0x30, ord(ones) - 0x30
+        return high * 10 + low if valid(high, low) else None
+
+    def match_datetime(
+        self, pos: int
+    ) -> tuple[int, tuple[int, int, int], tuple[Any, int | None] | None] | None:
+        """`RE_DATETIME`: a date, then optionally a time and its UTC offset in seconds."""
+        text = self.text
+        digits = text[pos : pos + 4]
+        if len(digits) != 4 or not all(_toml_digit(char) for char in digits):
+            return None
+        year = int(digits)
+        if text[pos + 4 : pos + 5] != "-":
+            return None
+        month = self.digit_pair(
+            pos + 5, lambda tens, ones: (tens == 0 and ones >= 1) or (tens == 1 and ones <= 2)
+        )
+        if month is None:
+            return None
+        if text[pos + 7 : pos + 8] != "-":
+            return None
+        day = self.digit_pair(
+            pos + 8,
+            lambda tens, ones: (
+                (tens == 0 and ones >= 1) or tens == 1 or tens == 2 or (tens == 3 and ones <= 1)
+            ),
+        )
+        if day is None:
+            return None
+        date = (year, month, day)
+        date_end = pos + 10
+        if text[date_end : date_end + 1] not in ("T", "t", " "):
+            return date_end, date, None
+        # Something that is almost a time still matches as a bare date, like the regex.
+        matched_time = self.match_time(date_end + 1)
+        if matched_time is None:
+            return date_end, date, None
+        time_end, time = matched_time
+        sign = text[time_end : time_end + 1]
+        if sign in ("Z", "z"):
+            return time_end + 1, date, (time, 0)
+        if sign in ("+", "-"):
+            hours = self.digit_pair(time_end + 1, _toml_hour_pair)
+            colon = text[time_end + 3 : time_end + 4] == ":"
+            minutes = self.digit_pair(time_end + 4, lambda tens, ones: tens <= 5)
+            if hours is not None and colon and minutes is not None:
+                seconds = hours * 3600 + minutes * 60
+                return time_end + 6, date, (time, -seconds if sign == "-" else seconds)
+        return time_end, date, (time, None)
+
+    def match_time(self, pos: int) -> tuple[int, tuple[int, int, int, int]] | None:
+        """`RE_LOCALTIME`: `HH:MM`, optionally with seconds and fractional seconds."""
+        text = self.text
+        hour = self.digit_pair(pos, _toml_hour_pair)
+        if hour is None:
+            return None
+        if text[pos + 2 : pos + 3] != ":":
+            return None
+        minute = self.digit_pair(pos + 3, lambda tens, ones: tens <= 5)
+        if minute is None:
+            return None
+        second: int | None = None
+        if text[pos + 5 : pos + 6] == ":":
+            second = self.digit_pair(pos + 6, lambda tens, ones: tens <= 5)
+        end = pos + (8 if second is not None else 5)
+        microsecond = 0
+        fraction = text[end + 1 : end + 2]
+        if (
+            second is not None
+            and text[end : end + 1] == "."
+            and fraction
+            and _toml_digit(fraction)
+        ):
+            digits_start = end + 1
+            end = self.skip(digits_start, _toml_digit)
+            kept = text[digits_start : min(digits_start + 6, end)]
+            microsecond = int(kept) * 10 ** (6 - len(kept))
+        return end, (hour, minute, second or 0, microsecond)
+
+    def digit_run(self, pos: int, predicate: Any) -> int | None:
+        """`D(?:_?D)*`: at least one digit, underscores only between digits."""
+        text = self.text
+        if pos >= len(text) or not predicate(text[pos]):
+            return None
+        end = pos + 1
+        while True:
+            char = text[end : end + 1]
+            if char and predicate(char):
+                end += 1
+            elif char == "_" and end + 1 < len(text) and predicate(text[end + 1]):
+                end += 2
+            else:
+                return end
+
+    def match_number(self, pos: int) -> tuple[int, bool] | None:
+        """`RE_NUMBER`: its end and whether CPython's non-empty `floatpart` matched."""
+        text = self.text
+        # Prefixed integers come first; without a digit after the prefix the plain `0` matches.
+        radix_digit: Any = None
+        if text[pos : pos + 1] == "0":
+            marker = text[pos + 1 : pos + 2]
+            if marker == "x":
+                radix_digit = lambda char: char in "0123456789abcdefABCDEF"  # noqa: E731
+            elif marker == "o":
+                radix_digit = lambda char: "0" <= char <= "7"  # noqa: E731
+            elif marker == "b":
+                radix_digit = lambda char: char == "0" or char == "1"  # noqa: E731
+            if radix_digit is not None:
+                run = self.digit_run(pos + 2, radix_digit)
+                if run is not None:
+                    return run, False
+        if text[pos : pos + 1] in ("+", "-"):
+            pos += 1
+        first = text[pos : pos + 1]
+        if first == "0":
+            end = pos + 1
+        elif first and "1" <= first <= "9":
+            run = self.digit_run(pos, _toml_digit)
+            if run is None:
+                return None
+            end = run
+        else:
+            return None
+        is_float = False
+        if text[end : end + 1] == ".":
+            fraction = self.digit_run(end + 1, _toml_digit)
+            if fraction is not None:
+                end = fraction
+                is_float = True
+        if text[end : end + 1] in ("e", "E"):
+            exponent = end + 1
+            if text[exponent : exponent + 1] in ("+", "-"):
+                exponent += 1
+            digits_end = self.digit_run(exponent, _toml_digit)
+            if digits_end is not None:
+                end = digits_end
+                is_float = True
+        return end, is_float
+
+
+def _toml_parse(source: str) -> dict[str, Any]:
+    """Parse a document, raising `TOMLDecodeError` with CPython's position in its message."""
+    doc = source.replace("\r\n", "\n") if "\r\n" in source else source
+    try:
+        return _TomlParser(doc).document()
+    except _TomlDecode as error:
+        if error.pos >= len(doc):
+            raise TOMLDecodeError(f"{error.msg} (at end of document)") from None
+        lineno = doc.count("\n", 0, error.pos) + 1
+        column = error.pos - doc.rfind("\n", 0, error.pos)
+        raise TOMLDecodeError(f"{error.msg} (at line {lineno}, column {column})") from None
 
 
 def _toml_argument(
@@ -1939,23 +2682,39 @@ def _toml_loads(interp: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> A
     text = _toml_argument(interp, "loads", "s", args, kwargs)
     if not isinstance(text, str):
         raise TypeError(f"Expected str object, not '{interp.type_name(text)}'")
-    return tomllib.loads(text)
+    return _toml_parse(text)
 
 
 def _toml_load(interp: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     source = _toml_argument(interp, "load", "fp", args, kwargs)
     if isinstance(source, str):
         raise TypeError("File must be opened in binary mode, e.g. use `open('foo.toml', 'rb')`")
-    return tomllib.load(source)
+    try:
+        read = interp.getattr(source, "read")
+    except MontyExit as exc:
+        if isinstance(exc.value, AttributeError):
+            raise AttributeError(
+                f"'{interp.type_name(source)}' object has no attribute 'read'"
+            ) from None
+        raise
+    content = interp.call(read, (), {}, None)
+    if not isinstance(content, bytes):
+        raise TypeError("File must be opened in binary mode, e.g. use `open('foo.toml', 'rb')`")
+    return _toml_parse(content.decode("utf-8"))
 
 
 def build_tomllib(interp: Any) -> SandboxModule:
+    from pymonty.rt.modules import import_module
+
+    # A parsed document holds `datetime` values: import the module through the gate so the
+    # types `type()` reports are the ones `import datetime` hands out, in either order.
+    import_module(interp, "datetime")
     return module(
         "tomllib",
         {
             "loads": fn("loads", lambda *args, **kwargs: _toml_loads(interp, args, kwargs)),
             "load": fn("load", lambda *args, **kwargs: _toml_load(interp, args, kwargs)),
-            "TOMLDecodeError": tomllib.TOMLDecodeError,
+            "TOMLDecodeError": TOMLDecodeError,
         },
     )
 
