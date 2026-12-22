@@ -169,8 +169,12 @@ def test_unpacking_errors(monty_run: RunMonty):
     assert str(exc_info.value) == "ValueError: too many values to unpack (expected 2, got 3)"
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run("a, b = iter([1, 2, 3])")
-    # An iterator stops at the first surplus item, so it has no total to report.
+    # Only list, tuple and dict know their length; any other source stops at the first surplus
+    # item, so the message carries no total (CPython 3.13 and ``star__unpack_iterables``).
     assert str(exc_info.value) == "ValueError: too many values to unpack (expected 2)"
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("a, b = (1, 2, 3)")
+    assert str(exc_info.value) == "ValueError: too many values to unpack (expected 2, got 3)"
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run("a, b = 3")
     assert str(exc_info.value) == "TypeError: cannot unpack non-iterable int object"

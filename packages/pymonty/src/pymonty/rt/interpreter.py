@@ -1193,8 +1193,10 @@ class Interpreter:
                 self.check_list_growth(len(out))
         return out
 
-    def _unpack_size_error(self, expected: int, actual: int, frame: Frame) -> MontyExit:
-        if actual < expected:
+    def _unpack_size_error(self, expected: int, actual: int | None, frame: Frame) -> MontyExit:
+        if actual is None:
+            message = f"too many values to unpack (expected {expected})"
+        elif actual < expected:
             message = f"not enough values to unpack (expected {expected}, got {actual})"
         else:
             message = f"too many values to unpack (expected {expected}, got {actual})"
@@ -1333,6 +1335,27 @@ class Interpreter:
 
     def eval_Set(self, node: Node, frame: Frame) -> Any:
         return self._build_sequence(node["elts"], frame, set)
+
+    def _set_elements(self, elts: list[Node], frame: Frame) -> list[Any]:
+        """A set literal's elements; a non-iterable ``*`` operand names only itself."""
+        items: list[Any] = []
+        for elt in elts:
+            if elt.kind != "Starred":
+                items.append(self.eval(elt, frame))
+                continue
+            value = self.eval(elt["value"], frame)
+            try:
+                items.extend(self.to_list(value))
+            except MontyExit as exc:
+                if not isinstance(exc.value, TypeError):
+                    raise
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"'{self.type_name(value)}' object is not iterable"
+                    ),
+                    exc.entries or [frame.entry()],
+                ) from None
+        return items
 
     def _build_sequence(self, elts: list[Node], frame: Frame, factory: Any) -> Any:
         items: list[Any] = []
