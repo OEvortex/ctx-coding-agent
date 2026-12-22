@@ -307,6 +307,10 @@ class NativeFunction:
         self.func = func
         self.doc = doc
 
+    def display_repr(self) -> str:
+        """How ``repr()`` spells this callable; module functions override it."""
+        return f"<built-in function {self.name}>"
+
     @property
     def __name__(self) -> str:
         return self.name
@@ -315,22 +319,38 @@ class NativeFunction:
         return self.func(*args, **kwargs)
 
     def __repr__(self) -> str:
-        return f"<built-in function {self.name}>"
+        return self.display_repr()
+
+
+class ModuleFunction(NativeFunction):
+    """A reimplemented module's function; CPython's pure-Python modules repr these as functions."""
+
+    __slots__ = ()
+
+    def display_repr(self) -> str:
+        return f"<function {self.name} at {hex(id(self))}>"
 
 
 class NativeClass:
-    """A host type exposed to the sandbox, with a Monty-shaped ``repr``."""
+    """A host type exposed to the sandbox, with a Monty-shaped ``repr``.
 
-    """A host type exposed to the sandbox, with a Monty-shaped ``repr``."""
+    ``name`` is the bare name ``__name__`` reports; ``display`` is the qualified spelling CPython
+    gives the type (``collections.deque``, ``_io.StringIO``), which ``repr(type(x))`` and the
+    type-naming error messages use. A module's builder fills ``display`` in.
+    """
 
-    __slots__ = ("__weakref__", "cls", "name")
+    __slots__ = ("__weakref__", "cls", "display", "name")
 
-    def __init__(self, name: str, cls: type) -> None:
+    def __init__(self, name: str, cls: type, display: str | None = None) -> None:
         self.name = name
         self.cls = cls
+        self.display = display
+
+    def qualified(self) -> str:
+        return self.display or self.name
 
     def __repr__(self) -> str:
-        return f"<class '{self.name}'>"
+        return f"<class '{self.qualified()}'>"
 
     @property
     def __name__(self) -> str:

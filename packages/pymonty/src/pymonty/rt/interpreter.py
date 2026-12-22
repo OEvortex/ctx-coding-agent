@@ -106,6 +106,7 @@ _ALLOWED_DUNDERS = frozenset(
         "__cause__",
         "__context__",
         "__suppress_context__",
+        "__wrapped__",
     }
 )
 
@@ -539,7 +540,18 @@ class Interpreter:
             if alias["name"] == "*":
                 module.export_all(frame)
                 continue
-            value = self.getattr(module, alias["name"])
+            try:
+                value = self.getattr(module, alias["name"])
+            except MontyExit as exc:
+                if not isinstance(exc.value, AttributeError):
+                    raise
+                raise MontyExit(
+                    EXCEPTION_CLASSES["ImportError"](
+                        f"cannot import name {alias['name']!r} from {module.name!r} "
+                        "(unknown location)"
+                    ),
+                    exc.entries or [frame.entry()],
+                ) from None
             frame.store(alias.get("asname") or alias["name"], value)
 
     def exec_Match(self, node: Node, frame: Frame) -> None:
@@ -1906,6 +1918,9 @@ class Interpreter:
             return "type"
         if value is None:
             return "NoneType"
+        native = self.native_classes.get(type(value))
+        if native is not None:
+            return native.qualified()
         return type(value).__name__
 
     def isinstance_(self, obj: Any, cls: Any) -> bool:
