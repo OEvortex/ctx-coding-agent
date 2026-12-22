@@ -1969,7 +1969,10 @@ def _format_decimal(value: _D, spec: Any, ctx: _Context) -> str:
         percent = _D(value.sign, value.coeff, value.exp + 2)
         unsigned = _fixed_text(percent, parsed.precision, ctx) + "%"
     else:
-        if parsed.precision is not None:
+        # No type letter: ``str()`` without a precision, and with one only a value carrying more
+        # digits than that is rounded (``_pydecimal.__format__``'s ``gG`` branch), so
+        # ``format(Decimal('0.1'), '.2')`` stays ``0.1`` while ``999.999`` becomes ``1.0E+3``.
+        if parsed.precision is not None and _digits(value.coeff) > parsed.precision:
             rounded = _round_significant(value, parsed.precision or 1, ctx.rounding)
             unsigned = _to_string(rounded, ctx).lstrip("-")
         else:
@@ -6478,7 +6481,7 @@ class _Random:
         k = _random_index(self.interp, k)
         self._ensure_seeded()
         if k < 0:
-            raise _error("ValueError", "Cannot convert negative int")
+            raise _error("ValueError", "number of bits must be non-negative")
         if k >= 2**64:
             raise _error("OverflowError", "Python int too large for C uint64_t")
         bits = 0
@@ -6496,7 +6499,7 @@ class _Random:
     def randbytes(self, n: Any) -> bytes:
         n = _random_index(self.interp, n)
         if n < 0:
-            raise _error("ValueError", "Cannot convert negative int")
+            raise _error("ValueError", "number of bytes must be non-negative")
         if n > (2**64 - 1) // 8:
             raise _error("OverflowError", "Python int too large for C uint64_t")
         if n == 0:

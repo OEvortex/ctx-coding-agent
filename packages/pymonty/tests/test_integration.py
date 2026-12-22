@@ -81,7 +81,7 @@ def test_module_exceptions_keep_their_own_names(monty_run: RunMonty) -> None:
             "import decimal\nDecimal = decimal.Decimal\ndecimal.Decimal(1) / decimal.Decimal(0)",
             "DivisionByZero",
         ),
-        ("import decimal\ndecimal.Decimal('x')", "ConversionSyntax"),
+        ("import decimal\ndecimal.Decimal('x')", "InvalidOperation"),
         ("import tomllib\ntomllib.loads('=')", "TOMLDecodeError"),
     ):
         with pytest.raises(MontyRuntimeError) as exc_info:
