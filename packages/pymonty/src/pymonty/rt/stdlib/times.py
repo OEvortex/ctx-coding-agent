@@ -3945,6 +3945,7 @@ def build_errno(interp: Any) -> SandboxModule:
 
 def build_types(interp: Any) -> SandboxModule:
     from pymonty.rt import builtins as _builtins
+    from pymonty.rt.stdlib import aio as _aio
 
     # The interpreter's own type objects, so `type(x) is types.Y` holds for each: a fresh
     # wrapper would compare unequal to what `type()` answers.
@@ -3956,6 +3957,7 @@ def build_types(interp: Any) -> SandboxModule:
             "FunctionType": function_type,
             "LambdaType": function_type,
             "GeneratorType": _builtins._GENERATOR_TYPE,
+            "CoroutineType": _aio.Coroutine,
             "BuiltinFunctionType": builtin_type,
             "BuiltinMethodType": builtin_type,
             "ModuleType": klass(interp, "ModuleType", SandboxModule),
