@@ -509,6 +509,38 @@ def test_csv_readers_and_dict_readers_are_their_own_iterators(monty_run: RunMont
     )
 
 
+def test_csv_classes_answer_introspection_like_cpython(monty_run: RunMonty) -> None:
+    monty_run(
+        "import csv\n"
+        "class Sink:\n"
+        "    def write(self, text):\n"
+        "        return len(text)\n"
+        "for ty, qualname, module in [\n"
+        "    (csv.DictReader, 'DictReader', 'csv'),\n"
+        "    (csv.DictWriter, 'DictWriter', 'csv'),\n"
+        "    (csv.Error, 'Error', '_csv'),\n"
+        "    (type(csv.reader([])), 'reader', '_csv'),\n"
+        "    (type(csv.writer(Sink())), 'writer', '_csv'),\n"
+        "]:\n"
+        "    assert ty.__name__ == qualname\n"
+        "    assert ty.__qualname__ == qualname\n"
+        "    assert ty.__module__ == module\n"
+        "dict_reader = csv.DictReader(['a,b', '1,2'])\n"
+        "assert isinstance(dict_reader, csv.DictReader)\n"
+        "assert type(dict_reader) is csv.DictReader\n"
+        "dict_writer = csv.DictWriter(Sink(), fieldnames=['a'])\n"
+        "assert isinstance(dict_writer, csv.DictWriter)\n"
+        "assert str(type(dict_reader)) == \"<class 'csv.DictReader'>\"\n"
+        "try:\n"
+        "    csv.DictReader(delimiter=';')\n"
+        "    assert False, 'expected TypeError'\n"
+        "except TypeError as exc:\n"
+        "    assert str(exc) == (\n"
+        "        \"DictReader.__init__() missing 1 required positional argument: 'f'\"\n"
+        "    )\n"
+    )
+
+
 def test_csv_reader_and_writer_refuse_new_attributes_as_cpython_does(monty_run: RunMonty) -> None:
     monty_run(
         "import csv\n"

@@ -1392,6 +1392,20 @@ def build_csv(interp: Any) -> SandboxModule:
     dict_writer_class = SandboxClass(
         "csv.DictWriter", "csv.DictWriter", (), _dict_writer_hooks(interp), interp
     )
+    # A class's `name` here is its `repr()` spelling; `__qualname__`/`__module__` are what
+    # introspection reads, and CPython keeps them bare and module-qualified respectively.
+    for cls, qualname, module_name in (
+        (dialect_class, "Dialect", "_csv"),
+        (reader_class, "reader", "_csv"),
+        (writer_class, "writer", "_csv"),
+        (dict_reader_class, "DictReader", "csv"),
+        (dict_writer_class, "DictWriter", "csv"),
+    ):
+        cls.namespace["__qualname__"] = qualname
+        cls.namespace["__module__"] = module_name
+        cls.namespace.setdefault(
+            "__init__", NativeFunction("__init__", lambda instance, *a, **k: None)
+        )
 
     def make_dialect(*args: Any, **kwargs: Any) -> Any:
         if len(args) > 1:
@@ -1501,17 +1515,24 @@ def build_csv(interp: Any) -> SandboxModule:
             raise TypeError("limit must be an integer")
         raise NotImplementedError("field_size_limit(): changing the limit is not supported")
 
-    def dict_reader(*args: Any, **kwargs: Any) -> Any:
-        return _dict_reader_new(interp, dict_reader_class, make_reader, wrap_dialect, args, kwargs)
-
-    def dict_writer(*args: Any, **kwargs: Any) -> Any:
-        return _dict_writer_new(interp, dict_writer_class, make_writer, wrap_dialect, args, kwargs)
+    dict_reader_class.namespace["__new__"] = NativeFunction(
+        "__new__",
+        lambda cls, *a, **k: _dict_reader_new(
+            interp, dict_reader_class, make_reader, wrap_dialect, a, k
+        ),
+    )
+    dict_writer_class.namespace["__new__"] = NativeFunction(
+        "__new__",
+        lambda cls, *a, **k: _dict_writer_new(
+            interp, dict_writer_class, make_writer, wrap_dialect, a, k
+        ),
+    )
 
     attrs = {
         "reader": fn("reader", reader),
         "writer": fn("writer", writer),
-        "DictReader": fn("DictReader", dict_reader),
-        "DictWriter": fn("DictWriter", dict_writer),
+        "DictReader": dict_reader_class,
+        "DictWriter": dict_writer_class,
         "Dialect": fn("Dialect", dialect_constructor),
         "excel": wrap_dialect(_csv_excel()),
         "excel_tab": wrap_dialect(_csv_named_dialect("excel-tab")),
