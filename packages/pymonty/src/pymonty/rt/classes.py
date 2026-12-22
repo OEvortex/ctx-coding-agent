@@ -379,18 +379,164 @@ class NativeClass:
 
 
 class SuperProxy:
-    """The object ``super()`` returns: attribute lookup continues along the MRO after ``owner``."""
+    """The object ``super()`` returns: attribute lookup continues along the MRO after ``owner``.
+
+    An unbound proxy (``super(Foo)``) has no receiver, so it carries no ``objtype`` and its
+    reads are what the MRO holds rather than anything bound to an instance, as CPython's does.
+    """
 
     __slots__ = ("__weakref__", "interp", "obj", "objtype", "owner")
 
-    def __init__(self, owner: SandboxClass, obj: Any, objtype: SandboxClass, interp: Any) -> None:
+    def __init__(
+        self, owner: SandboxClass, obj: Any, objtype: SandboxClass | _UnboundMro, interp: Any
+    ) -> None:
         self.owner = owner
         self.obj = obj
         self.objtype = objtype
         self.interp = interp
 
+    def special(self, name: str) -> tuple[bool, Any]:
+        """The proxy's own attributes, which never come from the receiver's MRO."""
+        if name == "__class__":
+            return True, self.interp.builtins["super"]
+        if name == "__thisclass__":
+            return True, self.owner
+        if name == "__self__":
+            return True, self.obj
+        if name == "__self_class__":
+            return True, None if self.obj is None else self.objtype
+        return False, None
+
     def __repr__(self) -> str:
-        return f"<super: <class {self.owner.name!r}>, <{self.objtype.name} object>>"
+        owner = self.owner.bare_name()
+        if isinstance(self.objtype, SandboxClass):
+            return f"<super: <class {owner!r}>, <{self.objtype.bare_name()} object>>"
+        # An unbound proxy has no receiver, which CPython spells ``NULL``.
+        return f"<super: <class {owner!r}>, NULL>"
+
+
+class _UnboundMro:
+    """The MRO an unbound ``super(cls)`` searches: none, as CPython's does."""
+
+    __slots__ = ()
+    mro: tuple[()] = ()
+
+
+def make_super_type(interp: Any) -> SandboxClass:
+    """``super`` as a type object, whose ``__new__`` builds the proxy.
+
+    ``super`` is a real type in CPython, so ``type(super()) is super``, ``isinstance(super(),
+    super)`` and ``repr(super)`` all have to see a class rather than a function. Building the
+    proxy in ``__new__`` is what lets construction end there: ``instantiate`` returns a result
+    that is not a :class:`SandboxInstance` as it stands, and a proxy's attributes come from the
+    receiver's MRO, not from a class namespace a ``__init__`` could write.
+    """
+
+    def new(cls: Any, *args: Any, **kwargs: Any) -> Any:
+        del cls
+        if kwargs:
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("super() takes no keyword arguments"))
+        return build_super(interp, args)
+
+    return SandboxClass(
+        "super",
+        "super",
+        (interp.object_class,),
+        {"__new__": NativeFunction("__new__", new)},
+        interp,
+    )
+
+
+def build_super(interp: Any, args: tuple[Any, ...]) -> SuperProxy:
+    """``super()``, ``super(type)`` and ``super(type, obj)``, with CPython's argument rules."""
+    if len(args) > 2:
+        raise MontyExit(
+            EXCEPTION_CLASSES["TypeError"](
+                f"super() takes at most 2 arguments ({len(args)} given)"
+            )
+        )
+    if args:
+        owner: Any = args[0]
+        receiver: Any = args[1] if len(args) == 2 else None
+    else:
+        owner, receiver = _implicit_super_arguments(interp)
+    if not isinstance(owner, SandboxClass):
+        raise MontyExit(
+            EXCEPTION_CLASSES["TypeError"](
+                f"super() argument 1 must be a type, not {interp.type_name(owner)}"
+            )
+        )
+    if receiver is None:
+        return SuperProxy(owner, None, _UnboundMro(), interp)
+    objtype = (
+        receiver
+        if isinstance(receiver, SandboxClass)
+        else (receiver.cls if isinstance(receiver, SandboxInstance) else None)
+    )
+    if objtype is None or not _subclass_of(objtype, owner):
+        # CPython checks the receiver against the class the proxy starts from.
+        kind = "type" if isinstance(receiver, SandboxClass) else "instance of"
+        raise MontyExit(
+            EXCEPTION_CLASSES["TypeError"](
+                f"super(type, obj): obj ({kind} {interp.type_name(receiver)}) is not an instance "
+                f"or subtype of type ({owner.bare_name()})."
+            )
+        )
+    return SuperProxy(owner, receiver, objtype, interp)
+
+
+def _subclass_of(cls: SandboxClass, owner: SandboxClass) -> bool:
+    return any(klass is owner for klass in cls.mro)
+
+
+def _implicit_super_arguments(interp: Any) -> tuple[Any, Any]:
+    """The zero-argument form: the receiver from the current frame, the class from its method.
+
+    CPython reads the first positional argument of the *running* function and the ``__class__``
+    cell of the class body it was defined in. Monty reaches the same two values through the
+    frame chain, so a nested function's ``super()`` finds the class of the method above it while
+    still binding to the nested function's own first argument, and a rebound ``self`` is what
+    the lookup sees.
+    """
+    frame = interp.current_frame
+    if frame is None:
+        raise MontyExit(EXCEPTION_CLASSES["RuntimeError"]("super(): no arguments"))
+    receiver = _first_positional(frame)
+    if receiver is _NO_ARGUMENT:
+        raise MontyExit(EXCEPTION_CLASSES["RuntimeError"]("super(): no arguments"))
+    if receiver is _DELETED_ARGUMENT:
+        raise MontyExit(EXCEPTION_CLASSES["RuntimeError"]("super(): arg[0] deleted"))
+    owner = _enclosing_class(frame)
+    if owner is None:
+        raise MontyExit(EXCEPTION_CLASSES["RuntimeError"]("super(): __class__ cell not found"))
+    return owner, receiver
+
+
+_NO_ARGUMENT = object()
+_DELETED_ARGUMENT = object()
+
+
+def _first_positional(frame: Any) -> Any:
+    """The current value of the running function's first positional parameter."""
+    node = getattr(frame.scope, "node", None)
+    if node is None:
+        return _NO_ARGUMENT
+    from pymonty.parser.scope import arguments_of
+
+    names = arguments_of(node)
+    if not names:
+        return _NO_ARGUMENT
+    return frame.locals.get(names[0], _DELETED_ARGUMENT)
+
+
+def _enclosing_class(frame: Any) -> Any:
+    """The nearest frame defined in a class body's scope: CPython's ``__class__`` cell."""
+    current = frame
+    while current is not None:
+        if current.owner_class is not None:
+            return current.owner_class
+        current = current.parent
+    return None
 
 
 class Field:
@@ -414,17 +560,22 @@ class Field:
 
 def _linearise(name: str, bases: tuple[Any, ...]) -> tuple[Any, ...]:
     """CPython's C3 linearisation over sandbox classes."""
-    mros = []
+    mros: list[list[Any]] = []
+    mros_seen: list[Any] = []
     for base in bases:
-        if isinstance(base, SandboxClass):
-            mros.append(list(base.mro))
-        else:
+        if not isinstance(base, SandboxClass):
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
                     f"Monty does not support subclassing {base!r}: classes can only inherit from "
                     "classes defined in Python, object and type"
                 )
             )
+        if any(base is earlier for earlier in mros_seen):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"duplicate base class {base.bare_name()}")
+            )
+        mros_seen.append(base)
+        mros.append(list(base.mro))
     sequence = [list(bases), *mros]
     result: list[Any] = []
     while True:
@@ -435,9 +586,11 @@ def _linearise(name: str, bases: tuple[Any, ...]) -> tuple[Any, ...]:
             if not any(candidate in seq[1:] for seq in sequence):
                 break
         else:
+            # CPython names the heads it could not order, which is the bases left in conflict.
+            blocked = ", ".join(klass.bare_name() for klass in _unique(candidates))
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
-                    f"Cannot create a consistent method resolution order (MRO) for bases {name}"
+                    f"Cannot create a consistent method resolution order (MRO) for bases {blocked}"
                 )
             )
         result.append(candidate)
@@ -445,6 +598,14 @@ def _linearise(name: str, bases: tuple[Any, ...]) -> tuple[Any, ...]:
             if seq and seq[0] is candidate:
                 seq.pop(0)
     return tuple(result)
+
+
+def _unique(classes: list[Any]) -> list[Any]:
+    seen: list[Any] = []
+    for klass in classes:
+        if not any(klass is other for other in seen):
+            seen.append(klass)
+    return seen
 
 
 class ObjectClass(SandboxClass):

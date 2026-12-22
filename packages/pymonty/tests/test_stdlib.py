@@ -261,6 +261,10 @@ SANDBOX_CASES: list[tuple[str, str, object]] = [
     ("sys", "sorted(sys.modules), sys.modules['sys'] is sys", (["sys"], True)),
     # the vendored markup modules import on their own, not only through ``import html``
     ("_markupbase", "_markupbase.ParserBase.__name__", "ParserBase"),
+    # ``gc`` is the reference's test-hook collector: the flag is state, the sweep is the host's
+    ("gc", "gc.collect(), gc.isenabled()", (0, True)),
+    ("gc", "gc.disable()\ngc.isenabled()", False),
+    ("gc", "gc.disable()\ngc.enable()\ngc.isenabled()", True),
     (
         "html.parser",
         """class P(html.parser.HTMLParser):
@@ -322,7 +326,6 @@ ERROR_CASES: list[tuple[str, str, str]] = [
     ("import asyncio\nasyncio.run(1)", "NotImplementedError", "phase P4"),
     ("import io\nio.open('x')", "PermissionError", "Permission denied"),
     ("import pathlib\npathlib.Path('x').exists()", "PermissionError", "Permission denied"),
-    ("import gc", "ModuleNotFoundError", "No module named 'gc'"),
     ("import pydantic", "ModuleNotFoundError", "pymonty leaves it out"),
     ("import socket", "ModuleNotFoundError", "No module named 'socket'"),
     ("import subprocess", "ModuleNotFoundError", "No module named 'subprocess'"),
@@ -384,10 +387,7 @@ def test_unsupported_modules_say_why() -> None:
                 with pytest.raises(MontyRuntimeError) as exc_info:
                     session.feed_run(f"import {module}")
                 assert exc_info.value.exc_type == "ModuleNotFoundError", module
-                if module == "gc":
-                    assert "No module named 'gc'" in str(exc_info.value), module
-                else:
-                    assert "pymonty leaves it out" in str(exc_info.value), module
+                assert "pymonty leaves it out" in str(exc_info.value), module
 
 
 def test_star_import_binds_public_names(monty_run: RunMonty) -> None:

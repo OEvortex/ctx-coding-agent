@@ -9,7 +9,61 @@ from __future__ import annotations
 
 from typing import Any
 
+from pymonty.rt.classes import NativeFunction
+from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 from pymonty.rt.stdlib import algos, data, hostmods, maths, texts, times
+from pymonty.rt.stdlib._facade import SandboxModule
+
+
+def build_gc(interp: Any) -> SandboxModule:
+    """``gc``: the reference's test-hook collector surface over a heap this port does not own.
+
+    The reference compiles ``gc`` in only under its ``test-hooks`` feature so its own suite can
+    script a collection; the surface is ``collect()``, ``disable()``, ``enable()`` and nothing
+    else, with no observation or threshold API (those would expose heap internals). Everything a
+    snippet allocates here is a host object, which the host's collector already reclaims, so
+    ``collect()`` reports 0 instead of reaching the host heap: calling the host collector would
+    both suppress the host's own schedule and leak how many host objects it found. The enable
+    flag is session state that ``isenabled()`` reads, which is why ``disable()`` is observable
+    without changing anything.
+    """
+    del interp
+    state = {"enabled": True}
+
+    def zero(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        if kwargs:
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"](f"{name}() takes no keyword arguments"))
+        if args:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"{name}() takes no arguments ({len(args)} given)")
+            )
+
+    def collect(*args: Any, **kwargs: Any) -> int:
+        zero("gc.collect", args, kwargs)
+        return 0
+
+    def disable(*args: Any, **kwargs: Any) -> None:
+        zero("gc.disable", args, kwargs)
+        state["enabled"] = False
+
+    def enable(*args: Any, **kwargs: Any) -> None:
+        zero("gc.enable", args, kwargs)
+        state["enabled"] = True
+
+    def isenabled(*args: Any, **kwargs: Any) -> bool:
+        zero("gc.isenabled", args, kwargs)
+        return state["enabled"]
+
+    return SandboxModule(
+        "gc",
+        {
+            "collect": NativeFunction("collect", collect),
+            "disable": NativeFunction("disable", disable),
+            "enable": NativeFunction("enable", enable),
+            "isenabled": NativeFunction("isenabled", isenabled),
+        },
+    )
+
 
 BUILDERS: dict[str, Any] = {
     "_io": hostmods.build_under_io,
@@ -30,6 +84,7 @@ BUILDERS: dict[str, Any] = {
     "errno": times.build_errno,
     "fnmatch": texts.build_fnmatch,
     "functools": algos.build_functools,
+    "gc": build_gc,
     "hashlib": data.build_hashlib,
     "heapq": algos.build_heapq,
     "html": texts.build_html,
@@ -66,7 +121,6 @@ BUILDERS: dict[str, Any] = {
 #: Reference modules this port does not implement, each with the reason.
 UNSUPPORTED: dict[str, str] = {
     "annotationlib": "needs the annotation machinery of real classes this port does not have",
-    "gc": "exposes the reference's test hooks, which a sandbox must not reach",
     "pydantic": "needs pydantic's own validation stack, which the sandbox has no copy of",
 }
 

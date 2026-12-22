@@ -279,6 +279,91 @@ Child.label()
     assert monty_run(code) == "child+base:Child"
 
 
+def test_super_is_a_type(monty_run: RunMonty):
+    """``super`` is the proxy's class, so ``type``, ``isinstance`` and ``repr`` all see a type."""
+    code = """
+class Base:
+    def read(self):
+        return 'base'
+class Child(Base):
+    def read(self):
+        return 'child'
+proxy = super(Child, Child())
+(type(proxy) is super, isinstance(proxy, super), isinstance(super, type),
+ repr(super), repr(proxy), super.__name__, [k.__name__ for k in super.__bases__])
+"""
+    assert monty_run(code) == (
+        True,
+        True,
+        True,
+        "<class 'super'>",
+        "<super: <class 'Child'>, <Child object>>",
+        "super",
+        ["object"],
+    )
+
+
+def test_zero_arg_super_nested_and_rebound(monty_run: RunMonty):
+    """class__super: ``super()`` reads the frame's first argument, even when it was rebound."""
+    code = """
+class Root:
+    def __init__(self, value):
+        self.value = value
+    def read(self):
+        return self.value
+class Left(Root):
+    def __init__(self, value):
+        super().__init__(value + 1)
+    def nested(self):
+        def read_parent(receiver):
+            return super().read()
+        return read_parent(self)
+    def captured(self, other, /):
+        def capture():
+            return self
+        self = other
+        make = super
+        return make().read(), capture().value
+one = Left(1)
+two = Left(10)
+(one.nested(), one.captured(two))
+"""
+    assert monty_run(code) == (2, (11, 11))
+
+
+def test_super_argument_errors(monty_run: RunMonty):
+    """CPython's messages for a bad class, a mismatched receiver and the zero-arg form."""
+    cases = [
+        ("super(1, 2)", "TypeError: super() argument 1 must be a type, not int"),
+        ("super(1, (), ())", "TypeError: super() takes at most 2 arguments (3 given)"),
+        ("super(object, x=1)", "TypeError: super() takes no keyword arguments"),
+        ("super()", "RuntimeError: super(): no arguments"),
+        (
+            "class A:\n    pass\nclass B(A):\n    pass\nsuper(B, A())",
+            "TypeError: super(type, obj): obj (instance of A) is not an instance or subtype "
+            "of type (B).",
+        ),
+    ]
+    for code, message in cases:
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            monty_run(code)
+        assert str(exc_info.value) == message, code
+
+
+def test_unbound_super_has_no_receiver(monty_run: RunMonty):
+    """``super(cls)`` searches nothing, as CPython's unbound proxy does."""
+    code = """
+class Base:
+    label = 'base'
+s = super(Base)
+(repr(s), isinstance(s, super))
+"""
+    assert monty_run(code) == ("<super: <class 'Base'>, NULL>", True)
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("class Base:\n    label = 1\nsuper(Base).label")
+    assert str(exc_info.value) == "AttributeError: 'super' object has no attribute 'label'"
+
+
 def test_missing_attribute_message(monty_run: RunMonty):
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run("class A:\n    pass\nA().nope")
