@@ -112,6 +112,37 @@ def test_json_dump_reaches_a_container_write_before_encoding_it(monty_run: RunMo
     )
 
 
+def test_json_dump_binds_its_arguments_like_cpython(monty_run: RunMonty) -> None:
+    monty_run(
+        "import io\n"
+        "import json\n"
+        "def message(fn):\n"
+        "    try:\n"
+        "        fn()\n"
+        "    except TypeError as exc:\n"
+        "        return str(exc)\n"
+        "    raise AssertionError('expected TypeError')\n"
+        "assert message(lambda: json.dump()) == (\n"
+        "    \"dump() missing 2 required positional arguments: 'obj' and 'fp'\"\n"
+        ")\n"
+        "assert message(lambda: json.dump(1)) == (\n"
+        "    \"dump() missing 1 required positional argument: 'fp'\"\n"
+        ")\n"
+        "assert message(lambda: json.dump(1, 2, 3)) == (\n"
+        "    'dump() takes 2 positional arguments but 3 were given'\n"
+        ")\n"
+        "assert message(lambda: json.dump(1, 2, obj=3)) == (\n"
+        "    \"dump() got multiple values for argument 'obj'\"\n"
+        ")\n"
+        "assert message(lambda: json.dump(1, 2, fp=3)) == (\n"
+        "    \"dump() got multiple values for argument 'fp'\"\n"
+        ")\n"
+        "assert message(lambda: json.dump(1, io.StringIO(), bogus=3)) == (\n"
+        "    \"JSONEncoder.__init__() got an unexpected keyword argument 'bogus'\"\n"
+        ")\n"
+    )
+
+
 def test_json_encoder_class_is_gone(monty_run: RunMonty) -> None:
     with pytest.raises(MontyRuntimeError):
         monty_run("import json\njson.JSONEncoder")
@@ -506,6 +537,38 @@ def test_csv_readers_and_dict_readers_are_their_own_iterators(monty_run: RunMont
         "assert str(type(reader)) == \"<class '_csv.reader'>\"\n"
         "assert str(type(dict_reader.reader)) == \"<class '_csv.reader'>\"\n"
         "assert repr(reader).startswith('<_csv.reader object at 0x')\n"
+    )
+
+
+def test_csv_classes_answer_introspection_like_cpython(monty_run: RunMonty) -> None:
+    monty_run(
+        "import csv\n"
+        "class Sink:\n"
+        "    def write(self, text):\n"
+        "        return len(text)\n"
+        "for ty, qualname, module in [\n"
+        "    (csv.DictReader, 'DictReader', 'csv'),\n"
+        "    (csv.DictWriter, 'DictWriter', 'csv'),\n"
+        "    (csv.Error, 'Error', '_csv'),\n"
+        "    (type(csv.reader([])), 'reader', '_csv'),\n"
+        "    (type(csv.writer(Sink())), 'writer', '_csv'),\n"
+        "]:\n"
+        "    assert ty.__name__ == qualname\n"
+        "    assert ty.__qualname__ == qualname\n"
+        "    assert ty.__module__ == module\n"
+        "dict_reader = csv.DictReader(['a,b', '1,2'])\n"
+        "assert isinstance(dict_reader, csv.DictReader)\n"
+        "assert type(dict_reader) is csv.DictReader\n"
+        "dict_writer = csv.DictWriter(Sink(), fieldnames=['a'])\n"
+        "assert isinstance(dict_writer, csv.DictWriter)\n"
+        "assert str(type(dict_reader)) == \"<class 'csv.DictReader'>\"\n"
+        "try:\n"
+        "    csv.DictReader(delimiter=';')\n"
+        "    assert False, 'expected TypeError'\n"
+        "except TypeError as exc:\n"
+        "    assert str(exc) == (\n"
+        "        \"DictReader.__init__() missing 1 required positional argument: 'f'\"\n"
+        "    )\n"
     )
 
 
