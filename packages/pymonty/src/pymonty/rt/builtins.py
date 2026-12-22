@@ -13,6 +13,7 @@ Monty's ``Error::TypeError`` text is what a model most often sees.
 from __future__ import annotations
 
 import builtins as _host_builtins
+from types import BuiltinMethodType, MethodType, MethodWrapperType
 from typing import Any
 
 from pymonty.rt.classes import (
@@ -366,6 +367,10 @@ def _type_of(interp: Any, value: Any) -> Any:
         return _BUILTIN_FUNCTION_TYPE
     if isinstance(value, SandboxGenerator):
         return _GENERATOR_TYPE
+    if isinstance(value, MethodType | BuiltinMethodType | MethodWrapperType):
+        # A host C function and a bound C method are one type in CPython:
+        # ``types.BuiltinMethodType is type([].append)``.
+        return _BUILTIN_FUNCTION_TYPE
     return interp.native_classes.get(type(value), type(value))
 
 
