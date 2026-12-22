@@ -32,6 +32,7 @@ BUILDERS: dict[str, Any] = {
     "hashlib": data.build_hashlib,
     "heapq": algos.build_heapq,
     "html": texts.build_html,
+    "html.entities": texts.build_html_entities,
     "io": hostmods.build_io,
     "itertools": algos.build_itertools,
     "json": data.build_json,
