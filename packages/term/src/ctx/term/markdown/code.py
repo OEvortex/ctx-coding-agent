@@ -1,11 +1,12 @@
-"""Code panels, the language registry, and the quiet vx-style highlight.
+"""Code panels, the language registry, and the vx syntax highlight.
 
-One highlighter paints a fenced block. By default it is the quiet vx-style
-one, which knows a single union keyword set and looks the same in every
-language. A host that wants more registers a grammar per language
-(:func:`register_language`) or installs a highlighter (:func:`set_highlighter`)
--- :func:`pygments_highlighter` adapts Pygments, imported only when it is
-actually used, so ``ctx-term`` keeps its stdlib-only promise.
+One highlighter paints a fenced block. By default it paints keywords, strings,
+numbers, comments, function names (an identifier before ``(``) and operators
+from the theme's :class:`~ctx.term.theme.SyntaxPalette`. A host that wants
+more registers a grammar per language (:func:`register_language`) or installs
+a highlighter (:func:`set_highlighter`) -- :func:`pygments_highlighter` adapts
+Pygments, imported only when it is actually used, so ``ctx-term`` keeps its
+stdlib-only promise.
 """
 
 from __future__ import annotations
@@ -21,6 +22,13 @@ from ctx.term import theme as _theme
 #: A highlighter hook: ``(line, language) -> styled line``, or ``None`` to
 #: leave the line to the built-in highlighter.
 Highlighter = Callable[[str, str], "str | None"]
+
+#: A fence renderer: ``(body_lines, cols) -> rows | None``. Returning ``None``
+#: declines the block, which then falls through to :func:`code_panel`.
+FenceRenderer = Callable[[list[str], int], "list[str] | None"]
+
+#: Language name -> renderer; ``mermaid`` ships registered.
+_FENCE_RENDERERS: dict[str, FenceRenderer] = {}
 
 
 @dataclass(frozen=True)
@@ -234,6 +242,55 @@ def unregister_language(name: str) -> None:
         _version += 1
 
 
+@lru_cache(maxsize=512)
+def _fence_panel(
+    language: str, body: tuple[str, ...], cols: int, dim_style: str, dash_width: int
+) -> tuple[str, ...] | None:
+    """A fence renderer's framed panel, cached.
+
+    Keyed on the fence body, ``cols``, the active theme's dim style and the
+    measured width of the rule glyph, so a theme switch or an ambiguous-width
+    change misses; ``register_fence``/``unregister_fence`` clear it.
+    """
+    renderer = _FENCE_RENDERERS.get(language.strip().lower())
+    if renderer is None:
+        return None
+    rows = renderer(list(body), cols)
+    if not rows:
+        return None
+    return tuple(_framed(language, rows, cols))
+
+
+def register_fence(name: str, renderer: FenceRenderer) -> None:
+    """Register a renderer for ```` ```<name> ```` fences.
+
+    ``renderer(body_lines, cols)`` returns the rows to show (the host frames
+    them like a code panel), or ``None`` to decline and let the block render
+    as a code panel instead. ``mermaid`` is registered out of the box.
+    """
+    if not callable(renderer):
+        raise TypeError("renderer must be callable")
+    _FENCE_RENDERERS[name.strip().lower()] = renderer
+    _fence_panel.cache_clear()
+
+
+def unregister_fence(name: str) -> None:
+    """Forget a fence renderer, restoring the plain code panel for it."""
+    _FENCE_RENDERERS.pop(name.strip().lower(), None)
+    _fence_panel.cache_clear()
+
+
+def fence_renderers() -> tuple[str, ...]:
+    """The language names that have a fence renderer, sorted."""
+    return tuple(sorted(_FENCE_RENDERERS))
+
+
+def _mermaid_fence(body: list[str], cols: int) -> list[str] | None:
+    from ctx.term.mermaid import render as render_mermaid
+
+    return render_mermaid("\n".join(body), cols)
+
+
 def set_highlighter(highlighter: Highlighter | None) -> None:
     """Install (or clear) a highlighter hook: ``fn(line, language) -> str|None``.
 
@@ -317,10 +374,27 @@ def _panel_header(language: str, panel: int) -> str:
     return f"{ansi.dim()}─ {label} {ansi.repeat('─', fill)}{ansi.RESET}"
 
 
+def _framed(language: str, rows: list[str], cols: int) -> list[str]:
+    content = max((ansi.width(row) for row in rows), default=0)
+    label_width = min(ansi.width(language), max(0, cols - 4)) if language else 0
+    panel = min(cols, max(6, content, label_width + 4))
+    return [
+        _panel_header(language, panel),
+        *rows,
+        f"{ansi.dim()}{ansi.repeat('─', panel)}{ansi.RESET}",
+    ]
+
+
 def _render_code(body: list[str], cols: int) -> list[str]:
     language = ""
     if body and body[0].startswith("\x00lang:"):
         language = body[0][len("\x00lang:") :]
+    if language and language.strip().lower() in _FENCE_RENDERERS:
+        rows = _fence_panel(
+            language, tuple(body[1:]), cols, _theme.current().dim_style, ansi.char_width("─")
+        )
+        if rows is not None:
+            return list(rows)
     return code_panel(body, language, cols)
 
 
@@ -413,13 +487,34 @@ def _highlight_impl(line: str, theme, language: str) -> str:
     return _plain_highlight(line, theme)
 
 
+#: Characters painted with ``operator_style`` as one run.
+_OPERATOR_CHARS = frozenset("+-*/%=<>!&|^~")
+
+#: The union-keyword grammar unknown languages (and indented code) fall back on.
+#: Its whole-line prefixes stay in ``_COMMENT_PREFIXES``; only the ones that are
+#: real inline comment starters take part mid-line, so ``a * b`` or ``a--b`` is
+#: never mistaken for a comment.
+_PLAIN_GRAMMAR = Grammar(
+    keywords=frozenset(_KEYWORDS),
+    line_comments=("#", "//", "/*", "*"),
+    quotes="\"'`",
+    numbers=True,
+)
+
+
 def _grammar_highlight(line: str, theme, grammar: Grammar) -> str:
-    """One line painted by a language's grammar: comments, strings, numbers, words."""
+    """One line painted by a grammar: comments, strings, numbers, words, operators."""
+    syntax = theme.syntax
+    reset = ansi.RESET
     stripped = line.lstrip()
     indent = line[: len(line) - len(stripped)]
-    for prefix in grammar.line_comments:
+    comments = grammar.line_comments
+    for prefix in comments:
         if stripped.startswith(prefix):
-            return f"{indent}{theme.syntax.comment_style}{stripped}{ansi.RESET}"
+            return f"{indent}{syntax.comment_style}{stripped}{reset}"
+    # ``*`` is a block-comment continuation marker: only meaningful at the
+    # start of a line, never mid-expression (``a * b``).
+    inline = tuple(prefix for prefix in comments if prefix != "*")
     quotes = grammar.quotes
     numbers = grammar.numbers
     insensitive = grammar.case_insensitive
@@ -433,7 +528,7 @@ def _grammar_highlight(line: str, theme, grammar: Grammar) -> str:
             while j < n and line[j] != ch:
                 j += 2 if line[j] == "\\" else 1
             j = min(j + 1, n)
-            out.append(f"{theme.syntax.string_style}{line[i:j]}{ansi.RESET}")
+            out.append(f"{syntax.string_style}{line[i:j]}{reset}")
             i = j
             continue
         if ch.isalpha() or ch == "_":
@@ -442,21 +537,41 @@ def _grammar_highlight(line: str, theme, grammar: Grammar) -> str:
                 j += 1
             word = line[i:j]
             if (word.upper() if insensitive else word) in grammar.keywords:
-                out.append(f"{theme.syntax.keyword_style}{word}{ansi.RESET}")
+                out.append(f"{syntax.keyword_style}{word}{reset}")
             else:
-                out.append(word)
+                k = j
+                while k < n and line[k] in " \t":
+                    k += 1
+                if k < n and line[k] == "(":
+                    out.append(f"{syntax.function_style}{word}{reset}")
+                else:
+                    out.append(word)
             i = j
             continue
         if numbers and ch.isdigit():
             j = i
             while j < n and (line[j].isdigit() or line[j] in "._"):
                 j += 1
-            out.append(f"{theme.syntax.number_style}{line[i:j]}{ansi.RESET}")
+            out.append(f"{syntax.number_style}{line[i:j]}{reset}")
             i = j
             continue
-        if grammar.line_comments and line.startswith(grammar.line_comments, i):
-            out.append(f"{theme.syntax.comment_style}{line[i:]}{ansi.RESET}")
+        if inline and line.startswith(inline, i):
+            if line.startswith("/*", i):
+                end = line.find("*/", i + 2)
+                if end != -1:
+                    end += 2
+                    out.append(f"{syntax.comment_style}{line[i:end]}{reset}")
+                    i = end
+                    continue
+            out.append(f"{syntax.comment_style}{line[i:]}{reset}")
             break
+        if ch in _OPERATOR_CHARS:
+            j = i + 1
+            while j < n and line[j] in _OPERATOR_CHARS:
+                j += 1
+            out.append(f"{syntax.operator_style}{line[i:j]}{reset}")
+            i = j
+            continue
         out.append(ch)
         i += 1
     return "".join(out)
@@ -467,37 +582,7 @@ def _plain_highlight(line: str, theme) -> str:
     indent = line[: len(line) - len(stripped)]
     if stripped.startswith(_COMMENT_PREFIXES):
         return f"{indent}{theme.syntax.comment_style}{stripped}{ansi.RESET}"
-    out: list[str] = []
-    i = 0
-    n = len(line)
-    while i < n:
-        ch = line[i]
-        if ch in "\"'`":
-            j = i + 1
-            while j < n and line[j] != ch:
-                j += 2 if line[j] == "\\" else 1
-            j = min(j + 1, n)
-            out.append(f"{theme.syntax.string_style}{line[i:j]}{ansi.RESET}")
-            i = j
-            continue
-        if ch.isalpha() or ch == "_":
-            j = i
-            while j < n and (line[j].isalnum() or line[j] == "_"):
-                j += 1
-            word = line[i:j]
-            if word in _KEYWORDS:
-                out.append(f"{theme.syntax.keyword_style}{word}{ansi.RESET}")
-            else:
-                out.append(word)
-            i = j
-            continue
-        if ch.isdigit():
-            j = i
-            while j < n and (line[j].isdigit() or line[j] in "._"):
-                j += 1
-            out.append(f"{theme.syntax.number_style}{line[i:j]}{ansi.RESET}")
-            i = j
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+    return _grammar_highlight(line, theme, _PLAIN_GRAMMAR)
+
+
+_FENCE_RENDERERS["mermaid"] = _mermaid_fence

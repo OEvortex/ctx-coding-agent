@@ -654,10 +654,50 @@ class TestHighlighting:
         rows = markdown.code_panel(["select a from t"], "sql", 40)
         assert rows[1].count(self._keyword()) == 2
 
+    def test_function_names_and_operators_use_their_slots(self):
+        syntax = _theme.current().syntax
+        rows = markdown.code_panel(["def hello(x):", "    return call(x) + 1"], "python", 50)
+        assert f"{syntax.keyword_style}def\x1b[0m" in rows[1]
+        assert f"{syntax.function_style}hello\x1b[0m" in rows[1]
+        assert f"{syntax.function_style}call\x1b[0m" in rows[2]
+        assert f"{syntax.operator_style}+\x1b[0m" in rows[2]
+        assert f"{syntax.number_style}1\x1b[0m" in rows[2]
+
+    def test_a_multiply_is_not_a_comment(self):
+        syntax = _theme.current().syntax
+        row = markdown.highlight_line("int x = a * b; // tail", language="c")
+        assert f"{syntax.operator_style}*\x1b[0m" in row
+        assert f"{syntax.comment_style}// tail\x1b[0m" in row
+        # a leading star is still a block-comment continuation line
+        cont = markdown.highlight_line("* still a comment", language="c")
+        assert cont == f"{syntax.comment_style}* still a comment\x1b[0m"
+
+    def test_an_inline_block_comment_keeps_colouring_the_rest(self):
+        syntax = _theme.current().syntax
+        row = markdown.highlight_line("int x = /* c */ y + 1;", language="c")
+        assert f"{syntax.comment_style}/* c */\x1b[0m" in row
+        assert f"{syntax.operator_style}+\x1b[0m" in row
+        assert f"{syntax.number_style}1\x1b[0m" in row
+
     def test_a_language_s_own_comments_and_strings(self):
         rows = markdown.code_panel(["-- pick one", "x = 'v'"], "sql", 40)
         assert _theme.current().syntax.comment_style + "-- pick one" in rows[1]
         assert _theme.current().syntax.string_style + "'v'" in rows[2]
+
+    def test_built_in_syntax_palettes_are_visible_and_distinct(self):
+        for theme in (_theme.VX_DARK, _theme.VX_LIGHT):
+            syntax = theme.syntax
+            slots = [
+                syntax.keyword_style,
+                syntax.string_style,
+                syntax.number_style,
+                syntax.comment_style,
+                syntax.function_style,
+                syntax.variable_style,
+                syntax.operator_style,
+            ]
+            assert all(slots), theme.name
+            assert len(set(slots)) == len(slots), theme.name
 
     def test_unknown_language_falls_back_to_the_default_highlight(self):
         lines = ["def f():", '    s = "x"', "    return 42", "# note"]

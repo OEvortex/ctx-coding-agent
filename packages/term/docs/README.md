@@ -32,6 +32,7 @@ and painting.
 - [genui-prompt.md](genui-prompt.md) — the copy-paste genui system prompt for your own work.
 - [html.md](html.md) — HTML/CSS renderer and its builder.
 - [latex.md](latex.md) — LaTeX math.
+- [mermaid.md](mermaid.md) — Mermaid flowcharts and sequence diagrams as text.
 - [graphics.md](graphics.md) — images, GIFs, pixel protocols.
 - [gallery.md](gallery.md) — every renderer on one screen, with captured frames.
 - [performance.md](performance.md) — the benchmark harness, what each case measures, and measured before/after numbers.
@@ -115,10 +116,10 @@ Each layer only uses the ones below it, plus `theme` and `cache`.
 | Painting | `canvas`, `cache`, `theme` | changed-row diff, paint generation, palettes |
 | Text & layout | `ansi`, `layout`, `fuzzy`, `formatting` | cell widths, wrapping/clipping, rect allocation, matching |
 | Widgets | `composer`, `menu`, `viewport`, `chrome` | editing, picking, scrolling, frame furniture |
-| Renderers | `markdown`, `diff`, `table`, `genui`, `html`, `latex`, `graphics` | source text/images/diffs → styled rows |
+| Renderers | `markdown`, `diff`, `table`, `genui`, `html`, `latex`, `mermaid`, `graphics` | source text/images/diffs → styled rows |
 
-Source is under `packages/term/src/ctx/term/`; `latex/` and `graphics/`
-are subpackages. `ctx.term.__version__` reads `2.0.1` from the installed package metadata.
+Source is under `packages/term/src/ctx/term/`; `latex/`, `graphics/` and
+`mermaid/` are subpackages. `ctx.term.__version__` reads `2.0.1` from the installed package metadata.
 
 ## Things that will bite you
 

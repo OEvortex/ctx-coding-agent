@@ -38,9 +38,51 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`@ToAssistant`, `@Export`, `@OpenUrl`, `@Prefill`) and state that
   survives until the next run.
 - **`ctx.term.diff`** — a unified/card/split diff renderer over two texts or
-  a unified patch, with folding, wrap, `@@` ranges and opt-in word emphasis.
+  a unified patch, with folding, wrap, `@@` ranges and opt-in word emphasis;
+  `render_rows` paints parsed diff triples for a windowed/streaming preview,
+  and the `soft` and `bar` marking styles spend a cell from the text column so
+  no row can pass `cols`.
 - **Frame furniture** — `chrome.box`, `chrome.card`, `chrome.progress` and
-  `chrome.spinner` (plus `chrome.SPINNER`), each exactly `cols` cells wide.
+  `chrome.spinner` (plus `chrome.SPINNER`), each exactly `cols` cells wide;
+  `box` gains a `foot`/`foot_right` rule with a configurable `note_share`.
+- **Chrome widgets** — `chrome.tabs` (windowed strip with `+N` overflow
+  notes and a heavy underline), foldable `chrome.Tree`/`TreeItem` with stable
+  pre-order indices and child accessors, rolling `chrome.Log` (ring buffer,
+  follow/freeze scrolling), `chrome.sparkline` and `chrome.digits`.
+- **Markdown tables** — a `ctx.term.table.render` renderer drives markdown
+  tables (inline styling, delimiter-row alignment, proportional shrinking);
+  cells in a shrunk table wrap by default and `wrap=False` cuts them with an
+  ellipsis.
+- **Markdown extras** — an image hook on `render`, footnotes and reference
+  links resolved into a numbered block (references inside note bodies too),
+  and a pluggable code highlighter (`set_highlighter`, `register_language`,
+  `pygments_highlighter`, `highlight_line`).
+- **`ctx.term.mermaid`** — a native text renderer for Mermaid diagrams with no
+  browser, network or third-party dependency: `flowchart`/`graph` (TD/TB and
+  LR/RL, the common node shapes, labelled edges, chains, `&` groups,
+  self-loops, cycles and skipping edges routed through lanes) and
+  `sequenceDiagram` (participants, solid and dashed arrows, self messages,
+  notes, `autonumber`), drawn with box-drawing glyphs and sized to `cols`.
+  `markdown` gains a fence-renderer hook (`register_fence`, `unregister_fence`,
+  `fence_renderers`, `FenceRenderer`) with `mermaid` registered out of the box,
+  so a ```` ```mermaid ```` fence becomes a diagram inside the `─ mermaid ─`
+  panel and falls back to the code panel when the source is not understood.
+- **Selection and clipboard** — `viewport.Selection` (begin/extend_to/clear,
+  `selected_text()`, reverse-video `highlight`), `Selection.for_rows` over
+  plain painted rows, viewport `hit_test`, and `clipboard.read_text`.
+- **Keyboard protocol and bindings** — kitty keyboard protocol decode, push
+  and encoding (`set_keyboard_protocol`, `parse_chord`, `bytes_for_chord`,
+  `canonical`), structured `KeyEvent` with modifier sets and focus events,
+  and a `Bindings` registry that renders help rows.
+- **Layout** — `layout.split` supports `cells`, `percent` and `fill` tracks
+  (percentages scale down rather than overflow), `layout.measure`, and
+  `layout.overlay` for modals; `canvas.compose` layers canvases.
+- **Menu** — grouped sections with non-selectable headers, checkbox
+  multi-select (`toggle`/`chosen`), per-item badges and right-aligned hints,
+  plus `update`/`set_items` refresh helpers that keep the cursor on its item.
+- **`ansi.center` and `ansi.truncate_start`** — cell-measured centring and
+  keep-the-tail truncation that never splits a wide glyph and keeps open SGR
+  state intact.
 - **Humanisers** — `formatting.duration`, `bytes`, `percent`,
   `relative_time`, `ordinal`, `plural`, `count`, `shorten_path` and
   `truncate_words`, all measured in cells and free of I/O and colour.
@@ -50,6 +92,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `diff_removed_bg_style` and `diff_gutter_style` slots.
 - **Terminal options** — alternate screen, mouse and focus control, plus
   `set_title`, `notify`, `set_progress`, `bell` and scrollback replay on exit.
+- **Viewport scroll helpers** — `refollow`/`unfollow` and `scroll_to_block`
+  alongside the follow flag, so a host can pin or release the tail.
+- **Gallery demo** — `examples/gallery.py` exercises every renderer across
+  eleven panes (including a mermaid pane with a flowchart, a sequence diagram
+  and a fenced diagram), composed with `chrome` and `canvas.compose`.
 
 ### Changed
 
@@ -67,9 +114,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Hermetic test environment** — `packages/term/tests/conftest.py` pins
   `TERM`, `NO_COLOR` and the `VX_*`/`VTX_*` variables per test, so the suite
   no longer turns red under `TERM=dumb` or an inherited `NO_COLOR`.
+- **Own line-diff algorithm** — `ctx.term.diff` replaced `difflib` with a
+  layered aligner (common ends trimmed, unique-order fast path, bounded
+  search as fallback) that keeps difflib's leftmost-longest alignment while
+  handling a 5,000-row diff in milliseconds instead of seconds; a frozen
+  parity corpus pins the output.
+- **Renderer and measurement caches** — string width, clipping/padding,
+  rendered tables, LaTeX conversion, ASCII fallback and inline-markdown plain
+  runs are memoized; `canvas` reuses untouched rows by identity and a redraw
+  builds its row moves once. Mermaid diagrams are memoized
+  on `(source, cols, rule-glyph width)` in a 256-entry LRU, and framed fence
+  panels in a 512-entry LRU keyed by language, body, `cols`, the active theme's
+  dim style and the rule glyph's measured width (cleared when a fence renderer
+  is registered or unregistered). A benchmark suite with performance budgets
+  covers the hot paths.
 
 ### Fixed
-
+- **Syntax highlighting was effectively invisible** — both built-in themes
+  painted keywords, strings, numbers, functions and operators in near-identical
+  greys, the highlighter ignored the `function_style`, `variable_style` and
+  `operator_style` slots entirely, and the single-char `*` comment prefix
+  matched mid-line, so `a * b` in C/C++/Java and unknown-language blocks turned
+  the rest of the line into a comment. Both palettes now give every token class
+  a distinct colour, the highlighter paints function names (identifiers before
+  `(`), operator runs and inline `/* … */` comments (closing at `*/`), and `*`
+  continues a comment only at the start of a line.
 - **`format_tokens` keeps the unit a count deserves** — the helper already had
   the full `k`/`M`/`B`/`T` ladder, but the callers that draw context sizes
   bypassed it with their own `f"{n // 1000}k"`, so a 4M-token window read as
@@ -95,6 +164,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`set_ambiguous` left the string-width cache warm** — it cleared the
   per-character width cache but not `_width_cached`, so every string measured
   before the change kept reporting its old width until it was evicted.
+- **Dates keep their time and day** — GenUI date parsing accepts a datetime
+  before a date, and `@AddMonths`/date arithmetic keeps the time component and
+  clamps the day for shorter months instead of raising.
+- **Malformed CSI no longer crashes kitty decoding** — an incomplete or
+  invalid sequence falls back to legacy decoding instead of raising.
+- **GenUI `@Concat`** — joins a nested list's items and renders joined text
+  instead of a list repr; unknown calls inside it are reported.
+- **Log scrolling clamps to the pane** — paging a log stops at the oldest row
+  the pane can show instead of walking off its content, and `at_bottom`
+  reports follow truthfully after the clamp.
+- **Copy joins wrapped rows once** — a copied soft-wrapped continuation drops
+  the renderer's indent so the join owns its single space, while a row ending
+  or starting on box-drawing cells is treated as a frame and keeps its line.
+- **Dumb terminals stay clean** — `TERM=dumb` takes no alternate screen, sends
+  no mouse/focus/paste/clear bytes and issues no ambiguity probe.
+- **Ellipsis width** — `clip_ellipsis` measures the ellipsis at its rendered
+  width, and streaming parse tolerates partial strings and trailing commas in
+  list/call arguments.
 
 ## [2.0.1] - 2026-12-10
 

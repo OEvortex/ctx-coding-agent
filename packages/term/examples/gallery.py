@@ -1,8 +1,9 @@
 """Every ctx.term renderer on one screen, switchable with a key.
 
-Ten panes, each one a module of the toolkit: rendered markdown (headings,
+Eleven panes, each one a module of the toolkit: rendered markdown (headings,
 nested lists, a table that shrinks, footnotes, a highlighted code block,
-untrusted tool output), a ``ctx.term.diff`` card and split of a real patch, a
+untrusted tool output), Mermaid flowcharts and a sequence diagram drawn as
+box-drawing text, a ``ctx.term.diff`` card and split of a real patch, a
 ``ctx.term.table`` of mixed-width data, ``chrome`` boxes/tabs/progress with a
 composed overlay, a ``formatting`` humaniser sampler beside
 ``chrome.sparkline`` and ``chrome.digits``, a grouped multi-select ``menu``, a
@@ -17,13 +18,15 @@ chrome pane floats a card over a body with ``layout.overlay`` and
 
     uv run python packages/term/examples/gallery.py
     uv run python packages/term/examples/gallery.py --cols 100 --rows 30
-    uv run python packages/term/examples/gallery.py --capture            # 10 plain frames
+    uv run python packages/term/examples/gallery.py --capture            # 11 plain frames
 
 At the default 100 columns the tab strip is windowed -- eight labels plus a
-``+2`` for the rest -- and every pane is still one key away; ``--cols 120``
-fits all ten.
+``+3`` for the rest -- and every pane is still one key away; ``--cols 150``
+fits all eleven (the eleventh tab has no digit, it is reached with
+``n``/``p``).
 
-Keys: ``1``..``9`` and ``0`` for the tenth pane (or ``n``/``p``) switch panes,
+Keys: ``1``..``9`` and ``0`` for the first ten panes (or ``n``/``p`` to walk
+all eleven) switch panes,
 arrows and PgUp/PgDn scroll one; in *files* the arrows move the tree cursor and
 ``enter``/``space`` folds the node under it; in *stream* PgUp freezes the log
 and PgDn walks back onto its tail; letters filter the menu and ``space``
@@ -41,7 +44,7 @@ driven from the keyboard anyway. ``Terminal.exit`` is in a ``finally``, so
 ``q``, ``esc``, ``ctrl+c``, stdin closing and an exception all restore the
 tty, mouse mode, bracketed paste and the cursor.
 
-**Capture mode.** ``--capture`` prints one frame per pane -- ten of them, in
+**Capture mode.** ``--capture`` prints one frame per pane -- eleven of them, in
 tab order -- as plain text at the requested size: no colour, every row padded
 to ``--cols`` cells, and the same bytes on every run (the stream starts from
 its seed, not a clock). It is what ``docs/gallery.md`` and
@@ -71,6 +74,7 @@ from ctx.term import (
     layout,
     markdown,
     menu,
+    mermaid,
     table,
     terminal,
     theme,
@@ -82,6 +86,7 @@ from ctx.term.genui import GenUI
 #: The panes, in tab order: ``(name, tab label, module it exercises)``.
 PANES: tuple[tuple[str, str, str], ...] = (
     ("markdown", "markdown", "ctx.term.markdown"),
+    ("mermaid", "mermaid", "ctx.term.mermaid"),
     ("diff", "diff", "ctx.term.diff"),
     ("table", "table", "ctx.term.table"),
     ("chrome", "chrome", "ctx.term.chrome"),
@@ -94,6 +99,7 @@ PANES: tuple[tuple[str, str, str], ...] = (
 )
 
 #: The key that jumps to each pane, in tab order: ``0`` is the tenth.
+#: Panes past the tenth are reached with ``n``/``p``.
 _KEY_ORDER = "1234567890"
 
 #: Every pane ``--capture`` prints, in tab order: one frame each.
@@ -186,6 +192,34 @@ index 75a7b4d8..4df675be 100644
      if seq.endswith("u"):
          return _kitty_key(seq)
      return _kitty_functional(seq)
+"""
+
+#: The mermaid pane's flowchart: a cycle, a decision and labelled branches.
+MERMAID_FLOW = """\
+flowchart TD
+  A[Prompt] --> B{Route}
+  B -->|code| C[Edit]
+  B -->|chat| D[Reply]
+  D --> A
+"""
+
+#: The mermaid pane's sequence diagram: numbering, a dashed reply and a note.
+MERMAID_SEQ = """\
+sequenceDiagram
+  autonumber
+  participant U as User
+  participant S as Server
+  U->>S: request
+  S-->>U: stream
+  Note over U,S: one connection
+"""
+
+#: The mermaid pane's fence, rendered through ``markdown.render``.
+MERMAID_FENCE = """\
+```mermaid
+flowchart LR
+  A[read] --> B[parse] --> C[paint]
+```
 """
 
 #: Mixed-width rows for the table pane: prose, CJK, a path, numbers, and one
@@ -369,6 +403,7 @@ note = Callout("info", "Try it", [
 #: The one hint line each pane puts in the footer.
 HINTS = {
     "markdown": "v selects · y copies · untrusted output keeps its colour",
+    "mermaid": "flowcharts and sequence diagrams, drawn as text",
     "diff": "card, split and unified from one module",
     "table": "columns shrink in proportion, cells wrap",
     "chrome": "the spinner advances by itself",
@@ -482,6 +517,21 @@ class Gallery:
             self._caption("ctx.term.markdown · render(text, cols)"),
             *markdown.render(MARKDOWN, cols),
         ]
+
+    def _pane_mermaid(self, cols: int) -> list[str]:
+        rows = [
+            self._caption(
+                "ctx.term.mermaid · render(source, cols) · flowchart with a cycle and labels"
+            ),
+            *(mermaid.render(MERMAID_FLOW, cols) or []),
+            "",
+            self._caption("sequenceDiagram · autonumber, dashed reply, a note"),
+            *(mermaid.render(MERMAID_SEQ, cols) or []),
+            "",
+            self._caption("the same diagrams arrive as a ```mermaid fence in markdown.render"),
+            *markdown.render(MERMAID_FENCE, cols),
+        ]
+        return rows
 
     def _pane_diff(self, cols: int) -> list[str]:
         rows = [self._caption("ctx.term.diff · render(old, new, cols, style='card')")]
@@ -785,7 +835,10 @@ class Gallery:
                 right=f"{cols}x{rows} · alternate screen · mouse off",
             ),
             *chrome.tabs(
-                [f"{_KEY_ORDER[index]} {label}" for index, (_n, label, _m) in enumerate(PANES)],
+                [
+                    f"{_KEY_ORDER[index] if index < len(_KEY_ORDER) else '·'} {label}"
+                    for index, (_n, label, _m) in enumerate(PANES)
+                ],
                 self.index(),
                 cols,
             ),

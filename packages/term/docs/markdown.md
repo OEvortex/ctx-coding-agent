@@ -5,6 +5,7 @@ Source: `markdown/` in `packages/term/src/ctx/term/`. Public surface:
 language, cols)`, `highlight_line(line, t=None, *, language="")`,
 `register_language`, `unregister_language`, `languages`, `set_highlighter`,
 `pygments_highlighter`, `Grammar`, `Highlighter`, `ImageRenderer`,
+`register_fence`, `unregister_fence`, `fence_renderers`, `FenceRenderer`,
 `RULE_WIDTH = 60`.
 
 ```python
@@ -31,7 +32,7 @@ only re-renders changed paragraphs.
 | `1.` / `1)` ordered (1–3 digits) | Marker shown as `N)`, padded to at least 4 wide. Your number is kept. |
 | `- [ ]` / `- [x]` tasks | `☐`/`☑`, done items dimmed. |
 | `>` quotes | Consecutive lines plus lazy continuations, rendered recursively at `cols - 2` behind a `│ ` rail. Stops at a blank line or a fence/heading/rule/list start. |
-| ` ``` ` / `~~~` fences | Code panel below. First word of the info string is the language, painted by the language registry. A longer fence is closed only by a marker at least as long, so a ```` ```` ```` block can hold a ` ``` ` line. Unclosed fences still render what's been collected. |
+| ` ``` ` / `~~~` fences | Code panel below. First word of the info string is the language, painted by the language registry — or, if a fence renderer is registered for it (such as `mermaid`, see [mermaid.md](mermaid.md)), the renderer's rows inside the same `─ lang ─` panel; a renderer returning `None` declines and the code panel shows the source. A longer fence is closed only by a marker at least as long, so a ```` ```` ```` block can hold a ` ``` ` line. Unclosed fences still render what's been collected. |
 | 4-space indented code | Code panel, no language. Only when no paragraph is open. |
 | `---`, `***`, `___`, `<hr>` | `─` rule, `min(cols, RULE_WIDTH)` wide. Narrower than the transcript on purpose. |
 | Tables | See below. |
@@ -167,10 +168,16 @@ markdown.unregister_language("zig")
   toml, c/cpp, java, ruby, lua and their short aliases. A `Grammar` is
   keywords, line-comment prefixes, quote characters, numbers on/off and
   an SQL-style `case_insensitive` flag.
-- A language the registry does not know keeps the previous default
-  highlight, byte for byte: whole-line comments (`#`, `//`, `/*`, `*`,
-  `--`, `;;`) in `comment_style`, plus strings, a union keyword set and
-  numbers in their slots.
+- One grammar line is painted token by token from the theme's `syntax`
+  palette: keywords, strings, numbers, comments, function names (an
+  identifier directly before `(`) and runs of operators
+  (`+-*/%=<>!&|^~`). `*` starts a comment only at the beginning of a line
+  (a block-comment continuation), so `a * b` in C stays an operator; an
+  inline `/* … */` is coloured just through its closing marker.
+- A language the registry does not know keeps the default highlight:
+  whole-line comments (`#`, `//`, `/*`, `*`, `--`, `;;`) in `comment_style`,
+  plus strings, a union keyword set, numbers, function names and operators
+  in their slots.
 - `set_highlighter(fn)` installs a hook `fn(line, language) -> str | None`
   that is offered every code line first; `None` declines and lets the
   built-in grammar paint it. `set_highlighter(None)` removes it.
@@ -182,3 +189,22 @@ markdown.unregister_language("zig")
 ```python
 markdown.set_highlighter(markdown.pygments_highlighter())
 ```
+
+## Fence renderers
+
+A fenced block can be laid out by a renderer instead of a code panel. The
+hook is `(body_lines, cols) -> rows | None`; `None` declines and falls back to
+`code_panel`. `mermaid` is registered out of the box; a host can register its
+own:
+
+```python
+markdown.fence_renderers()   # ('mermaid',)
+markdown.register_fence("csv", lambda body, cols: [" | ".join(line.split(",")) for line in body])
+markdown.unregister_fence("csv")
+```
+
+The returned rows are framed with the same `─ <language> ─` header and dim
+bottom rule as a code panel, sized to the widest row (clipped to `cols`).
+Framed panels are cached by `(language, body, cols, theme dim style, rule
+glyph width)` in a 512-entry LRU, so re-rendering an unchanged fence costs one
+lookup; registering or unregistering a fence renderer clears that cache.

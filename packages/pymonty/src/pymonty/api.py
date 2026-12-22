@@ -69,6 +69,7 @@ class Monty:
         print_flush_interval: Any = None,
         os_policy: Any = None,
         external_modules: Any = None,
+        timezone: Any = None,
     ) -> MontySession:
         del import_prelude, print_flush_interval
         if type_check:
@@ -77,14 +78,39 @@ class Monty:
             raise MontyTypingError("type checking is implemented in phase P4")
         if type_check_stubs is not None or type_check_format is not None or type_check_color:
             raise TypeError("type_check_* options require type_check=True")
-        if os_policy is not None:
-            raise NotImplementedError(
-                "os_policy is part of phase P3 (sandbox boundaries); the sandbox has no clock yet"
-            )
+        zone = _checkout_timezone(timezone, os_policy)
         if external_modules is not None:
             raise NotImplementedError("external_modules is part of phase P3 (host modules)")
         del assert_message_annotations
-        return MontySession(script_name=script_name, limits=LimitConfig.from_mapping(limits))
+        return MontySession(
+            script_name=script_name, limits=LimitConfig.from_mapping(limits), timezone=zone
+        )
+
+
+#: The ``os_policy`` keys this port honours; the rest still belong to phase P3.
+_OS_POLICY_KEYS = ("timezone",)
+
+
+def _checkout_timezone(timezone: Any, os_policy: Any) -> Any:
+    """The one zone setting ``checkout()`` carries, from ``timezone=`` or ``os_policy['timezone']``.
+
+    ``datetime.md`` refuses an unknown name when the session is checked out, so the resolution
+    happens here, before a session exists.
+    """
+    from pymonty.rt.stdlib.times import resolve_session_zone
+
+    if os_policy is not None:
+        if not isinstance(os_policy, dict):
+            raise TypeError("os_policy must be a mapping")
+        extra = [key for key in os_policy if key not in _OS_POLICY_KEYS]
+        if extra:
+            raise NotImplementedError(
+                f"os_policy[{extra[0]!r}] is part of phase P3 (the sandbox clock); "
+                "only 'timezone' is honoured so far"
+            )
+        if timezone is None:
+            timezone = os_policy.get("timezone")
+    return resolve_session_zone(timezone)
 
 
 #: Host Python frames a nested sandbox call costs, measured against the walker (see tests).
@@ -116,11 +142,18 @@ def _sandbox_stack(ceiling: int) -> Any:
 class MontySession:
     """One sandbox: globals persist across ``feed_run`` calls, like a REPL."""
 
-    def __init__(self, *, script_name: str = "main.py", limits: LimitConfig | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        script_name: str = "main.py",
+        limits: LimitConfig | None = None,
+        timezone: Any = None,
+    ) -> None:
         from pymonty.snapshots import SessionState
 
         self.script_name = script_name
         self.limits = limits or LimitConfig()
+        self.timezone = timezone
         self._globals: dict[str, Any] = {"__name__": "__main__"}
         self._interp: Any = None
         self._sink: Any = None
@@ -248,7 +281,9 @@ class MontySession:
         from pymonty.rt.interpreter import Interpreter
 
         if self._interp is None:
-            self._interp = Interpreter(None, sink, externals, limits=self.limits)
+            self._interp = Interpreter(
+                None, sink, externals, limits=self.limits, session_zone=self.timezone
+            )
         else:
             self._interp.sink = sink
             self._interp.external_lookup = externals

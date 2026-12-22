@@ -52,6 +52,9 @@ from ctx.code.tui.app_helpers import (
     _stream_patch_sections,
     _strip_markup,
 )
+from ctx.code.tui.shell import ShellPage
+from ctx.code.tui.swarm import SwarmPage
+from ctx.code.tui.terminal import TerminalDrawer
 from ctx.code.tui.viewport import Viewport
 from ctx.term import ansi, chrome, theme
 from ctx.term.canvas import Painter
@@ -246,19 +249,12 @@ class VxApp(_CommandBase):
         self._sidebar = sidebar.Sidebar()
         #: When a closed plan should stop being drawn (monotonic), or None.
         self._plan_hide_at: float | None = None
-        #: The swarm board page: ``left`` (or /swarm, or alt+s) opens it. It is a
-        #: whole page, not a docked column, because a room needs the width.
-        self._swarm: Any = None
+        #: The pages. Each owns its state and its frame; the app only routes to
+        #: them (see ``tui/page.py`` for what a page may ask of the app).
+        self.swarm_page = SwarmPage(self)
+        self.shell_page = ShellPage(self)
+        self.terminal_page = TerminalDrawer(self)
         self._swarm_idle_engine: Any = None
-        #: Where the last frame put its body, for the page's own hit-testing.
-        self._swarm_rows = 0
-        #: The last swarm frame + width, for mouse hit-testing.
-        self._swarm_frame: list[str] = []
-        self._swarm_cols = 0
-        #: Worker tool calls waiting on you, oldest first, and the tools you have
-        #: already allowed for this swarm (a decision that outlives one member).
-        self._swarm_asks: list[Any] = []
-        self._swarm_allowed: set[str] = set()
         #: Posts that named the coordinator while a turn was running, as
         #: ``(monotonic arrival, post)``: the pump injects them into that turn.
         self._swarm_mentions: deque[tuple[float, Any]] = deque()
@@ -273,14 +269,9 @@ class VxApp(_CommandBase):
         #: dragged the transcript is rendered at this width (a cache hit) so the
         #: whole transcript is not re-wrapped on every motion event.
         self._transcript_width = 0
-        #: The terminal drawer: one running job, open over the transcript until
-        #: it is closed. Clicking a terminal in the panel opens its drawer.
-        self._terminal: panels.TerminalPanel | None = None
         #: Where the panel sat in the last frame, for hit-testing a click.
         self._side_main = 0
         self._side_cols = 0
-        #: The drawer's ``(x, y, width, height)`` in the last frame, if any.
-        self._drawer_rect: tuple[int, int, int, int] | None = None
         with suppress(Exception):
             # Reading prefs is cheap here and must never fail boot.
             plan_open, jobs_open, stats_open = prefs.sidebar_folds()
@@ -853,9 +844,14 @@ class VxApp(_CommandBase):
 
     def _mouse_key(self, key: str) -> None:
         """The wheel scrolls; a left click opens an OSC 8 link if one is there."""
-        if self._swarm is not None:
+        if self.swarm_page.open:
             # The board is a full page; mouse hit-testing reads its own frame.
-            self._swarm_mouse(key)
+            self.swarm_page.mouse(key)
+            return
+        if self.shell_page.open:
+            # Same for the shell page: wheel and clicks go to its own frame.
+            if key.startswith("mouse:wheel"):
+                self.shell_page.key("up" if "wheelup" in key else "down")
             return
         if self._genui_mouse(key):
             return
@@ -872,11 +868,9 @@ class VxApp(_CommandBase):
             return
         if action in ("wheelup", "wheeldown"):
             step = SCROLL_STEP if action == "wheelup" else -SCROLL_STEP
-            panel = self._terminal
-            if panel is not None and len(parts) >= 4 and self._over_drawer(int(parts[3])):
-                panel.scroll = max(0, min(panel.max_scroll(), panel.scroll - step))
+            if len(parts) >= 4 and self.terminal_page.over(int(parts[3])):
+                self.terminal_page.wheel(action)
                 self.viewport.touch()
-                self._draw()
                 return
             self.viewport.scroll.by(step, *self._size())
             self._draw()
@@ -899,8 +893,7 @@ class VxApp(_CommandBase):
                         self._open_link(uri)
 
     def _over_drawer(self, y: int) -> bool:
-        rect = self._drawer_rect
-        return rect is not None and rect[1] <= y - 1 < rect[1] + rect[3]
+        return self.terminal_page.over(y)
 
     def _click_panel(self, x: int, y: int) -> bool:
         """A click on the panel: fold a section, or open that terminal."""
@@ -965,64 +958,19 @@ class VxApp(_CommandBase):
     # -- the terminal drawer ---------------------------------------------
 
     def _open_terminal(self, job_id: str) -> None:
-        from ctx.code.jobs import REGISTRY
-
-        job = REGISTRY.get(job_id)
-        if job is None:
-            return
-        if self._terminal is not None and self._terminal.job is job:
-            self._terminal = None
-        else:
-            self._terminal = panels.TerminalPanel(job=job)
+        """Open ``job_id`` in the drawer, or close it if it is already there."""
+        self.terminal_page.toggle(job_id)
         self.viewport.touch()
-        self._draw()
 
     def _close_terminal(self) -> None:
-        self._terminal = None
-        self._drawer_rect = None
+        self.terminal_page.close()
         self.viewport.touch()
-        self._draw()
 
     def _terminal_key(self, key: str) -> bool:
-        """The drawer's keys. Anything else falls through to the composer."""
-        panel = self._terminal
-        if panel is None:
-            return False
-        if key in ("esc", "q", "enter", "left", "ctrl+w"):
-            self._close_terminal()
-            return True
-        body_h = max(1, panel.height(self._body_rows) - 2)
-        if key == "end":
-            panel.scroll = panel.max_scroll()
-            panel.follow = True
-        elif key in ("up", "down", "pgup", "pgdn", "home"):
-            # Reading back through the output stops the tail moving under the
-            # eye; `end` is how you rejoin it.
-            back = {"up": 1, "pgup": body_h, "home": panel.max_scroll()}.get(key, 0)
-            step = {"down": 1, "pgdn": body_h}.get(key, 0)
-            panel.follow = False
-            panel.scroll = max(0, min(panel.max_scroll(), panel.first_line(body_h) - back + step))
-        elif key in ("k", "ctrl+k", "ctrl+x"):
-            self._kill_terminal()
-            return True
-        else:
-            return False
-        self.viewport.touch()
-        self._draw()
-        return True
+        return self.terminal_page.key(key)
 
     def _kill_terminal(self) -> None:
-        """SIGTERM the group off the event loop, so the drawer keeps drawing."""
-        import asyncio
-
-        from ctx.code.jobs import REGISTRY
-
-        panel = self._terminal
-        if panel is None:
-            return
-        asyncio.get_event_loop().create_task(REGISTRY.kill(panel.job))
-        self.viewport.touch()
-        self._draw()
+        self.terminal_page.kill()
 
     @staticmethod
     def _open_link(uri: str) -> None:
@@ -1036,150 +984,110 @@ class VxApp(_CommandBase):
 
         threading.Thread(target=go, daemon=True).start()
 
-    # -- the swarm board ---------------------------------------------------
+    # -- the pages ----------------------------------------------------------
 
-    def _open_swarm(self) -> None:
-        """Show the swarm board: the room this conversation is running."""
-        from ctx.code.tui import swarm as swarm_page
-
-        if self._swarm is None:
-            self._swarm = swarm_page.SwarmBoard()
-        self._refresh_swarm()
-        self._menu = None
-        self._prompt = None
-        self._draw(force=True)
-
-    def _close_swarm(self) -> None:
-        if self._swarm is not None:
-            self._swarm = None
-            self._deny_pending_asks()
-            self._draw(force=True)
-
-    def _refresh_swarm(self) -> None:
-        """Take a fresh snapshot of the live swarm, if this conversation has one."""
-        from ctx.code.swarm import peek_engine
-        from ctx.code.tui.swarm import snapshot_from_engine
-
-        board = self._swarm
-        if board is None:
-            return
-        engine = None
-        with suppress(Exception):
-            engine = peek_engine()
-        if engine is not None:
-            # Watching the board is opting in to reviewing what workers run. The
-            # hook is re-installed every frame because a killed swarm takes its
-            # engine with it and a new one gets a fresh object.
-            engine.approval_hook = self._swarm_approval
-        board.view = snapshot_from_engine(engine)
-        board.now = time.monotonic()
-        if board.follow:
-            board.seen_head = board.view.head
-
-    # -- worker permissions -------------------------------------------------
-
-    async def _swarm_approval(self, member: Any, event: Any) -> Any:
-        """A worker wants to run a tool while the board is up: ask the human.
-
-        The hook is only installed while the board is open, so watching a swarm is
-        what makes its workers wait on you; with the page closed they go back to
-        approving themselves, which is the difference the page is worth.
-        """
-        from ctx.core import ApprovalResponse
-
-        name = getattr(member, "name", "worker")
-        label = str(getattr(event, "tool_name", "") or "tool")
-        if label in self._swarm_allowed or self._swarm is None:
-            return ApprovalResponse.APPROVE
-        target = " ".join(str(getattr(event, "display", "") or "").split())
-        self._swarm_asks.append((name, label, target, event))
-        self._pump_swarm_asks()
-        try:
-            return await event.future
-        except Exception:  # noqa: BLE001
-            return ApprovalResponse.DENY
-
-    def _pump_swarm_asks(self) -> None:
-        """Show the oldest unanswered ask, if the page has room for one."""
-        from ctx.code.tui.swarm import Ask
-
-        board = self._swarm
-        if board is None or board.ask is not None or not self._swarm_asks:
-            return
-        name, label, target, _event = self._swarm_asks[0]
-        board.ask = Ask(member=name, label=label, target=target)
-        self._draw()
-
-    def _answer_swarm_ask(self, choice: str) -> None:
-        """Resolve the ask on the page: approve, allow this tool for the swarm, deny."""
-        from ctx.core import ApprovalResponse
-
-        board = self._swarm
-        if board is None or board.ask is None or not self._swarm_asks:
-            return
-        _name, label, _target, event = self._swarm_asks.pop(0)
-        if choice == "allow":
-            self._swarm_allowed.add(label)
-        decision = ApprovalResponse.DENY if choice == "deny" else ApprovalResponse.APPROVE
-        board.ask = None
-        if event.future is not None and not event.future.done():
-            event.future.set_result(decision)
-        self._pump_swarm_asks()
-
-    def _deny_pending_asks(self) -> None:
-        """Leaving the board answers nothing, so the safe answer is no."""
-        from ctx.core import ApprovalResponse
-
-        for _name, _label, _target, event in self._swarm_asks:
-            if event.future is not None and not event.future.done():
-                event.future.set_result(ApprovalResponse.DENY)
-        self._swarm_asks.clear()
-
-    def _swarm_mouse(self, key: str) -> None:
-        """GUI-style clicking on the board: members, channels, ask, wheel."""
-        board = self._swarm
-        if board is None:
-            return
-        result = board.handle_mouse(key, self._swarm_frame, self._swarm_cols)
-        if result in ("approve", "allow", "deny"):
-            self._answer_swarm_ask(result)
-        self._draw(force=True)
-
-    def _swarm_key(self, key: str) -> bool:
-        """Route a key to the board. True when the board consumed it."""
-        board = self._swarm
-        if board is None:
-            return False
-        if key == "ctrl+c":
-            return False  # the app keeps its own quit
-        if key == "alt+s":
-            self._close_swarm()
-            return True
-        action = board.key(key)
-        if action == "close":
-            self._close_swarm()
-            return True
-        if action in ("approve", "allow", "deny"):
-            self._answer_swarm_ask(action)
-            return True
-        if action == "redraw":
-            self._refresh_swarm()
-            self._draw()
-            return True
-        return True
-
-    def _draw_swarm(self, rows: int, cols: int) -> None:
-        board = self._swarm
-        if board is None:
-            return
-        self._refresh_swarm()
-        frame = board.render(cols, rows)
-        self._swarm_rows = rows
-        self._swarm_frame = frame
-        self._swarm_cols = cols
+    def paint_page(self, frame: list[str], cols: int) -> None:
+        """Put one page's rows on the terminal (the pages call back for this)."""
         payload = self.painter.paint(frame, cols, None)
         if payload:
             self.term.write(payload)
+
+    def _open_swarm(self) -> None:
+        """Show the swarm board: the room this conversation is running."""
+        self.swarm_page.show(self._swarm_approval)
+        self._menu = None
+        self._prompt = None
+
+    def _close_swarm(self) -> None:
+        self.swarm_page.close()
+
+    def _open_shell(self) -> None:
+        """Show the shell page: this session's jobs with one job's live output."""
+        self.shell_page.show(self.cwd)
+        self._menu = None
+        self._prompt = None
+
+    def _close_shell(self) -> None:
+        self.shell_page.close()
+
+    def _refresh_shell(self) -> None:
+        self.shell_page.refresh()
+
+    def _shell_key(self, key: str) -> bool:
+        return self.shell_page.key(key)
+
+    def _draw_shell(self, rows: int, cols: int) -> None:
+        self.shell_page.draw(rows, cols)
+
+    def _refresh_swarm(self) -> None:
+        self.swarm_page.refresh()
+
+    async def _swarm_approval(self, member: Any, event: Any) -> Any:
+        return await self.swarm_page.approval(member, event)
+
+    def _pump_swarm_asks(self) -> None:
+        self.swarm_page.pump_asks()
+
+    def _answer_swarm_ask(self, choice: str) -> None:
+        self.swarm_page.answer(choice)
+
+    def _deny_pending_asks(self) -> None:
+        self.swarm_page.deny_pending()
+
+    def _swarm_mouse(self, key: str) -> None:
+        self.swarm_page.mouse(key)
+
+    def _swarm_key(self, key: str) -> bool:
+        return self.swarm_page.key(key)
+
+    def _draw_swarm(self, rows: int, cols: int) -> None:
+        self.swarm_page.draw(rows, cols)
+
+    # -- the old names, for tests and callers that still read the pages -----
+
+    @property
+    def _swarm(self) -> Any:
+        return self.swarm_page.board
+
+    @property
+    def _shell(self) -> Any:
+        return self.shell_page.board
+
+    @property
+    def _shell_frame(self) -> list[str]:
+        return self.shell_page.frame
+
+    @property
+    def _shell_cols(self) -> int:
+        return self.shell_page.cols
+
+    @property
+    def _swarm_frame(self) -> list[str]:
+        return self.swarm_page.frame
+
+    @property
+    def _swarm_cols(self) -> int:
+        return self.swarm_page.cols
+
+    @property
+    def _swarm_rows(self) -> int:
+        return self.swarm_page.rows
+
+    @property
+    def _swarm_asks(self) -> list[Any]:
+        return self.swarm_page.asks
+
+    @property
+    def _swarm_allowed(self) -> set[str]:
+        return self.swarm_page.allowed
+
+    @property
+    def _terminal(self) -> panels.TerminalPanel | None:
+        return self.terminal_page.panel
+
+    @property
+    def _drawer_rect(self) -> tuple[int, int, int, int] | None:
+        return self.terminal_page.rect
 
     def _handle_key(self, key: str) -> None:
         if self._exiting:
@@ -1187,9 +1095,11 @@ class VxApp(_CommandBase):
         if key.startswith("mouse:"):
             self._mouse_key(key)
             return
-        if self._terminal is not None and self._terminal_key(key):
+        if self.terminal_page.open and self.terminal_page.key(key):
             return
-        if self._swarm is not None and self._swarm_key(key):
+        if self.shell_page.open and self.shell_page.key(key):
+            return
+        if self.swarm_page.open and self.swarm_page.key(key):
             return
         if self._menu is not None:
             self._menu_key(key)
@@ -1216,6 +1126,12 @@ class VxApp(_CommandBase):
             step = 1 if key in ("n", "ctrl+n") else -1
             self.viewport.search_next(step, *self._size())
             self._draw()
+            return
+        if key == "down" and not self._input and self._prompt is None:
+            # ``down`` at an empty composer is not a cursor move, so it opens
+            # the shell page -- the mirror of ``left`` opening the swarm. The
+            # transcript scroll keeps its own ``down`` below.
+            self._open_shell()
             return
         if key == "left" and not self._input and self._prompt is None:
             # ``left`` at the start of an empty composer is not a cursor move, so
@@ -1408,6 +1324,10 @@ class VxApp(_CommandBase):
                 return
             if self._history_idx is not None:
                 self._history_move(1)
+            elif not self._input and self._prompt is None:
+                # An empty composer has no line below it: this ``down`` means
+                # "show me the shell", like ``left`` means "show me the swarm".
+                self._open_shell()
             else:
                 self.viewport.scroll.by(-SCROLL_STEP, *self._size())
                 self._draw()
@@ -3202,11 +3122,11 @@ class VxApp(_CommandBase):
                     display = block.target
         if not display:
             display = ev.tool_name
-        if self._swarm is not None:
+        if self.swarm_page.open:
             # The board is a page, so the transcript's approval panel is behind it:
             # my own tool calls queue behind the workers' and are answered there.
-            self._swarm_asks.append(("coordinator", str(ev.tool_name or "tool"), display, ev))
-            self._pump_swarm_asks()
+            self.swarm_page.asks.append(("coordinator", str(ev.tool_name or "tool"), display, ev))
+            self.swarm_page.pump_asks()
             return
         entry = {
             "label": ev.tool_name,
@@ -3757,30 +3677,6 @@ class VxApp(_CommandBase):
             extra=ext.status_segments(self._facts(cols=cols)),
         )
 
-    def _overlay(self, rows: list[str]) -> list[str]:
-        """Put the drawer over the transcript's columns, above the composer.
-
-        The band under the box is blanked to the transcript's width only: the
-        panel keeps its list, so another terminal is still one click away.
-        """
-        panel = self._terminal
-        if panel is None:
-            return rows
-        main = max(1, self._side_main)
-        width = min(panels.TerminalPanel.width(main), main)
-        height = panels.TerminalPanel.height(len(rows))
-        box = panel.rows(width, height)
-        left = max(0, (main - width) // 2)
-        top = max(0, len(rows) - height - 1)
-        self._drawer_rect = (left, top, width, height)
-        out = list(rows)
-        for index, line in enumerate(box):
-            y = top + index
-            if not 0 <= y < len(out):
-                continue
-            out[y] = " " * left + line + " " * max(0, main - left - ansi.width(line))
-        return out
-
     def _draw(self, *, force: bool = False) -> None:
         if self._batching:
             # Keys mutate state; the frame waits for the batch to end so a burst
@@ -3794,9 +3690,13 @@ class VxApp(_CommandBase):
             # the diff would otherwise keep stale cells at the edges.
             self.painter.reset()
             self._last_size = (rows, cols)
-        if self._swarm is not None:
+        if self.swarm_page.open:
             # The board is a page, not a band: it lays out the whole frame itself.
-            self._draw_swarm(rows, cols)
+            self.swarm_page.draw(rows, cols)
+            return
+        if self.shell_page.open:
+            # The shell page is a page too: it owns the whole frame.
+            self.shell_page.draw(rows, cols)
             return
         # Decide the panel before laying out the footer: the composer and the
         # rules are drawn to the transcript column, so they stop at the sidebar's
@@ -3832,8 +3732,8 @@ class VxApp(_CommandBase):
             transcript[-1] = footer.jump_to_latest_pill(main)
         self._side_main = main
         self._side_cols = panel_cols
-        if self._terminal is not None:
-            transcript = self._overlay(transcript)
+        if self.terminal_page.open:
+            transcript = self.terminal_page.overlay(transcript, self._side_main)
         if panel_cols:
             rule = f"{theme.current().dim_style}\u2502{ansi.RESET} "
             gap = " " * _RULE_GAP

@@ -13,6 +13,7 @@ from pymonty.rt.stdlib import algos, data, hostmods, maths, texts, times
 
 BUILDERS: dict[str, Any] = {
     "_io": hostmods.build_under_io,
+    "_markupbase": texts.build_markupbase,
     "ast": times.build_ast,
     "asyncio": hostmods.build_asyncio,
     "base64": data.build_base64,
@@ -33,6 +34,7 @@ BUILDERS: dict[str, Any] = {
     "heapq": algos.build_heapq,
     "html": texts.build_html,
     "html.entities": texts.build_html_entities,
+    "html.parser": texts.build_html_parser,
     "io": hostmods.build_io,
     "itertools": algos.build_itertools,
     "json": data.build_json,
@@ -66,8 +68,6 @@ UNSUPPORTED: dict[str, str] = {
     "annotationlib": "needs the annotation machinery of real classes this port does not have",
     "gc": "exposes the reference's test hooks, which a sandbox must not reach",
     "pydantic": "needs pydantic's own validation stack, which the sandbox has no copy of",
-    "_markupbase": "only exists to back html.parser, which this port does not ship",
-    "html.parser": "needs the markup parser, out of scope for this port",
 }
 
 #: Dotted names that resolve to a top-level module, as CPython's aliasing does.

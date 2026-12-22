@@ -199,11 +199,17 @@ the renderer only re-emits the escape when the two differ.
 Each slot is a complete escape, e.g. `"\x1b[38;5;255m"`. Append
 `ansi.RESET` yourself. Note `green_style`/`red_style` are grey in both
 built-ins (`252` dark, `238` light). The chromatic slots in vx-dark are
-the diff colours, `link_style` (`117`), and the swarm palette.
+the diff colours, `link_style` (`117`), the swarm palette and the `syntax`
+palette.
 
 `SyntaxPalette` (`theme.py:20`): `keyword_style`, `string_style`,
 `number_style`, `comment_style`, `function_style`, `variable_style`,
-`operator_style`. The markdown highlighter uses the first four.
+`operator_style`. Both built-in themes give them distinct colours (dark:
+keyword `141`, string `114`, number `215`, comment `243`, function `117`,
+variable `252`, operator `245`; light: `91`, `28`, `130`, `243`, `25`,
+`235`, `240`). The markdown highlighter uses keywords, strings, numbers,
+comments, function names (identifiers before `(`) and operators;
+`variable_style` is left for host highlighters.
 
 `SwarmPalette` (`theme.py:31`): `accent`, `working`, `blocked`, `waiting`,
 `killed`, `ok`, `fail`, `clock`, one colour per tool family (`bash`,

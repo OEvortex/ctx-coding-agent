@@ -114,10 +114,16 @@ def _missing(dotted: str) -> MontyExit:
             )
         )
     if "." in dotted and top in _REGISTRY:
+        # CPython names the missing child alone under a package, and says the top module is not
+        # a package when it has no submodules at all.
+        packages = {name.rsplit(".", 1)[0] for name in _REGISTRY if "." in name}
+        if top in packages:
+            return MontyExit(
+                EXCEPTION_CLASSES["ModuleNotFoundError"](f"No module named '{dotted}'")
+            )
         return MontyExit(
             EXCEPTION_CLASSES["ModuleNotFoundError"](
-                f"No module named '{dotted}': '{top}' has no submodule named "
-                f"'{dotted.split('.', 1)[1]}'"
+                f"No module named '{dotted}'; '{top}' is not a package"
             )
         )
     return MontyExit(

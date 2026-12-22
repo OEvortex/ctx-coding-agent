@@ -14,7 +14,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   per-URL errors reported as a fetch-error block with the HTTP status. HTTP/HTTPS
   validation and the `MAX_FETCH_CHARS` cap are unchanged.
 
+- **Mermaid diagrams in replies** — ```` ```mermaid ```` fences in assistant
+  replies, recap cards and compaction summaries render as text flowcharts and
+  sequence diagrams through `ctx.term.mermaid` (registered as a markdown fence
+  renderer by `ctx.term.markdown`), instead of showing the raw source. A
+  streaming reply matches the finished render prefix by prefix, and a reply
+  that mixes a ```` ```genui ```` fence with mermaid renders both.
+
 ### Changed
+- **The TUI renders through `ctx.term`'s public API** — transcript diffs, boxes
+  and card feet, formatting humanisers and theme styles now come from
+  `ctx.term.diff`, `ctx.term.chrome`, `ctx.term.formatting` and
+  `theme.style` instead of private module imports, and the render tests follow
+  the `NO_COLOR` spec.
 - **`VX_CORE` now has a 15k-token budget to spend (about 55k chars) and uses
   it** — added blocks for planning, investigating, verifying, working with the
   user, searching well, running commands, git and common pitfalls, and enriched
@@ -104,6 +116,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   section are gone. Composer undo (ctrl+z / ctrl+y) is untouched.
 
 ### Fixed
+- **Code blocks in replies are visibly syntax-highlighted** — the syntax
+  palette in both built-in themes was effectively monochrome and the
+  highlighter ignored function and operator slots, so fenced code in the
+  transcript read as plain text; keywords, strings, numbers, comments,
+  function names and operators now have distinct colours, and a mid-line `*`
+  in C-style code no longer starts a comment.
+- **Jobs report terminal state only after their output drains** — a job's
+  status left `running` as soon as its process was reaped while readers were
+  cut off after a fixed 0.3 s, so a status reply, a promotion or `tail()` could
+  miss the last lines and `kill()` flipped to `stopped` before signalling. The
+  readers now drain behind a grace period that restarts on each new line,
+  `Job.drained` gates the terminal status, the final unterminated line is
+  flushed and the log closed first, and a watcher that raises settles the job
+  as failed instead of leaving it running.
 - **`bash` no longer cares whether the model remembers `cwd`** — models kept
   prefixing commands with `cd <dir> && …` whatever the schema said: it is the
   only spelling their training knows, and it always worked, so every call

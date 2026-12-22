@@ -1289,29 +1289,37 @@ def _render(
 
 
 from .code import (  # noqa: E402  (render uses _render_code)
+    FenceRenderer,
     Grammar,
     Highlighter,
     _render_code,
     code_panel,
+    fence_renderers,
     highlight_line,
     languages,
     pygments_highlighter,
+    register_fence,
     register_language,
     set_highlighter,
+    unregister_fence,
     unregister_language,
 )
 
 __all__ = [
+    "FenceRenderer",
     "Grammar",
     "Highlighter",
     "ImageRenderer",
     "_render_code",
     "code_panel",
+    "fence_renderers",
     "highlight_line",
     "languages",
     "pygments_highlighter",
+    "register_fence",
     "register_language",
     "render",
     "set_highlighter",
+    "unregister_fence",
     "unregister_language",
 ]

@@ -1,7 +1,7 @@
-# The gallery: ten panes, one screen
+# The gallery: eleven panes, one screen
 
 `examples/gallery.py` is the toolkit made visible: one stdlib-only program,
-ten panes -- one per module -- and a tab strip to switch between them. It
+eleven panes -- one per module -- and a tab strip to switch between them. It
 paints itself with the library it demonstrates: the strip is `chrome.tabs`, a
 pane with columns is `ctx.term.layout.split`, and the chrome pane floats a
 card over its body with `layout.overlay` and `ctx.term.canvas.compose`.
@@ -14,7 +14,7 @@ mock-up.
 ```bash
 uv run python packages/term/examples/gallery.py                        # live, at the terminal's size
 uv run python packages/term/examples/gallery.py --cols 120 --rows 40   # a fixed frame
-uv run python packages/term/examples/gallery.py --capture              # ten plain frames, no tty
+uv run python packages/term/examples/gallery.py --capture              # eleven plain frames, no tty
 uv run python packages/term/examples/gallery.py --capture --styled     # keep SGR + OSC 8
 ```
 
@@ -32,8 +32,8 @@ uv run python packages/term/examples/gallery.py --capture --cols 100 --rows 40
 ```
 
 Re-run it and paste the output back here when a pane changes. At 100 columns
-the tab strip is windowed -- eight labels and a `+2` note -- because the ten
-labels do not fit; `--cols 120` shows all ten.
+the tab strip is windowed -- eight labels and a `+3` note -- because the eleven
+labels do not fit; `--cols 150` shows all eleven.
 
 The stream pane starts from a seed rather than a clock, so two `--capture`
 runs print the same bytes.
@@ -42,8 +42,8 @@ runs print the same bytes.
 
 | Key | Does |
 |---|---|
-| `1`..`9`, `0` | jump to a pane |
-| `n`, `]` / `p`, `[` | next / previous pane |
+| `1`..`9`, `0` | jump to one of the first ten panes |
+| `n`, `]` / `p`, `[` | next / previous pane (wraps through all eleven, including the dashless eleventh tab) |
 | `↑` `↓`, `PgUp` `PgDn`, `Home` `End` | scroll the pane |
 | `↑` `↓` *(files)* | move the tree cursor; the pane scrolls to keep it visible |
 | `enter` / `space` *(files)* | fold or open the node under the cursor |
@@ -61,20 +61,21 @@ runs print the same bytes.
 No collisions: a pane's own keys are dispatched before the frame's scroll keys,
 and `esc` only stops quitting while a markdown selection is live.
 
-## The ten panes
+## The eleven panes
 
 | # | Pane | Modules it exercises |
 |---|---|---|
 | 1 | `markdown` | `ctx.term.markdown`, `ctx.term.viewport` (`Viewport`, `Selection`), `ctx.term.clipboard` |
-| 2 | `diff` | `ctx.term.diff` (`render` card and unified, `render_patch` split) |
-| 3 | `table` | `ctx.term.table` (wrap on/off, shrink) |
-| 4 | `chrome` | `ctx.term.chrome` (`box`, `card`, `progress`, `spinner`, `tabs`, `status_line`, `chip_row`, `centered_pill`), `layout.overlay`, `canvas.compose` |
-| 5 | `numbers` | `ctx.term.formatting`, `chrome.sparkline`, `chrome.digits`, `ctx.term.table` |
-| 6 | `menu` | `ctx.term.menu` |
-| 7 | `genui` | `ctx.term.genui` |
-| 8 | `graphics` | `ctx.term.graphics` (blocks, png) |
-| 9 | `files` | `chrome.Tree`, `chrome.box`, `layout.split` |
-| 10 | `stream` | `chrome.Log`, `chrome.sparkline`, `chrome.digits`, `layout.split`, `layout.overlay` + `canvas.compose` |
+| 2 | `mermaid` | `ctx.term.mermaid` (`render`), the `mermaid` fence hook in `ctx.term.markdown` |
+| 3 | `diff` | `ctx.term.diff` (`render` card and unified, `render_patch` split) |
+| 4 | `table` | `ctx.term.table` (wrap on/off, shrink) |
+| 5 | `chrome` | `ctx.term.chrome` (`box`, `card`, `progress`, `spinner`, `tabs`, `status_line`, `chip_row`, `centered_pill`), `layout.overlay`, `canvas.compose` |
+| 6 | `numbers` | `ctx.term.formatting`, `chrome.sparkline`, `chrome.digits`, `ctx.term.table` |
+| 7 | `menu` | `ctx.term.menu` |
+| 8 | `genui` | `ctx.term.genui` |
+| 9 | `graphics` | `ctx.term.graphics` (blocks, png) |
+| 10 | `files` | `chrome.Tree`, `chrome.box`, `layout.split` |
+| 11 | `stream` | `chrome.Log`, `chrome.sparkline`, `chrome.digits`, `layout.split`, `layout.overlay` + `canvas.compose` |
 | -- | the frame | `chrome.tabs` strip, `chrome.status_line` header and footer |
 
 ## Frames
@@ -93,9 +94,9 @@ footnotes is untrusted tool output: its escapes are stripped, its colour
 survives.
 
 ```text
---- frame 1/10: markdown 100x40 ---
+--- frame 1/11: markdown 100x40 ---
 ctx.term gallery                                               100x40 · alternate screen · mouse off
- 1 markdown    2 diff    3 table    4 chrome    5 numbers    6 menu    7 genui    8 graphics   +2   
+ 1 markdown    2 mermaid    3 diff    4 table    5 chrome    6 numbers    7 menu    8 genui   +3    
 ━━━━━━━━━━━━────────────────────────────────────────────────────────────────────────────────────────
 — ctx.term.markdown · render(text, cols)                                                            
 Rows, all the way down                                                                              
@@ -136,7 +137,60 @@ Untrusted output. untrusted tool output this red survives and nothing else does
 v selects · y copies · untrusted output keeps its colour · 1-9 0 / n p panes · q quits      all rows
 ```
 
-### 2. diff
+### 2. mermaid
+
+`ctx.term.mermaid` draws Mermaid diagrams as box-drawing text with no
+browser and no network: a top-down flowchart (shapes, labelled branches, a
+cycle routed up a lane), a sequence diagram (numbered messages, a dashed
+reply, a note) and the same kind of diagram arriving through a ` ```mermaid `
+fence in `ctx.term.markdown`, which frames it like a code panel and falls
+back to one when the source is not understood.
+
+```text
+--- frame 2/11: mermaid 100x40 ---
+ctx.term gallery                                               100x40 · alternate screen · mouse off
++1   2 mermaid    3 diff    4 table    5 chrome    6 numbers    7 menu    8 genui    9 graphics   +2
+────━━━━━━━━━━━─────────────────────────────────────────────────────────────────────────────────────
+— ctx.term.mermaid · render(source, cols) · flowchart with a cycle and labels                       
+          ┌────────────┐                                                                            
+          ▼            │                                                                            
+     ┌────────┐        │                                                                            
+     │ Prompt │        │                                                                            
+     └────────┘        │                                                                            
+         ┌┘            │                                                                            
+         ▼             │                                                                            
+     ╱───────╲         │                                                                            
+     │ Route │         │                                                                            
+     ╲───────╱         │                                                                            
+    ┌────┴─────┐       │                                                                            
+    │ code     │       │                                                                            
+    │          │       │                                                                            
+    │     chat │       │                                                                            
+    │          │       │                                                                            
+    ▼          ▼       │                                                                            
+┌──────┐   ┌───────┐   │                                                                            
+│ Edit │   │ Reply │   │                                                                            
+└──────┘   └───────┘   │                                                                            
+               └───────┘                                                                            
+                                                                                                    
+— sequenceDiagram · autonumber, dashed reply, a note                                                
+  ┌────┐              ┌──────┐                                                                      
+  │User│              │Server│                                                                      
+  └────┘              └──────┘                                                                      
+     │                    │                                                                         
+     │     1. request     │                                                                         
+     │───────────────────▶│                                                                         
+     │                    │                                                                         
+     │     2. stream      │                                                                         
+     │◀┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄│                                                                         
+     │                    │                                                                         
+     │ ┌────────────────┐ │                                                                         
+     │ │ one connection │ │                                                                         
+     │ └────────────────┘ │                                                                         
+flowcharts and sequence diagrams, drawn as text · 1-9 0 / n p panes · q quits              ↓ 11 more
+```
+
+### 3. diff
 
 `ctx.term.diff` draws one patch three ways: `render(..., style='card')` for a
 changed function, `render_patch(..., style='split')` for a real commit on this
@@ -144,9 +198,9 @@ branch, and the default `unified` -- all folding, wrapping and emphasis
 decisions made inside the module.
 
 ```text
---- frame 2/10: diff 100x40 ---
+--- frame 3/11: diff 100x40 ---
 ctx.term gallery                                               100x40 · alternate screen · mouse off
-+1   2 diff    3 table    4 chrome    5 numbers    6 menu    7 genui    8 graphics    9 files   +1  
++2   3 diff    4 table    5 chrome    6 numbers    7 menu    8 genui    9 graphics    0 files   +1  
 ────━━━━━━━━────────────────────────────────────────────────────────────────────────────────────────
 — ctx.term.diff · render(old, new, cols, style='card')                                              
   ╭─ ± packages/term/src/ctx/term/formatting.py ───────────────────────────────────────────────────╮
@@ -187,7 +241,7 @@ ctx.term gallery                                               100x40 · alterna
 card, split and unified from one module · 1-9 0 / n p panes · q quits                       all rows
 ```
 
-### 3. table
+### 4. table
 
 `ctx.term.table` on mixed-width data: CJK, an unbroken identifier and numbers
 right-aligned. The first table wraps cells, the second cuts them with `…`, and
@@ -195,9 +249,9 @@ the third is the same data at 72 cells so the columns give up cells in
 proportion.
 
 ```text
---- frame 3/10: table 100x40 ---
+--- frame 4/11: table 100x40 ---
 ctx.term gallery                                               100x40 · alternate screen · mouse off
-+2   3 table    4 chrome    5 numbers    6 menu    7 genui    8 graphics    9 files    0 stream     
++3   4 table    5 chrome    6 numbers    7 menu    8 genui    9 graphics    0 files    · stream     
 ────━━━━━━━━━───────────────────────────────────────────────────────────────────────────────────────
 — ctx.term.table · headers=True, align='lrlr', wrap=True                                            
 worker                                                        │  state│cells │elapsed               
@@ -238,7 +292,7 @@ x                                                   │ green│1    │    0s
 columns shrink in proportion, cells wrap · 1-9 0 / n p panes · q quits                      ↓ 4 more
 ```
 
-### 4. chrome
+### 5. chrome
 
 `ctx.term.chrome`: `box`, `card`, `progress`, `spinner`, `tabs`,
 `status_line`, `chip_row` and `centered_pill`. The card is floated over the
@@ -246,9 +300,9 @@ body with `ctx.term.layout.overlay` and `ctx.term.canvas.compose` instead of
 splicing rows, and the spinner advances on the host's clock.
 
 ```text
---- frame 4/10: chrome 100x40 ---
+--- frame 5/11: chrome 100x40 ---
 ctx.term gallery                                               100x40 · alternate screen · mouse off
-+2   3 table    4 chrome    5 numbers    6 menu    7 genui    8 graphics    9 files    0 stream     
++3   4 table    5 chrome    6 numbers    7 menu    8 genui    9 graphics    0 files    · stream     
 ───────────────━━━━━━━━━━───────────────────────────────────────────────────────────────────────────
 — ctx.term.chrome · box / card / progress               — chrome.tabs · style='line'                
 ╭─ chrome.box ───────────────────────────────── 2/3 ─╮   1 markdown    2 diff    3 table            
@@ -289,7 +343,7 @@ spinner ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏                               �
 the spinner advances by itself · 1-9 0 / n p panes · q quits                                all rows
 ```
 
-### 5. numbers
+### 6. numbers
 
 `ctx.term.formatting`'s humanisers -- `duration`, `bytes`, `percent`,
 `relative_time`, `ordinal`, `plural`, `count`, `format_tokens`, `shorten_path`,
@@ -298,9 +352,9 @@ and `chrome.digits` (seven-segment and plain). Pure functions, no colour, no
 I/O.
 
 ```text
---- frame 5/10: numbers 100x40 ---
+--- frame 6/11: numbers 100x40 ---
 ctx.term gallery                                               100x40 · alternate screen · mouse off
-+2   3 table    4 chrome    5 numbers    6 menu    7 genui    8 graphics    9 files    0 stream     
++3   4 table    5 chrome    6 numbers    7 menu    8 genui    9 graphics    0 files    · stream     
 ───────────────────────────━━━━━━━━━━━──────────────────────────────────────────────────────────────
 — ctx.term.formatting · one home for the humanisers             — chrome.sparkline · blocks         
 helper     │input                        │output                              ▁▁▁▄▃▂▁▁▆█▅▂▂▁▁▁▃▃▁▁  
@@ -341,16 +395,16 @@ plain_line │**bold** and `code`          │bold and code
 pure helpers, no colour, no I/O · 1-9 0 / n p panes · q quits                               all rows
 ```
 
-### 6. menu
+### 7. menu
 
 `ctx.term.menu`: grouped headers, badges, a metadata column, multi-select
 marks and a fuzzy filter. Letters narrow the list, `space` toggles the
 highlighted row, and the footer counts what is chosen.
 
 ```text
---- frame 6/10: menu 100x40 ---
+--- frame 7/11: menu 100x40 ---
 ctx.term gallery                                               100x40 · alternate screen · mouse off
-+2   3 table    4 chrome    5 numbers    6 menu    7 genui    8 graphics    9 files    0 stream     
++3   4 table    5 chrome    6 numbers    7 menu    8 genui    9 graphics    0 files    · stream     
 ────────────────────────────────────────━━━━━━━━────────────────────────────────────────────────────
 — ctx.term.menu · groups, badges, multi-select, fuzzy filter                                        
 Tools 7 · type to filter                                                                            
@@ -391,16 +445,16 @@ chosen nothing yet
 letters filter · space toggles · 1-9 0 / n p panes · q quits                                all rows
 ```
 
-### 7. genui
+### 8. genui
 
 `ctx.term.genui` renders a streamed program -- `Card`, `Stat`, `Slider`,
 `ProgressBar`, `Chart`, `Callout` -- into rows. `tab` focuses the next widget
 and the arrows then change it.
 
 ```text
---- frame 7/10: genui 100x40 ---
+--- frame 8/11: genui 100x40 ---
 ctx.term gallery                                               100x40 · alternate screen · mouse off
-+2   3 table    4 chrome    5 numbers    6 menu    7 genui    8 graphics    9 files    0 stream     
++3   4 table    5 chrome    6 numbers    7 menu    8 genui    9 graphics    0 files    · stream     
 ──────────────────────────────────────────────────━━━━━━━━━─────────────────────────────────────────
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │  Release readiness                                                                      [live]   │
@@ -441,7 +495,7 @@ ctx.term gallery                                               100x40 · alterna
 tab focuses a widget · arrows change it · 1-9 0 / n p panes · q quits                       all rows
 ```
 
-### 8. graphics
+### 9. graphics
 
 `ctx.term.graphics` paints `logo.png` as half blocks, two pixels per cell.
 A plain capture strips the colours, so the logo reads as a block wall here;
@@ -449,9 +503,9 @@ A plain capture strips the colours, so the logo reads as a block wall here;
 extra to install instead.
 
 ```text
---- frame 8/10: graphics 100x40 ---
+--- frame 9/11: graphics 100x40 ---
 ctx.term gallery                                               100x40 · alternate screen · mouse off
-+2   3 table    4 chrome    5 numbers    6 menu    7 genui    8 graphics    9 files    0 stream     
++3   4 table    5 chrome    6 numbers    7 menu    8 genui    9 graphics    0 files    · stream     
 ─────────────────────────────────────────────────────────────━━━━━━━━━━━━───────────────────────────
 — ctx.term.graphics · logo.png on the blocks backend                                                
 512x512 px · half blocks · 256 colour                                                               
@@ -492,7 +546,7 @@ ctx.term gallery                                               100x40 · alterna
 half blocks, two pixels per cell · 1-9 0 / n p panes · q quits                              all rows
 ```
 
-### 9. files
+### 10. files
 
 `ctx.term.chrome.Tree` over a nested repo sample with `docs` folded and a CJK
 filename, beside a `chrome.box` preview of the node under the cursor, the two
@@ -501,9 +555,9 @@ columns laid out by `ctx.term.layout.split`. The arrows move the cursor,
 so it can describe a folded branch without opening it.
 
 ```text
---- frame 9/10: files 100x40 ---
+--- frame 10/11: files 100x40 ---
 ctx.term gallery                                               100x40 · alternate screen · mouse off
-+2   3 table    4 chrome    5 numbers    6 menu    7 genui    8 graphics    9 files    0 stream     
++3   4 table    5 chrome    6 numbers    7 menu    8 genui    9 graphics    0 files    · stream     
 ───────────────────────────────────────────────────────────────────────────━━━━━━━━━────────────────
 — ctx.term.chrome.Tree · one folded node         — the node under the cursor                        
 ├─ ▾ packages                                    ╭─ viewport.py ──────────────────────────── 9/22 ─╮
@@ -544,7 +598,7 @@ ctx.term gallery                                               100x40 · alterna
 ↑↓ move · enter/space fold · the preview follows · 1-9 0 / n p panes · q quits              all rows
 ```
 
-### 10. stream
+### 11. stream
 
 `ctx.term.chrome.Log` fed a simulated pytest/ruff/ty run, one line every
 80 ms in follow mode. `PgUp` freezes it and a composed `follow` badge is
@@ -552,9 +606,9 @@ overlaid on the pane; `PgDn` walks back onto the tail. The right column is
 `chrome.sparkline` and `chrome.digits`, split by `layout.split`.
 
 ```text
---- frame 10/10: stream 100x40 ---
+--- frame 11/11: stream 100x40 ---
 ctx.term gallery                                               100x40 · alternate screen · mouse off
-+2   3 table    4 chrome    5 numbers    6 menu    7 genui    8 graphics    9 files    0 stream     
++3   4 table    5 chrome    6 numbers    7 menu    8 genui    9 graphics    0 files    · stream     
 ──────────────────────────────────────────────────────────────────────────────────────━━━━━━━━━━────
 — ctx.term.chrome.log · follow on                                       — rows/s                    
 … 10 earlier lines                                                            ▁▂▁▄▅▃▂▃▆▅▄▇█▅▄▄▆▇▅▃  

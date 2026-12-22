@@ -163,10 +163,9 @@ def _type(interp: Any) -> Any:
                 raise MontyExit(EXCEPTION_CLASSES["TypeError"]("type() takes 1 or 3 arguments"))
             if isinstance(value, SandboxInstance):
                 return value.cls
-            if isinstance(value, SandboxClass):
-                return value
-            if isinstance(value, NativeClass):
-                return value
+            if isinstance(value, SandboxClass | NativeClass):
+                # ``type(SomeClass)`` is the metaclass, which a snippet knows only as ``type``.
+                return interp.builtins["type"]
             if isinstance(value, BoundMethod | SandboxFunction):
                 return _FUNCTION_TYPE
             if isinstance(value, NativeFunction):

@@ -1770,33 +1770,117 @@ def _host_offset(when: Any) -> int:
     return 0 if offset is None else int(offset.total_seconds())
 
 
-#: The building thread's session zone; ``None`` is the default fixed UTC.
+#: The largest fixed offset ``datetime.timezone`` accepts, in seconds.
+_MAX_TIMEZONE_OFFSET = 86_399
+
+
+class _FixedZone:
+    """A ``{'offset_seconds': int, 'name': str}`` session zone: one offset, no DST rules."""
+
+    __slots__ = ("name", "offset")
+
+    def __init__(self, offset: int, name: str | None) -> None:
+        self.offset = offset
+        self.name = name if name is not None else _offset_name(offset)
+
+    def at(self, epoch: int) -> tuple[int, str]:
+        del epoch
+        return self.offset, self.name
+
+    def offset_for_local(self, ordinal: int, hour: int, minute: int, second: int) -> int:
+        del ordinal, hour, minute, second
+        return self.offset
+
+    def constants(self, year: int) -> tuple[int, int, bool, tuple[str, str]]:
+        del year
+        return -self.offset, -self.offset, False, (self.name, self.name)
+
+
+def _offset_name(offset: int) -> str:
+    """``datetime.timezone``'s generated name for an offset, as ``tzname(None)`` reports it."""
+    if offset == 0:
+        return "UTC"
+    sign = "-" if offset < 0 else "+"
+    hours, rest = divmod(abs(offset), 3600)
+    minutes, seconds = divmod(rest, 60)
+    name = f"UTC{sign}{hours:02d}:{minutes:02d}"
+    return name if not seconds else f"{name}:{seconds:02d}"
+
+
+#: The zone in force for the sandbox code running on this thread; ``None`` is the default UTC.
 #:
-#: A thread-local stands in for the interpreter-owned setting the session clock will carry
-#: (the seam report's core request): two different zones interleaved on one thread would each
-#: install theirs at import, so only one session per thread is exact.
+#: ``datetime`` and ``time`` read it from the value classes, which carry no interpreter, so it
+#: lives on the thread. The interpreter installs its own session's zone at every entry point
+#: (``Interpreter.run_module`` and each generator resume), so two sessions interleaved on one
+#: thread each see the zone their checkout named.
 _SESSION_ZONE = threading.local()
 
 
-def _current_zone() -> _Zone | None:
+def _current_zone() -> Any:
     return getattr(_SESSION_ZONE, "zone", None)
 
 
-def _install_session_zone(interp: Any) -> None:
-    """Resolve the session's ``timezone`` setting for the thread that imports the module.
+def resolve_session_zone(value: Any) -> Any:
+    """Validate a checkout's ``timezone`` argument, as ``datetime.md`` promises it is refused.
 
-    The session clock owns the setting; until the checkout hands it over, this reads the
-    ``session_zone`` attribute the interpreter will carry and falls back to UTC.
+    The result is what ``Interpreter.session_zone`` carries: ``None`` for UTC (the default), an
+    IANA name, or an ``(offset_seconds, name)`` pair for a fixed offset.
     """
-    name = getattr(interp, "session_zone", None)
-    if name is None or name == "UTC":
-        _SESSION_ZONE.zone = None
-        return
-    try:
-        _SESSION_ZONE.zone = _Zone(name)
-    except KeyError as exc:
-        # datetime.md: an unknown IANA name is refused when the session is checked out.
-        raise ValueError(f"unknown timezone {name!r}") from exc
+    if value is None or value == "utc" or value == "UTC":
+        return None
+    if isinstance(value, str):
+        try:
+            import zoneinfo
+
+            zoneinfo.ZoneInfo(value)
+        except (KeyError, ValueError, OSError) as exc:
+            raise ValueError(f"unknown timezone {value!r}") from exc
+        return value
+    if isinstance(value, dict):
+        offset = value.get("offset_seconds")
+        name = value.get("name")
+        if not isinstance(offset, int) or isinstance(offset, bool):
+            raise TypeError("timezone offset_seconds must be an int")
+        if name is not None and not isinstance(name, str):
+            raise TypeError("timezone name must be a str")
+        if not -_MAX_TIMEZONE_OFFSET <= offset <= _MAX_TIMEZONE_OFFSET:
+            raise ValueError(
+                f"timezone offset_seconds must be within {-_MAX_TIMEZONE_OFFSET}..="
+                f"{_MAX_TIMEZONE_OFFSET}, got {offset}"
+            )
+        extra = set(value) - {"offset_seconds", "name"}
+        if extra:
+            raise TypeError(f"timezone has no key {sorted(extra)[0]!r}")
+        return (offset, name)
+    raise TypeError(
+        "timezone must be 'utc', an IANA zone name or {'offset_seconds': int, 'name': str}"
+    )
+
+
+#: Resolved zones, keyed by the checkout's setting, so each session resolves the database once.
+_ZONE_CACHE: dict[Any, Any] = {}
+
+
+def _zone_for(spec: Any) -> Any:
+    if spec is None:
+        return None
+    if spec in _ZONE_CACHE:
+        return _ZONE_CACHE[spec]
+    zone = _FixedZone(*spec) if isinstance(spec, tuple) else _Zone(spec)
+    _ZONE_CACHE[spec] = zone
+    return zone
+
+
+def _install_session_zone(interp: Any) -> None:
+    """Put the session's ``timezone`` setting in force for the thread about to run its code."""
+    spec = getattr(interp, "session_zone", None)
+    _SESSION_ZONE.zone = _zone_for(spec)
+
+
+def _adopt_session_zone(interp: Any) -> None:
+    """Install the zone now, and again at every later entry point the interpreter runs."""
+    interp.session_zone_installer = _install_session_zone
+    _install_session_zone(interp)
 
 
 def _local_offset(ordinal: int, hour: int, minute: int, second: int) -> int:
@@ -3742,7 +3826,7 @@ def _sleep(interp: Any, *args: Any, **kwargs: Any) -> None:
 
 
 def build_datetime(interp: Any) -> SandboxModule:
-    _install_session_zone(interp)
+    _adopt_session_zone(interp)
     attrs = {
         "date": klass(interp, "date", _Date),
         "datetime": klass(interp, "datetime", _DateTime),
@@ -3778,7 +3862,7 @@ def _register_named_tuple(interp: Any) -> None:
 
 def build_time(interp: Any) -> SandboxModule:
     _register_named_tuple(interp)
-    _install_session_zone(interp)
+    _adopt_session_zone(interp)
     timezone_west, altzone_west, daylight, tzname = _time_constants()
     attrs: dict[str, Any] = {
         "timezone": timezone_west,

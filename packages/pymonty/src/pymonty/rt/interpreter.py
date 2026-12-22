@@ -145,11 +145,20 @@ class Interpreter:
     """One sandboxed session's evaluator."""
 
     def __init__(
-        self, program: Any, sink: Any, external_lookup: dict[str, Any], limits: Any = None
+        self,
+        program: Any,
+        sink: Any,
+        external_lookup: dict[str, Any],
+        limits: Any = None,
+        session_zone: Any = None,
     ) -> None:
         self.program = program
         self.sink = sink
         self.external_lookup = external_lookup
+        # The checkout's ``timezone=``: ``None`` is UTC, an IANA name, or ``(offset, name)``.
+        # ``session_zone_installer`` is set by the ``datetime``/``time`` builders, which read it.
+        self.session_zone = session_zone
+        self.session_zone_installer: Any = None
         self.builtins: dict[str, Any] = {}
         self.object_class = make_object_class()
         self._modules: dict[str, Any] = {}
@@ -168,6 +177,9 @@ class Interpreter:
         self.native_classes: dict[type, NativeClass] = {
             value.cls: value for value in self.builtins.values() if isinstance(value, NativeClass)
         }
+        # A generator expression is a generator to a snippet: it answers ``types.GeneratorType``
+        # and ``type()`` the way a generator function's does, though it runs without a thread.
+        self.native_classes[_GeneratedExpression] = self.native_classes[SandboxGenerator]
         self._externals: dict[str, Any] = {}
         self._generators: weakref.WeakSet[Any] = weakref.WeakSet()
         # Phase P3 captures: when on, every park records a Suspension on this list.
@@ -194,6 +206,7 @@ class Interpreter:
         body = self.program.module["body"]
         outer = self._execution_depth == 0
         if outer:
+            self.sync_session_zone()
             self.resources.on_feed_start()
             self.resources.on_execution_start()
         self._execution_depth += 1
@@ -203,6 +216,17 @@ class Interpreter:
             self._execution_depth -= 1
             if outer:
                 self.resources.on_execution_stop()
+
+    def sync_session_zone(self) -> None:
+        """Let the stdlib put this session's ``timezone=`` in force before sandbox code runs.
+
+        The ``datetime``/``time`` builders read one thread-wide zone, so each session installs
+        its own at every entry point: two sessions interleaved on one thread then each read the
+        zone their checkout named rather than whichever imported the module last.
+        """
+        installer = self.session_zone_installer
+        if installer is not None:
+            installer(self)
 
     def _exec_module(self, body: list[Node], frame: Frame) -> Any:
         # Monty's REPL feeds return the value of the snippet's last expression statement and
@@ -1401,6 +1425,7 @@ class Interpreter:
     def run_generator_body(self, channel: Any) -> Any:
         """Run a generator function's body to completion in its hand-off thread."""
         function = channel.func
+        self.sync_session_zone()
         self.depth += 1
         if self.depth > self.max_depth:
             self.depth -= 1
@@ -2172,7 +2197,7 @@ class Interpreter:
                 return any(klass is cls for klass in obj.cls.mro)
             return False
         if isinstance(cls, NativeClass):
-            return isinstance(obj, cls.cls)
+            return isinstance(obj, cls.cls) or self.native_classes.get(type(obj)) is cls
         if isinstance(cls, type):
             if isinstance(obj, SandboxInstance):
                 return False

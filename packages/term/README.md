@@ -46,6 +46,7 @@ need the foundation can depend on `ctx-term` alone.
 - **Renderers** — Markdown; an HTML + CSS subset (including flex/grid layout
   and structural pseudo-classes) rendered to styled rows; LaTeX math,
   including display grids for matrices, cases, aligned systems, and radicals;
+  Mermaid flowcharts and sequence diagrams as box-drawing text;
   generated diffs in unified, card and side-by-side shapes (theme-tinted,
   wrap-aware, with folded unchanged runs); generative UI (a model-streamed
   declarative program with `$variables`, `@functions` and keyboard-operated
@@ -146,7 +147,7 @@ examples for every public symbol):
 - [API reference index](docs/api-reference.md) — every public symbol, exception, and environment variable in one index
 - [Terminal & clipboard](docs/terminal.md), [keys](docs/keys.md), [painting](docs/painting.md), [text & layout](docs/text-and-layout.md)
 - [Widgets](docs/widgets.md), [menu](docs/menu.md), [chrome](docs/chrome.md)
-- [Markdown](docs/markdown.md), [HTML](docs/html.md), [LaTeX](docs/latex.md), [diffs](docs/diff.md), [tables](docs/table.md), [generative UI](docs/genui.md) and [its system prompt](docs/genui-prompt.md), [graphics](docs/graphics.md)
+- [Markdown](docs/markdown.md), [HTML](docs/html.md), [LaTeX](docs/latex.md), [Mermaid](docs/mermaid.md), [diffs](docs/diff.md), [tables](docs/table.md), [generative UI](docs/genui.md) and [its system prompt](docs/genui-prompt.md), [graphics](docs/graphics.md)
 - [Gallery](docs/gallery.md) — every renderer on one screen, with captured frames
 - [Performance](docs/performance.md) — the benchmark harness, its fixtures, and measured before/after numbers, against `rich` and `textual` too
 
@@ -171,6 +172,7 @@ examples for every public symbol):
 | [`genui`](src/ctx/term/genui/__init__.py) | Generative UI: streaming parser/evaluator for model-composed programs (`Col`/`Slider`/`Chart`…), cell renderer, keyboard runtime, fenced-segment split, system prompts — a package, one module per stage ([docs](docs/genui.md#package-layout)) |
 | [`html`](src/ctx/term/html/__init__.py) | HTML + CSS subset — including flex/grid layout and pseudo-classes — rendered to rows |
 | [`latex`](src/ctx/term/latex/__init__.py) | TeX math converted and laid out as a grid (matrices, cases, aligned, display radicals) |
+| [`mermaid`](src/ctx/term/mermaid/__init__.py) | Native text renderer for Mermaid flowcharts and sequence diagrams (registered as a markdown fence renderer) |
 | [`graphics`](src/ctx/term/graphics/__init__.py) | Half-block, quadrant, braille, and pixel-protocol (sixel/kitty/iTerm2) image cells, GIFs (optional; requires the `graphics` extra) |
 | [`fuzzy`](src/ctx/term/fuzzy.py) | Subsequence matching for completions and pickers |
 | [`clipboard`](src/ctx/term/clipboard.py) | OSC 52 and platform-native copy |

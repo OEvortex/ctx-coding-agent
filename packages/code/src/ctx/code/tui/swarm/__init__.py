@@ -12,6 +12,7 @@ agent harness: this is layout and keys, testable without a model.
 from __future__ import annotations
 
 from .board import MIN_COLS, MIN_ROWS, SwarmBoard
+from .controller import SwarmPage
 from .helpers import (
     STATE_ORDER,
     STATE_WORD,
@@ -37,6 +38,7 @@ __all__ = [
     "MemberView",
     "PostView",
     "SwarmBoard",
+    "SwarmPage",
     "SwarmView",
     "duration",
     "person_style",

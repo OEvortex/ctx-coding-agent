@@ -553,8 +553,12 @@ def test_an_arrow_scrolls_a_few_lines_rather_than_a_screen():
     app.viewport.scroll.bottom()
     app._handle_key("up")
     assert app.viewport.scroll == 3
+    # ``down`` in an empty composer opens the shell page, so scrolling back
+    # down needs a composer with a line to move through (or the wheel).
+    app._input = "x"
     app._handle_key("down")
     assert app.viewport.scroll == 0
+    app._input = ""
     app._handle_key("pageup")
     assert app.viewport.scroll > 3
 
