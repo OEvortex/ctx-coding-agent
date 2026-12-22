@@ -383,7 +383,8 @@ def test_io_open_is_denied_by_default(monty_run: RunMonty, call: str) -> None:
 OS_MOUNT_CALLS = [
     "os.chdir('x')",
     "os.listdir('.')",
-    "os.walk('.')",
+    # The scan happens at the call, but the reference holds its error for the first step.
+    "list(os.walk('.'))",
     "os.stat('x')",
     "os.mkdir('x')",
     "os.makedirs('x')",
