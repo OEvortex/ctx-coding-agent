@@ -20,6 +20,7 @@ import difflib
 import fnmatch
 import html
 import html.entities
+import importlib
 import keyword
 import quopri
 import re
@@ -58,20 +59,30 @@ class PatternError(ValueError):
 class Pattern:
     """A compiled pattern: ``pattern`` and ``flags`` plus the methods ``re.md`` lists."""
 
-    __slots__ = ("_compiled", "_interp")
+    __slots__ = ("_compiled", "_flags", "_interp", "_meter", "_source")
 
-    def __init__(self, compiled: Any, interp: Any) -> None:
+    def __init__(
+        self,
+        compiled: Any,
+        interp: Any,
+        source: Any = None,
+        flags: int | None = None,
+        meter: Any = None,
+    ) -> None:
         self._compiled = compiled
         self._interp = interp
+        self._source = compiled.pattern if source is None else source
+        self._flags = compiled.flags if flags is None else flags
+        self._meter = meter
 
     # -- attributes
     @property
     def pattern(self) -> Any:
-        return self._compiled.pattern
+        return self._source
 
     @property
     def flags(self) -> int:
-        return self._compiled.flags
+        return self._flags
 
     # -- identity
     def __repr__(self) -> str:
@@ -100,23 +111,30 @@ class Pattern:
         start = _position(self._interp, pos)
         stop = _position(self._interp, endpos)
         subject = self._subject(string)
-        start, stop = _clamped(start, stop, len(subject))
-        if start is None:
+        span = _clamped(start, stop, len(subject))
+        if span is None:
             return None
-        found = getattr(self._compiled, how)(subject, start, stop)
+        begin, finish = span
+        self._guard(subject, begin, finish, how)
+        found = getattr(self._compiled, how)(subject, begin, finish)
         return None if found is None else Match(found, self, string)
 
     # -- scanning
     def findall(self, string: Any) -> Any:
-        return self._compiled.findall(self._subject(string))
+        subject = self._subject(string)
+        self._guard_scan(subject)
+        return self._compiled.findall(subject)
 
     def finditer(self, string: Any) -> Any:
         subject = self._subject(string)
+        self._guard_scan(subject)
         return [Match(found, self, string) for found in self._compiled.finditer(subject)]
 
     def split(self, string: Any, maxsplit: Any = 0) -> Any:
         subject = self._subject(string)
-        return self._compiled.split(subject, _count(self._interp, maxsplit))
+        limit = _count(self._interp, maxsplit)
+        self._guard_scan(subject)
+        return self._compiled.split(subject, limit)
 
     def sub(self, repl: Any, string: Any, count: Any = 0) -> Any:
         return self._substitute(repl, string, count)
@@ -126,10 +144,12 @@ class Pattern:
         template = bytes(repl) if isinstance(repl, bytearray) else repl
         if isinstance(template, str | bytes):
             subject = self._subject(string)
+            self._guard_scan(subject)
             return _host_call(self._compiled.sub, template, subject, limit)
         if not _is_callable(self._interp, template):
             raise TypeError(_need_bytes(self._interp, template))
         subject = self._subject(string)
+        self._guard_scan(subject)
         empty = b"" if isinstance(self.pattern, bytes) else ""
 
         def replace(found: Any) -> Any:
@@ -138,15 +158,28 @@ class Pattern:
 
         return _host_call(self._compiled.sub, replace, subject, limit)
 
+    # -- the backtrack guard
+    def _guard(self, subject: Any, start: int, stop: int, how: str) -> None:
+        """Meter one search, for the patterns the reference's engine would backtrack on."""
+        if self._meter is not None:
+            self._meter.search(
+                subject, start, stop, anchored=how != "search", whole=how == "fullmatch"
+            )
+
+    def _guard_scan(self, subject: Any) -> None:
+        """Meter a whole ``findall``/``finditer``/``split``/``sub`` scan."""
+        if self._meter is not None:
+            self._meter.scan_all(subject)
+
     # -- coercion
     def _subject(self, string: Any) -> Any:
         """The subject bytes or text, checked against the pattern's own kind."""
         if isinstance(string, str):
-            if isinstance(self.pattern, bytes):
+            if isinstance(self._source, bytes):
                 raise TypeError("cannot use a bytes pattern on a string-like object")
             return string
         if isinstance(string, bytes | bytearray):
-            if not isinstance(self.pattern, bytes):
+            if not isinstance(self._source, bytes):
                 raise TypeError("cannot use a string pattern on a bytes-like object")
             return bytes(string)
         raise TypeError(
@@ -201,16 +234,14 @@ class Match:
         return repr(self._match)
 
 
-def _clamped(pos: int, endpos: int, length: int) -> tuple[int, int] | tuple[None, None]:
+def _clamped(pos: int, endpos: int, length: int) -> tuple[int, int] | None:
     """``pos``/``endpos`` clamped into ``0..length``; ``None`` when ``pos`` is past ``endpos``."""
 
     def clamp(offset: int) -> int:
         return min(max(offset, 0), length)
 
     start, stop = clamp(pos), clamp(endpos)
-    if start > stop:
-        return None, None
-    return start, stop
+    return None if start > stop else (start, stop)
 
 
 def _flags_value(interp: Any, flags: Any) -> int:
@@ -263,17 +294,445 @@ def _host_call(method: Any, *args: Any) -> Any:
         raise PatternError(str(exc)) from None
 
 
+#: Unicode's ``White_Space`` property as a character-class body, which is what ``\s`` means in the
+#: reference (``re.md``: it does not match ``\x1c``-``\x1f``, which CPython's ``\s`` does).
+_SPACE_BODY = "\\t\\n\\v\\f\\r \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000"
+
+#: The same set as characters, for the backtrack meter's ``CATEGORY_SPACE``.
+_SPACE_CHARS = frozenset(
+    "\t\n\x0b\x0c\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008"
+    "\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
+
+#: Longest subject the backtrack meter runs over: past this a Python recursion would reach the host
+#: recursion limit before the backtrack limit, so the guard stands down (see the report).
+_METER_MAX_SUBJECT = 512
+
+#: ``re.md``: "When the backtracking engine exceeds its limit of 1,000,000 backtracks in one
+#: search". The meter below spends one unit per failed alternative, as the engine does.
+_MAX_BACKTRACKS = 1_000_000
+
+
+def _rewrite_whitespace(source: str) -> str:
+    r"""Replace ``\s``/``\S`` with the reference's ``White_Space`` set.
+
+    Monty's engine reads ``\s`` as Unicode's ``White_Space`` property; the host engine adds the
+    file separators ``\x1c``-``\x1f``. Rewriting the class is what closes that gap, and
+    character classes are rewritten too, since ``[\s]`` is the same set in brackets.
+    """
+    out: list[str] = []
+    index = 0
+    while index < len(source):
+        char = source[index]
+        if char == "\\" and index + 1 < len(source):
+            escape = source[index + 1]
+            if escape == "s":
+                out.append(f"[{_SPACE_BODY}]")
+            elif escape == "S":
+                out.append(f"[^{_SPACE_BODY}]")
+            else:
+                out.append(source[index : index + 2])
+            index += 2
+            continue
+        if char == "[":
+            end = _class_end(source, index)
+            if end is None:
+                out.append(source[index:])
+                break
+            out.append(_rewrite_class(source[index + 1 : end]))
+            index = end + 1
+            continue
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def _class_end(source: str, start: int) -> int | None:
+    """The index of the ``]`` closing the class at ``start``, or ``None`` if it never closes."""
+    index = start + 1
+    if index < len(source) and source[index] == "^":
+        index += 1
+    if index < len(source) and source[index] == "]":
+        index += 1
+    while index < len(source):
+        if source[index] == "\\":
+            index += 2
+            continue
+        if source[index] == "]":
+            return index
+        index += 1
+    return None
+
+
+def _rewrite_class(body: str) -> str:
+    """Rewrite one bracket expression's body, keeping its negation and membership."""
+    negated = body.startswith("^")
+    if negated:
+        body = body[1:]
+    pieces: list[str] = []
+    has_nonspace = False
+    index = 0
+    while index < len(body):
+        char = body[index]
+        if char == "\\" and index + 1 < len(body):
+            escape = body[index + 1]
+            if escape == "s":
+                pieces.append(_SPACE_BODY)
+            elif escape == "S":
+                has_nonspace = True
+            else:
+                pieces.append(body[index : index + 2])
+            index += 2
+            continue
+        pieces.append(char)
+        index += 1
+    other = "".join(pieces)
+    other_class = f"[{other}]" if other else None
+    if not has_nonspace:
+        return ("[^" if negated else "[") + other + "]"
+    if negated:
+        # ``[^other\S]`` is the White_Space characters ``other`` does not name.
+        if other_class is None:
+            return f"[{_SPACE_BODY}]"
+        return f"(?:(?!{other_class})[{_SPACE_BODY}])"
+    if other_class is None:
+        return f"[^{_SPACE_BODY}]"
+    return f"(?:[^{_SPACE_BODY}]|{other_class})"
+
+
+class _Budget:
+    """The backtrack budget of one search."""
+
+    __slots__ = ("left",)
+
+    def __init__(self) -> None:
+        self.left = _MAX_BACKTRACKS
+
+    def spend(self) -> None:
+        self.left -= 1
+        if self.left < 0:
+            raise PatternError("backtrack limit exceeded")
+
+
+class BacktrackMeter:
+    """Counts the backtracking work of one search and refuses at ``re.md``'s limit.
+
+    The host engine has no limit of its own, so this port meters the patterns the reference's
+    backtracking engine actually runs (lookarounds, backreferences and conditionals — everything
+    else goes to its DFA) and raises before the host engine is asked to run them.
+    """
+
+    __slots__ = ("budget", "dotall", "ignorecase", "multiline", "ops", "tree")
+
+    def __init__(self, ops: Any, flags: int) -> None:
+        self.ops = ops
+        self.ignorecase = bool(flags & _IGNORECASE)
+        self.multiline = bool(flags & _MULTILINE)
+        self.dotall = bool(flags & _DOTALL)
+        self.budget = _Budget()
+        self.tree: Any = None
+
+    # -- the scans
+    def search(self, subject: Any, start: int, stop: int, *, anchored: bool, whole: bool) -> None:
+        text = _meter_text(subject)
+        if len(text) > _METER_MAX_SUBJECT:
+            return
+        limit = min(stop, len(text))
+        starts = (min(start, limit),) if anchored or whole else range(min(start, limit), limit + 1)
+        for pos in starts:
+            end = self.sequence(self.tree, 0, text, pos, limit, {})
+            if end is not None and not whole:
+                return
+            if end is not None and end == limit:
+                return
+
+    def scan_all(self, subject: Any) -> None:
+        text = _meter_text(subject)
+        if len(text) > _METER_MAX_SUBJECT:
+            return
+        limit = len(text)
+        pos = 0
+        while pos <= limit:
+            end = self.sequence(self.tree, 0, text, pos, limit, {})
+            if end is None:
+                pos += 1
+                continue
+            self.budget.spend()
+            pos = end if end > pos else end + 1
+
+    # -- the matcher
+    def sequence(
+        self, tokens: Any, index: int, text: str, pos: int, stop: int, groups: dict[int, Any]
+    ) -> int | None:
+        for end in self.ends(tokens, index, text, pos, stop, groups):
+            return end
+        return None
+
+    def ends(self, tokens: Any, index: int, text: str, pos: int, stop: int, groups: Any) -> Any:
+        """Every end position the token list can reach from ``pos``, spending a unit each try."""
+        if index == len(tokens):
+            yield pos
+            return
+        op, av = tokens[index]
+        for end in self.token(op, av, text, pos, stop, groups):
+            yield from self.ends(tokens, index + 1, text, end, stop, groups)
+            self.budget.spend()
+
+    def token(self, op: Any, av: Any, text: str, pos: int, stop: int, groups: Any) -> Any:
+        ops = self.ops
+        if op is ops.LITERAL:
+            if pos < stop and self.same(text[pos], av):
+                yield pos + 1
+            return
+        if op is ops.NOT_LITERAL:
+            if pos < stop and not self.same(text[pos], av):
+                yield pos + 1
+            return
+        if op is ops.ANY:
+            if pos < stop and (self.dotall or text[pos] != "\n"):
+                yield pos + 1
+            return
+        if op is ops.IN:
+            if pos < stop and self.in_set(av, text[pos]):
+                yield pos + 1
+            return
+        if op is ops.BRANCH:
+            for branch in av[1]:
+                yield from self.ends(branch, 0, text, pos, stop, groups)
+            return
+        if op is ops.SUBPATTERN:
+            group, _add, _drop, sub = av
+            for end in self.ends(sub, 0, text, pos, stop, groups):
+                groups[group] = (pos, end)
+                yield end
+            return
+        if op is ops.MAX_REPEAT or op is ops.MIN_REPEAT:
+            low, high, sub = av
+            yield from self.repeats(sub, 0, low, high, text, pos, stop, groups)
+            return
+        if op is ops.AT:
+            if self.anchor(av, text, pos, stop):
+                yield pos
+            return
+        if op is ops.GROUPREF:
+            span = groups.get(av)
+            if span is not None:
+                start, end = span
+                if self.equal(text, pos, text[start:end], stop):
+                    yield pos + (end - start)
+            return
+        if op is ops.ASSERT:
+            if self.sequence(av[1], 0, text, pos, stop, groups) is not None:
+                yield pos
+            return
+        if op is ops.ASSERT_NOT:
+            if self.sequence(av[1], 0, text, pos, stop, groups) is None:
+                yield pos
+            return
+
+    def repeats(
+        self,
+        sub: Any,
+        count: int,
+        low: int,
+        high: int,
+        text: str,
+        pos: int,
+        stop: int,
+        groups: Any,
+    ) -> Any:
+        """Every end position of ``sub`` repeated ``low..high`` times from ``pos``."""
+        if count >= low:
+            yield pos
+        if count == high:
+            return
+        for end in self.ends(sub, 0, text, pos, stop, groups):
+            if end == pos:
+                continue
+            yield from self.repeats(sub, count + 1, low, high, text, end, stop, groups)
+
+    # -- character and anchor predicates
+    def same(self, char: str, literal: Any) -> bool:
+        if self.ignorecase:
+            return char.casefold() == literal_char(literal).casefold()
+        return char == literal_char(literal)
+
+    def equal(self, text: str, pos: int, target: str, stop: int) -> bool:
+        chunk = text[pos : pos + len(target)]
+        if self.ignorecase:
+            return chunk.casefold() == target.casefold()
+        return chunk == target
+
+    def in_set(self, items: Any, char: str) -> bool:
+        ops = self.ops
+        negated = False
+        matched = False
+        for op, av in items:
+            if op is ops.NEGATE:
+                negated = True
+            elif op is ops.LITERAL:
+                matched = matched or self.same(char, av)
+            elif op is ops.RANGE:
+                code = ord(char)
+                folded = ord(char.casefold()) if self.ignorecase else code
+                matched = matched or av[0] <= code <= av[1] or av[0] <= folded <= av[1]
+            elif op is ops.CATEGORY:
+                matched = matched or self.category(av, char)
+        return matched != negated
+
+    def category(self, kind: Any, char: str) -> bool:
+        ops = self.ops
+        if kind is ops.CATEGORY_SPACE:
+            return char in _SPACE_CHARS
+        if kind is ops.CATEGORY_NOT_SPACE:
+            return char not in _SPACE_CHARS
+        if kind is ops.CATEGORY_DIGIT:
+            return char.isdigit()
+        if kind is ops.CATEGORY_NOT_DIGIT:
+            return not char.isdigit()
+        if kind is ops.CATEGORY_WORD:
+            return char.isalnum() or char == "_"
+        if kind is ops.CATEGORY_NOT_WORD:
+            return not (char.isalnum() or char == "_")
+        if kind is ops.CATEGORY_LINEBREAK:
+            return char == "\n"
+        return char != "\n"
+
+    def anchor(self, kind: Any, text: str, pos: int, stop: int) -> bool:
+        ops = self.ops
+        if kind is ops.AT_BEGINNING:
+            return pos == 0 or (self.multiline and text[pos - 1] == "\n")
+        if kind is ops.AT_BEGINNING_STRING:
+            return pos == 0
+        if kind is ops.AT_END:
+            if self.multiline:
+                return pos == stop or text[pos] == "\n"
+            return pos == stop or (pos == stop - 1 and text[pos] == "\n")
+        if kind is ops.AT_END_STRING:
+            return pos == stop
+        before = pos > 0 and _is_word(text[pos - 1])
+        after = pos < stop and _is_word(text[pos])
+        if kind is ops.AT_BOUNDARY:
+            return before != after
+        return before == after
+
+
+def literal_char(literal: Any) -> str:
+    return chr(literal) if isinstance(literal, int) else literal
+
+
+def _is_word(char: str) -> bool:
+    return char.isalnum() or char == "_"
+
+
+def _meter_text(subject: Any) -> str:
+    return subject.decode("latin-1") if isinstance(subject, bytes) else subject
+
+
+def _meter_for(source: Any, flags: int) -> Any:
+    """A :class:`BacktrackMeter` for a pattern the reference's engine would backtrack on."""
+    try:
+        constants = importlib.import_module("re._constants")
+        parser = importlib.import_module("re._parser")
+    except ImportError:  # pragma: no cover - ``re._parser`` has existed since 3.11
+        return None
+    try:
+        tree = parser.parse(source, flags & (re.I | re.M | re.S | re.X | re.U))
+    except Exception:  # the host engine reports the pattern error itself
+        return None
+    if not _meterable(tree, constants):
+        return None
+    meter = BacktrackMeter(constants, flags)
+    meter.tree = tree
+    return meter
+
+
+def _meterable(tree: Any, ops: Any) -> bool:
+    """Whether the meter can follow this pattern, and whether it can blow up on it.
+
+    The reference guards the patterns its backtracking engine runs (lookarounds, backreferences,
+    conditionals); everything else goes to its DFA, which cannot explode. This port's host engine
+    has no DFA, so the same nested-repeat shapes would run unbounded here — the meter covers both
+    cases and the report records the difference.
+    """
+    nodes = list(_nodes(tree, ops))
+    kinds = {op for op, _ in nodes}
+    supported = {
+        ops.LITERAL,
+        ops.NOT_LITERAL,
+        ops.ANY,
+        ops.IN,
+        ops.BRANCH,
+        ops.SUBPATTERN,
+        ops.MAX_REPEAT,
+        ops.MIN_REPEAT,
+        ops.AT,
+        ops.GROUPREF,
+        ops.ASSERT,
+        ops.ASSERT_NOT,
+        ops.CATEGORY,
+        ops.RANGE,
+        ops.NEGATE,
+    }
+    if kinds - supported:
+        return False
+    if any(op is ops.ASSERT and av[0] < 0 for op, av in nodes):
+        return False
+    anchors = {av for op, av in nodes if op is ops.AT}
+    allowed_anchors = {
+        ops.AT_BEGINNING,
+        ops.AT_BEGINNING_STRING,
+        ops.AT_END,
+        ops.AT_END_STRING,
+        ops.AT_BOUNDARY,
+        ops.AT_NON_BOUNDARY,
+    }
+    if anchors - allowed_anchors:
+        return False
+    repeats = {ops.MAX_REPEAT, ops.MIN_REPEAT}
+    return any(op in repeats and _nests(av, ops) for op, av in nodes)
+
+
+def _nests(repeat: Any, ops: Any) -> bool:
+    """Whether a repetition's body repeats again, or branches, which is what lets it blow up."""
+    inner = list(_nodes(repeat[2], ops))
+    repeats = {ops.MAX_REPEAT, ops.MIN_REPEAT}
+    return any(op in repeats or op is ops.BRANCH for op, _ in inner)
+
+
+def _nodes(tree: Any, ops: Any) -> Any:
+    for op, av in tree:
+        yield op, av
+        if op is ops.SUBPATTERN:
+            yield from _nodes(av[3], ops)
+        elif op is ops.MAX_REPEAT or op is ops.MIN_REPEAT:
+            yield from _nodes(av[2], ops)
+        elif op is ops.BRANCH:
+            for branch in av[1]:
+                yield from _nodes(branch, ops)
+        elif op is ops.ASSERT or op is ops.ASSERT_NOT:
+            yield from _nodes(av[1], ops)
+        elif op is ops.GROUPREF_EXISTS:
+            yield from _nodes(av[1], ops)
+            yield from _nodes(av[2], ops)
+        elif op is ops.ATOMIC_GROUP:
+            yield from _nodes(av, ops)
+
+
 def _compile_source(interp: Any, source: Any, flags: int) -> Pattern:
     keep = flags & _SUPPORTED_FLAGS
     if isinstance(source, str):
         # ``re.md``: ``ASCII`` is accepted but has no effect on a str pattern, and host ``re``
         # refuses to combine it with the UNICODE bit every str pattern carries.
         keep = (keep & ~_ASCII) | re.UNICODE
+        prepared = _rewrite_whitespace(source)
+    else:
+        prepared = source
     try:
-        compiled = re.compile(source, keep)
+        compiled = re.compile(prepared, keep)
     except re.error as exc:
         raise PatternError(str(exc)) from None
-    return Pattern(compiled, interp)
+    return Pattern(compiled, interp, source, flags, _meter_for(prepared, keep))
 
 
 def _resolve(interp: Any, pattern: Any, flags: Any) -> Pattern:
@@ -554,11 +1013,54 @@ def build_difflib(interp: Any) -> SandboxModule:
     return module("difflib", attrs)
 
 
-_SHLEX_NAMES = ["split", "quote", "join", "shlex"]
+#: Names on a ``shlex`` instance that hold the host stream it reads from.
+_SHLEX_HIDDEN = frozenset({"infile", "instream", "source"})
+
+
+class Shlex:
+    """``shlex.shlex`` with the host stream it reads from kept out of reach.
+
+    CPython's lexer holds an ``instream``: on the host that is a ``StringIO``, a host object. The
+    tokenizer itself is the reference's own code, so only that attribute is cut.
+    """
+
+    __slots__ = ("_lexer",)
+
+    def __init__(
+        self,
+        instream: Any = None,
+        infile: Any = None,
+        posix: Any = False,
+        punctuation_chars: Any = False,
+    ) -> None:
+        object.__setattr__(
+            self, "_lexer", shlex.shlex(instream, infile, bool(posix), punctuation_chars)
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        if name in _SHLEX_HIDDEN:
+            raise AttributeError(name)
+        return getattr(self._lexer, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in _SHLEX_HIDDEN:
+            raise AttributeError(name)
+        setattr(self._lexer, name, value)
+
+    def __iter__(self) -> Any:
+        return iter(self._lexer)
+
+    def __next__(self) -> Any:
+        return next(self._lexer)
+
+    def __repr__(self) -> str:
+        return repr(self._lexer)
 
 
 def build_shlex(interp: Any) -> SandboxModule:
-    return module("shlex", expose(interp, shlex, _SHLEX_NAMES))
+    attrs = expose(interp, shlex, ["split", "quote", "join"])
+    attrs["shlex"] = klass(interp, "shlex", Shlex)
+    return module("shlex", attrs)
 
 
 _QUOPRI_NAMES = ["encode", "decode", "encodestring", "decodestring"]

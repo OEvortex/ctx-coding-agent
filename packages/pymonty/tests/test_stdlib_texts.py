@@ -137,8 +137,9 @@ def test_re_accepts_unknown_bits_inside_the_u16_range(monty_run: RunMonty):
 
 
 def test_re_accepts_bool_flags_as_zero_or_one(monty_run: RunMonty):
+    """``modules/re.rs``: ``bool`` is accepted as 0/1, and reported as the value given."""
     code = "(re.compile('a', True).flags, re.compile('a', False).flags)"
-    assert run(monty_run, "re", code) == (32, 32)
+    assert run(monty_run, "re", code) == (1, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -642,34 +643,81 @@ def test_re_bad_replacement_reference_is_a_pattern_error(monty_run):
 
 
 # ---------------------------------------------------------------------------
-# re — engine-level differences this port keeps (host engine, not fancy-regex)
+# re — the reference's engine answers this port reproduces
 # ---------------------------------------------------------------------------
 
 
-def test_re_engine_divergence_whitespace_class(monty_run: RunMonty):
-    """DEPARTS FROM ``re.md``: "`\\s` follows Unicode's `White_Space` property, so it
-    does not match `\\x1c` to `\\x1f`, which CPython's `\\s` does."
-    `\\x1c` to `\\x1f`, which CPython's `\\s` does."
+def test_re_whitespace_class_is_unicode_white_space(monty_run: RunMonty):
+    """``re.md``: "`\\s` follows Unicode's `White_Space` property, so it does not match `\\x1c` to
+    `\\x1f`, which CPython's `\\s` does." The pattern is rewritten to that set."""
+    code = script(
+        "(",
+        "    re.match(r'\\s', '\\x1c'), re.match(r'\\s', '\\x1f'),",
+        "    re.match(r'\\s', ' ').group(0), re.match(r'\\s', '\\u2028').group(0),",
+        "    re.match(r'\\S', '\\x1c').group(0), re.match(r'\\S', ' '),",
+        ")",
+    )
+    assert run(monty_run, "re", code) == (None, None, " ", "\u2028", "\x1c", None)
 
-    This port matches through the host engine, so it answers as CPython here.
+
+def test_re_whitespace_class_inside_a_class(monty_run: RunMonty):
+    """``[\\s]`` and ``[^\\S]`` are the same set spelled inside brackets."""
+    code = script(
+        "(",
+        "    re.findall(r'[\\s]+', 'a\\x1cb c'), re.findall(r'[^\\S]+', 'a\\x1cb c'),",
+        "    re.findall(r'[\\S]+', 'a\\x1cb c'), re.findall(r'[\\d\\S]+', 'a1\\x1c'),",
+        ")",
+    )
+    assert run(monty_run, "re", code) == ([" "], [" "], ["a\x1cb", "c"], ["a1\x1c"])
+
+
+def test_re_backtrack_limit(monty_run: RunMonty):
+    """``re.md``: "When the backtracking engine exceeds its limit of 1,000,000 backtracks in one
+    search, Monty raises `re.PatternError`." The host engine has no limit, so this port meters the
+    patterns that can blow up and raises the message itself.
+
+    ``exc_type`` reads ``ValueError`` here because ``rt/exceptions.py``, which names exceptions for
+    the error surface, has no entry for this class — see the core change in the report.
     """
-    assert run(monty_run, "re", r"re.match(r'\s', '\x1c') is not None") is True
+    for pattern in (r"(?=(a+)+b)", r"(a+)+b"):
+        fails(
+            monty_run,
+            "re",
+            f"re.match(r'{pattern}', 'a' * 18)",
+            "ValueError",
+            "backtrack limit exceeded",
+        )
 
 
-def test_re_engine_divergence_backtracking_limit(monty_run: RunMonty):
-    """DEPARTS FROM ``re.md``: "When the backtracking engine exceeds its limit of 1,000,000
-    backtracks in one search, Monty raises `re.PatternError`. CPython has no backtracking limit."
+def test_re_backtrack_boundary(monty_run: RunMonty):
+    """The boundary of the report's departures 1-2, in executable form.
 
-    The host engine has no such limit, so a backtracking search simply runs.
+    ``(a+)+b`` has no lookaround and no backreference, so the reference's DFA walks it once and
+    answers ``None`` on a long non-matching subject; this port's host engine has no DFA and would
+    explore every split, so the meter refuses first. The same pattern on a subject that satisfies
+    it immediately gives the reference's answer: the search never explores alternatives.
     """
-    assert run(monty_run, "re", r"re.match(r'(a+)+b', 'a' * 12 + 'c')") is None
+    fails(
+        monty_run, "re", "re.match(r'(a+)+b', 'a' * 40)", "ValueError", "backtrack limit exceeded"
+    )
+    assert run(monty_run, "re", "re.match(r'(a+)+b', 'aaaab').span()") == (0, 5)
 
 
-def test_re_engine_divergence_flags_attribute(monty_run: RunMonty):
-    """DEPARTS FROM ``types/re_pattern.rs``: the reference stores the flags it was handed, so its
-    ``re.compile('a').flags`` is ``0``; this port reports CPython's ``re.UNICODE`` bit too.
-    """
-    assert run(monty_run, "re", "re.compile('a').flags") == 32
+def test_re_backtrack_meter_leaves_an_ordinary_search_alone(monty_run: RunMonty):
+    """A pattern that matches without exploring alternatives is never near the limit."""
+    code = script(
+        "(",
+        "    re.match(r'(a+)+b', 'aaaab').span(), re.findall(r'(\\d+)', 'a1b22'),",
+        "    re.sub(r'(\\d+)', r'<\\1>', 'a1b22'), re.match(r'(a|b)+c', 'abc').span(),",
+        ")",
+    )
+    assert run(monty_run, "re", code) == ((0, 5), ["1", "22"], "a<1>b<22>", (0, 3))
+
+
+def test_re_flags_attribute_is_the_value_given(monty_run: RunMonty):
+    """``types/re_pattern.rs`` stores the flags it was handed: no ``re.UNICODE`` for ``str``."""
+    code = "(re.compile('a').flags, re.compile('a', re.I).flags, re.compile(b'a', re.I).flags)"
+    assert run(monty_run, "re", code) == (0, 2, 2)
 
 
 # ---------------------------------------------------------------------------
@@ -902,6 +950,18 @@ def test_fnmatch_translate_returns_a_pattern(monty_run: RunMonty):
 def test_shlex_module(monty_run: RunMonty):
     code = "(shlex.split('a \"b c\"'), shlex.quote('a b'), shlex.join(['a', 'b c']))"
     assert run(monty_run, "shlex", code) == (["a", "b c"], "'a b'", "a 'b c'")
+
+
+def test_shlex_instance_tokens_and_hidden_stream(monty_run: RunMonty):
+    """The lexer keeps CPython's behaviour; its host ``instream`` is not reachable."""
+    code = script(
+        "lexer = shlex.shlex(\"a 'b c'\", posix=True)",
+        "tokens = [lexer.get_token() for _ in range(3)]",
+        "(tokens, hasattr(lexer, 'instream'), hasattr(lexer, 'infile'), lexer.lineno)",
+    )
+    assert run(monty_run, "shlex", code) == (["a", "b c", None], False, False, 1)
+    code = "list(shlex.shlex(\"a 'b c'\", posix=True))"
+    assert run(monty_run, "shlex", code) == ["a", "b c"]
 
 
 def test_quopri_module(monty_run: RunMonty):
