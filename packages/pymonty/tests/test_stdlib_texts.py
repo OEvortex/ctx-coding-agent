@@ -950,11 +950,20 @@ def test_keyword_lists_are_per_session(monty_run: RunMonty):
 
 
 def test_this_module(monty_run: RunMonty):
-    code = "(this.s.splitlines()[0], this.s.splitlines()[-1], isinstance(this.d, dict))"
+    """Vendored ``this``: ``s`` is the ROT13 text and ``d`` the cipher that decodes it."""
+    code = script(
+        "(",
+        "    this.s.splitlines()[0], this.s.splitlines()[-1],",
+        "    len(this.d), this.d['A'], this.c, this.i,",
+        ")",
+    )
     assert run(monty_run, "this", code) == (
-        "Beautiful is better than ugly.",
-        "Namespaces are one honking great idea -- let's do more of those!",
-        True,
+        "Gur Mra bs Clguba, ol Gvz Crgref",
+        "Anzrfcnprf ner bar ubaxvat terng vqrn -- yrg'f qb zber bs gubfr!",
+        52,
+        "N",
+        97,
+        25,
     )
 
 
@@ -1008,14 +1017,14 @@ def test_shlex_module(monty_run: RunMonty):
     assert run(monty_run, "shlex", code) == (["a", "b c"], "'a b'", "a 'b c'")
 
 
-def test_shlex_instance_tokens_and_hidden_stream(monty_run: RunMonty):
-    """The lexer keeps CPython's behaviour; its host ``instream`` is not reachable."""
+def test_shlex_instance_tokens_and_stream(monty_run: RunMonty):
+    """The vendored lexer keeps CPython's behaviour, including its own stream attributes."""
     code = script(
         "lexer = shlex.shlex(\"a 'b c'\", posix=True)",
         "tokens = [lexer.get_token() for _ in range(3)]",
         "(tokens, hasattr(lexer, 'instream'), hasattr(lexer, 'infile'), lexer.lineno)",
     )
-    assert run(monty_run, "shlex", code) == (["a", "b c", None], False, False, 1)
+    assert run(monty_run, "shlex", code) == (["a", "b c", None], True, True, 1)
     code = "list(shlex.shlex(\"a 'b c'\", posix=True))"
     assert run(monty_run, "shlex", code) == ["a", "b c"]
 
@@ -1590,6 +1599,8 @@ def test_text_modules_import_nothing_third_party():
     # fmt: off
     script = textwrap.dedent(
         """
+        import contextlib
+        import io
         import sys
 
         before = set(sys.modules)
@@ -1600,8 +1611,10 @@ def test_text_modules_import_nothing_third_party():
             "difflib", "fnmatch", "shlex", "quopri", "colorsys", "this",
         ]
         session = pymonty.Monty().checkout()
-        for name in names:
-            session.feed_run(f"import {name}")
+        # `this` prints the Zen on import, as CPython's does, so keep it out of this report.
+        with contextlib.redirect_stdout(io.StringIO()):
+            for name in names:
+                session.feed_run(f"import {name}")
         added = set(sys.modules) - before
         stdlib = set(sys.stdlib_module_names)
         print(sorted(

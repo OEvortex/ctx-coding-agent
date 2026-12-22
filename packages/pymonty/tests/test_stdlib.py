@@ -306,10 +306,11 @@ p.tags""",
         "hasattr(unicodedata, 'decomposition')",
         (False, False, False),
     ),
+    # ``this.py`` keeps the Zen ROT13-encoded and decodes it on import, as CPython does.
     (
         "this",
         "this.s.splitlines()[0], len(this.s) > 100",
-        ("Beautiful is better than ugly.", True),
+        ("Gur Mra bs Clguba, ol Gvz Crgref", True),
     ),
     (
         "token",
