@@ -201,13 +201,26 @@ def test_a_called_name_is_answered_as_the_calls_result(session: MontySession):
     assert snap.resume({"return_value": 5}).output == 6
 
 
-def test_each_use_of_an_undefined_name_is_its_own_lookup(session: MontySession):
-    """Nothing is cached: Monty re-asks for the name the next time it is read."""
+def test_an_answered_name_is_cached_in_its_slot(session: MontySession):
+    """Monty caches the answer in the name's own slot, so the next read does not ask again.
+
+    ``crates/monty/src/run_progress.rs::resume_lookup``: "a namespace lookup also caches it in its
+    slot", which is why a host that changes its ``external_lookup`` entry after a read is not
+    observed by later reads (``docs/limitations/host-values.md``).
+    """
     snap = session.feed_start("missing + missing")
     assert isinstance(snap, NameLookupSnapshot)
+    assert snap.resume(value=1).output == 2
+
+
+def test_one_write_of_a_name_does_not_answer_another(session: MontySession):
+    """Two *different* undefined names are two lookups; the cache is per name."""
+    snap = session.feed_start("first + second")
+    assert isinstance(snap, NameLookupSnapshot)
+    assert snap.variable_name == "first"
     second = snap.resume(value=1)
     assert isinstance(second, NameLookupSnapshot)
-    assert second.variable_name == "missing"
+    assert second.variable_name == "second"
     assert second.resume(value=2).output == 3
 
 
