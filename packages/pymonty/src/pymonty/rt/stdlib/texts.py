@@ -1461,18 +1461,16 @@ def _normalizer(interp: Any, host: Any) -> Any:
 
 
 def build_html(interp: Any) -> SandboxModule:
-    """``html`` from the reference's vendored package, with the ``parser`` module beside it.
+    """``html`` from the reference's vendored package.
 
-    The reference ships ``html.parser`` (and its ``_markupbase`` helper) with the package, so the
-    children are built here and cached; the registry table in ``rt/stdlib/__init__.py`` lists them
-    as unsupported, which only a table entry can change (core request #1 in the report).
+    ``html.parser`` is a registry entry of its own, so it is built once and cached per session like
+    every other child the import gate attaches. The module is cached before its own source runs,
+    because that source imports ``html.entities``, whose builder would otherwise reach back here
+    for the parent it is already inside.
     """
     html_module = SandboxModule("html", {})
     interp._modules.setdefault("html", html_module)
     _vendored(interp, "html", html_module)
-    if "html.parser" not in interp._modules:
-        interp._modules["html.parser"] = build_html_parser(interp)
-    html_module.attrs.setdefault("parser", interp._modules["html.parser"])
     return html_module
 
 
