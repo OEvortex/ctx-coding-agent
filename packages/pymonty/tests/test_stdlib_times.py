@@ -596,6 +596,17 @@ import datetime, time
         )
 
 
+def test_strftime_reads_a_bare_tuple_zone_from_the_session():
+    """time.md: a nine-item tuple takes ``%Z``/``%z`` from the session zone's half."""
+    with zoned("Europe/London") as session:
+        assert session.feed_run("""
+import time
+summer = (2024, 6, 15, 12, 30, 0, 5, 167, 1)
+winter = (2024, 1, 15, 12, 30, 0, 0, 15, 0)
+(time.strftime('%Z|%z', summer), time.strftime('%Z|%z', winter))
+""") == ("BST|+0100", "GMT|+0000")
+
+
 def test_session_zone_year_probes_match_cpython():
     """datetime.md: the ends of the civil range raise where CPython's probes do."""
     with zoned("Europe/London") as session:
@@ -676,6 +687,47 @@ child = new_class('Child', bases, exec_body=body)
 )
 """
     assert monty_run(code) == (True, True, True, True, True, True, True)
+
+
+def test_token_module_exports_only_its_own_names(monty_run: RunMonty):
+    """token.md: the vendored table, and nothing from the ``stat``/``errno`` tables beside it."""
+    code = """
+import token
+ns = {}
+exec('from token import *', ns)
+(
+    sorted(k for k in ns if k != '__builtins__') == sorted(token.__all__),
+    len(token.__all__),
+    token.N_TOKENS,
+    hasattr(token, 'S_IFREG'),
+    hasattr(token, 'ENOENT'),
+)
+"""
+    assert monty_run(code) == (True, 76, 69, False, False)
+
+
+def test_types_reports_the_interpreter_type_objects(monty_run: RunMonty):
+    """types.md: each exposed type is the object ``type()`` answers, not a second wrapper."""
+    code = """
+import types
+
+
+def generate():
+    yield 1
+
+
+(
+    types.FunctionType is type(generate),
+    types.GeneratorType is type(generate()),
+    types.BuiltinFunctionType is type(len),
+    types.BuiltinMethodType is types.BuiltinFunctionType,
+    types.ModuleType is type(types),
+    types.NoneType is type(None),
+    types.EllipsisType is type(...),
+    types.NotImplementedType is type(NotImplemented),
+)
+"""
+    assert monty_run(code) == (True, True, True, True, True, True, True, True)
 
 
 # --- time ----------------------------------------------------------------------------------
@@ -925,13 +977,14 @@ import ast
 @pytest.mark.parametrize(
     ("source", "message"),
     [
-        ("'1 + 2'", "malformed node or string"),
-        ("'(lambda: 42)()'", "malformed node or string"),
+        # ast.md: the node's line, not CPython's node repr follows the refusal.
+        ("'1 + 2'", "malformed node or string on line 1"),
+        ("'(lambda: 42)()'", "malformed node or string on line 1"),
         ("42", "malformed node or string"),
     ],
 )
 def test_ast_refusals(monty_run: RunMonty, source: str, message: str):
-    """ast.md: unsupported input is a plain ``ValueError`` with no node representation."""
+    """ast.md: unsupported input is a ``ValueError`` naming the node's line and nothing else."""
     exc_type, text = error(monty_run, f"import ast\nast.literal_eval({source})")
     assert (exc_type, text) == ("ValueError", f"ValueError: {message}")
 

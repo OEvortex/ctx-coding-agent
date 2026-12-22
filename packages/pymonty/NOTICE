@@ -93,6 +93,13 @@ under `crates/monty/stdlib/Lib` (with the patches in its `stdlib/patches`). They
 licence above. Changes from CPython's versions: only the ones the reference's patches make
 (`difflib` never colours its output, since there is no `_colorize` module in the sandbox).
 
+Parts of the `times` seam in `rt/stdlib/times.py` are ports of CPython sources and carry the
+same licence: `token.py` and `stat.py` are the reference sandbox's vendored copies embedded
+verbatim; the `strptime` week arithmetic, its `%z` grammar and its directive table follow
+`Lib/_strptime.py`; `ast.literal_eval` walks CPython's literal grammar in the order
+`Lib/ast.py` does; and `types.resolve_bases`, `prepare_class` and `new_class` are
+`Lib/types.py`'s pure-Python versions over this package's object model.
+
 The `re`, `unicodedata`, `keyword`, `shlex`, `quopri`, `colorsys`, `this`, `json`, `csv`,
 `tomllib`, `base64`, `binascii` and `hashlib` modules in `rt/stdlib/` are not copies: they are
 facades over the CPython standard library the interpreter runs on, which is itself PSF licensed.

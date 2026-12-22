@@ -1632,7 +1632,7 @@ class _DateTime(_Date):
     @classmethod
     def utcnow(cls, *args: Any, **kwargs: Any) -> _DateTime:
         _no_args("datetime.utcnow", args, kwargs)
-        return _datetime_from_timestamp(_epoch_seconds(), None, name="utcnow")
+        return _datetime_from_timestamp(_epoch_seconds(), None, name="utcnow", utc=True)
 
     @classmethod
     def fromtimestamp(cls, *args: Any, **kwargs: Any) -> _DateTime:
@@ -1648,7 +1648,7 @@ class _DateTime(_Date):
             raise TypeError(
                 f"datetime.utcfromtimestamp() takes exactly one argument ({len(args)} given)"
             )
-        return _datetime_from_timestamp(args[0], None, name="utcfromtimestamp")
+        return _datetime_from_timestamp(args[0], None, name="utcfromtimestamp", utc=True)
 
     @classmethod
     def fromisoformat(cls, *args: Any, **kwargs: Any) -> _DateTime:
@@ -1909,7 +1909,9 @@ def _naive_from_timestamp(value: Any) -> tuple[int, int, int, int, int, int]:
     return ordinal, hour, minute, rest, microsecond, 0
 
 
-def _datetime_from_timestamp(value: Any, tzinfo: Any, *, name: str) -> _DateTime:
+def _datetime_from_timestamp(
+    value: Any, tzinfo: Any, *, name: str, utc: bool = False
+) -> _DateTime:
     value = _clock_value(value)
     _check_tzinfo("fromtimestamp", tzinfo)
     value = _real_number(value)
@@ -1934,6 +1936,8 @@ def _datetime_from_timestamp(value: Any, tzinfo: Any, *, name: str) -> _DateTime
         raise _beyond_civil_range(total_us // _US_PER_SECOND)
     if tzinfo is not None:
         return _wall_at_offset(total_us, tzinfo._offset_seconds(), tzinfo, strict=True)
+    if utc:
+        return _wall_at_offset(total_us, 0, None, strict=False)
     seconds = total_us // _US_PER_SECOND
     offset = _instant_offset(_clamp_to_civil(seconds))
     wall = _wall_at_offset(total_us, offset, None, strict=False)
@@ -3608,6 +3612,18 @@ def _time_constants() -> tuple[int, int, bool, tuple[str, str]]:
     return west, altzone_west, daylight, names
 
 
+def _zone_half(isdst: Any) -> tuple[int, str]:
+    """The session zone's daylight or standard half, chosen by ``tm_isdst``."""
+    zone = _current_zone()
+    if zone is None:
+        return 0, "UTC"
+    year = _ymd_from_ordinal(_epoch_seconds() // _SECONDS_PER_DAY + _EPOCH_ORDINAL)[0]
+    west, altzone_west, _daylight, names = zone.constants(year)
+    if isdst == 1:
+        return -altzone_west, names[1]
+    return -west, names[0]
+
+
 def _local_from_epoch(seconds: int) -> dict[str, Any]:
     """One instant's session-local wall clock, as ``localtime`` reports it."""
     zone = _current_zone()
@@ -3685,6 +3701,9 @@ def _time_strftime(interp: Any, *args: Any, **kwargs: Any) -> str:
         fields = _local_from_epoch(_epoch_seconds())
     else:
         fields = _tuple_fields(args[1], "strftime")
+        if isinstance(args[1], tuple) and len(args[1]) == 9:
+            # time.md: a bare nine-item tuple takes %Z/%z from the session zone's half.
+            fields["offset"], fields["zone"] = _zone_half(fields["isdst"])
     return _format_wall(fields, fmt)
 
 
@@ -3813,21 +3832,13 @@ def _is_stat_name(name: str) -> bool:
 
 def build_token(interp: Any) -> SandboxModule:
     del interp
-    names = [name for name in globals() if _is_token_name(name)]
-    attrs = {name: globals()[name] for name in names}
+    # Exactly the vendored module's own names: this file also holds `stat`'s and `errno`'s
+    # constants, and a name test loose enough to catch them would leak both modules.
+    attrs = {name: globals()[name] for name in __all__}
     attrs["__all__"] = list(__all__)
     attrs["__name__"] = "token"
     attrs["__file__"] = "<stdlib>/token.py"
     return module("token", attrs)
-
-
-def _is_token_name(name: str) -> bool:
-    return (
-        name in __all__
-        or name in ("tok_name", "ISTERMINAL", "ISNONTERMINAL", "ISEOF", "EXACT_TOKEN_TYPES")
-        or name.isupper()
-        or name in ("LPAR", "RPAR")
-    )
 
 
 # --- ``errno`` -----------------------------------------------------------------------------
@@ -3849,25 +3860,26 @@ def build_errno(interp: Any) -> SandboxModule:
 
 
 def build_types(interp: Any) -> SandboxModule:
-    from pymonty.rt.classes import NativeClass, NativeFunction, SandboxFunction
-    from pymonty.rt.generators import SandboxGenerator
+    from pymonty.rt import builtins as _builtins
 
-    function_type = NativeClass("FunctionType", SandboxFunction)
-    builtin_type = NativeClass("BuiltinFunctionType", NativeFunction)
+    # The interpreter's own type objects, so `type(x) is types.Y` holds for each: a fresh
+    # wrapper would compare unequal to what `type()` answers.
+    function_type = _builtins._FUNCTION_TYPE
+    builtin_type = _builtins._BUILTIN_FUNCTION_TYPE
     return module(
         "types",
         {
             "FunctionType": function_type,
             "LambdaType": function_type,
-            "GeneratorType": NativeClass("GeneratorType", SandboxGenerator),
+            "GeneratorType": _builtins._GENERATOR_TYPE,
             "BuiltinFunctionType": builtin_type,
             "BuiltinMethodType": builtin_type,
-            "ModuleType": NativeClass("ModuleType", SandboxModule),
-            "NoneType": NativeClass("NoneType", type(None)),
-            "EllipsisType": NativeClass("EllipsisType", type(Ellipsis)),
-            "NotImplementedType": NativeClass("NotImplementedType", type(NotImplemented)),
-            "UnionType": NativeClass("UnionType", type(int | str)),
-            "GenericAlias": NativeClass("GenericAlias", type(list[int])),
+            "ModuleType": klass(interp, "ModuleType", SandboxModule),
+            "NoneType": klass(interp, "NoneType", type(None)),
+            "EllipsisType": klass(interp, "EllipsisType", type(Ellipsis)),
+            "NotImplementedType": klass(interp, "NotImplementedType", type(NotImplemented)),
+            "UnionType": klass(interp, "UnionType", type(int | str)),
+            "GenericAlias": klass(interp, "GenericAlias", type(list[int])),
             "resolve_bases": fn("resolve_bases", _resolve_bases(interp)),
             "prepare_class": fn("prepare_class", _prepare_class(interp)),
             "new_class": fn("new_class", _new_class(interp)),
@@ -3992,13 +4004,138 @@ def build_ast(interp: Any) -> SandboxModule:
         if not isinstance(node_or_string, str):
             raise ValueError("malformed node or string")
         source = node_or_string.lstrip(" \t")
+        if "\0" in source:
+            raise SyntaxError("source code string cannot contain null bytes")
+        if source.startswith("\ufeff"):
+            raise SyntaxError("invalid non-printable character U+FEFF (<unknown>, line 1)")
         try:
-            return ast.literal_eval(source)
-        except ValueError:
-            raise ValueError("malformed node or string") from None
+            tree = ast.parse(source, mode="eval")
         except SyntaxError as exc:
-            raise ValueError(f"malformed node or string: {exc.msg}") from None
+            raise SyntaxError(
+                exc.msg, ("<unknown>", exc.lineno or 1, exc.offset, exc.text)
+            ) from None
+        return _literal_value(tree.body)
 
     return module(
         "ast", {"literal_eval": _BundledFunction("literal_eval", literal_eval), "__name__": "ast"}
     )
+
+
+_NUMBER_TYPES = (int, float, complex)
+
+
+def _literal_number(value: Any) -> bool:
+    return isinstance(value, _NUMBER_TYPES) and not isinstance(value, bool)
+
+
+def _literal_expr(node: Any) -> bool:
+    """Whether the whole expression is made of literals, as CPython's ``is_literal_expr``."""
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub, ast.Invert)):
+        return _literal_expr(node.operand)
+    return isinstance(node, (ast.Tuple, ast.List, ast.Set, ast.Dict))
+
+
+def _malformed(node: Any) -> ValueError:
+    """``ast.md``: Monty reports the offending node's line, not CPython's node repr."""
+    return ValueError(f"malformed node or string on line {getattr(node, 'lineno', 1)}")
+
+
+def _signed_number(node: Any) -> tuple[Any, bool]:
+    """Unwrap one sign, which both interpreters accept only over a number literal."""
+    negative = False
+    operand = node
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        negative = isinstance(node.op, ast.USub)
+        operand = node.operand
+    if isinstance(operand, ast.Constant) and _literal_number(operand.value):
+        if isinstance(operand.value, complex) and negative:
+            # Negation flips the real zero too, so `-0j` reads `(-0-0j)`.
+            return complex(-0.0, -operand.value.imag), False
+        return operand.value, negative
+    raise _malformed(node)
+
+
+def _literal_value(node: Any) -> Any:
+    """CPython's literal grammar in Monty's order, so a refusal names the same node."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.UnaryOp):
+        value, negative = _signed_number(node)
+        return -value if negative else value
+    if (
+        isinstance(node, ast.BinOp)
+        and isinstance(node.op, (ast.Add, ast.Sub))
+        and _literal_expr(node.right)
+    ):
+        left = node.left
+        if isinstance(left, ast.UnaryOp) or (
+            isinstance(left, ast.Constant) and _literal_number(left.value)
+        ):
+            value, negative = _signed_number(left)
+            if negative:
+                value = -value
+            right = node.right
+            if not (isinstance(right, ast.Constant) and _literal_number(right.value)):
+                raise _malformed(node)
+            if isinstance(value, complex) or not isinstance(right.value, complex):
+                raise _malformed(node)
+            return value + right.value if isinstance(node.op, ast.Add) else value - right.value
+        raise _malformed(node)
+    if isinstance(node, ast.Tuple):
+        return tuple(_literal_value(item) for item in node.elts)
+    if isinstance(node, ast.List):
+        return [_literal_value(item) for item in node.elts]
+    if isinstance(node, ast.Dict):
+        return _literal_dict(node)
+    if isinstance(node, ast.Set):
+        return _literal_set(node)
+    if (
+        isinstance(node, ast.Call)
+        and not node.args
+        and not node.keywords
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "set"
+    ):
+        return set()
+    raise _malformed(node)
+
+
+def _literal_dict(node: Any) -> dict[Any, Any]:
+    outcome: dict[Any, Any] = {}
+    for key, value in zip(node.keys, node.values, strict=False):
+        if key is None:
+            raise ValueError("malformed node or string: None")
+        resolved = _literal_value(key)
+        try:
+            hash(resolved)
+        except TypeError:
+            name = _literal_type_name(resolved)
+            raise TypeError(
+                f"cannot use '{name}' as a dict key (unhashable type: '{name}')"
+            ) from None
+        outcome[resolved] = _literal_value(value)
+    return outcome
+
+
+def _literal_set(node: Any) -> set[Any]:
+    outcome: set[Any] = set()
+    for item in node.elts:
+        resolved = _literal_value(item)
+        try:
+            outcome.add(resolved)
+        except TypeError:
+            name = _literal_type_name(resolved)
+            raise TypeError(
+                f"cannot use '{name}' as a set element (unhashable type: '{name}')"
+            ) from None
+    return outcome
+
+
+def _literal_type_name(value: Any) -> str:
+    """The type name Monty's unhashable-literal messages carry."""
+    for kind, name in ((list, "list"), (dict, "dict"), (set, "set"), (tuple, "tuple")):
+        if isinstance(value, kind):
+            return name
+    return type(value).__name__
