@@ -948,6 +948,38 @@ def test_importing_the_maths_seam_pulls_nothing_third_party() -> None:
     assert len(exported) == 4
 
 
+def test_decimal_quiet_nans_and_float_operations(monty_run: RunMonty) -> None:
+    """An sNaN quiets through arithmetic and flags `InvalidOperation`."""
+    assert monty_run(
+        "import decimal\n"
+        "with decimal.localcontext() as c:\n"
+        "    c.traps[decimal.InvalidOperation] = False\n"
+        "    c.clear_flags()\n"
+        "    quiet = decimal.Decimal('sNaN') + decimal.Decimal(1)\n"
+        "    quiet_nan = quiet.is_qnan()\n"
+        "    invalid = c.flags[decimal.InvalidOperation]\n"
+        "quiet_nan, invalid"
+    ) == (True, True)
+    assert monty_run(
+        "import decimal\n"
+        "with decimal.localcontext() as c:\n"
+        "    c.clear_flags()\n"
+        "    decimal.Decimal(1.5)\n"
+        "    flagged = c.flags[decimal.FloatOperation]\n"
+        "    equal = decimal.Decimal(1.5) == 1.5\n"
+        "    ordering = c.flags[decimal.FloatOperation]\n"
+        "flagged, equal, ordering"
+    ) == (True, True, True)
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run(
+            "import decimal\n"
+            "with decimal.localcontext() as c:\n"
+            "    c.traps[decimal.FloatOperation] = True\n"
+            "    decimal.Decimal(1.5) < 2.5"
+        )
+    assert type(caught.value.exception()).__name__ == "FloatOperation"
+
+
 def test_decimal_and_random_state_is_per_session(pool: Monty) -> None:
     """A seed and a context in one session never reach the next."""
     with pool.checkout() as first:
