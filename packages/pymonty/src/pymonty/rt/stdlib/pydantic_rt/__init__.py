@@ -12,7 +12,7 @@ from typing import Any
 from pymonty.rt.stdlib._facade import klass, module
 from pymonty.rt.stdlib.pydantic_rt import build as _build
 from pymonty.rt.stdlib.pydantic_rt import errors as _errors
-from pymonty.rt.stdlib.pydantic_rt.validate import State, ValidationFailure
+from pymonty.rt.stdlib.pydantic_rt.validate import State, ValidationFailure, _MultiFailure
 
 #: The pydantic version whose messages, URLs and API the module follows.
 PYDANTIC_VERSION = "2.14.4"
@@ -35,9 +35,33 @@ class _TypeAdapter:
             return self.validator.validate(value, state, self.interp)
         except ValidationFailure as exc:
             raise _errors.raise_lines(self.title, [exc.error]) from None
+        except _MultiFailure as exc:
+            raise _errors.raise_lines(self.title, exc.errors) from None
+
+    def validate_json(self, data: Any, *, strict: bool | None = None, **_kwargs: Any) -> Any:
+        """Validate a JSON document, as the reference's JSON-input path does."""
+        value = _parse_json(self.title, data)
+        return self.validate_python(value, strict=strict)
 
     def __repr__(self) -> str:
         return f"TypeAdapter({self.hint!r})"
+
+
+def _parse_json(title: str, data: Any) -> Any:
+    """The value a JSON document holds, or a ``json_invalid`` line error at its offset."""
+    import json as _json
+
+    from pymonty.rt.stdlib.pydantic_rt.catalogue import line
+
+    text = data if isinstance(data, str) else None
+    if text is None:
+        raise _errors.raise_lines(title, [line("json_type", data)])
+    try:
+        return _json.loads(text)
+    except ValueError as exc:
+        failure = line("json_invalid", data, error=str(exc))
+        failure.loc.append(0)
+        raise _errors.raise_lines(title, [failure]) from None
 
 
 def build_pydantic(interp: Any) -> Any:

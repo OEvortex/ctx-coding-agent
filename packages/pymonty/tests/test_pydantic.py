@@ -179,9 +179,9 @@ seen
 
 
 #: The families this module implements so far. `containers`, `dataclass`, `dump`, `dump_depth`,
-#: `errors`, `json`, `temporal` and `type_adapter` are the remaining slices; each joins this tuple
-#: with the commit that implements it, so the suite never claims behaviour it does not have.
-_IMPLEMENTED = ("pydantic__scalars",)
+#: `errors`, `json` and `type_adapter` are the remaining slices; each joins this tuple with the
+#: commit that implements it, so the suite never claims behaviour it does not have.
+_IMPLEMENTED = ("pydantic__scalars", "pydantic__temporal")
 
 Pydantic_CASES = (
     [name for name in _IMPLEMENTED if (CASE_DIR / f"{name}.py").exists()]

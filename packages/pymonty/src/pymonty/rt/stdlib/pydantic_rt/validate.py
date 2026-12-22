@@ -48,19 +48,31 @@ def _decimal_class(interp: Any) -> Any:
 class Validator:
     """One node of a hint's validator tree."""
 
-    __slots__ = ("kind",)
+    __slots__ = ("args", "kind")
 
-    def __init__(self, kind: str) -> None:
+    def __init__(self, kind: str, args: tuple[Validator, ...] = ()) -> None:
         self.kind = kind
+        self.args = args
 
     def name(self) -> str:
+        if self.kind == "dict":
+            return f"dict[{self.args[0].name()},{self.args[1].name()}]"
+        if self.args:
+            return f"{self.kind}[{','.join(child.name() for child in self.args)}]"
         return self.kind
 
     def validate(self, value: Any, state: State, interp: Any) -> Any:
-        handler = _SCALARS.get(self.kind)
+        handler = _SCALARS.get(self.kind) or _CONTAINERS.get(self.kind)
         if handler is None:  # pragma: no cover - the container kinds arrive next
             raise NotImplementedError(f"no validator for {self.kind}")
-        return handler(self, value, state, interp)
+        from pymonty.rt.stdlib.pydantic_rt.temporal import _Failure
+
+        try:
+            return handler(self, value, state, interp)
+        except _Failure as failure:
+            if failure.message:
+                self.fail(failure.error_type, value, error=failure.message)
+            self.fail(failure.error_type, value)
 
     def fail(self, error_type: str, value: Any, **ctx: Any) -> NoReturn:
         raise ValidationFailure(line(error_type, value, **ctx))
@@ -302,6 +314,118 @@ def _decimal_as_int(decimal: Any) -> int | None:
     return _decimal_sign(decimal) * (decimal.coeff // divisor)
 
 
+class _ItemFailure(Exception):
+    """A nested validator's failure, with the step the enclosing container prefixes."""
+
+    def __init__(self, error: LineError, step: Any) -> None:
+        self.error = error
+        self.step = step
+
+
+def _collect(failures: list[LineError], exc: BaseException, step: Any) -> None:
+    """Record a nested failure's line errors, prefixing each with the step it failed under."""
+    if isinstance(exc, _MultiFailure):
+        for error in exc.errors:
+            error.with_outer_loc(step)
+            failures.append(error)
+        return
+    error = getattr(exc, "error", None)
+    if isinstance(error, LineError):
+        error.with_outer_loc(step)
+        failures.append(error)
+
+
+def _dict(validator: Validator, value: Any, state: State, interp: Any) -> Any:
+    if not isinstance(value, dict):
+        validator.fail("dict_type", value)
+    key_validator, value_validator = validator.args
+    result: dict[Any, Any] = {}
+    failures: list[LineError] = []
+    for key, item in value.items():
+        try:
+            checked_key = key_validator.validate(key, state, interp)
+        except (ValidationFailure, _MultiFailure) as exc:
+            _collect(failures, exc, key)
+            continue
+        try:
+            result[checked_key] = value_validator.validate(item, state, interp)
+        except (ValidationFailure, _MultiFailure) as exc:
+            _collect(failures, exc, key)
+    if failures:
+        raise _MultiFailure(failures)
+    return result
+
+
+def _list(validator: Validator, value: Any, state: State, interp: Any) -> Any:
+    if not isinstance(value, list | tuple):
+        validator.fail("list_type", value)
+    item_validator = validator.args[0]
+    result = []
+    failures: list[LineError] = []
+    for index, item in enumerate(value):
+        try:
+            result.append(item_validator.validate(item, state, interp))
+        except (ValidationFailure, _MultiFailure) as exc:
+            _collect(failures, exc, index)
+    if failures:
+        raise _MultiFailure(failures)
+    return result
+
+
+def _sequence(kind: str, expected: Any, error_type: str) -> Any:
+    def run(validator: Validator, value: Any, state: State, interp: Any) -> Any:
+        if not isinstance(value, expected):
+            validator.fail(error_type, value)
+        item_validator = validator.args[0] if validator.args else Validator("any")
+        result = []
+        failures: list[LineError] = []
+        for index, item in enumerate(value):
+            try:
+                result.append(item_validator.validate(item, state, interp))
+            except (ValidationFailure, _MultiFailure) as exc:
+                _collect(failures, exc, index)
+        if failures:
+            raise _MultiFailure(failures)
+        return kind_builder(kind, result)
+
+    return run
+
+
+def kind_builder(kind: str, items: list[Any]) -> Any:
+    if kind == "set":
+        return set(items)
+    if kind == "frozenset":
+        return frozenset(items)
+    return tuple(items)
+
+
+def _temporal(handler: str) -> Any:
+    """A temporal validator from :mod:`pymonty.rt.stdlib.pydantic_rt.temporal`."""
+
+    def run(validator: Validator, value: Any, state: State, interp: Any) -> Any:
+        from pymonty.rt.stdlib.pydantic_rt import temporal
+
+        return getattr(temporal, handler)(validator, value, state, interp)
+
+    return run
+
+
+class _MultiFailure(Exception):
+    """Several line errors from one container, raised together."""
+
+    def __init__(self, errors: list[LineError]) -> None:
+        self.errors = errors
+
+
+_CONTAINERS = {
+    "dict": _dict,
+    "list": _list,
+    "set": _sequence("set", set | frozenset, "set_type"),
+    "frozenset": _sequence("frozenset", set | frozenset, "frozenset_type"),
+    "tuple": _sequence("tuple", tuple | list, "tuple_type"),
+}
+
+
 _SCALARS = {
     "any": _any,
     "none": _none,
@@ -311,4 +435,8 @@ _SCALARS = {
     "str": _str,
     "bytes": _bytes,
     "decimal": _decimal,
+    "datetime": _temporal("validate_datetime"),
+    "date": _temporal("validate_date"),
+    "time": _temporal("validate_time"),
+    "timedelta": _temporal("validate_timedelta"),
 }
