@@ -1079,16 +1079,34 @@ class Interpreter:
             if len(value) != count:
                 raise self._unpack_size_error(count, len(value), frame)
             return list(value)
-        total = len(value) if isinstance(value, dict) else None
+        # A sized value reports its total; an iterator stops at the first surplus item, so it
+        # has none and the rest stays available. Sizing is what keeps a huge ``range`` from
+        # being walked: ``len()`` refuses it at once.
+        total = self._unpack_total(value)
         items = self._unpack_rest(value, frame, limit=count + 1)
         if len(items) == count:
             return items
         if len(items) > count:
             if total is None:
-                # Count the rest of the iterator: CPython reports the true length.
-                total = len(items) + len(self._unpack_rest(value, frame))
+                raise MontyExit(
+                    EXCEPTION_CLASSES["ValueError"](
+                        f"too many values to unpack (expected {count})"
+                    ),
+                    [frame.entry()],
+                )
             raise self._unpack_size_error(count, total, frame)
         raise self._unpack_size_error(count, len(items), frame)
+
+    def _unpack_total(self, value: Any) -> int | None:
+        """The total CPython reports for a surplus item, or None when it stops instead.
+
+        Only a list, tuple or dict has its length reported; every other value is walked, so
+        the first surplus item ends the unpacking and there is no total to name. Nothing is
+        sized by walking, which keeps a huge ``range`` from being materialised.
+        """
+        if isinstance(value, dict | list | tuple):
+            return len(value)
+        return None
 
     def _unpack_rest(self, value: Any, frame: Frame, limit: int | None = None) -> list[Any]:
         """Items of ``value``, stopping after ``limit`` of them when one is given."""
@@ -1239,7 +1257,8 @@ class Interpreter:
         items: list[Any] = []
         for elt in elts:
             if elt.kind == "Starred":
-                items.extend(self.star_items(self.eval(elt["value"], frame)))
+                value = self.eval(elt["value"], frame)
+                items.extend(self.star_items(value, set_display=factory is set))
             else:
                 items.append(self.eval(elt, frame))
         return factory(items)
@@ -1481,10 +1500,10 @@ class Interpreter:
                     return True
             return False
         if kind == "MatchSequence":
-            items = self._sequence_items(subject)
-            if items is None:
+            length = self._sequence_length(subject)
+            if length is None:
                 return False
-            return self._match_sequence(pattern["patterns"], items, captures, frame)
+            return self._match_sequence(pattern["patterns"], subject, length, captures, frame)
         if kind == "MatchMapping":
             if not isinstance(subject, dict):
                 return False
@@ -1593,6 +1612,8 @@ class Interpreter:
         try:
             value = self.getattr(cls, "__match_args__")
         except MontyExit:
+            value = ()
+        if not wanted and value == ():
             return []
         name = self.pattern_class_name(cls)
         if not isinstance(value, tuple):
@@ -1619,26 +1640,40 @@ class Interpreter:
             return cls.__name__
         return self.type_name(cls)
 
-    def _sequence_items(self, subject: Any) -> list[Any] | None:
-        """The items a sequence pattern matches against, or None for a non-sequence."""
+    def _sequence_length(self, subject: Any) -> int | None:
+        """The length a sequence pattern needs up front, or None for a non-sequence.
+
+        CPython asks the sequence for its length before it compares anything, so an empty
+        pattern over a ``range`` too long for an ``ssize_t`` raises ``OverflowError`` here
+        instead of the pattern materialising it.
+        """
         if isinstance(subject, str | bytes | bytearray | dict | set | frozenset):
             return None
         if isinstance(subject, list | tuple):
-            return list(subject)
+            return len(subject)
         if isinstance(subject, SandboxInstance):
             found, _ = subject.cls.lookup("__len__")
-            if not found:
-                return None
-            return self.to_list(subject)
+            return self.length(subject) if found else None
         if hasattr(subject, "__next__"):
             return None
         if hasattr(subject, "__len__") and hasattr(subject, "__getitem__"):
             # ``range``, ``deque`` and the other host sequence types CPython's match accepts.
-            return self.to_list(subject)
+            return self.length(subject)
         return None
 
+    def _sequence_items(self, subject: Any) -> list[Any]:
+        """The items a sequence pattern matches against, once its length is known."""
+        if isinstance(subject, list | tuple):
+            return list(subject)
+        return self.to_list(subject)
+
     def _match_sequence(
-        self, patterns: list[Node], items: list[Any], captures: dict[str, Any], frame: Frame
+        self,
+        patterns: list[Node],
+        subject: Any,
+        length: int,
+        captures: dict[str, Any],
+        frame: Frame,
     ) -> bool:
         star = None
         for index, pattern in enumerate(patterns):
@@ -1646,16 +1681,18 @@ class Interpreter:
                 star = index
                 break
         if star is None:
-            if len(items) != len(patterns):
+            if length != len(patterns):
                 return False
+            items = self._sequence_items(subject)
             for pattern, item in zip(patterns, items, strict=True):
                 if not self.match_pattern(pattern, item, captures, frame):
                     return False
             return True
         before = patterns[:star]
         after = patterns[star + 1 :]
-        if len(items) < len(before) + len(after):
+        if length < len(before) + len(after):
             return False
+        items = self._sequence_items(subject)
         for pattern, item in zip(before, items[: len(before)], strict=True):
             if not self.match_pattern(pattern, item, captures, frame):
                 return False
@@ -2881,9 +2918,12 @@ class Interpreter:
         except Exception as exc:
             raise MontyExit(exc) from None
 
-    def star_items(self, value: Any) -> list[Any]:
+    def star_items(self, value: Any, set_display: bool = False) -> list[Any]:
         """Elements of ``value`` for a ``*`` element in a display, with CPython's message."""
         if isinstance(value, list | tuple):
+            return self.to_list(value)
+        if set_display:
+            # A set display reports the plain iteration error instead.
             return self.to_list(value)
         try:
             iterator = self.iterate(value)

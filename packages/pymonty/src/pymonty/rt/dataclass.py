@@ -124,6 +124,21 @@ _FIELD_REFUSED = {
 }
 
 
+_HASH_MISSING = object()
+
+
+def _declared(value: Any) -> bool:
+    """Did the class body itself write a usable ``__eq__``?
+
+    A sandbox function is not host-callable, so ``callable()`` alone would miss it.
+    """
+    from pymonty.rt.classes import BoundMethod, NativeFunction, SandboxFunction
+
+    if isinstance(value, SandboxFunction | NativeFunction | BoundMethod):
+        return True
+    return callable(value)
+
+
 def field_marker(**kwargs: Any) -> SandboxField:
     """``dataclasses.field(...)``: ``default``/``default_factory``, everything else refused."""
     for name in _FIELD_REFUSED:
@@ -253,7 +268,7 @@ def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
     # The mapping a snippet reads: ``name -> Field``, in definition order.
     cls.namespace["__dataclass_fields__"] = {item.name: item for item in fields}
     cls.is_dataclass = True
-    cls.dataclass_params = _Params(eq=eq, frozen=frozen)
+    cls.dataclass_params = _DataclassParams(eq=eq, frozen=frozen)
     cls.namespace["__dataclass_params__"] = cls.dataclass_params
     # The generated methods keep this snapshot, taken as each field was adopted: a shared
     # ``field()`` object may be adopted again (even twice by one class) and change its name.
@@ -303,7 +318,7 @@ def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
     return cls
 
 
-class _Params:
+class _DataclassParams:
     """``__dataclass_params__``: CPython's ten flags, normalised to what the decorator acted on."""
 
     __slots__ = (
@@ -524,6 +539,8 @@ def _make_repr(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
             return "..."
         active.add(id(instance))
         try:
+            # Ordinary attribute access, as CPython's generated ``__repr__`` uses: an unset
+            # field raises, and ``__class__`` answers the class object.
             parts = [
                 f"{item.name}={interp.repr_value(interp.getattr(instance, item.name))}"
                 for item in fields
@@ -544,6 +561,10 @@ def _make_eq(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
         # generated equality refuses it and the operator falls back to identity.
         if not isinstance(instance, SandboxInstance):
             return NotImplemented
+        if instance is other:
+            # CPython compares the field tuples, and a tuple of identical items is equal
+            # without recursing, which is what keeps ``cyc == cyc`` from overflowing.
+            return True
         if not isinstance(other, SandboxInstance) or other.cls is not cls:
             return NotImplemented
         for item in fields:
@@ -630,10 +651,10 @@ def frozen_error(name: str) -> MontyExit:
 def build_module(interp: Any, module_class: Any) -> Any:
     """The ``dataclasses`` module: the two helpers, the sentinel, ``Field`` and the error."""
     field_class = NativeClass("Field", SandboxField, None, interp)
-    params_class = NativeClass("_DataclassParams", _Params, None, interp)
+    params_class = NativeClass("_DataclassParams", _DataclassParams, None, interp)
     missing_class = NativeClass("_MISSING_TYPE", MissingType, "dataclasses._MISSING_TYPE", interp)
     interp.native_classes.setdefault(SandboxField, field_class)
-    interp.native_classes.setdefault(_Params, params_class)
+    interp.native_classes.setdefault(_DataclassParams, params_class)
     interp.native_classes.setdefault(MissingType, missing_class)
     return module_class(
         "dataclasses",
