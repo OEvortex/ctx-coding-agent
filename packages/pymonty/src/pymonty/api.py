@@ -92,7 +92,7 @@ _OS_POLICY_KEYS = ("timezone",)
 
 
 def _checkout_timezone(timezone: Any, os_policy: Any) -> Any:
-    """The one zone setting ``checkout()`` carries, from ``timezone=`` or ``os_policy['timezone']``.
+    """The zone ``checkout()`` carries, from ``timezone=`` or ``os_policy['timezone']``.
 
     ``datetime.md`` refuses an unknown name when the session is checked out, so the resolution
     happens here, before a session exists.
