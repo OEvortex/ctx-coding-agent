@@ -3513,6 +3513,78 @@ def _m_ctx_set(
 #: ``Context()``'s parameters, in order.
 _CONTEXT_FIELDS = ("prec", "rounding", "Emin", "Emax", "capitals", "clamp", "flags", "traps")
 
+#: The settings slot behind each writable attribute.
+_CONTEXT_SETTING_KEYS = {
+    "prec": "prec",
+    "rounding": "rounding",
+    "Emin": "emin",
+    "Emax": "emax",
+    "capitals": "capitals",
+    "clamp": "clamp",
+}
+
+
+class _ContextFieldInstance(SandboxInstance):
+    """One ``Context`` field: the descriptor object CPython's C type exposes as a getset."""
+
+    __slots__ = ()
+
+
+def _context_descriptor_class(session: _DecimalSession, object_class: Any) -> SandboxClass:
+    """The ``getset_descriptor`` class a ``Context`` field is an instance of.
+
+    A host descriptor cannot carry ``__objclass__`` into the sandbox (``interpreter._DUMPER``
+    refuses it for every host value), so the descriptor is a sandbox instance whose class answers
+    the whole descriptor protocol.
+    """
+
+    def field(instance: Any) -> str:
+        return instance.attrs["field"]
+
+    def check(instance: Any, obj: Any) -> None:
+        if not isinstance(obj, _CtxInstance):
+            type_name = session.interp.type_name(obj)
+            raise _error(
+                "TypeError",
+                f"descriptor '{field(instance)}' for 'decimal.Context' objects "
+                f"doesn't apply to a '{type_name}' object",
+            )
+
+    def get(instance: Any, obj: Any, owner: Any = None) -> Any:
+        if obj is None:
+            return instance
+        check(instance, obj)
+        return _m_ctx_get(session, obj, _CONTEXT_SETTING_KEYS[field(instance)])
+
+    def set_(instance: Any, obj: Any, value: Any) -> None:
+        check(instance, obj)
+        _m_ctx_set(session, obj, field(instance), value)
+
+    def delete(instance: Any, obj: Any) -> None:
+        del instance, obj
+        raise _error("AttributeError", "context attributes cannot be deleted")
+
+    def representation(instance: Any) -> str:
+        return f"<attribute '{field(instance)}' of 'decimal.Context' objects>"
+
+    namespace = {
+        "__get__": NativeFunction("__get__", get),
+        "__set__": NativeFunction("__set__", set_),
+        "__delete__": NativeFunction("__delete__", delete),
+        "__repr__": NativeFunction("__repr__", representation),
+        "__doc__": None,
+    }
+    return SandboxClass(
+        "getset_descriptor", "getset_descriptor", (object_class,), namespace, session.interp
+    )
+
+
+def _context_field(descriptor_class: SandboxClass, name: str) -> _ContextFieldInstance:
+    descriptor = _ContextFieldInstance(descriptor_class)
+    descriptor.attrs["field"] = name
+    descriptor.attrs["__qualname__"] = f"Context.{name}"
+    return descriptor
+
 
 def _m_ctx_init(session: _DecimalSession, self_obj: Any, *args: Any, **kwargs: Any) -> None:
     if len(args) > len(_CONTEXT_FIELDS):
@@ -4491,66 +4563,26 @@ def _build_decimal_classes(session: _DecimalSession, object_class: Any) -> None:
         "__deepcopy__": NativeFunction(
             "__deepcopy__", lambda instance, memo: _m_ctx_copy(session, instance)
         ),
-        "prec": property(
-            fget=NativeFunction("prec", lambda instance: _m_ctx_get(session, instance, "prec")),
-            fset=NativeFunction(
-                "prec", lambda instance, value: _m_ctx_set(session, instance, "prec", value)
-            ),
-        ),
-        "rounding": property(
-            fget=NativeFunction(
-                "rounding", lambda instance: _m_ctx_get(session, instance, "rounding")
-            ),
-            fset=NativeFunction(
-                "rounding",
-                lambda instance, value: _m_ctx_set(session, instance, "rounding", value),
-            ),
-        ),
-        "Emin": property(
-            fget=NativeFunction("Emin", lambda instance: _m_ctx_get(session, instance, "emin")),
-            fset=NativeFunction(
-                "Emin", lambda instance, value: _m_ctx_set(session, instance, "Emin", value)
-            ),
-        ),
-        "Emax": property(
-            fget=NativeFunction("Emax", lambda instance: _m_ctx_get(session, instance, "emax")),
-            fset=NativeFunction(
-                "Emax", lambda instance, value: _m_ctx_set(session, instance, "Emax", value)
-            ),
-        ),
-        "capitals": property(
-            fget=NativeFunction(
-                "capitals", lambda instance: _m_ctx_get(session, instance, "capitals")
-            ),
-            fset=NativeFunction(
-                "capitals",
-                lambda instance, value: _m_ctx_set(session, instance, "capitals", value),
-            ),
-        ),
-        "clamp": property(
-            fget=NativeFunction("clamp", lambda instance: _m_ctx_get(session, instance, "clamp")),
-            fset=NativeFunction(
-                "clamp", lambda instance, value: _m_ctx_set(session, instance, "clamp", value)
-            ),
-        ),
-        "flags": property(
-            fget=NativeFunction("flags", lambda instance: _m_ctx_get(session, instance, "flags")),
-            fset=NativeFunction(
-                "flags", lambda instance, value: _m_ctx_set(session, instance, "flags", value)
-            ),
-        ),
-        "traps": property(
-            fget=NativeFunction("traps", lambda instance: _m_ctx_get(session, instance, "traps")),
-            fset=NativeFunction(
-                "traps", lambda instance, value: _m_ctx_set(session, instance, "traps", value)
-            ),
-        ),
     }
-    for name, method in _bound_table(session, _CONTEXT_METHODS, "Context", {}).items():
-        context_namespace[name] = method
+    descriptor_class = _context_descriptor_class(session, object_class)
+    for name in _CONTEXT_SETTING_KEYS:
+        context_namespace[name] = _context_field(descriptor_class, name)
+    table = _bound_table(session, _CONTEXT_METHODS, "Context", {})
+    context_namespace.update(table)
+    missing = table["__getattr__"].func
+
+    def get_attribute(instance: Any, name: Any) -> Any:
+        # `flags`/`traps` are instance-only in CPython: `hasattr(Context, 'flags')` is False.
+        if name in ("flags", "traps"):
+            return _m_ctx_get(session, instance, name)
+        return missing(instance, name)
+
+    context_namespace["__getattr__"] = NativeFunction("__getattr__", get_attribute)
     session.context_class = SandboxClass(
         "Context", "Context", (object_class,), context_namespace, session.interp
     )
+    for name in _CONTEXT_SETTING_KEYS:
+        context_namespace[name].attrs["__objclass__"] = session.context_class
 
     def local_lookup(instance: Any, name: Any) -> Any:
         handlers = {"__enter__": _m_local_enter, "__exit__": _m_local_exit}
