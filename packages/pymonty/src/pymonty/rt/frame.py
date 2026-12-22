@@ -145,15 +145,21 @@ class Frame:
     def store(self, name: str, value: Any) -> None:
         scope = self.scope
         if name in scope.globals_decl:
-            self.globals[name] = value
+            self._bind(self.globals, name, value)
             return
         if name in scope.nonlocals:
             holder = self._nonlocal_frame(name)
             if holder is None:
                 raise self._error("NameError", f"no binding for nonlocal '{name}' found")
-            holder.locals[name] = value
+            self._bind(holder.locals, name, value)
             return
-        self.locals[name] = value
+        self._bind(self.locals, name, value)
+
+    def _bind(self, container: dict[str, Any], name: str, value: Any) -> None:
+        """Write one binding, keeping the session's memory ledger in step when a budget is set."""
+        if self.interp.resources.max_memory is not None:
+            self.interp.note_binding(container, name, value)
+        container[name] = value
 
     def delete(self, name: str) -> None:
         scope = self.scope
@@ -168,6 +174,8 @@ class Frame:
             container = self.locals
         if name not in container:
             raise self._error("NameError", f"name '{name}' is not defined")
+        if self.interp.resources.max_memory is not None:
+            self.interp.note_binding(container, name, None)
         del container[name]
 
     def _error(self, exc_type: str, message: str) -> MontyExit:
