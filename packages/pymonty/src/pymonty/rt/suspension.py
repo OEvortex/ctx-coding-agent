@@ -34,7 +34,7 @@ import queue
 import threading
 from typing import Any
 
-from pymonty.errors import SourceRange
+from pymonty.errors import MontyConversionError, SourceRange
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 
 GENERATOR = "generator"
@@ -282,20 +282,31 @@ def unresolved_name(interp: Any, name: str) -> Any:
     """What ``Interpreter.name_missing`` should do with a name nothing resolved.
 
     ``None`` keeps the core behaviour (a host-function proxy, or ``NameError``). A non-callable
-    ``external_lookup`` entry is a bound value here instead of an error, which is what Monty
-    documents (it is cached in the sandbox namespace), and a parking feed gets a
-    :class:`DeferredName` for a name the host does not know at all.
+    ``external_lookup`` entry is bound here instead of raising, which is what Monty documents:
+    the value is cached in the sandbox namespace, so later host-side changes to the entry are not
+    observed and every read sees one sandbox object. A parking feed that has to ask the host for a
+    name the lookup does not hold gets a :class:`DeferredName`.
     """
-    if name in interp.external_lookup:
-        host = interp.external_lookup[name]
+    from pymonty.rt.externals import import_lookup_value
+
+    lookup = interp.external_lookup
+    if name in lookup:
+        host = lookup[name]
         if callable(host):
             return None
-        from pymonty.convert import import_value
-
-        return import_value(host)
+        value = import_lookup_value(host)
+        _bind_lookup_value(interp, name, value)
+        return value
     if getattr(interp, "park_on_host", None) is None:
         return None
     return DeferredName(name)
+
+
+def _bind_lookup_value(interp: Any, name: str, value: Any) -> None:
+    """Cache a converted ``external_lookup`` value in the snippet's own namespace."""
+    frame = interp.current_frame
+    if frame is not None:
+        frame.globals[name] = value
 
 
 def deferred_name(interp: Any, marker: DeferredName, node: Any, frame: Any) -> Any:
@@ -315,9 +326,12 @@ def deferred_name(interp: Any, marker: DeferredName, node: Any, frame: Any) -> A
         raise MontyExit(
             EXCEPTION_CLASSES["NameError"](f"name '{marker.name}' is not defined"), [frame.entry()]
         )
-    from pymonty.convert import import_external_result
+    from pymonty.rt.externals import import_lookup_value
 
-    return import_external_result(answer.value)
+    # A lookup value the sandbox cannot model is the host's own mistake, so it fails host-side.
+    value = import_lookup_value(answer.value)
+    _bind_lookup_value(interp, marker.name, value)
+    return value
 
 
 def deferred_call(
@@ -334,11 +348,14 @@ def deferred_call(
         raise MontyExit(
             EXCEPTION_CLASSES["NameError"](f"name '{marker.name}' is not defined"), [frame.entry()]
         )
+    from pymonty.rt.externals import export_arguments
+
+    wire_args, wire_kwargs = export_arguments(args, kwargs)
     request = ParkRequest(
         EXTERNAL,
         function_name=marker.name,
-        args=args,
-        kwargs=kwargs,
+        args=wire_args,
+        kwargs=wire_kwargs,
         position=position_of(frame.program, node.span, driver.filename_for(frame.program)),
     )
     return _answer_call(interp, driver.park_call(request), frame, marker.name)
@@ -352,26 +369,49 @@ def external_result(
     The direct path still counts against ``max_suspensions`` (Monty counts every host call) and
     records the call in the feed's journal, which is what a session dump replays.
     """
+    from pymonty.rt.externals import export_arguments
+
+    wire_args, wire_kwargs = export_arguments(args, kwargs)
     driver = getattr(interp, "park_on_host", None)
     if driver is None:
         _count_suspension(interp)
-        result = func(*args, **kwargs)
-        _journal_run_call(interp, name, args, kwargs, result)
-        from pymonty.convert import import_external_result
-
-        return import_external_result(result)
+        result = _call_host(func, wire_args, wire_kwargs)
+        _journal_run_call(interp, name, wire_args, wire_kwargs, result)
+        return result
     frame = interp.current_frame
     position = None
     if frame is not None and driver.call_span is not None:
         position = position_of(frame.program, driver.call_span, driver.filename_for(frame.program))
     request = ParkRequest(
-        EXTERNAL, function_name=name, args=args, kwargs=kwargs, position=position
+        EXTERNAL, function_name=name, args=wire_args, kwargs=wire_kwargs, position=position
     )
     return _answer_call(interp, driver.park_call(request), frame, name)
 
 
+def _call_host(func: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    """Make one host call and return its result as a sandbox value.
+
+    A host exception arrives as the sandbox class it maps to, and a result the sandbox cannot
+    model raises the reference's ``TypeError`` — at the call site, where ``except`` can catch it.
+    """
+    from pymonty.rt.externals import import_result, sandbox_exception
+
+    try:
+        value = func(*args, **kwargs)
+    except MontyExit:
+        raise
+    except BaseException as exc:
+        raise MontyExit(sandbox_exception(exc)) from None
+    try:
+        return import_result(value)
+    except (TypeError, ValueError) as exc:
+        raise MontyExit(sandbox_exception(exc)) from None
+
+
 def _answer_call(interp: Any, answer: Any, frame: Any, name: str) -> Any:
     """Turn the host's answer to a call into the sandbox value (or the error it raises)."""
+    from pymonty.rt.externals import import_result, sandbox_exception
+
     entries = [] if frame is None else [frame.entry()]
     if answer is UNHANDLED:
         raise MontyExit(EXCEPTION_CLASSES["NameError"](f"name '{name}' is not defined"), entries)
@@ -381,10 +421,11 @@ def _answer_call(interp: Any, answer: Any, frame: Any, name: str) -> Any:
             entries,
         )
     if answer.error is not None:
-        raise MontyExit(answer.error, entries)
-    from pymonty.convert import import_external_result
-
-    return import_external_result(answer.value)
+        raise MontyExit(sandbox_exception(answer.error), entries)
+    try:
+        return import_result(answer.value)
+    except (TypeError, ValueError) as exc:
+        raise MontyExit(sandbox_exception(exc), entries) from None
 
 
 def _count_suspension(interp: Any) -> None:
@@ -589,6 +630,11 @@ class FeedDriver:
         try:
             value = body()
         except MontyExit as exc:
+            self.handoff.finish(None, exc)
+            return
+        except MontyConversionError as exc:
+            # The host supplied a value the sandbox cannot model: that is a host-side failure,
+            # reported as such instead of as a broken feed.
             self.handoff.finish(None, exc)
             return
         except BaseException as exc:  # a bug in the evaluator must not die silently
