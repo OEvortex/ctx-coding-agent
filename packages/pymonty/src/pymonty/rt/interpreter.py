@@ -2269,6 +2269,14 @@ class Interpreter:
         if isinstance(obj, NativeClass):
             if name in obj.extra:
                 return obj.extra[name]
+            if name.startswith("__") and name.endswith("__") and name not in _TYPE_SELF_NAMES:
+                # A builtin type's own dunder, unbound: ``str.__add__(a, b)``, ``list.__init__``.
+                slot = getattr(obj.cls, name, None)
+                if slot is not None and not isinstance(slot, type):
+                    # Cached so ``list.__lt__ is list.__lt__``, as CPython's slot wrappers are.
+                    member = NativeFunction(name, slot)
+                    obj.extra[name] = member
+                    return member
             if name in ("__name__", "__qualname__"):
                 return obj.name
             if name == "__doc__":
@@ -3749,6 +3757,23 @@ def _init_subclass_hook(owner: str) -> Any:
             raise TypeError(f"{owner}.__init_subclass__() takes no keyword arguments")
 
     return __init_subclass__
+
+
+#: Dunders a type object answers about *itself* rather than through the host type.
+_TYPE_SELF_NAMES = frozenset(
+    {
+        "__bases__",
+        "__base__",
+        "__class__",
+        "__dict__",
+        "__doc__",
+        "__module__",
+        "__mro__",
+        "__name__",
+        "__qualname__",
+        "__subclasses__",
+    }
+)
 
 
 _OBJECT_METHODS: dict[str, Any] = {
