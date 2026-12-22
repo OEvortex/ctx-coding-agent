@@ -161,6 +161,10 @@ def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
         # classes.md: a class a snippet defines never sees an in-place dunder — `x += y` is
         # `x = x + y`. A native type still mutates in place, as the host operator does.
         return binop(interp, op, left, right)
+    if op == "Mult" and isinstance(left, list | bytearray):
+        # operators.md: `*=` on a mutable sequence replaces the value with `__rmul__`'s result,
+        # else repeats in place so an alias observes the change.
+        return _inplace_repeat(interp, left, right)
     preflight(interp, op, left, right)
     inplace = getattr(type(left), dunder, None)
     if isinstance(left, _AUGASSIGN_BINARY):
@@ -200,17 +204,103 @@ def binop(interp: Any, op: str, left: Any, right: Any) -> Any:
             raise
         except Exception as exc:
             raise interp.fail(exc) from None
+    if op == "Mult" and _is_sequence(left) and _is_instance(interp, right):
+        # operators.md: a user type's `__rmul__` runs before its `__index__` becomes the count.
+        return _repeat_by_instance(interp, left, right)
+    if _subclass_overrides(interp, left, right, reflected):
+        # A reflected dunder the right operand's subclass defines wins over the left's.
+        result = interp.call_dunder(right, reflected, (left,))
+        if result is not _NOT_IMPLEMENTED:
+            return result
+        if _is_instance(interp, left):
+            result = interp.call_dunder(left, forward, (right,))
+            if result is not _NOT_IMPLEMENTED:
+                return result
+        raise _type_error(interp, op, left, right)
     if _is_instance(interp, left):
         result = interp.call_dunder(left, forward, (right,))
         if result is not _NOT_IMPLEMENTED:
             return result
+    if _is_instance(interp, left) and _is_instance(interp, right) and left.cls is right.cls:
+        # operators.md: two instances of the same class never retry the reflected dunder.
+        raise _type_error(interp, op, left, right)
     if _is_instance(interp, right):
         result = interp.call_dunder(right, reflected, (left,))
         if result is not _NOT_IMPLEMENTED:
             return result
-    if _is_instance(interp, left) and _is_instance(interp, right):
-        pass
     raise _type_error(interp, op, left, right)
+
+
+#: The builtin sequences whose ``*`` repeats them (a module's ``deque`` is left out: its
+#: repetition is its own type's, reached through the host operator below).
+_SEQUENCES = (str, bytes, bytearray, list, tuple)
+
+
+def _is_sequence(value: Any) -> bool:
+    return isinstance(value, _SEQUENCES)
+
+
+def _subclass_overrides(interp: Any, left: Any, right: Any, dunder: str) -> bool:
+    """Whether ``right``'s class is a subclass of ``left``'s that defines ``dunder`` itself."""
+    if not (_is_instance(interp, left) and _is_instance(interp, right)):
+        return False
+    if left.cls is right.cls or left.cls not in right.cls.mro[1:]:
+        return False
+    return dunder in right.cls.namespace
+
+
+def _repeat_by_instance(interp: Any, sequence: Any, count: Any) -> Any:
+    """``sequence * count`` for a sandbox instance: its ``__rmul__``, else its ``__index__``."""
+    result = interp.call_dunder(count, "__rmul__", (sequence,))
+    if result is not _NOT_IMPLEMENTED:
+        return result
+    index = interp.call_dunder(count, "__index__", ())
+    if index is _NOT_IMPLEMENTED:
+        raise _sequence_type_error(interp, count)
+    try:
+        return sequence * int(index)
+    except MontyExit:
+        raise
+    except Exception as exc:
+        raise interp.fail(exc) from None
+
+
+def _inplace_repeat(interp: Any, sequence: Any, count: Any) -> Any:
+    """``sequence *= count`` for a mutable sequence, which a repeated list keeps its identity."""
+    if _is_instance(interp, count):
+        result = interp.call_dunder(count, "__rmul__", (sequence,))
+        if result is not _NOT_IMPLEMENTED:
+            return result
+        index = interp.call_dunder(count, "__index__", ())
+        if index is _NOT_IMPLEMENTED:
+            raise _repeat_error(interp, count)
+        count = int(index)
+    try:
+        return operator.imul(sequence, count)
+    except MontyExit:
+        raise
+    except Exception as exc:
+        raise interp.fail(exc) from None
+
+
+def _sequence_type_error(interp: Any, count: Any) -> MontyExit:
+    from pymonty.rt.exceptions import EXCEPTION_CLASSES
+
+    return interp.fail(
+        EXCEPTION_CLASSES["TypeError"](
+            f"can't multiply sequence by non-int of type '{interp.type_name(count)}'"
+        )
+    )
+
+
+def _repeat_error(interp: Any, count: Any) -> MontyExit:
+    from pymonty.rt.exceptions import EXCEPTION_CLASSES
+
+    return interp.fail(
+        EXCEPTION_CLASSES["TypeError"](
+            f"'{interp.type_name(count)}' object cannot be interpreted as an integer"
+        )
+    )
 
 
 class _NotImplemented:
@@ -228,6 +318,16 @@ NOT_IMPLEMENTED = _NOT_IMPLEMENTED
 def _type_error(interp: Any, op: str, left: Any, right: Any) -> MontyExit:
     from pymonty.rt.exceptions import EXCEPTION_CLASSES
 
+    if op == "Mult":
+        # exception_private.rs: a refused `*` names the side that is a sequence.
+        if _is_sequence(left):
+            return _repeat_error(interp, right)
+        if _is_sequence(right):
+            return interp.fail(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"can't multiply sequence by non-int of type '{interp.type_name(left)}'"
+                )
+            )
     symbol = _SYMBOLS[op]
     message = (
         f"unsupported operand type(s) for {symbol}: "
@@ -295,6 +395,15 @@ def compare(interp: Any, op: str, left: Any, right: Any) -> bool:
 
 
 def truth(interp: Any, value: Any) -> bool:
+    if value is NotImplemented:
+        # CPython only warns; the reference refuses it, so a predicate returning it fails loudly.
+        from pymonty.rt.exceptions import EXCEPTION_CLASSES
+
+        raise interp.fail(
+            EXCEPTION_CLASSES["TypeError"](
+                "NotImplemented should not be used in a boolean context"
+            )
+        )
     if _is_instance(interp, value):
         result = interp.call_dunder(value, "__bool__", ())
         if result is not _NOT_IMPLEMENTED:
@@ -337,6 +446,18 @@ def contains(interp: Any, needle: Any, haystack: Any) -> bool:
         result = interp.call_dunder(haystack, "__contains__", (needle,))
         if result is not _NOT_IMPLEMENTED:
             return truth(interp, result)
+    if isinstance(haystack, str):
+        # The host names its own probe type, so a sandbox needle would print as
+        # ``SandboxInstance``; this is CPython's wording with the sandbox's name.
+        if isinstance(needle, str):
+            return needle in haystack
+        from pymonty.rt.exceptions import EXCEPTION_CLASSES
+
+        raise interp.fail(
+            EXCEPTION_CLASSES["TypeError"](
+                f"'in <string>' requires string as left operand, not {interp.type_name(needle)}"
+            )
+        )
     if _is_instance(interp, needle) or _is_instance(interp, haystack):
         return _scan_for(interp, needle, haystack)
     try:
@@ -370,6 +491,17 @@ def getitem(interp: Any, obj: Any, key: Any) -> Any:
         return obj[key]
     except MontyExit:
         raise
+    except TypeError as exc:
+        if isinstance(key, slice) and "slice indices must be integers" in str(exc):
+            # Monty's wording drops CPython's "None or": a ``None`` bound never reaches here.
+            from pymonty.rt.exceptions import EXCEPTION_CLASSES
+
+            raise interp.fail(
+                EXCEPTION_CLASSES["TypeError"](
+                    "slice indices must be integers or have an __index__ method"
+                )
+            ) from None
+        raise interp.fail(exc) from None
     except Exception as exc:
         raise interp.fail(exc) from None
 

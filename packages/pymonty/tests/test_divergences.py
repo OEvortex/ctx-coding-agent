@@ -169,3 +169,135 @@ def test_only_expression_statements_produce_the_result(monty_run: RunMonty):
     assert monty_run("1 + 1\n2 + 2") == 4
     assert monty_run("value = 5") is None
     assert monty_run("if True:\n    7") is None
+
+
+def test_multiplication_prefers_a_user_rmul_over_a_builtin_count(monty_run: RunMonty):
+    """docs/operators.md: for `sequence * obj`, `obj.__rmul__` runs before `obj.__index__`."""
+    code = """
+class Count:
+    def __rmul__(self, other):
+        return 'rmul'
+    def __index__(self):
+        return 2
+[1] * Count(), 'ab' * Count()
+"""
+    assert monty_run(code) == ("rmul", "rmul")
+    declined = """
+class Count:
+    def __rmul__(self, other):
+        return NotImplemented
+    def __index__(self):
+        return 2
+[1] * Count()
+"""
+    assert monty_run(declined) == [1, 1]
+
+
+def test_same_class_instances_skip_the_reflected_retry(monty_run: RunMonty):
+    """docs/operators.md: a declined `__mul__` is not retried through `__rmul__` on a peer."""
+    code = """
+class A:
+    def __mul__(self, other):
+        return NotImplemented
+    def __rmul__(self, other):
+        return 'reflected'
+A() * A()
+"""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(code)
+    assert str(exc_info.value) == "TypeError: unsupported operand type(s) for *: 'A' and 'A'"
+
+
+def test_a_subclass_that_overrides_the_reflected_dunder_runs_first(monty_run: RunMonty):
+    """docs/operators.md: the right operand's overriding subclass gets the first attempt."""
+    code = """
+class A:
+    def __add__(self, other):
+        return 'A.add'
+class B(A):
+    def __radd__(self, other):
+        return 'B.radd'
+A() + B()
+"""
+    assert monty_run(code) == "B.radd"
+
+
+def test_inplace_repetition_of_a_mutable_sequence(monty_run: RunMonty):
+    """docs/operators.md: `list *= n` mutates in place, an `__rmul__` result replaces the value."""
+    code = """
+data = [1]
+alias = data
+data *= 2
+(data, alias, data is alias)
+"""
+    assert monty_run(code) == ([1, 1], [1, 1], True)
+    replaced = """
+class Count:
+    def __rmul__(self, other):
+        return 'replaced'
+data = [1]
+alias = data
+data *= Count()
+(data, alias)
+"""
+    assert monty_run(replaced) == ("replaced", [1])
+
+
+def test_a_refused_repeat_names_the_side_that_is_a_sequence(monty_run: RunMonty):
+    """exception_private.rs: `sequence * obj` and `obj * sequence` report differently."""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("'a' * 'b'")
+    assert str(exc_info.value) == "TypeError: can't multiply sequence by non-int of type 'str'"
+    code = """
+class A:
+    def __mul__(self, other):
+        return NotImplemented
+A() * [1]
+"""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(code)
+    assert str(exc_info.value) == "TypeError: can't multiply sequence by non-int of type 'A'"
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("[1] * object()")
+    assert str(exc_info.value) == "TypeError: can't multiply sequence by non-int of type 'object'"
+
+
+def test_multiplication_by_a_non_index_instance_keeps_the_readonly_wording(monty_run: RunMonty):
+    """The augmented path reports CPython's `object cannot be interpreted as an integer`."""
+    code = """
+class Blank:
+    pass
+data = [1]
+data *= Blank()
+"""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(code)
+    assert str(exc_info.value) == "TypeError: 'Blank' object cannot be interpreted as an integer"
+
+
+def test_membership_of_a_non_string_in_a_string(monty_run: RunMonty):
+    """limits/format.md keeps CPython's `'in <string>' requires string as left operand`."""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("1 in 'abc'")
+    assert str(exc_info.value) == (
+        "TypeError: 'in <string>' requires string as left operand, not int"
+    )
+
+
+def test_slice_indices_must_be_integers(monty_run: RunMonty):
+    """exception_private.rs drops CPython's "None or": a `None` bound never reaches the check."""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("[1, 2, 3]['a':'b']")
+    assert str(exc_info.value) == (
+        "TypeError: slice indices must be integers or have an __index__ method"
+    )
+
+
+def test_notimplemented_is_refused_in_a_boolean_context(monty_run: RunMonty):
+    """exceptions.md: CPython only warns, the reference raises, so a predicate cannot hide it."""
+    for code in ("not NotImplemented", "if NotImplemented:\n    pass", "NotImplemented and 1"):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            monty_run(code)
+        assert str(exc_info.value) == (
+            "TypeError: NotImplemented should not be used in a boolean context"
+        )
