@@ -226,3 +226,77 @@ def test_a_star_import_error_names_the_snippet_line(
 def test_a_star_import_runs_where_a_module_body_does(pool: Monty) -> None:
     assert feed(pool, "from math import *\nfloor(1.5)") == 1
     assert feed(pool, "exec('from math import *')") is None
+
+
+@pytest.mark.parametrize(
+    ("code", "message", "line"),
+    [
+        ("def f():\n    lazy import sys", "lazy import not allowed inside functions", 2),
+        ("async def f():\n    lazy import sys", "lazy import not allowed inside functions", 2),
+        ("class C:\n    lazy import sys", "lazy import not allowed inside classes", 2),
+        (
+            "try:\n    lazy import sys\nexcept Exception:\n    pass",
+            "lazy import not allowed inside try/except blocks",
+            2,
+        ),
+        (
+            "try:\n    pass\nfinally:\n    lazy from sys import version",
+            "lazy from ... import not allowed inside try/except blocks",
+            4,
+        ),
+        (
+            "def f():\n    lazy from sys import version",
+            "lazy from ... import not allowed inside functions",
+            2,
+        ),
+        ("lazy from sys import *", "lazy from ... import * is not allowed", 1),
+        (
+            "lazy from __future__ import annotations",
+            "lazy from __future__ import is not allowed",
+            1,
+        ),
+    ],
+)
+def test_a_lazy_import_is_refused_where_the_reference_refuses_it(
+    pool: Monty, code: str, message: str, line: int
+) -> None:
+    assert blame(pool, code) == (message, line)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "lazy import math",
+        "lazy import math, math.pi",
+        "lazy from math import gcd, isqrt as root",
+        "lazy from .child import value",
+        "x = 1; lazy import math as m",
+    ],
+)
+def test_a_lazy_import_parses_on_its_own_line(code: str) -> None:
+    from pymonty.parser import parse
+
+    parse(code + "\n", "m.py")
+
+
+def test_a_lazy_import_is_tagged_for_the_binding_pass() -> None:
+    from pymonty.parser import parse
+
+    module = parse("lazy import a.b, c\nlazy from pkg import x\nimport html\n", "m.py").module
+    kinds = {node["names"][0]["name"]: node.get("lazy") for node in module["body"]}
+    assert kinds == {"a.b": True, "x": True, "html": None}
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "lazy = 1\nassert lazy == 1",
+        "class C:\n    lazy = 2\nassert C.lazy == 2",
+        "def f(lazy):\n    return lazy\nassert f(3) == 3",
+        "assert type('O', (), {'lazy': 4})().lazy == 4",
+        "for lazy in [5]:\n    pass\nassert lazy == 5",
+        "lazy = type('O', (), {})()\nlazy.attr = 1\nassert lazy.attr == 1",
+    ],
+)
+def test_lazy_is_an_ordinary_name_when_it_does_not_open_an_import(pool: Monty, code: str) -> None:
+    feed(pool, code)

@@ -11,6 +11,9 @@ ordinary ``SyntaxError``.
 from __future__ import annotations
 
 import ast
+import io
+import tokenize
+from collections.abc import Iterator
 from typing import Any
 
 from pymonty.errors import Frame, MontyRuntimeError, MontySyntaxError
@@ -29,13 +32,16 @@ def parse(source: str, filename: str, *, top_level_await: bool = True) -> Progra
     code ``exec``/``eval`` compiles is an ordinary module where CPython refuses a module-level
     ``await``.
     """
+    stripped, lazy = _strip_lazy(source)
     try:
-        tree = _parse_ast(source, filename, "exec")
+        tree = _parse_ast(stripped, filename, "exec")
     except SyntaxError as exc:
         raise _syntax_error(source, filename, exc) from None
+    _check_lazy_imports(tree, lazy, source, filename)
     _check_future_imports(tree, source, filename)
     _reject_unsupported(tree, source, filename, top_level_await=top_level_await)
     module = build(tree)
+    _mark_lazy(module, lazy)
     program = Program(source, filename, module)
     analyse(program)
     return program
@@ -124,6 +130,176 @@ def _syntax_at(message: str, node: ast.AST, source: str, filename: str) -> Monty
         source_line=source_line or None,
     )
     return MontySyntaxError(message, frames=[frame])
+
+
+#: Tokens that belong to no statement, so they leave the "at the start of one" state alone.
+_NOT_CODE = frozenset({tokenize.COMMENT, tokenize.NL, tokenize.INDENT, tokenize.DEDENT})
+
+#: The two statement spellings a deferred import can have, as the reference names them in errors.
+_LAZY_IMPORT = "lazy import"
+_LAZY_FROM = "lazy from ... import"
+
+
+def _strip_lazy(source: str) -> tuple[str, set[tuple[int, int]]]:
+    """Delete the ``lazy`` keyword of a deferred import so the stdlib parser can read the rest.
+
+    ``lazy import a.b`` is not Python syntax, so the keyword is removed before parsing and each
+    such statement is remembered by where its ``import``/``from`` keyword then starts. Only text
+    on the keyword's own line changes, so line numbers never move; a ``lazy`` that does not open
+    an import statement is an ordinary name and is left alone. Unparseable source is returned
+    untouched, leaving the error to the parser.
+    """
+    if "lazy" not in source:
+        return source, set()
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return source, set()
+    deletions: dict[int, list[tuple[int, int]]] = {}
+    at_start = True
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if token.type in _NOT_CODE:
+            continue
+        if token.type == tokenize.NEWLINE or (token.type == tokenize.OP and token.string == ";"):
+            at_start = True
+            continue
+        if at_start and token.type == tokenize.NAME and token.string == "lazy":
+            following = _next_keyword(tokens, index)
+            if following is not None and following.string in ("import", "from"):
+                row, column = token.start
+                deletions.setdefault(row, []).append((column, following.start[1]))
+                at_start = False
+                continue
+        at_start = False
+    if not deletions:
+        return source, set()
+    lazy: set[tuple[int, int]] = set()
+    lines = source.splitlines()
+    for row, spans in deletions.items():
+        line = lines[row - 1]
+        kept: list[str] = []
+        cursor = removed = 0
+        for start, end in spans:
+            kept.append(line[cursor:start])
+            lazy.add((row, start - removed))
+            removed += end - start
+            cursor = end
+        kept.append(line[cursor:])
+        lines[row - 1] = "".join(kept)
+    return "\n".join(lines), lazy
+
+
+def _next_keyword(tokens: list[tokenize.TokenInfo], index: int) -> tokenize.TokenInfo | None:
+    """The next token of the same logical line, or ``None`` when the statement has ended."""
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if token.type in (tokenize.NL, tokenize.COMMENT):
+            continue
+        if token.type in (tokenize.NEWLINE, tokenize.ENDMARKER):
+            return None
+        return token
+    return None
+
+
+class _LazyGate(ast.NodeVisitor):
+    """Refuses a ``lazy`` import where the reference does: a function, a class or a ``try``."""
+
+    def __init__(self, lazy: set[tuple[int, int]], source: str, filename: str) -> None:
+        self.lazy = lazy
+        self.source = source
+        self.filename = filename
+        self.function_depth = 0
+        self.class_depth = 0
+        self.try_depth = 0
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._inside(node, "function_depth")
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._inside(node, "function_depth")
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._inside(node, "class_depth")
+
+    def visit_Try(self, node: ast.Try) -> None:
+        self._inside(node, "try_depth")
+
+    def visit_TryStar(self, node: ast.TryStar) -> None:
+        self._inside(node, "try_depth")
+
+    def _inside(self, node: ast.AST, counter: str) -> None:
+        setattr(self, counter, getattr(self, counter) + 1)
+        try:
+            self.generic_visit(node)
+        finally:
+            setattr(self, counter, getattr(self, counter) - 1)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        if self._is_lazy(node):
+            self._refuse(node, _LAZY_IMPORT)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if not self._is_lazy(node):
+            return
+        # A future statement is a compiler directive, so a deferred one has no meaning at all.
+        if node.level == 0 and node.module == "__future__":
+            raise _syntax_at(
+                "lazy from __future__ import is not allowed", node, self.source, self.filename
+            )
+        self._refuse(node, _LAZY_FROM)
+        if len(node.names) == 1 and node.names[0].name == "*":
+            raise _syntax_at(
+                "lazy from ... import * is not allowed", node, self.source, self.filename
+            )
+
+    def _is_lazy(self, node: ast.Import | ast.ImportFrom) -> bool:
+        return (node.lineno, node.col_offset) in self.lazy
+
+    def _refuse(self, node: ast.AST, statement: str) -> None:
+        if self.function_depth:
+            scope = "functions"
+        elif self.class_depth:
+            scope = "classes"
+        elif self.try_depth:
+            scope = "try/except blocks"
+        else:
+            return
+        raise _syntax_at(
+            f"{statement} not allowed inside {scope}", node, self.source, self.filename
+        )
+
+
+def _check_lazy_imports(
+    tree: ast.Module, lazy: set[tuple[int, int]], source: str, filename: str
+) -> None:
+    if lazy:
+        _LazyGate(lazy, source, filename).visit(tree)
+
+
+def _mark_lazy(module: Node, lazy: set[tuple[int, int]]) -> None:
+    """Tag the IR imports whose statement was written with ``lazy`` for the binding pass."""
+    if not lazy:
+        return
+    for node in _ir_nodes(module):
+        if node.kind in ("Import", "ImportFrom") and (node.lineno, node.col) in lazy:
+            node.fields["lazy"] = True
+
+
+def _ir_nodes(value: Any) -> Iterator[Any]:
+    if isinstance(value, Node):
+        yield value
+        for field in value.fields.values():
+            yield from _ir_nodes(field)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from _ir_nodes(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _ir_nodes(item)
 
 
 _NO_LITERAL = object()
