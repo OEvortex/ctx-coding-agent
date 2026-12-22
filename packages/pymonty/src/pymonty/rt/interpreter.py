@@ -505,6 +505,10 @@ class Interpreter:
             )
         try:
             return handler(self, node, frame)
+        except MontyExit as exc:
+            if not exc.entries:
+                exc.entries.append(frame.entry())
+            raise
         except RecursionError as exc:
             # The host stack can run out before the sandbox ceiling trips on a very deep call
             # chain; the snippet must still see (and be able to catch) its own RecursionError.
@@ -1192,7 +1196,14 @@ class Interpreter:
                 ),
                 [frame.entry()],
             )
-        return handler(self, node, frame)
+        try:
+            return handler(self, node, frame)
+        except MontyExit as exc:
+            # A handler that refuses without naming a position still reports this expression's
+            # line, which is what a traceback block in the corpus shows.
+            if not exc.entries:
+                exc.entries.append(frame.entry())
+            raise
 
     def eval_Constant(self, node: Node, frame: Frame) -> Any:
         del frame
@@ -1893,8 +1904,9 @@ class Interpreter:
         try:
             return func(*args, **kwargs)
         except MontyExit as exc:
-            # A native that raises without naming a frame still reports the caller's line.
-            if not exc.entries and frame is not None:
+            # A native that raises without naming a frame still reports the caller's line, and a
+            # sandbox callback it ran (``re.sub``'s repl) leaves the caller's line to add here.
+            if frame is not None and (not exc.entries or exc.entries[-1] != frame.entry()):
                 exc.entries.append(frame.entry())
             raise
         except BaseException as exc:
@@ -2001,9 +2013,18 @@ class Interpreter:
     ) -> Any:
         frame = self.function_frame(function, args, generator)
         previous = self.current_frame
-        self._local.frame = frame
+        # A call that never binds its arguments has no activation, so CPython reports it at the
+        # call sites alone; binding therefore runs before this frame becomes current, and the
+        # def-position entry it names is dropped again.
         try:
             self.bind_arguments(function, args, kwargs, frame)
+        except MontyExit as exc:
+            own = frame.entry()
+            if exc.entries and exc.entries[0].line == own.line:
+                del exc.entries[0]
+            raise
+        self._local.frame = frame
+        try:
             body = function.node["body"]
             if function.is_lambda:
                 return self.eval(body, frame)
