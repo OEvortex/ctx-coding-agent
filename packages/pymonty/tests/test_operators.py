@@ -154,7 +154,14 @@ def test_unpacking_errors(monty_run: RunMonty):
     assert str(exc_info.value) == "ValueError: not enough values to unpack (expected 2, got 1)"
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run("a, b = [1, 2, 3]")
+    # A list knows its length, so the message reports the total, as CPython's does.
+    assert str(exc_info.value) == "ValueError: too many values to unpack (expected 2, got 3)"
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("a, b = iter([1, 2, 3])")
     assert str(exc_info.value) == "ValueError: too many values to unpack (expected 2)"
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("a, b = 3")
+    assert str(exc_info.value) == "TypeError: cannot unpack non-iterable int object"
 
 
 def test_conditional_expression_and_walrus(monty_run: RunMonty):

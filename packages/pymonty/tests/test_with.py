@@ -94,9 +94,13 @@ f()
     assert monty_run(code) == "done"
 
 
-def test_missing_exit_is_an_attribute_error(monty_run: RunMonty):
+def test_missing_exit_is_the_protocol_type_error(monty_run: RunMonty):
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run(
             "class Broken:\n    def __enter__(self):\n        return 1\nwith Broken():\n    pass"
         )
-    assert exc_info.value.exc_type == "AttributeError"
+    assert exc_info.value.exc_type == "TypeError"
+    assert str(exc_info.value) == (
+        "TypeError: 'Broken' object does not support the context manager protocol "
+        "(missed __exit__ method)"
+    )
