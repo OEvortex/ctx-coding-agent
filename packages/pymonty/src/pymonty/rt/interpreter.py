@@ -16,7 +16,16 @@ from __future__ import annotations
 
 import threading
 import weakref
-from types import BuiltinMethodType, MethodType, MethodWrapperType
+from types import (
+    BuiltinMethodType,
+    ClassMethodDescriptorType,
+    GetSetDescriptorType,
+    MemberDescriptorType,
+    MethodDescriptorType,
+    MethodType,
+    MethodWrapperType,
+    WrapperDescriptorType,
+)
 from typing import Any
 
 from pymonty.errors import MontySyntaxError
@@ -34,6 +43,7 @@ from pymonty.rt.classes import (
     TypeObject,
     bare_type_name,
     make_object_class,
+    sandbox_type_value,
     type_attribute_error,
     type_object_member,
 )
@@ -182,7 +192,18 @@ _ALLOWED_PRIVATE = frozenset(
 
 #: The descriptor protocol a `property`/`classmethod`/`staticmethod` exposes for explicit calls.
 _DESCRIPTOR_SPECIALS = frozenset({"__get__", "__set__", "__delete__", "__set_name__"})
-_DESCRIPTOR_TYPES = (property, classmethod, staticmethod)
+_DESCRIPTOR_TYPES = (
+    property,
+    classmethod,
+    staticmethod,
+    # The native descriptors a snippet reaches through a class: ``list.append``,
+    # ``complex.real``, ``decimal.Context.prec``.
+    MemberDescriptorType,
+    GetSetDescriptorType,
+    MethodDescriptorType,
+    WrapperDescriptorType,
+    ClassMethodDescriptorType,
+)
 
 #: Messages a host older than the targeted CPython 3.15 words differently, and their 3.15 text.
 #: The sandbox promises one wording whatever interpreter it happens to run on.
@@ -194,6 +215,22 @@ _LEGACY_MESSAGES = {
 
 def _host_type(cls: Any) -> Any:
     return cls.cls if isinstance(cls, NativeClass | TypeObject) else cls
+
+
+def _decode_snippet(source: bytes, filename: str) -> str:
+    """Decode snippet bytes, wording a bad start byte as CPython's tokenizer does."""
+    try:
+        return source.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        line = source.count(b"\n", 0, exc.start) + 1
+        octet = f"\\x{source[exc.start]:02x}"
+        raise MontyExit(
+            EXCEPTION_CLASSES["SyntaxError"](
+                f"Non-UTF-8 code starting with '{octet}' on line {line}, but no encoding "
+                "declared; see https://peps.python.org/pep-0263/ for details",
+                (filename, line, 1, None),
+            )
+        ) from None
 
 
 def _modernise(exc: BaseException) -> BaseException:
@@ -1884,9 +1921,9 @@ class Interpreter:
         from pymonty.parser import parse, parse_expression
 
         if isinstance(source, bytes):
-            source = source.decode("utf-8")
+            source = _decode_snippet(source, "<string>")
         elif isinstance(source, bytearray):
-            source = bytes(source).decode("utf-8")
+            source = _decode_snippet(bytes(source), "<string>")
         if not isinstance(source, str):
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
@@ -1924,11 +1961,18 @@ class Interpreter:
                 else parse(source, "<string>")
             )
         except MontySyntaxError as exc:
-            # ``exec``/``eval`` of unparseable source raises a *catchable* SyntaxError.
+            # ``exec``/``eval`` of unparseable source raises a *catchable* SyntaxError, its
+            # location carried the way CPython's ``<msg> (<string>, line N)`` text shows it.
             message = str(exc) or "invalid syntax"
-            raise MontyExit(
-                EXCEPTION_CLASSES["SyntaxError"](message), self._frame_for(caller)
-            ) from None
+            blamed = exc.traceback()
+            if blamed:
+                first = blamed[0]
+                value: BaseException = EXCEPTION_CLASSES["SyntaxError"](
+                    message, (first.filename, first.line, first.column, first.source_line)
+                )
+            else:
+                value = EXCEPTION_CLASSES["SyntaxError"](message)
+            raise MontyExit(value, self._frame_for(caller)) from None
         saved = self.program
         saved_frame = getattr(self._local, "frame", None)
         self.program = program
@@ -2523,6 +2567,26 @@ class Interpreter:
                     return getattr(obj, name)
                 except AttributeError:
                     raise type_attribute_error(obj, name) from None
+        if name == "__objclass__":
+            # A host descriptor names the class it is defined on, as the sandbox knows that class.
+            owner = getattr(obj, "__objclass__", None)
+            if owner is None:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '__objclass__'"
+                    )
+                )
+            return sandbox_type_value(self, owner)
+        if name == "__qualname__" and not isinstance(obj, type):
+            # A host descriptor carries the qualified name of the class member it was written as.
+            qualified = getattr(obj, "__qualname__", None)
+            if qualified is None:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '__qualname__'"
+                    )
+                )
+            return qualified
         if name == "__class__":
             # A native value reports the type the sandbox knows it by, never the host class.
             return self.native_classes.get(type(obj), type(obj))
@@ -2530,7 +2594,15 @@ class Interpreter:
             obj, MethodType | BuiltinMethodType | MethodWrapperType
         ):
             # A host method keeps its receiver and function: ``[].__iter__.__self__`` is the list.
-            value = getattr(obj, name)
+            # A bound C method has only the receiver: ``[].append`` has no ``__func__``.
+            try:
+                value = getattr(obj, name)
+            except AttributeError:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '{name}'"
+                    )
+                ) from None
             if name == "__self__" and isinstance(value, type):
                 # A classmethod's receiver is a host type: a snippet knows it as its wrapper.
                 return self.native_classes.get(value, value)
@@ -2704,7 +2776,29 @@ class Interpreter:
             if self._descriptor_hook(attr, "__delete__") is not None:
                 # CPython names the missing slot, not the attribute, for a mutation-only member.
                 raise MontyExit(EXCEPTION_CLASSES["AttributeError"]("__set__"))
+        if found:
+            hook = self._descriptor_hook(attr, "__set__")
+            if hook is not None:
+                self.store_native_descriptor(hook, instance, value)
+                return
         instance.attrs[name] = value
+
+    def store_native_descriptor(self, hook: Any, instance: SandboxInstance, value: Any) -> None:
+        """Store through a native data descriptor, naming the sandbox class in its refusal."""
+        try:
+            self.call(hook, (instance, value), {}, None)
+        except MontyExit as exc:
+            message = str(exc.value.args[0]) if getattr(exc.value, "args", ()) else ""
+            if "a 'SandboxInstance' object" in message:
+                # The host descriptor saw our internal value, not the class the snippet knows.
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        message.replace(
+                            "a 'SandboxInstance' object", f"a '{instance.cls.name}' object"
+                        )
+                    )
+                ) from None
+            raise
 
     def delattr(self, obj: Any, name: str) -> None:
         if isinstance(obj, SandboxInstance):

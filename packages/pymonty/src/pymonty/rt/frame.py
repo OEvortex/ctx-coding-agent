@@ -131,7 +131,14 @@ class Frame:
     def _from_enclosing(self, name: str) -> Any:
         frame = self.parent
         while frame is not None:
-            if frame.scope.kind != "class" and name in frame.scope.locals:
+            # A snippet frame an ``eval``/``exec`` inside a function runs over keeps its own
+            # names in a locals snapshot, which a comprehension nested in it still sees.
+            visible = name in frame.scope.locals or (
+                frame.scope.kind == "module"
+                and frame.locals is not frame.globals
+                and name in frame.locals
+            )
+            if frame.scope.kind != "class" and visible:
                 try:
                     return frame.locals[name]
                 except KeyError:
