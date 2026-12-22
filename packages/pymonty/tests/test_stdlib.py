@@ -339,7 +339,7 @@ ERROR_CASES: list[tuple[str, str, str]] = [
     ("import socket", "ModuleNotFoundError", "No module named 'socket'"),
     ("import subprocess", "ModuleNotFoundError", "No module named 'subprocess'"),
     ("import threading", "ModuleNotFoundError", "No module named 'threading'"),
-    ("import nosuchmodule", "ModuleNotFoundError", "host modules arrive in phase P3"),
+    ("import nosuchmodule", "ModuleNotFoundError", "No module named 'nosuchmodule'"),
     ("import math.nope", "ModuleNotFoundError", "No module named 'math.nope'; 'math' is not a"),
     ("import json.nope", "ModuleNotFoundError", "No module named 'json.nope'"),
 ]

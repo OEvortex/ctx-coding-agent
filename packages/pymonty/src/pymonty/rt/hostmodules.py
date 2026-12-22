@@ -36,13 +36,7 @@ from typing import Any
 from pymonty.rt.externals import HostFunction, import_result
 from pymonty.rt.stdlib._facade import SandboxModule
 
-__all__ = [
-    "ExternalModule",
-    "HostModule",
-    "ModuleStore",
-    "find_module_file",
-    "import_host_module",
-]
+__all__ = ["ExternalModule", "HostModule", "ModuleStore", "find_module_file", "import_host_module"]
 
 _MODULE_TYPES = (types.ModuleType,)
 
@@ -67,7 +61,9 @@ class ExternalModule:
         self.attrs: dict[str, Any] = {}
         for key, value in attrs.items():
             if not isinstance(key, str):
-                raise TypeError(f"ExternalModule attrs must have str keys, not {type(key).__name__}")
+                raise TypeError(
+                    f"ExternalModule attrs must have str keys, not {type(key).__name__}"
+                )
             if not key.isidentifier():
                 raise ValueError(f"ExternalModule attrs must have identifier keys, not {key!r}")
             if _is_module_value(value) and not _module_name_ok(key):

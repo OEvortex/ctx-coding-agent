@@ -54,7 +54,10 @@ def modules(**extra: Any) -> dict[str, Any]:
 @contextlib.contextmanager
 def opened(entries: dict[str, Any] | None = None) -> Any:
     """A session checked out with host modules, as ``checkout(external_modules=...)`` does."""
-    with Monty() as pool, pool.checkout(external_modules=modules() if entries is None else entries) as session:
+    with (
+        Monty() as pool,
+        pool.checkout(external_modules=modules() if entries is None else entries) as session,
+    ):
         yield session
 
 
@@ -248,9 +251,7 @@ def test_from_a_module_import_star_binds_the_public_names(mode: str) -> None:
 
 @ALL_MODES
 def test_a_value_attribute_crosses_as_a_sandbox_value(mode: str) -> None:
-    entries = modules(
-        tools=ExternalModule({"COUNT": 3, "NAMES": ["a", "b"], "TABLE": {"k": [1]}})
-    )
+    entries = modules(tools=ExternalModule({"COUNT": 3, "NAMES": ["a", "b"], "TABLE": {"k": [1]}}))
     assert both("import tools\ntools.COUNT + len(tools.NAMES)", mode, entries) == 5
     assert both("import tools\ntools.TABLE", mode, entries) == {"k": [1]}
     assert both("import tools\ntools.NAMES.append('c')\ntools.NAMES", mode, entries) == [
@@ -285,7 +286,9 @@ def test_a_class_attribute_becomes_a_host_function(mode: str) -> None:
 
 @ALL_MODES
 def test_a_function_reprs_as_a_function_of_its_dotted_path(mode: str) -> None:
-    assert both("import tools\nrepr(tools.add_ints).startswith('<function tools.add_ints at 0x')", mode)
+    assert both(
+        "import tools\nrepr(tools.add_ints).startswith('<function tools.add_ints at 0x')", mode
+    )
 
 
 @ALL_MODES
@@ -325,7 +328,7 @@ def test_a_factory_entry_runs_once_for_the_session() -> None:
 def test_a_module_object_and_a_plain_mapping_are_entries_too() -> None:
     import types
 
-    host = types.ModuleType("host")
+    host: Any = types.ModuleType("host")
     host.VALUE = 4
     assert run("import host\nhost.VALUE", {"host": host}) == 4
     assert run("import host\nhost.VALUE", {"host": {"VALUE": 5}}) == 5
@@ -342,9 +345,8 @@ def test_a_factory_returning_something_else_is_refused() -> None:
 
 
 def test_external_modules_must_be_a_mapping() -> None:
-    with pytest.raises(TypeError) as exc_info:
-        with Monty() as pool:
-            pool.checkout(external_modules=["tools"])
+    with pytest.raises(TypeError) as exc_info, Monty() as pool:
+        pool.checkout(external_modules=["tools"])
     assert "external_modules must be a mapping of module name to ExternalModule" in str(
         exc_info.value
     )
@@ -357,7 +359,7 @@ def test_a_host_exception_at_the_import_is_the_imports_error() -> None:
     with pytest.raises(MontyRuntimeError) as exc_info:
         run("import tools\n", {"tools": factory})
     assert exc_info.value.exc_type == "ValueError"
-    assert str(exc_info.value) .startswith("ValueError: no tools today")
+    assert str(exc_info.value).startswith("ValueError: no tools today")
 
 
 def test_external_module_attrs_are_validated() -> None:
@@ -377,7 +379,7 @@ def test_external_module_attrs_are_validated() -> None:
 
 @ALL_MODES
 def test_a_name_nothing_answers_is_missing(mode: str) -> None:
-    """My own case for the refused module name: no host entry, no file, one ``ModuleNotFoundError``."""
+    """My own case for the refused name: no host entry, no file, one ``ModuleNotFoundError``."""
     error = raises("import nope\n", "ModuleNotFoundError")
     assert str(error).endswith("No module named 'nope'")
     error = raises("from nope import x\n", "ModuleNotFoundError")
@@ -440,9 +442,7 @@ def test_a_module_file_runs_as_the_module_my_own_case() -> None:
     files = {"helper.py": "VALUE = 4\n\ndef double(n):\n    return n * 2\n"}
     with opened() as session:
         mount = _worktree(files)
-        assert session.feed_run(
-            "import helper\nhelper.VALUE", mount=mount, cwd="/work"
-        ) == 4
+        assert session.feed_run("import helper\nhelper.VALUE", mount=mount, cwd="/work") == 4
         assert session.feed_run("helper.double(5)", mount=mount, cwd="/work") == 10
         assert session.feed_run("helper.__name__", mount=mount, cwd="/work") == "helper"
         assert session.feed_run("helper.__file__", mount=mount, cwd="/work") == "/work/helper.py"
@@ -454,7 +454,9 @@ def test_a_package_directory_runs_its_init() -> None:
     with opened() as session:
         mount = _worktree(files)
         assert session.feed_run("import pkg\npkg.NAME", mount=mount, cwd="/work") == "pkg"
-        assert session.feed_run("pkg.__file__", mount=mount, cwd="/work") == "/work/pkg/__init__.py"
+        assert (
+            session.feed_run("pkg.__file__", mount=mount, cwd="/work") == "/work/pkg/__init__.py"
+        )
         assert session.feed_run("list(pkg.HERE)", mount=mount, cwd="/work") == ["/work/pkg"]
 
 
@@ -520,8 +522,13 @@ def test_the_host_module_wins_over_a_file_of_the_same_name() -> None:
     files = {"tools.py": "VALUE = 'file'\n"}
     with opened() as session:
         mount = _worktree(files)
-        assert session.feed_run("import tools\ntools.add_ints(1, 2)", mount=mount, cwd="/work") == 3
-        assert session.feed_run("import tools\nhasattr(tools, 'VALUE')", mount=mount, cwd="/work") is False
+        assert (
+            session.feed_run("import tools\ntools.add_ints(1, 2)", mount=mount, cwd="/work") == 3
+        )
+        assert (
+            session.feed_run("import tools\nhasattr(tools, 'VALUE')", mount=mount, cwd="/work")
+            is False
+        )
 
 
 def test_the_package_directory_wins_over_a_plain_file() -> None:
@@ -552,6 +559,7 @@ def test_the_store_keeps_one_function_per_dotted_path() -> None:
     store = ModuleStore({"tools": tools_module()})
     first = store.module("tools")
     second = store.module("tools")
+    assert first is not None and second is not None
     assert first is not second
     assert isinstance(first, HostModule)
     assert first.attrs["add_ints"] is second.attrs["add_ints"]
