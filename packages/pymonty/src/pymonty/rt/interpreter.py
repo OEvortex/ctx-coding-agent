@@ -2004,9 +2004,14 @@ class Interpreter:
         found_init, init = cls.lookup("__init__")
         if found_init and init is not _OBJECT_INIT:
             # Bind the way a special method is bound: a `staticmethod`/`classmethod` `__init__`
-            # takes no `self`, and an already-bound member takes no second receiver.
-            bound = self.bind_descriptor(init, instance, cls)
-            result = self.call(bound, args, kwargs, frame)
+            # takes no `self`, and an already-bound member takes no second receiver. A hand
+            # written descriptor (``super.__init__``) is called with the instance itself.
+            if isinstance(
+                init, SandboxFunction | NativeFunction | classmethod | staticmethod | BoundMethod
+            ):
+                result = self.call(self.bind_descriptor(init, instance, cls), args, kwargs, frame)
+            else:
+                result = self.call(init, (instance, *args), kwargs, frame)
             if result is not None:
                 raise MontyExit(
                     EXCEPTION_CLASSES["TypeError"](
@@ -2023,12 +2028,20 @@ class Interpreter:
 
     # -- attributes
     def getattr(self, obj: Any, name: str) -> Any:
+        if isinstance(obj, SuperProxy):
+            # `super` is a sandbox type, so its proxy reads its own members through the instance
+            # path first; everything else falls to the receiver's MRO, which is what the type's
+            # `__getattr__` does for `proxy.read` and `proxy.__init__`.
+            try:
+                return self.getattr_instance(obj, name)
+            except MontyExit as exc:
+                if not isinstance(exc.value, AttributeError):
+                    raise
+                return self.getattr_super(obj, name)
         if isinstance(obj, SandboxInstance):
             return self.getattr_instance(obj, name)
         if isinstance(obj, SandboxClass):
             return self.getattr_class(obj, name)
-        if isinstance(obj, SuperProxy):
-            return self.getattr_super(obj, name)
         if isinstance(obj, SandboxFunction):
             return self.getattr_function(obj, name)
         if isinstance(obj, SandboxGenerator):
