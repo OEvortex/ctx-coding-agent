@@ -6,7 +6,7 @@ the reference's ``validate.rs``.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NoReturn
 
 from pymonty.rt.stdlib.pydantic_rt import coerce
 from pymonty.rt.stdlib.pydantic_rt.catalogue import LineError, line
@@ -62,7 +62,7 @@ class Validator:
             raise NotImplementedError(f"no validator for {self.kind}")
         return handler(self, value, state, interp)
 
-    def fail(self, error_type: str, value: Any, **ctx: Any) -> None:
+    def fail(self, error_type: str, value: Any, **ctx: Any) -> NoReturn:
         raise ValidationFailure(line(error_type, value, **ctx))
 
 
@@ -88,21 +88,21 @@ def _bool(validator: Validator, value: Any, state: State, interp: Any) -> bool:
             validator.fail("bool_parsing", value)
         if text is not None:
             found, why = coerce.str_as_bool(text)
-            if why is None:
-                return bool(found)
-            validator.fail(why, value)
+            if found is None or why is not None:
+                validator.fail(why or "bool_parsing", value)
+            return found
         integer = _as_int(value)
         if integer is not None:
             found, why = coerce.int_as_bool(integer)
-            if why is None:
-                return bool(found)
-            validator.fail(why, value)
+            if found is None or why is not None:
+                validator.fail(why or "bool_parsing", value)
+            return found
         whole = _as_float(value)
         if whole is not None:
             # Only a whole number this fits is a candidate; anything else falls through to the
             # type error, as the reference's ``if let Ok(..)`` does.
             integer, why = coerce.float_as_int(whole)
-            if why is None:
+            if why is None and integer is not None:
                 found, why = coerce.int_as_bool(integer)
                 if why is None:
                     return bool(found)
@@ -123,14 +123,14 @@ def _int(validator: Validator, value: Any, state: State, interp: Any) -> int:
             validator.fail("int_parsing", value)
         if text is not None:
             found, why = coerce.str_as_int(text)
-            if why is None:
-                return found
-            validator.fail(why, value)
+            if found is None or why is not None:
+                validator.fail(why or "int_parsing", value)
+            return found
         if isinstance(value, float):
             found, why = coerce.float_as_int(value)
-            if why is None:
-                return found
-            validator.fail(why, value)
+            if found is None or why is not None:
+                validator.fail(why or "int_parsing", value)
+            return found
         decimal = _decimal_value(value)
         if decimal is not None:
             if not decimal.is_finite():
@@ -153,9 +153,9 @@ def _float(validator: Validator, value: Any, state: State, interp: Any) -> float
             validator.fail("float_parsing", value)
         if text is not None:
             found, why = coerce.str_as_float(text)
-            if why is None:
-                return found
-            validator.fail(why, value)
+            if found is None or why is not None:
+                validator.fail(why or "float_parsing", value)
+            return found
     whole = _as_float(value)
     if whole is not None:
         if isinstance(value, bool) and state.strict:

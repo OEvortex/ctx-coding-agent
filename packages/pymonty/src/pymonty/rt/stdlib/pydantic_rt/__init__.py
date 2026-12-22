@@ -12,7 +12,7 @@ from typing import Any
 from pymonty.rt.stdlib._facade import klass, module
 from pymonty.rt.stdlib.pydantic_rt import build as _build
 from pymonty.rt.stdlib.pydantic_rt import errors as _errors
-from pymonty.rt.stdlib.pydantic_rt.validate import State
+from pymonty.rt.stdlib.pydantic_rt.validate import State, ValidationFailure
 
 #: The pydantic version whose messages, URLs and API the module follows.
 PYDANTIC_VERSION = "2.14.4"
@@ -31,21 +31,13 @@ class _TypeAdapter:
 
     def validate_python(self, value: Any, *, strict: bool | None = None, **_kwargs: Any) -> Any:
         state = State(bool(strict))
-        failure = None
         try:
             return self.validator.validate(value, state, self.interp)
-        except _validate_failure() as exc:
-            failure = exc.error
-        raise _errors.raise_lines(self.title, [failure])
+        except ValidationFailure as exc:
+            raise _errors.raise_lines(self.title, [exc.error]) from None
 
     def __repr__(self) -> str:
         return f"TypeAdapter({self.hint!r})"
-
-
-def _validate_failure() -> type[Exception]:
-    from pymonty.rt.stdlib.pydantic_rt.validate import ValidationFailure
-
-    return ValidationFailure
 
 
 def build_pydantic(interp: Any) -> Any:
