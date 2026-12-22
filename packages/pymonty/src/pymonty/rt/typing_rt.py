@@ -187,6 +187,15 @@ def _display_name(value: Any) -> str:
 # -- forward references -----------------------------------------------------
 
 
+#: How deep a ``ForwardRef``'s ``owner=`` chain may nest before it counts as runaway recursion.
+_FORWARD_REF_DEPTH = 1000
+
+#: What an evaluation-made reference remembers when it ran with no globals dict at all, so two
+#: such references still compare equal and neither equals a constructed one (``globals`` is then
+#: ``None``; the reference calls its own case ``Slots``).
+_NO_GLOBALS = object()
+
+
 class _ForwardRef:
     """``annotationlib.ForwardRef``: an annotation kept as its source text.
 
@@ -209,7 +218,7 @@ class _ForwardRef:
         _globals: Any = None,
     ) -> None:
         if not isinstance(arg, str):
-            raise _error("TypeError", f"ForwardRef(...) argument must be a str, not {arg!r}")
+            raise _error("TypeError", f"Forward reference must be a string -- got {arg!r}")
         self._text = arg
         self._module = module
         self._owner = owner
@@ -243,12 +252,41 @@ class _ForwardRef:
     def __owner__(self) -> Any:
         return self._owner
 
+    def _is_stringifier(self) -> bool:
+        """Whether an evaluation made this reference, so it stands for text rather than a value."""
+        return self._globals is not None or self._node is not None
+
+    def __format__(self, spec: str) -> str:
+        if not self._is_stringifier():
+            if not spec:
+                return repr(self)
+            raise _error("TypeError", "unsupported format string passed to ForwardRef.__format__")
+        if spec:
+            # ``f'{ref:>10}'`` would have to format a name nothing resolved yet.
+            raise _error("TypeError", "Cannot stringify annotation containing string formatting")
+        return self._text
+
+    def _check_owner_depth(self) -> None:
+        """A reference whose ``owner=`` chain nests past the limit recurses, as CPython's does."""
+        depth = 0
+        owner = self._owner
+        while isinstance(owner, _ForwardRef):
+            depth += 1
+            if depth > _FORWARD_REF_DEPTH:
+                raise _error("RecursionError", "maximum recursion depth exceeded")
+            owner = owner._owner
+
     def __repr__(self) -> str:
+        self._check_owner_depth()
+        if self._is_stringifier():
+            # A reference an evaluation made is its own text: an f-string conversion renders it,
+            # and ``_value_node`` embeds it in the expression it composes.
+            return self._text
         extra = ""
-        if self._is_class:
-            extra += ", is_class=True"
         if self._module is not None:
             extra += f", module={self._module!r}"
+        if self._is_class:
+            extra += ", is_class=True"
         if self._owner is not None:
             extra += f", owner={self._owner!r}"
         return f"ForwardRef({self._text!r}{extra})"
@@ -256,11 +294,12 @@ class _ForwardRef:
     def __eq__(self, other: Any) -> Any:
         if not isinstance(other, _ForwardRef):
             return NotImplemented
+        self._check_owner_depth()
         return (
             self._text == other._text
             and self._module == other._module
             and self._is_class == other._is_class
-            and self._owner is other._owner
+            and self._owner == other._owner
             and self._globals is other._globals
         )
 
@@ -269,7 +308,43 @@ class _ForwardRef:
         return result if result is NotImplemented else not result
 
     def __hash__(self) -> int:
-        return hash((self._text, self._is_class, id(self._globals)))
+        self._check_owner_depth()
+        return hash((self._text, self._is_class, self._owner, id(self._globals)))
+
+    def evaluate(
+        self, format: Any = VALUE, *, globals: Any = None, locals: Any = None, owner: Any = None
+    ) -> Any:
+        """The reference as a value, as its text, or as the reference it still is."""
+        from pymonty.rt.interpreter import current_interpreter
+
+        interp = current_interpreter()
+        code = VALUE if format is None else _format_code(format)
+        if code == STRING:
+            return self._text
+        if code not in (VALUE, FORWARDREF):
+            # ``VALUE_WITH_FAKE_GLOBALS`` and anything unknown have no reference answer, and the
+            # reference refuses them for this method alone rather than as a ValueError.
+            raise _error("NotImplementedError", str(format if code is None else code))
+        scope_owner = owner if owner is not None else self._owner
+        namespace = self._evaluate_globals(interp, globals, scope_owner)
+        request = _HintsRequest(code, namespace, locals, False, "type_hints")
+        return _resolve_value(
+            interp, self, _Scopes(namespace, locals), request, False, scope_owner, ()
+        )
+
+    def _evaluate_globals(self, interp: Any, globals_ns: Any, owner: Any) -> dict[str, Any] | None:
+        """What ``evaluate()`` reads: its argument, then the composed, owner's and module's."""
+        if globals_ns is not None:
+            return globals_ns
+        if self._globals is not None:
+            return None if self._globals is _NO_GLOBALS else self._globals
+        if owner is not None:
+            found = _owner_globals(owner)
+            if found is not None:
+                return found
+        if self._module is not None:
+            return _module_globals(interp, self._module)
+        return None
 
     # -- composition, while an evaluation runs
     def _compose(self, node: ast.expr) -> _ForwardRef:
@@ -378,6 +453,18 @@ def _value_node(value: Any) -> ast.expr:
         return ast.Constant(None if value is None else ...)
     if isinstance(value, bool | int | float | complex | str | bytes):
         return ast.Constant(value)
+    if isinstance(value, list):
+        return ast.List([_value_node(item) for item in value], ast.Load())
+    if isinstance(value, tuple):
+        return ast.Tuple([_value_node(item) for item in value], ast.Load())
+    if isinstance(value, dict):
+        return ast.Dict(
+            [_value_node(key) for key in value], [_value_node(item) for item in value.values()]
+        )
+    if isinstance(value, set | frozenset):
+        if not value:
+            return ast.Call(ast.Name("set", ast.Load()), [], [])
+        return ast.Set([_value_node(item) for item in value])
     if isinstance(value, SandboxClass):
         return ast.parse(value.bare_name(), mode="eval").body
     if isinstance(value, NativeClass | type):
@@ -1144,7 +1231,9 @@ class _AnnotationFrame(Frame):
             return builtins[name]
         if self.missing == _RAISE:
             raise self._error("NameError", f"name '{name}' is not defined")
-        reference_globals = None if self.missing == _STRINGIFY_ALL else self.ann_globals
+        reference_globals: Any = None if self.missing == _STRINGIFY_ALL else self.ann_globals
+        if reference_globals is None:
+            reference_globals = _NO_GLOBALS
         return _ForwardRef(
             name,
             owner=self.owner,
@@ -1394,6 +1483,28 @@ class _Scopes:
         self.globalns = globalns
         self.localns = localns
         self.globals_first = globals_first
+
+
+def _owner_globals(owner: Any) -> dict[str, Any] | None:
+    """The module namespace an owner evaluates annotations in, when it has one."""
+    if isinstance(owner, SandboxFunction):
+        annotations = owner.annotations
+        if isinstance(annotations, _AnnotationSpec):
+            return annotations.globals
+    return None
+
+
+def _module_globals(interp: Any, name: Any) -> dict[str, Any]:
+    """The namespace a ``module=`` reference evaluates in; an unknown module is empty."""
+    from pymonty.rt.modules import import_module
+
+    if not isinstance(name, str):
+        return {}
+    try:
+        module = import_module(interp, name)
+    except MontyExit:
+        return {}
+    return dict(module.attrs)
 
 
 def _format_code(value: Any) -> int | None:
