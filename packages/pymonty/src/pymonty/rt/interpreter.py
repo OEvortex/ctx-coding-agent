@@ -2004,9 +2004,13 @@ class Interpreter:
         found_init, init = cls.lookup("__init__")
         if found_init and init is not _OBJECT_INIT:
             # Bind the way a special method is bound: a `staticmethod`/`classmethod` `__init__`
-            # takes no `self`, and an already-bound member takes no second receiver.
-            bound = self.bind_descriptor(init, instance, cls)
-            result = self.call(bound, args, kwargs, frame)
+            # takes no `self`, and an already-bound member takes no second receiver. A host
+            # member (``super``'s own ``__init__``) still receives the instance explicitly.
+            if isinstance(init, SandboxFunction | NativeFunction | BoundMethod | classmethod | staticmethod):
+                bound = self.bind_descriptor(init, instance, cls)
+                result = self.call(bound, args, kwargs, frame)
+            else:
+                result = self.call(init, (instance, *args), kwargs, frame)
             if result is not None:
                 raise MontyExit(
                     EXCEPTION_CLASSES["TypeError"](
@@ -2161,7 +2165,7 @@ class Interpreter:
         if isinstance(attr, staticmethod):
             return attr.__func__
         get = getattr(type(attr), "__get__", None)
-        if get is not None and obj is not None and not getattr(attr, "construction_only", False):
+        if get is not None and obj is not None:
             # A host descriptor (a bound method kept on a native class) binds to the instance.
             return get(attr, obj, owner)
         return attr

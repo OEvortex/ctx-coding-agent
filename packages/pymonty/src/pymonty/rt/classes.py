@@ -473,10 +473,6 @@ class _SuperInit:
 
     __slots__ = ("interp",)
 
-    #: Construction calls this member with the new instance; a receiver reading ``super().__init__``
-    #: must get the MRO's method instead, so the descriptor never binds during instantiation.
-    construction_only = True
-
     def __init__(self, interp: Any) -> None:
         self.interp = interp
 
