@@ -167,9 +167,11 @@ def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
         return _inplace_repeat(interp, left, right)
     preflight(interp, op, left, right)
     inplace = getattr(type(left), dunder, None)
-    if isinstance(left, _AUGASSIGN_BINARY):
+    if type(left) in _AUGASSIGN_BINARY:
         # classes.md: the builtin containers keep the binary answer, so `alias = data;
-        # data += [2]` leaves `alias` alone. A module type's own `__iadd__` still mutates.
+        # data += [2]` leaves `alias` alone. A module type's own `__iadd__` still mutates —
+        # and so does a subclass's, which is why this tests the type exactly: a Counter is a
+        # dict, but `c |= Counter(...)` must run Counter's own `__ior__`.
         inplace = None
         host = BINARY_OPS[op][0]
     if inplace is not None:

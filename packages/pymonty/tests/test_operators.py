@@ -221,3 +221,34 @@ pow(Peer(), Peer(), 2)
         "TypeError: pow() 3rd argument not allowed unless all arguments are integers"
     )
     assert str(monty_run("from decimal import Decimal\npow(2, Decimal(10), 1000)")) == "24"
+
+
+def test_augmented_assignment_keeps_a_module_subclass_s_own_dunder(monty_run: RunMonty):
+    """classes.md keeps the binary answer for the builtin containers, but only for those types.
+
+    ``Counter`` is a ``dict`` subclass with its own ``__ior__``, so ``c |= other`` has to mutate
+    the Counter in place instead of taking dict's binary ``|``.
+    """
+    code = """
+from collections import Counter
+c = Counter(a=1)
+alias = c
+c |= Counter(a=2, b=5)
+(dict(c), type(c).__name__, c is alias)
+"""
+    assert monty_run(code) == ({"a": 2, "b": 5}, "Counter", True)
+    # Counter's `__ior__` compares the incoming count with the stored one, which is how the
+    # reference tells it apart from dict's binary union (`int` vs `str` the other way round).
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("from collections import Counter\nc = Counter(a=1)\nc |= Counter(a='x')")
+    assert (
+        str(exc_info.value) == "TypeError: '>' not supported between instances of 'str' and 'int'"
+    )
+    # A plain dict still keeps the binary answer, so an alias does not see the merge.
+    plain = """
+data = {'a': 1}
+alias = data
+data |= {'b': 2}
+(data, alias, data is alias)
+"""
+    assert monty_run(plain) == ({"a": 1, "b": 2}, {"a": 1}, False)
