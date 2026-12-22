@@ -233,6 +233,11 @@ _qualify(_Stdout, "sys", "Stdout")
 _qualify(_Stderr, "sys", "Stderr")
 
 
+def _register_stream(interp: Any, cls: type) -> None:
+    """Name a marker the way the reference does: ``type(sys.stdout)`` is ``_io.TextIOWrapper``."""
+    interp.native_classes[cls] = klass(interp, "TextIOWrapper", cls, display="_io.TextIOWrapper")
+
+
 # -- sys --------------------------------------------------------------------
 
 
@@ -260,7 +265,8 @@ def build_sys(interp: Any) -> SandboxModule:
         ),
         "hexversion": HEXVERSION,
         "api_version": API_VERSION,
-        "copyright": "pymonty: a sandboxed Python subset, no host access",
+        # The reference's own attribution, which the sandbox reports in place of CPython's.
+        "copyright": "Copyright (c) Pydantic Services Inc. 2026 to present",
         "builtin_module_names": _builtin_module_names(),
         # Only this port's own script name: a host directory never reaches argv[0].
         "argv": ["main.py"],
@@ -291,6 +297,8 @@ def build_sys(interp: Any) -> SandboxModule:
         # can drive RecursionError deterministically.
         "setrecursionlimit": fn("setrecursionlimit", _setrecursionlimit(interp)),
     }
+    _register_stream(interp, _Stdout)
+    _register_stream(interp, _Stderr)
     built = module("sys", attrs)
     _register_structs(interp, attrs)
     # A copy of the session's module cache, taken as this module is built: later imports do not
@@ -1116,10 +1124,11 @@ def build_os(interp: Any) -> SandboxModule:
         "extsep": ".",
         "devnull": "/dev/null",
         "name": "posix",
-        # A plain dict, not an _Environ: no host variable is visible, and mutation goes nowhere.
-        "environ": {},
+        # A plain dict copy of the session's environment, not an `_Environ`: mutating it goes
+        # nowhere, and the host is not asked again after the import (docs/limitations/os.md).
+        "environ": dict(session_environ(interp)),
         "fspath": fn("fspath", _fspath),
-        "getenv": fn("getenv", _getenv),
+        "getenv": fn("getenv", lambda name, default=None: _getenv(interp, name, default)),
         "getcwd": fn("getcwd", lambda: filesystem().getcwd()),
         "getcwdb": fn("getcwdb", lambda: filesystem().getcwd().encode()),
         "listdir": fn("listdir", listdir),
@@ -1768,10 +1777,29 @@ def _fspath(path: Any) -> Any:
     )
 
 
-def _getenv(name: Any, default: Any = None) -> Any:
-    """``os.getenv``: no host environment is granted, so every lookup answers the default."""
-    del name
-    return default
+def _getenv(interp: Any, name: Any, default: Any = None) -> Any:
+    """``os.getenv``: the session's environment, with CPython's ``_Environ`` key check."""
+    if not isinstance(name, str):
+        raise EXCEPTION_CLASSES["TypeError"](f"str expected, not {_type_name(name)}")
+    return session_environ(interp).get(name, default)
+
+
+def session_environ(interp: Any) -> dict[str, str]:
+    """The session's curated environment: what ``os.environ`` and ``os.getenv`` read.
+
+    The core installs it on ``interp.environ`` (the ``checkout(os_policy={'environ': ...})`` /
+    ``feed_run(environ=...)`` hook); until something does, nothing is visible, which is the
+    reference's documented default. Entries that are not ``str`` are ignored, as ``expandvars``
+    ignores them.
+    """
+    environment = getattr(interp, "environ", None)
+    if not isinstance(environment, dict):
+        return {}
+    return {
+        key: value
+        for key, value in environment.items()
+        if isinstance(key, str) and isinstance(value, str)
+    }
 
 
 #: ``os.path`` calls the reference answers through ``os.stat``, the host environment or the mounts.

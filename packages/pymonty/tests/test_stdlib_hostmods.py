@@ -139,15 +139,19 @@ def test_sys_modules_is_a_snapshot_of_the_cache() -> None:
 
 
 def test_sys_streams_are_markers_without_methods() -> None:
-    with pytest.raises(MontyRuntimeError) as exc_info:
-        _run("sys.stdout.write('x')")
-    assert exc_info.value.exc_type == "AttributeError"
-    with pytest.raises(MontyRuntimeError) as exc_info:
-        _run("sys.stderr.flush()")
-    assert exc_info.value.exc_type == "AttributeError"
-    assert repr(_run("type(sys.stdout).__name__, type(sys.stderr).__name__")) == (
-        "('Stdout', 'Stderr')"
+    """``sys.md``: markers with no methods, typed ``_io.TextIOWrapper`` as CPython's stdout is."""
+    for call, method in (("sys.stdout.write('x')", "write"), ("sys.stderr.flush()", "flush")):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            _run(call)
+        assert (
+            str(exc_info.value)
+            == f"AttributeError: '_io.TextIOWrapper' object has no attribute '{method}'"
+        ), call
+    assert _run("type(sys.stdout).__name__, type(sys.stderr).__name__") == (
+        "TextIOWrapper",
+        "TextIOWrapper",
     )
+    assert _run("str(type(sys.stdout))") == "<class '_io.TextIOWrapper'>"
 
 
 def test_sys_snapshots_are_inert_data() -> None:
@@ -425,6 +429,53 @@ def test_os_environment_is_empty_and_inert(monty_run: RunMonty) -> None:
     assert monty_run("import os\nos.getenv('PATH')") is None
     assert monty_run("import os\nos.environ['X'] = 'y'\nos.getenv('X', 'missing')") == "missing"
     assert monty_run("import os\ntype(os.environ).__name__") == "dict"
+
+
+def test_os_environ_snapshots_the_sessions_environment() -> None:
+    """``os.environ`` is a plain ``dict`` of the curated environment, and mutation goes nowhere."""
+    environment = {
+        "VIRTUAL_HOME": "/virtual/home",
+        "VIRTUAL_USER": "testuser",
+        "VIRTUAL_EMPTY": "",
+    }
+    with Monty() as pool, pool.checkout() as session:
+        session.feed_run("pass")
+        session._interp.environ = {**environment, "not_a_string": 3}
+        assert session.feed_run("import os\ndict(os.environ)") == environment
+        assert session.feed_run("import os\ntype(os.environ).__name__") == "dict"
+        assert session.feed_run(
+            "import os\n"
+            "(os.environ['VIRTUAL_HOME'], os.environ.get('VIRTUAL_EMPTY'), "
+            "len(os.environ), 'VIRTUAL_USER' in os.environ, "
+            "sorted(os.environ.keys()), sorted(os.environ.values()))"
+        ) == (
+            "/virtual/home",
+            "",
+            3,
+            True,
+            ["VIRTUAL_EMPTY", "VIRTUAL_HOME", "VIRTUAL_USER"],
+            ["", "/virtual/home", "testuser"],
+        )
+        assert (
+            session.feed_run("import os\nos.environ['ADDED'] = 'x'\n'ADDED' in os.environ") is True
+        )
+        assert session._interp.environ == {**environment, "not_a_string": 3}
+
+
+def test_os_getenv_reads_the_environment_and_checks_its_key() -> None:
+    """`docs/limitations/os.md`: the key must be ``str``, with ``_Environ``'s own wording."""
+    with Monty() as pool, pool.checkout() as session:
+        session.feed_run("pass")
+        session._interp.environ = {"VIRTUAL_HOME": "/virtual/home", "VIRTUAL_EMPTY": ""}
+        assert session.feed_run(
+            "import os\n"
+            "(os.getenv('VIRTUAL_HOME'), os.getenv('VIRTUAL_EMPTY', 'not_used'), "
+            "os.getenv('MISSING'), os.getenv('MISSING', ''), os.getenv('MISSING', None))"
+        ) == ("/virtual/home", "", None, "", None)
+        for key, name in (("None", "NoneType"), ("[1, 2, 3]", "list"), ("123", "int")):
+            with pytest.raises(MontyRuntimeError) as exc_info:
+                session.feed_run(f"import os\nos.getenv({key})")
+            assert str(exc_info.value) == f"TypeError: str expected, not {name}", key
 
 
 def test_os_fspath_is_pure(monty_run: RunMonty) -> None:
