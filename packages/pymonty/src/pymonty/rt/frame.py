@@ -106,6 +106,8 @@ class Frame:
                     f"cannot access local variable '{name}' where it is not "
                     "associated with a value",
                 ) from None
+        if name == "__class__" and self.owner_class is not None:
+            return self.owner_class
         if scope.kind == "class":
             if name in self.locals:
                 return self.locals[name]

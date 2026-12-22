@@ -19,7 +19,17 @@ from pymonty.parser.ir import Node, Program
 class ScopeInfo:
     """The static facts the evaluator needs about one scope."""
 
-    __slots__ = ("binds", "globals_decl", "kind", "locals", "node", "nonlocals", "parent")
+    __slots__ = (
+        "assigned",
+        "binds",
+        "globals_decl",
+        "kind",
+        "locals",
+        "node",
+        "nonlocals",
+        "parent",
+        "used",
+    )
 
     def __init__(self, kind: str, node: Node | None, parent: ScopeInfo | None) -> None:
         self.kind = kind
@@ -29,6 +39,10 @@ class ScopeInfo:
         self.globals_decl: set[str] = set()
         self.nonlocals: set[str] = set()
         self.locals: frozenset[str] = frozenset()
+        #: Names bound by a statement (not an import) and names read, in source order, for
+        #: CPython's "assigned to / used prior to a global/nonlocal declaration" checks.
+        self.assigned: list[str] = []
+        self.used: list[str] = []
 
     def finish(self) -> None:
         self.locals = frozenset(self.binds - self.globals_decl - self.nonlocals)
@@ -78,6 +92,7 @@ class _Collector:
         kind = target.kind
         if kind == "Name":
             scope.binds.add(target["id"])
+            scope.assigned.append(target["id"])
         elif kind == "Starred":
             self._bind_target(target["value"], scope)
         elif kind in ("Tuple", "List"):
@@ -176,6 +191,7 @@ class _Collector:
 
     def visit_function(self, node: Node, scope: ScopeInfo) -> None:
         scope.binds.add(node["name"])
+        scope.assigned.append(node["name"])
         for decorator in node.get("decorator_list") or ():
             self.visit(decorator, scope)
         returns = node.get("returns")
@@ -189,6 +205,7 @@ class _Collector:
 
     def visit_class(self, node: Node, scope: ScopeInfo) -> None:
         scope.binds.add(node["name"])
+        scope.assigned.append(node["name"])
         for decorator in node.get("decorator_list") or ():
             self.visit(decorator, scope)
         for base in node.get("bases") or ():
@@ -249,6 +266,7 @@ class _Collector:
         name = node.get("name")
         if name:
             scope.binds.add(name)
+            scope.assigned.append(name)
         self.visit(node.get("type"), scope)
         self.visit(node["body"], scope)
 
@@ -263,10 +281,20 @@ class _Collector:
                 scope.binds.add(alias.get("asname") or alias["name"])
 
     def visit_global(self, node: Node, scope: ScopeInfo) -> None:
+        # At module level `global` is a no-op, so CPython only diagnoses inside a scope.
+        if scope.kind != "module":
+            _check_declaration_order("global", node["names"], scope)
         scope.globals_decl.update(node["names"])
 
     def visit_nonlocal(self, node: Node, scope: ScopeInfo) -> None:
+        if scope.kind != "module":
+            _check_declaration_order("nonlocal", node["names"], scope)
         scope.nonlocals.update(node["names"])
+
+    def visit_name(self, node: Node, scope: ScopeInfo) -> None:
+        if node.get("ctx") is not None:
+            return
+        scope.used.append(node["id"])
 
     def visit_del(self, node: Node, scope: ScopeInfo) -> None:
         for target in node["targets"]:
@@ -324,6 +352,17 @@ class _Collector:
         self._comprehension(node, ("key", "value"))
 
 
+def _check_declaration_order(kind: str, names: list[str], scope: ScopeInfo) -> None:
+    """CPython's ordering diagnostics for a ``global``/``nonlocal`` statement."""
+    from pymonty.errors import MontySyntaxError
+
+    for name in names:
+        if name in scope.assigned:
+            raise MontySyntaxError(f"name '{name}' is assigned to before {kind} declaration")
+        if name in scope.used:
+            raise MontySyntaxError(f"name '{name}' is used prior to {kind} declaration")
+
+
 def _check_declarations(scopes: list[ScopeInfo]) -> None:
     """CPython's symbol-table checks for ``nonlocal``, once every scope's bindings are known."""
     from pymonty.errors import MontySyntaxError
@@ -362,6 +401,7 @@ _HANDLERS = {
     "Import": _Collector.visit_import,
     "ImportFrom": _Collector.visit_import_from,
     "Global": _Collector.visit_global,
+    "Name": _Collector.visit_name,
     "Nonlocal": _Collector.visit_nonlocal,
     "Delete": _Collector.visit_del,
     "Match": _Collector.visit_match,

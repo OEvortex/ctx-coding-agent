@@ -3,12 +3,15 @@
 Parsing uses the stdlib ``ast`` module (pure Python, part of the standard library) purely as a
 reader. Everything after this point runs on :mod:`pymonty.parser.ir` nodes. Syntax the subset does
 not support is refused *before* any code runs, with the ``NotImplementedError`` the Monty docs
-promise for each construct.
+promise for each construct; the constructs CPython itself refuses at compile time raise
+:class:`~pymonty.errors.MontySyntaxError` with CPython's wording, since a snippet sees those as
+ordinary ``SyntaxError``.
 """
 
 from __future__ import annotations
 
 import ast
+from typing import Any
 
 from pymonty.errors import Frame, MontyRuntimeError, MontySyntaxError
 from pymonty.parser.ir import Node, Program, build
@@ -23,17 +26,11 @@ def parse(source: str, filename: str) -> Program:
     Syntax the subset refuses raises ``MontySyntaxError`` (bad syntax) or ``NotImplementedError``
     (valid Python outside the subset), both before any code runs.
     """
-
-    """Parse ``source`` into a :class:`Program`.
-
-    Syntax the subset refuses raises ``MontySyntaxError`` (bad syntax) or ``NotImplementedError``
-    (valid Python outside the subset), both before any code runs.
-    """
     try:
         tree = ast.parse(source, filename, "exec")
     except SyntaxError as exc:
         raise _syntax_error(source, filename, exc) from None
-    _reject_unsupported(tree, filename)
+    _reject_unsupported(tree, source, filename)
     module = build(tree)
     program = Program(source, filename, module)
     analyse(program)
@@ -46,7 +43,7 @@ def parse_expression(source: str, filename: str) -> Program:
         tree = ast.parse(source, filename, "eval")
     except SyntaxError as exc:
         raise _syntax_error(source, filename, exc) from None
-    _reject_unsupported(tree, filename)
+    _reject_unsupported(tree, source, filename)
     expression = build(tree.body)
     module = Node(
         "Module", {"body": [Node("Expr", {"value": expression}, 1, 0, 1, 0)]}, 1, 0, 1, 0
@@ -84,12 +81,66 @@ def _reject(kind: str, detail: str) -> MontyRuntimeError:
     return MontyRuntimeError("NotImplementedError", f"{kind}: {detail}")
 
 
+def _syntax_at(message: str, node: ast.AST, source: str, filename: str) -> MontySyntaxError:
+    """A compile-time ``SyntaxError`` pinned to the ``ast`` node CPython blames."""
+    lineno = getattr(node, "lineno", 1) or 1
+    column = getattr(node, "col_offset", 0) or 0
+    end_lineno = getattr(node, "end_lineno", None) or lineno
+    end_column = getattr(node, "end_col_offset", None)
+    if end_column is None:
+        end_column = column
+    lines = source.splitlines()
+    source_line = lines[lineno - 1].strip() if 1 <= lineno <= len(lines) else None
+    frame = Frame(
+        filename=filename,
+        line=lineno,
+        column=column + 1,
+        end_line=end_lineno,
+        end_column=end_column + 1,
+        function_name=None,
+        source_line=source_line or None,
+    )
+    return MontySyntaxError(message, frames=[frame])
+
+
+_NO_LITERAL = object()
+
+
+def _literal_key(node: ast.AST) -> Any:
+    """The value of a pattern mapping key CPython folds to a constant, else ``_NO_LITERAL``."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub | ast.UAdd):
+        value = _literal_key(node.operand)
+        if not isinstance(value, int | float | complex) or isinstance(value, bool):
+            return _NO_LITERAL
+        return -value if isinstance(node.op, ast.USub) else +value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Sub | ast.Mult):
+        left = _literal_key(node.left)
+        right = _literal_key(node.right)
+        if left is _NO_LITERAL or right is _NO_LITERAL:
+            return _NO_LITERAL
+        for value in (left, right):
+            if not isinstance(value, int | float | complex) or isinstance(value, bool):
+                return _NO_LITERAL
+        if isinstance(node.op, ast.Add):
+            return left + right
+        if isinstance(node.op, ast.Sub):
+            return left - right
+        return left * right
+    return _NO_LITERAL
+
+
 class _Gate(ast.NodeVisitor):
     """Refuses the grammar Monty's docs list as rejected at parse time."""
 
-    def __init__(self, filename: str = "<string>") -> None:
-        self.in_async_def = 0
+    def __init__(self, source: str, filename: str) -> None:
+        self.source = source
         self.filename = filename
+        self.in_async_def = 0
+        self.loop_depth = 0
+        self.function_depth = 0
+        self.match_subject_pending = False
 
     # -- annotations are their own scope
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -139,16 +190,38 @@ class _Gate(ast.NodeVisitor):
         raise MontySyntaxError(
             f"{what} cannot be used within an annotation ({self.filename}, line {lineno})"
         )
+        self.loop_depth = 0
+        self.function_depth = 0
+        self.match_subject_pending = False
 
+    # -- helpers
+    def _syntax(self, message: str, node: ast.AST) -> MontySyntaxError:
+        return _syntax_at(message, node, self.source, self.filename)
+
+    def _scoped(self, node: ast.AST, *, function: bool = True) -> None:
+        """Visit a nested statement scope: `break`/`continue` and `import *` restart in it."""
+        saved_loop = self.loop_depth
+        self.loop_depth = 0
+        if function:
+            self.function_depth += 1
+        try:
+            self.generic_visit(node)
+        finally:
+            if function:
+                self.function_depth -= 1
+            self.loop_depth = saved_loop
+
+    # -- async
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         if any(isinstance(child, ast.Yield | ast.YieldFrom) for child in ast.walk(node)):
             raise _reject("async generator functions", "not supported")
+        self._check_parameters(node)
         self._check_annotation(node.returns)
         for arg in self._all_args(node.args):
             self._check_annotation(arg.annotation)
         self.in_async_def += 1
         try:
-            self.generic_visit(node)
+            self._scoped(node)
         finally:
             self.in_async_def -= 1
 
@@ -180,6 +253,7 @@ class _Gate(ast.NodeVisitor):
             raise MontySyntaxError("'yield from' inside async function")
         self.generic_visit(node)
 
+    # -- comprehensions
     def visit_ListComp(self, node: ast.ListComp) -> None:
         self._check_comp_elt(node.elt)
         self.generic_visit(node)
@@ -208,11 +282,181 @@ class _Gate(ast.NodeVisitor):
                 "comprehension result expressions cannot unpack",
             )
 
+    # -- functions
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._check_parameters(node)
+        self._scoped(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._check_parameters(node)
+        self._scoped(node)
+
+    def _check_parameters(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> None:
+        seen: set[str] = set()
+        arguments = node.args
+        names = [arg.arg for arg in (*arguments.posonlyargs, *arguments.args)]
+        names += [arg.arg for arg in arguments.kwonlyargs]
+        for extra in (arguments.vararg, arguments.kwarg):
+            if extra is not None:
+                names.append(extra.arg)
+        for name in names:
+            if name in seen:
+                raise self._syntax(f"duplicate parameter '{name}' in function definition", node)
+            seen.add(name)
+
+    # -- classes: only `**kwargs` unpacking is outside the subset
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if node.keywords:
-            raise _reject("**kwargs in a class header", "not supported")
+        for keyword in node.keywords:
+            if keyword.arg is None:
+                raise _reject("**kwargs in a class header", "not supported")
+        self._scoped(node, function=False)
+
+    # -- loops
+    def visit_For(self, node: ast.For) -> None:
+        self._check_starred_target(node.target)
+        self._loop(node)
+
+    def visit_While(self, node: ast.While) -> None:
+        self._loop(node)
+
+    def _loop(self, node: ast.AST) -> None:
+        self.loop_depth += 1
+        try:
+            self.generic_visit(node)
+        finally:
+            self.loop_depth -= 1
+
+    def visit_Break(self, node: ast.Break) -> None:
+        if not self.loop_depth:
+            raise self._syntax("'break' outside loop", node)
+
+    def visit_Continue(self, node: ast.Continue) -> None:
+        if not self.loop_depth:
+            raise self._syntax("'continue' not properly in loop", node)
+
+    # -- assignments
+    def visit_Assign(self, node: ast.Assign) -> None:
+        for target in node.targets:
+            self._check_starred_target(target)
         self.generic_visit(node)
 
+    def visit_With(self, node: ast.With) -> None:
+        for item in node.items:
+            if item.optional_vars is not None:
+                self._check_starred_target(item.optional_vars)
+        self.generic_visit(node)
 
-def _reject_unsupported(tree: ast.AST, filename: str = "<string>") -> None:
-    _Gate(filename).visit(tree)
+    def _check_starred_target(self, target: ast.expr) -> None:
+        if isinstance(target, ast.Tuple | ast.List):
+            stars = sum(isinstance(item, ast.Starred) for item in target.elts)
+            if stars > 1:
+                raise self._syntax("multiple starred expressions in assignment", target)
+            for item in target.elts:
+                self._check_starred_target(item)
+
+    # -- calls and imports
+    def visit_Call(self, node: ast.Call) -> None:
+        seen: set[str] = set()
+        for keyword in node.keywords:
+            if keyword.arg is None:
+                continue
+            if keyword.arg in seen:
+                raise self._syntax(f"keyword argument repeated: {keyword.arg}", keyword.value)
+            seen.add(keyword.arg)
+        self.generic_visit(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if self.function_depth:
+            for alias in node.names:
+                if alias.name == "*":
+                    raise self._syntax("import * only allowed at module level", node)
+
+    # -- match statements
+    def visit_Match(self, node: ast.Match) -> None:
+        unreachable: ast.pattern | None = None
+        for case in node.cases:
+            if unreachable is not None:
+                raise self._syntax(self._unreachable_message(unreachable), unreachable)
+            binds: set[str] = set()
+            # A guard makes even a wildcard case refutable, so it never ends the statement.
+            if case.guard is None and self._check_pattern(case.pattern, binds):
+                unreachable = case.pattern
+        self.generic_visit(node)
+
+    def _unreachable_message(self, pattern: ast.pattern) -> str:
+        name = getattr(pattern, "name", None)
+        if name:
+            return f"name capture '{name}' makes remaining patterns unreachable"
+        return "wildcard makes remaining patterns unreachable"
+
+    def _capture(self, name: str | None, binds: set[str], node: ast.AST) -> None:
+        if not name:
+            return
+        if name in binds:
+            raise self._syntax(f"multiple assignments to name '{name}' in pattern", node)
+        binds.add(name)
+
+    def _check_pattern(self, pattern: ast.pattern, binds: set[str]) -> bool:
+        """Validate one pattern, collecting its captures; True when it matches everything."""
+        if isinstance(pattern, ast.MatchValue | ast.MatchSingleton):
+            return False
+        if isinstance(pattern, ast.MatchSequence):
+            if sum(isinstance(item, ast.MatchStar) for item in pattern.patterns) > 1:
+                raise self._syntax("multiple starred names in sequence pattern", pattern)
+            for item in pattern.patterns:
+                self._check_pattern(item, binds)
+            return False
+        if isinstance(pattern, ast.MatchMapping):
+            keys: list[Any] = []
+            for key in pattern.keys:
+                value = _literal_key(key)
+                if value is _NO_LITERAL:
+                    continue
+                if any(value == earlier for earlier in keys):
+                    raise self._syntax(
+                        f"mapping pattern checks duplicate key ({value!r})", pattern
+                    )
+                keys.append(value)
+            for item in pattern.patterns:
+                self._check_pattern(item, binds)
+            self._capture(pattern.rest, binds, pattern)
+            return False
+        if isinstance(pattern, ast.MatchClass):
+            seen: set[str] = set()
+            for attr in pattern.kwd_attrs:
+                if attr in seen:
+                    raise self._syntax(
+                        f"attribute name repeated in class pattern: {attr}", pattern
+                    )
+                seen.add(attr)
+            for item in (*pattern.patterns, *pattern.kwd_patterns):
+                self._check_pattern(item, binds)
+            return False
+        if isinstance(pattern, ast.MatchStar):
+            self._capture(pattern.name, binds, pattern)
+            return True
+        if isinstance(pattern, ast.MatchAs):
+            if pattern.pattern is not None:
+                irrefutable = self._check_pattern(pattern.pattern, binds)
+            else:
+                irrefutable = True
+            self._capture(pattern.name, binds, pattern)
+            return irrefutable
+        if isinstance(pattern, ast.MatchOr):
+            first: set[str] | None = None
+            for index, item in enumerate(pattern.patterns):
+                alternative: set[str] = set()
+                irrefutable = self._check_pattern(item, alternative)
+                if first is None:
+                    first = alternative
+                elif alternative != first:
+                    raise self._syntax("alternative patterns bind different names", pattern)
+                if irrefutable and index != len(pattern.patterns) - 1:
+                    raise self._syntax(self._unreachable_message(item), item)
+            binds.update(first or ())
+            return False
+        return False
+
+
+def _reject_unsupported(tree: ast.AST, source: str, filename: str) -> None:
+    _Gate(source, filename).visit(tree)

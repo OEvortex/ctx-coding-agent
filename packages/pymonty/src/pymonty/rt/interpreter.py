@@ -172,6 +172,10 @@ _ALLOWED_PRIVATE = frozenset(
     }
 )
 
+#: The descriptor protocol a `property`/`classmethod`/`staticmethod` exposes for explicit calls.
+_DESCRIPTOR_SPECIALS = frozenset({"__get__", "__set__", "__delete__", "__set_name__"})
+_DESCRIPTOR_TYPES = (property, classmethod, staticmethod)
+
 #: Messages a host older than the targeted CPython 3.15 words differently, and their 3.15 text.
 #: The sandbox promises one wording whatever interpreter it happens to run on.
 _LEGACY_MESSAGES = {
@@ -767,7 +771,15 @@ class Interpreter:
         return spec
 
     def exec_ClassDef(self, node: Node, frame: Frame) -> None:
+        # CPython's order: decorator expressions, then bases, then class keywords in source
+        # order, then the body, then __set_name__/__init_subclass__, then the decorators.
+        decorators = [self.eval(item, frame) for item in node.get("decorator_list") or ()]
         bases = [self.eval(base, frame) for base in node["bases"]]
+        keywords: dict[str, Any] = {}
+        for keyword in node.get("keywords") or ():
+            value = self.eval(keyword["value"], frame)
+            if keyword.get("arg") != "metaclass":
+                keywords[keyword["arg"]] = value
         if not bases:
             bases = [self.object_class]
         module = frame.globals.get("__name__")
@@ -794,8 +806,46 @@ class Interpreter:
         doc = _docstring(node["body"])
         if doc is not None:
             namespace["__doc__"] = doc
-        result = self._apply_decorators(node, cls, frame)
+        self.set_class_hooks(cls, keywords)
+        result: Any = cls
+        for decorator in reversed(decorators):
+            result = self.call(decorator, (result,), {}, frame)
         frame.store(node["name"], result)
+
+    def set_class_hooks(self, cls: SandboxClass, keywords: dict[str, Any]) -> None:
+        """Notify a new class's descriptors, then run its nearest ``__init_subclass__``."""
+        for name, value in list(cls.namespace.items()):
+            hook = self._descriptor_hook(value, "__set_name__")
+            if hook is not None:
+                self.call(hook, (cls, name), {}, None)
+        found, hook = False, None
+        for klass in cls.mro[1:]:
+            if "__init_subclass__" in klass.namespace:
+                found, hook = True, klass.namespace["__init_subclass__"]
+                break
+        if not found:
+            if keywords:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"{cls.bare_name()}.__init_subclass__() takes no keyword arguments"
+                    )
+                )
+            return
+        self.call(self.bind_descriptor(hook, cls, cls), (), dict(keywords), None)
+
+    def _descriptor_hook(self, value: Any, name: str) -> Any:
+        """The ``value.__set_name__`` a class body's member exposes, or None."""
+        if isinstance(value, SandboxInstance):
+            found, attr = value.cls.lookup(name)
+            if not found:
+                return None
+            return self.bind_descriptor(attr, value, value.cls)
+        if isinstance(value, SandboxClass | SandboxFunction | NativeClass | NativeFunction | type):
+            return None
+        hook = getattr(value, name, None)
+        if hook is None:
+            return None
+        return NativeFunction(name, hook)
 
     def _apply_decorators(self, node: Node, value: Any, frame: Frame) -> Any:
         for decorator in reversed(node.get("decorator_list") or ()):
@@ -1434,18 +1484,47 @@ class Interpreter:
             if not self.isinstance_(subject, cls):
                 return False
             positional = pattern["patterns"]
-            attributes = self._match_args(cls, len(positional)) if positional else []
+            if positional and self._self_matching(cls):
+                # CPython's self-matching builtin types take one sub-pattern bound to the
+                # subject itself: `case str(text)` binds the whole string.
+                attributes: list[Any] = [_SELF_MATCH]
+            else:
+                attributes = self._match_args(cls, len(positional)) if positional else []
             for name, sub in zip(attributes, positional, strict=False):
-                if not isinstance(name, str):
+                if name is _SELF_MATCH:
+                    value = subject
+                else:
+                    if not isinstance(name, str):
+                        raise MontyExit(
+                            EXCEPTION_CLASSES["TypeError"](
+                                f"__match_args__ elements must be strings "
+                                f"(got {self.type_name(name)})"
+                            )
+                        )
+                    try:
+                        value = self.getattr(subject, name)
+                    except MontyExit as exc:
+                        if isinstance(exc.value, AttributeError):
+                            return False
+                        raise
+                if not self.match_pattern(sub, value, captures, frame):
+                    return False
+            used = [name for name in attributes[: len(positional)] if isinstance(name, str)]
+            for attr, sub in zip(pattern["kwd_attrs"], pattern["kwd_patterns"], strict=True):
+                if attr in used:
                     raise MontyExit(
                         EXCEPTION_CLASSES["TypeError"](
-                            f"__match_args__ elements must be strings (got {self.type_name(name)})"
+                            f"{self.pattern_class_name(cls)}() got multiple sub-patterns "
+                            f"for attribute '{attr}'"
                         )
                     )
-                if not self.match_pattern(sub, self.getattr(subject, name), captures, frame):
-                    return False
-            for attr, sub in zip(pattern["kwd_attrs"], pattern["kwd_patterns"], strict=True):
-                if not self.match_pattern(sub, self.getattr(subject, attr), captures, frame):
+                try:
+                    value: Any = self.getattr(subject, attr)
+                except MontyExit as exc:
+                    if isinstance(exc.value, AttributeError):
+                        return False
+                    raise
+                if not self.match_pattern(sub, value, captures, frame):
                     return False
             return True
         raise MontyExit(
@@ -1462,6 +1541,14 @@ class Interpreter:
         return EXCEPTION_CLASSES["TypeError"](
             f"cannot use '{self.type_name(key)}' as a set element (unhashable type: '{inner}')"
         )
+
+    def _self_matching(self, cls: Any) -> bool:
+        """Does this builtin type bind one positional sub-pattern to the subject itself?
+
+        A subclass inherits the flag, which is how ``collections.Counter`` matches ``case
+        Counter(c)``.
+        """
+        return isinstance(cls, NativeClass) and issubclass(cls.cls, _SELF_MATCH_TUPLE)
 
     def _match_args(self, cls: Any, wanted: int) -> list[Any]:
         """``cls.__match_args__``, validated the way CPython validates it for a class pattern."""
@@ -1916,7 +2003,10 @@ class Interpreter:
             self.resources.note_allocation()
         found_init, init = cls.lookup("__init__")
         if found_init and init is not _OBJECT_INIT:
-            result = self.call(init, (instance, *args), kwargs, frame)
+            # Bind the way a special method is bound: a `staticmethod`/`classmethod` `__init__`
+            # takes no `self`, and an already-bound member takes no second receiver.
+            bound = self.bind_descriptor(init, instance, cls)
+            result = self.call(bound, args, kwargs, frame)
             if result is not None:
                 raise MontyExit(
                     EXCEPTION_CLASSES["TypeError"](
@@ -1978,10 +2068,22 @@ class Interpreter:
             if getter is None:
                 raise MontyExit(
                     EXCEPTION_CLASSES["AttributeError"](
-                        f"property '{name}' of '{instance.cls.name}' object has no getter"
+                        f"property{_property_label(attr)} of '{instance.cls.name}' object "
+                        f"has no getter"
                     )
                 )
             return self.call(getter, (instance,), {}, None)
+        if found and isinstance(attr, SandboxInstance):
+            # A sandbox instance kept as a class member is a descriptor: `__set__`/`__delete__`
+            # make it a data descriptor that wins over instance storage, `__get__` alone does not.
+            getter = self._descriptor_hook(attr, "__get__")
+            if getter is not None:
+                data = (
+                    self._descriptor_hook(attr, "__set__") is not None
+                    or self._descriptor_hook(attr, "__delete__") is not None
+                )
+                if data or name not in instance.attrs:
+                    return self.call(getter, (instance, instance.cls), {}, None)
         if name in instance.attrs:
             return instance.attrs[name]
         if found:
@@ -2083,9 +2185,18 @@ class Interpreter:
                 return BoundMethod(attr.__func__, cls, self)
             if isinstance(attr, staticmethod):
                 return attr.__func__
+            if isinstance(attr, SandboxInstance):
+                getter = self._descriptor_hook(attr, "__get__")
+                if getter is not None:
+                    return self.call(getter, (None, cls), {}, None)
             return attr
         fallback = _OBJECT_METHODS.get(name)
         if fallback is not None:
+            if name == "__init_subclass__":
+                hook = _init_subclass_hook(cls.bare_name())
+                return NativeFunction(
+                    f"{cls.bare_name()}.{name}", lambda *a, **k: hook(cls, *a, **k)
+                )
             return NativeFunction(f"object.{name}", fallback(self))
         raise MontyExit(
             EXCEPTION_CLASSES["AttributeError"](
@@ -2103,6 +2214,19 @@ class Interpreter:
             namespace = klass.namespace
             if name in namespace:
                 return self.bind_descriptor(namespace[name], proxy.obj, proxy.objtype)
+        fallback = _OBJECT_METHODS.get(name)
+        if fallback is not None:
+            if name == "__init_subclass__":
+                hook = _init_subclass_hook(proxy.owner.bare_name())
+                return NativeFunction(
+                    f"{proxy.owner.bare_name()}.{name}",
+                    lambda *a, **k: hook(proxy.objtype, *a, **k),
+                )
+            member = fallback(self)
+            if name in ("__init__", "__setattr__"):
+                receiver = proxy.objtype if proxy.obj is None else proxy.obj
+                return NativeFunction(f"object.{name}", lambda *a, **k: member(receiver, *a, **k))
+            return NativeFunction(f"object.{name}", member)
         raise MontyExit(
             EXCEPTION_CLASSES["AttributeError"](f"'super' object has no attribute '{name}'")
         )
@@ -2168,17 +2292,26 @@ class Interpreter:
             if isinstance(method.func, SandboxFunction):
                 return self.getattr_function(method.func, name)
             return getattr(method.func, name, None)
-        if name == "__name__":
-            return getattr(method.func, "__name__", "<method>")
         if name == "__func__":
-            raise MontyExit(
-                EXCEPTION_CLASSES["AttributeError"]("'method' object has no attribute '__func__'")
-            )
+            return method.func
+        if name == "__self__":
+            return method.self_obj
         raise MontyExit(
             EXCEPTION_CLASSES["AttributeError"](f"'method' object has no attribute '{name}'")
         )
 
     def getattr_host_value(self, obj: Any, name: str) -> Any:
+        if name in _DESCRIPTOR_SPECIALS and isinstance(obj, _DESCRIPTOR_TYPES):
+            # classes.md: a `property`/`classmethod`/`staticmethod` exposes its descriptor
+            # protocol for explicit calls (`property(len).__get__([1, 2])`).
+            try:
+                return getattr(obj, name)
+            except AttributeError:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '{name}'"
+                    )
+                ) from None
         if isinstance(obj, type) and name in _CLASS_ATTRIBUTES:
             # classes.md lets a class decorator read these; the type object carries them.
             try:
@@ -2320,6 +2453,19 @@ class Interpreter:
             raise MontyExit(EXCEPTION_CLASSES["BufferError"](str(exc))) from None
         del value[-1]
 
+    def descriptor_delete(self, instance: SandboxInstance, name: str) -> bool:
+        """Run a data descriptor's ``__delete__``; False when the member is not one."""
+        found, attr = instance.cls.lookup(name)
+        if not found or not isinstance(attr, SandboxInstance):
+            return False
+        hook = self._descriptor_hook(attr, "__delete__")
+        if hook is None:
+            if self._descriptor_hook(attr, "__set__") is not None:
+                raise MontyExit(EXCEPTION_CLASSES["AttributeError"]("__delete__"))
+            return False
+        self.call(hook, (instance,), {}, None)
+        return True
+
     def setattr_instance(self, instance: SandboxInstance, name: str, value: Any) -> None:
         from pymonty.rt.dataclass import frozen_error, is_frozen
 
@@ -2335,11 +2481,20 @@ class Interpreter:
             if setter is None:
                 raise MontyExit(
                     EXCEPTION_CLASSES["AttributeError"](
-                        f"property '{name}' of '{instance.cls.name}' object has no setter"
+                        f"property{_property_label(attr)} of '{instance.cls.name}' object "
+                        f"has no setter"
                     )
                 )
             self.call(setter, (instance, value), {}, None)
             return
+        if found and isinstance(attr, SandboxInstance):
+            hook = self._descriptor_hook(attr, "__set__")
+            if hook is not None:
+                self.call(hook, (instance, value), {}, None)
+                return
+            if self._descriptor_hook(attr, "__delete__") is not None:
+                # CPython names the missing slot, not the attribute, for a mutation-only member.
+                raise MontyExit(EXCEPTION_CLASSES["AttributeError"]("__set__"))
         instance.attrs[name] = value
 
     def delattr(self, obj: Any, name: str) -> None:
@@ -2347,6 +2502,20 @@ class Interpreter:
             found_hook, hook = obj.cls.lookup("__delattr__")
             if found_hook:
                 self.call(hook, (obj, name), {}, None)
+                return
+            found, attr = obj.cls.lookup(name)
+            if found and isinstance(attr, property):
+                deleter = attr.fdel
+                if deleter is None:
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["AttributeError"](
+                            f"property{_property_label(attr)} of '{obj.cls.name}' object "
+                            f"has no deleter"
+                        )
+                    )
+                self.call(deleter, (obj,), {}, None)
+                return
+            if self.descriptor_delete(obj, name):
                 return
             if name in obj.attrs:
                 del obj.attrs[name]
@@ -2977,6 +3146,13 @@ class _Sentinel:
         return "<no value>"
 
 
+#: CPython's self-matching builtin types: `case str(text)` binds the whole subject.
+_SELF_MATCH_TYPES = frozenset(
+    {bool, bytearray, bytes, dict, float, frozenset, int, list, set, str, tuple}
+)
+_SELF_MATCH_TUPLE = tuple(_SELF_MATCH_TYPES)
+_SELF_MATCH = object()
+
 _NO_VALUE = _Sentinel()
 _FUNCTION_TYPE = NativeClass("function", SandboxFunction)
 
@@ -3007,6 +3183,12 @@ def function_module(function: SandboxFunction) -> str | None:
     globals_ = function.globals if isinstance(function.globals, dict) else {}
     module = globals_.get("__name__")
     return module if isinstance(module, str) else None
+
+
+def _property_label(attr: property) -> str:
+    """``' <name>'`` for the property's own name, empty when it has none, as CPython words it."""
+    name = getattr(attr, "__name__", None)
+    return f" '{name}'" if isinstance(name, str) else ""
 
 
 def _format_names(names: list[str]) -> str:
@@ -3081,8 +3263,19 @@ def _object_setattr(interp: Any) -> Any:
 
 
 def _object_init_subclass(interp: Any) -> Any:
-    def __init_subclass__(cls: Any, **kwargs: Any) -> None:
-        del cls, kwargs
+    del interp
+    return _init_subclass_hook("object")
+
+
+def _init_subclass_hook(owner: str) -> Any:
+    """``object.__init_subclass__``: accepts no arguments, and names the class it was read from."""
+
+    def __init_subclass__(cls: Any, *args: Any, **kwargs: Any) -> None:
+        del cls
+        if args:
+            raise TypeError(f"{owner}.__init_subclass__() takes no arguments ({len(args)} given)")
+        if kwargs:
+            raise TypeError(f"{owner}.__init_subclass__() takes no keyword arguments")
 
     return __init_subclass__
 
