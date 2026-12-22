@@ -1622,9 +1622,9 @@ class Interpreter:
 
     def getattr_class(self, cls: SandboxClass, name: str) -> Any:
         if name == "__name__":
-            return cls.name
+            return cls.bare_name()
         if name == "__qualname__":
-            return cls.namespace.get("__qualname__", cls.name)
+            return cls.namespace.get("__qualname__", cls.bare_name())
         if name == "__module__":
             return cls.namespace.get("__module__", "__main__")
         if name == "__doc__":

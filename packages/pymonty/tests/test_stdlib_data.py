@@ -358,7 +358,9 @@ def test_csv_dialect_instances_report_the_private_type(monty_run: RunMonty) -> N
         "assert str(type(csv.get_dialect('excel'))) == \"<class '_csv.Dialect'>\"\n"
         "assert type(made) is type(csv.excel)\n"
         "assert made.delimiter == ';'\n"
-        "assert type(made).__name__ == '_csv.Dialect'\n"
+        # csv.md: the type prints qualified while ``__name__`` stays bare, as CPython's does.
+        "assert type(made).__name__ == 'Dialect'\n"
+        "assert csv.Dialect.__name__ == 'Dialect'\n"
     )
 
 
