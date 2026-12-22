@@ -51,9 +51,20 @@ The host computes whatever is pure computation (so results are CPython's own), w
 real machine is closed off: `os` filesystem calls, `pathlib` and `io.open` raise `NotImplementedError` naming phase P3
 (virtual mounts), and `asyncio` names phase P4.
 
-Later phases — mounts and the virtual filesystem, host-function pause/resume, resource-limit enforcement, async and
-type checking — raise `NotImplementedError` naming the phase that covers them, in line with `docs/limitations/` in the
-Monty repository.
+Host-function pause/resume is live: `feed_start` parks a feed at a host call or an undefined name, `resume`
+answers it, and `dump` / `load_session` / `load_snapshot` replay a session or a suspension into a fresh one.
+What remains — mounts and the virtual filesystem, resource-limit enforcement, async and type checking — raises
+`NotImplementedError` naming the phase that covers it, in line with `docs/limitations/` in the Monty repository.
+
+### What a dump is here
+
+The reference serialises its worker's heap. A paused tree-walker is a parked thread and cannot be serialised, so a
+pymonty dump is a **journal**: the feed sources, their inputs and every host answer already given. Restoring replays
+that journal and stops on the recorded park, which is faithful because the sandbox is deterministic between host
+calls — and restoring costs one replay of the feed's host calls rather than a heap load, growing with the session's
+feed history instead of its live objects. Nothing host-side repeats: the journal answers before any callable runs.
+Because the dump is JSON, a suspension holding a value JSON cannot carry — `bytes` in flight, say — refuses to dump
+with `RuntimeError: cannot dump the session: …` and stays resumable in place.
 
 ## Behaviour notes
 

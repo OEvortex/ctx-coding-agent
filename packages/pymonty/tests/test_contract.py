@@ -177,10 +177,13 @@ def test_syntax_error_is_monty_syntax_error():
 
 def test_not_implemented_phases_say_which_phase():
     with Monty().checkout() as session:
-        with pytest.raises(NotImplementedError, match="P3"):
-            session.feed_start("1 + 1")
-        with pytest.raises(NotImplementedError, match="P3"):
-            session.dump()
+        # feed_start and dump() are live with phase P3's pause/resume protocol; the remaining
+        # host boundaries (open, mounts, the os= handler) still name their phase.
+        assert session.feed_start("1 + 1").output == 2
+        dumped = session.dump()
+        with Monty().checkout() as restored:
+            restored.load_session(dumped)
+            assert restored.feed_run("2 + 2") == 4
         with pytest.raises(MontyRuntimeError, match="phase P3"):
             session.feed_run('open("x")')
         assert session.feed_run("import math\nmath.pi > 3.14") is True
@@ -195,7 +198,7 @@ def test_snapshot_dumps_round_trip():
     )
     restored = FunctionSnapshot.load(snapshot.dump())
     assert restored == snapshot
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(RuntimeError, match="detached record"):
         snapshot.resume({})
     for other in (NameLookupSnapshot(variable_name="x"), FutureSnapshot(pending_call_ids=(1, 2))):
         assert type(other).load(other.dump()) == other

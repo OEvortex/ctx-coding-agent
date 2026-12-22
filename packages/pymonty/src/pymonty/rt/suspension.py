@@ -11,21 +11,36 @@ they stopped: a generator's ``yield``, a host function call waiting for the host
 * :class:`Suspension` is the *record* of a park: the kind, the frame chain that parked, the source
   range, and the payload the other side receives. Capturing it is what phase P3 serialises; today
   it is registered only when a caller asks the interpreter to capture
-  (`Interpreter.capture_suspensions`), so the common path pays nothing.
+  (``Interpreter.capture_suspensions``), so the common path pays nothing.
 
-Generators are the first implementation (kind ``GENERATOR``). Phase P3 wires ``EXTERNAL`` and
-``AWAIT`` through the same objects: a host call parks with the call's name and arguments as its
-payload, and the snapshot the host sees is that record's frame chain plus its source range.
+Generators are the first implementation (kind ``GENERATOR``), and phase P3 adds the two host
+boundaries on the same objects:
+
+* An **external call** parks with a :class:`ParkRequest` naming the function and its arguments, and
+  resumes with the host's :class:`CallAnswer` (a value or an exception).
+* An **undefined name** parks with a :class:`ParkRequest` naming the variable, and resumes with a
+  :class:`LookupAnswer` — or an unanswered one, which leaves the name undefined so the sandbox
+  raises ``NameError``.
+
+:class:`FeedDriver` owns one feed's body thread and the journal of answers it has handed back. The
+public snapshot objects live in :mod:`pymonty.snapshots`; this module is only the protocol, so
+P4's ``await`` can park through the same driver.
 """
 
 from __future__ import annotations
 
+import contextlib
 import queue
+import threading
 from typing import Any
+
+from pymonty.errors import SourceRange
+from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 
 GENERATOR = "generator"
 EXTERNAL = "external"
 AWAIT = "await"
+NAME_LOOKUP = "name_lookup"
 
 
 class Handoff:
@@ -37,7 +52,7 @@ class Handoff:
         self._to_body: queue.Queue[Any] = queue.Queue()
         self._from_body: queue.Queue[Any] = queue.Queue()
 
-    # -- body side ---
+    # -- body side ------------------------------------------------------------------------------
     def park(self, payload: Any) -> Any:
         """Publish ``payload`` and block until the resumer answers."""
         self._from_body.put(("event", payload))
@@ -47,7 +62,7 @@ class Handoff:
         """Report completion: the body will not park again."""
         self._from_body.put(("finish", result, error))
 
-    # -- resumer side ---
+    # -- resumer side ---------------------------------------------------------------------------
     def wait(self) -> tuple:
         """Block until the body publishes an event or a finish record."""
         return self._from_body.get()
@@ -88,3 +103,517 @@ class Suspension:
 
     def __repr__(self) -> str:
         return f"Suspension({self.kind!r}, frame={self.frame_name!r}, active={self.active})"
+
+
+# -- what travels across the rendezvous -----------------------------------------------------
+
+
+class DeferredName:
+    """A name no scope, global, builtin or external lookup could resolve.
+
+    ``Frame.load`` would raise ``NameError`` at once; while a feed is parking-capable it hands this
+    marker back instead, so the *use* of the name decides what the host is asked: a call parks a
+    :class:`ParkRequest` for a host function, a bare read parks one for a name lookup.
+    """
+
+    __slots__ = ("name",)
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __repr__(self) -> str:
+        return f"<unresolved name {self.name!r}>"
+
+
+class _Unhandled:
+    """The host declined to answer: the call raises ``NameError``, leaving the name undefined."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<unhandled>"
+
+
+UNHANDLED = _Unhandled()
+
+
+class ParkRequest:
+    """What a parked body is waiting for, in terms the host can answer.
+
+    ``args``/``kwargs`` are sandbox values; the snapshot layer exports them for the host, while the
+    journal records the exported form so a dump can replay the feed without the host callables.
+    """
+
+    __slots__ = (
+        "args",
+        "function_name",
+        "is_os_function",
+        "kind",
+        "kwargs",
+        "position",
+        "variable_name",
+    )
+
+    def __init__(
+        self,
+        kind: str,
+        *,
+        function_name: str | None = None,
+        variable_name: str | None = None,
+        args: tuple[Any, ...] = (),
+        kwargs: dict[str, Any] | None = None,
+        position: SourceRange | None = None,
+        is_os_function: bool = False,
+    ) -> None:
+        self.kind = kind
+        self.function_name = function_name
+        self.variable_name = variable_name
+        self.args = args
+        self.kwargs = {} if kwargs is None else kwargs
+        self.position = position
+        self.is_os_function = is_os_function
+
+    @property
+    def name(self) -> str:
+        """The call's or the variable's name, whichever this request is about."""
+        return self.function_name if self.function_name is not None else (self.variable_name or "")
+
+    def __repr__(self) -> str:
+        return f"ParkRequest({self.kind!r}, name={self.name!r}, args={self.args!r})"
+
+
+class CallAnswer:
+    """The host's answer to a parked host call: a returned value or a raised exception.
+
+    ``error`` is a native exception instance; the body re-raises it inside the sandbox so ordinary
+    ``except`` clauses see it.
+    """
+
+    __slots__ = ("error", "value")
+
+    def __init__(self, value: Any = None, error: BaseException | None = None) -> None:
+        self.value = value
+        self.error = error
+
+    def __repr__(self) -> str:
+        if self.error is not None:
+            return f"CallAnswer(error={self.error!r})"
+        return f"CallAnswer(value={self.value!r})"
+
+
+class LookupAnswer:
+    """The host's answer to a parked name lookup: a binding, or nothing at all."""
+
+    __slots__ = ("found", "value")
+
+    def __init__(self, found: bool, value: Any = None) -> None:
+        self.found = found
+        self.value = value
+
+    def __repr__(self) -> str:
+        return f"LookupAnswer(found={self.found}, value={self.value!r})"
+
+
+# -- source positions -----------------------------------------------------------------------
+
+
+class _LineIndex:
+    """UTF-8 byte offsets for the lines of one source, so spans can become ``SourceRange``s."""
+
+    __slots__ = ("_lines", "_starts")
+
+    def __init__(self, source: str) -> None:
+        self._lines = source.splitlines(keepends=True)
+        starts = [0]
+        for line in self._lines:
+            starts.append(starts[-1] + len(line.encode()))
+        self._starts = starts
+
+    def offset(self, lineno: int, col: int) -> int:
+        index = lineno - 1
+        if index < 0:
+            return 0
+        if index >= len(self._starts):
+            return self._starts[-1]
+        start = self._starts[index]
+        if index >= len(self._lines):
+            return start
+        return start + len(self._lines[index][:col].encode())
+
+
+def position_of(
+    program: Any, span: tuple[int, int, int, int], filename: str
+) -> SourceRange | None:
+    """The reference's ``SourceRange`` for an IR span: UTF-8 byte offsets, ``end`` exclusive."""
+    index = _line_index(program)
+    if index is None:
+        return None
+    lineno, col, end_lineno, end_col = span
+    return SourceRange(filename, index.offset(lineno, col), index.offset(end_lineno, end_col))
+
+
+#: The few most recent ``(program, index)`` pairs. The program identity is checked on every hit, so
+#: an evicted-then-reallocated address cannot serve a stale index; the bound keeps the cache from
+#: pinning every feed's parse tree for the life of a session.
+_LINE_INDEXES: dict[int, tuple[Any, _LineIndex]] = {}
+_LINE_INDEX_LIMIT = 4
+
+
+def _line_index(program: Any) -> _LineIndex | None:
+    """The line index for a parsed program's source, built once per program."""
+    source = getattr(program, "source", None)
+    if not isinstance(source, str):
+        return None
+    key = id(program)
+    cached = _LINE_INDEXES.get(key)
+    if cached is not None and cached[0] is program:
+        return cached[1]
+    index = _LineIndex(source)
+    if len(_LINE_INDEXES) >= _LINE_INDEX_LIMIT:
+        _LINE_INDEXES.pop(next(iter(_LINE_INDEXES)))
+    _LINE_INDEXES[key] = (program, index)
+    return index
+
+
+# -- the body-side hooks the interpreter calls ----------------------------------------------------
+
+
+def unresolved_name(interp: Any, name: str) -> Any:
+    """What ``Interpreter.name_missing`` should do with a name nothing resolved.
+
+    ``None`` keeps the core behaviour (a host-function proxy, or ``NameError``). A non-callable
+    ``external_lookup`` entry is a bound value here instead of an error, which is what Monty
+    documents (it is cached in the sandbox namespace), and a parking feed gets a
+    :class:`DeferredName` for a name the host does not know at all.
+    """
+    if name in interp.external_lookup:
+        host = interp.external_lookup[name]
+        if callable(host):
+            return None
+        from pymonty.convert import import_value
+
+        return import_value(host)
+    if getattr(interp, "park_on_host", None) is None:
+        return None
+    return DeferredName(name)
+
+
+def deferred_name(interp: Any, marker: DeferredName, node: Any, frame: Any) -> Any:
+    """A bare read of an unresolved name: park a name lookup and bind whatever the host answers."""
+    driver = getattr(interp, "park_on_host", None)
+    if driver is None:
+        raise MontyExit(
+            EXCEPTION_CLASSES["NameError"](f"name '{marker.name}' is not defined"), [frame.entry()]
+        )
+    request = ParkRequest(
+        NAME_LOOKUP,
+        variable_name=marker.name,
+        position=position_of(frame.program, node.span, driver.filename_for(frame.program)),
+    )
+    answer = driver.park_name(request)
+    if not isinstance(answer, LookupAnswer) or not answer.found:
+        raise MontyExit(
+            EXCEPTION_CLASSES["NameError"](f"name '{marker.name}' is not defined"), [frame.entry()]
+        )
+    from pymonty.convert import import_external_result
+
+    return import_external_result(answer.value)
+
+
+def deferred_call(
+    interp: Any,
+    marker: DeferredName,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    node: Any,
+    frame: Any,
+) -> Any:
+    """A call of an unresolved name: park it as a host-function call, like Monty's own external."""
+    driver = getattr(interp, "park_on_host", None)
+    if driver is None:
+        raise MontyExit(
+            EXCEPTION_CLASSES["NameError"](f"name '{marker.name}' is not defined"), [frame.entry()]
+        )
+    request = ParkRequest(
+        EXTERNAL,
+        function_name=marker.name,
+        args=args,
+        kwargs=kwargs,
+        position=position_of(frame.program, node.span, driver.filename_for(frame.program)),
+    )
+    return _answer_call(interp, driver.park_call(request), frame, marker.name)
+
+
+def external_result(
+    interp: Any, name: str, func: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    """Run one ``external_lookup`` call: parked for ``feed_start``, direct for ``feed_run``.
+
+    The direct path still counts against ``max_suspensions`` (Monty counts every host call) and
+    records the call in the feed's journal, which is what a session dump replays.
+    """
+    driver = getattr(interp, "park_on_host", None)
+    if driver is None:
+        _count_suspension(interp)
+        result = func(*args, **kwargs)
+        _journal_run_call(interp, name, args, kwargs, result)
+        from pymonty.convert import import_external_result
+
+        return import_external_result(result)
+    frame = interp.current_frame
+    position = None
+    if frame is not None and driver.call_span is not None:
+        position = position_of(frame.program, driver.call_span, driver.filename_for(frame.program))
+    request = ParkRequest(
+        EXTERNAL, function_name=name, args=args, kwargs=kwargs, position=position
+    )
+    return _answer_call(interp, driver.park_call(request), frame, name)
+
+
+def _answer_call(interp: Any, answer: Any, frame: Any, name: str) -> Any:
+    """Turn the host's answer to a call into the sandbox value (or the error it raises)."""
+    entries = [] if frame is None else [frame.entry()]
+    if answer is UNHANDLED:
+        raise MontyExit(EXCEPTION_CLASSES["NameError"](f"name '{name}' is not defined"), entries)
+    if not isinstance(answer, CallAnswer):
+        raise MontyExit(
+            EXCEPTION_CLASSES["RuntimeError"](f"unsupported answer for the call to '{name}'"),
+            entries,
+        )
+    if answer.error is not None:
+        raise MontyExit(answer.error, entries)
+    from pymonty.convert import import_external_result
+
+    return import_external_result(answer.value)
+
+
+def _count_suspension(interp: Any) -> None:
+    """Charge one host call against ``max_suspensions``, as Monty's resource tracker does."""
+    limit = getattr(interp, "suspensions_allowed", None)
+    if limit is None:
+        return
+    interp.suspension_count = getattr(interp, "suspension_count", 0) + 1
+    if interp.suspension_count > limit:
+        raise MontyExit(EXCEPTION_CLASSES["RuntimeError"](f"suspension limit {limit} exceeded"))
+
+
+def _journal_run_call(
+    interp: Any, name: str, args: tuple[Any, ...], kwargs: dict[str, Any], result: Any
+) -> None:
+    """Record a directly-answered host call, so a dump can replay the feed without the callable."""
+    journal = getattr(interp, "host_journal", None)
+    if journal is None:
+        return
+    from pymonty.convert import export_value
+
+    journal.append(
+        {
+            "kind": EXTERNAL,
+            "function_name": name,
+            "args": [export_value(arg) for arg in args],
+            "kwargs": {key: export_value(value) for key, value in kwargs.items()},
+            "answer": export_value(result),
+        }
+    )
+
+
+# -- the driving side -----------------------------------------------------------------------
+
+
+class FeedDriver:
+    """One feed's body thread and the record of what the host answered.
+
+    The body side parks through :meth:`park_call` / :meth:`park_name`; the resumer side collects
+    the parked request with :meth:`next_event` and replies with :meth:`answer`. ``journal`` is the
+    feed's answer log — it is what a dump serialises, so a restored session can reach the same
+    suspension without repeating the host's side effects.
+    """
+
+    __slots__ = (
+        "_finished",
+        "_thread",
+        "call_span",
+        "filename",
+        "handoff",
+        "interp",
+        "journal",
+        "programs",
+        "request",
+        "started",
+    )
+
+    def __init__(
+        self,
+        interp: Any,
+        journal: list[dict[str, Any]],
+        filename: str,
+        programs: dict[int, str] | None = None,
+    ) -> None:
+        self.interp = interp
+        self.journal = journal
+        self.filename = filename
+        #: Every feed's source name by ``id(program)``, so a park inside a function defined by an
+        #: earlier feed reports *that* feed's name and offsets.
+        self.programs = programs
+        self.handoff = Handoff()
+        self.request: ParkRequest | None = None
+        #: The span of the call being dispatched, so a park reports the call, not the statement.
+        self.call_span: tuple[int, int, int, int] | None = None
+        self.started = False
+        self._finished = False
+        self._thread: threading.Thread | None = None
+
+    def filename_for(self, program: Any) -> str:
+        """The source name the given program was parsed from.
+
+        A feed is numbered (``<python-input-N>``); an ``eval``/``exec`` string, which no feed owns,
+        keeps its own name (``<string>``).
+        """
+        if self.programs is not None:
+            found = self.programs.get(id(program))
+            if found is not None:
+                return found
+        name = getattr(program, "filename", None)
+        return name if isinstance(name, str) and name else self.filename
+
+    # -- resumer side ---------------------------------------------------------------------------
+    def start(self, body: Any) -> None:
+        """Begin the body on its own thread: it runs until it parks or finishes."""
+        self.started = True
+        self.interp.park_on_host = self
+        self._thread = threading.Thread(
+            target=self._run, args=(body,), name="pymonty-feed", daemon=True
+        )
+        self._thread.start()
+
+    def next_event(self) -> tuple[str, Any]:
+        """Wait for the body: a ``parked`` request, a ``complete`` value or a ``failed`` error."""
+        event = self.handoff.wait()
+        if event[0] == "finish":
+            self._finished = True
+            self.interp.park_on_host = None
+            _, result, error = event
+            if error is not None:
+                return ("failed", error)
+            return ("complete", result)
+        self.interp.resume_suspension()
+        request = event[1]
+        self.request = request
+        return ("parked", request)
+
+    def answer(self, answer: Any) -> None:
+        """Reply to the parked request and record it in the journal."""
+        request = self.request
+        if request is None:  # pragma: no cover - defensive: no park to answer
+            raise RuntimeError("no suspension is waiting for an answer")
+        self.request = None
+        if request.kind == EXTERNAL:
+            self.journal.append(
+                {
+                    "kind": EXTERNAL,
+                    "function_name": request.function_name,
+                    "args": [_export(arg) for arg in request.args],
+                    "kwargs": {key: _export(value) for key, value in request.kwargs.items()},
+                    "unhandled": answer is UNHANDLED,
+                    "answer": None
+                    if not isinstance(answer, CallAnswer)
+                    else _export(answer.value),
+                    "exc_type": None
+                    if not isinstance(answer, CallAnswer) or answer.error is None
+                    else type(answer.error).__name__,
+                    "message": None
+                    if not isinstance(answer, CallAnswer) or answer.error is None
+                    else str(answer.error),
+                }
+            )
+        else:
+            self.journal.append(
+                {
+                    "kind": NAME_LOOKUP,
+                    "variable_name": request.variable_name,
+                    "found": bool(isinstance(answer, LookupAnswer) and answer.found),
+                    "value": _export(answer.value)
+                    if isinstance(answer, LookupAnswer) and answer.found
+                    else None,
+                }
+            )
+        self.handoff.resume(answer)
+
+    def journal_lookup(self, index: int) -> dict[str, Any] | None:
+        """The recorded answer for the ``index``-th suspension of this feed, if there is one."""
+        if 0 <= index < len(self.journal):
+            return self.journal[index]
+        return None
+
+    def close(self) -> None:
+        """Unpark the body so its thread unwinds when the session goes away."""
+        if self._finished:
+            return
+        self._finished = True
+        with contextlib.suppress(Exception):
+            self.handoff.close()
+
+    @property
+    def finished(self) -> bool:
+        return self._finished
+
+    # -- body side ------------------------------------------------------------------------------
+    def park_call(self, request: ParkRequest) -> Any:
+        return self._exchange(request)
+
+    def park_name(self, request: ParkRequest) -> Any:
+        return self._exchange(request)
+
+    def _exchange(self, request: ParkRequest) -> Any:
+        if threading.current_thread() is not self._thread:
+            # A generator body runs on its own thread, which the feed's resumer cannot reach: the
+            # two hand-offs would wait on each other. Phase P4's unified async protocol fixes it.
+            raise MontyExit(
+                EXCEPTION_CLASSES["NotImplementedError"](
+                    "a host call inside a generator cannot suspend until phase P4"
+                )
+            )
+        if request.kind == EXTERNAL:
+            _count_suspension(self.interp)
+        self.interp.park(request.kind, request)
+        reply = self.handoff.park(request)
+        if reply is CLOSE:
+            raise MontyExit(
+                EXCEPTION_CLASSES["RuntimeError"](
+                    "the session was closed while a feed was suspended"
+                )
+            )
+        return reply
+
+    def _run(self, body: Any) -> None:
+        try:
+            value = body()
+        except MontyExit as exc:
+            self.handoff.finish(None, exc)
+            return
+        except BaseException as exc:  # a bug in the evaluator must not die silently
+            self.handoff.finish(
+                None, MontyExit(EXCEPTION_CLASSES["RuntimeError"](f"feed failed: {exc}"))
+            )
+            return
+        self.handoff.finish(value)
+
+
+def _export(value: Any) -> Any:
+    """The host form of a sandbox value, for the journal a dump serialises."""
+    from pymonty.convert import export_value
+
+    return export_value(value)
+
+
+def journal_answer(entry: dict[str, Any]) -> Any:
+    """Rebuild the reply a journal entry recorded, so a replay reaches the same suspension."""
+    if entry["kind"] == NAME_LOOKUP:
+        return LookupAnswer(entry["found"], entry["value"])
+    if entry.get("unhandled"):
+        return UNHANDLED
+    exc_type = entry.get("exc_type")
+    if exc_type is not None:
+        cls = EXCEPTION_CLASSES.get(exc_type, Exception)
+        return CallAnswer(error=cls(entry.get("message") or ""))
+    return CallAnswer(value=entry["answer"])

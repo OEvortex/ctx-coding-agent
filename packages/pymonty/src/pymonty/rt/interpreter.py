@@ -45,7 +45,14 @@ from pymonty.rt.generators import SandboxGenerator
 from pymonty.rt.modules import SandboxModule
 from pymonty.rt.ops import _NOT_IMPLEMENTED
 from pymonty.rt.resources import LOOP_CHECK_INTERVAL, ResourceError, ResourceTracker
-from pymonty.rt.suspension import Suspension
+from pymonty.rt.suspension import (
+    DeferredName,
+    Suspension,
+    deferred_call,
+    deferred_name,
+    external_result,
+    unresolved_name,
+)
 
 DeniedAttributeError = AttributeError
 
@@ -166,6 +173,13 @@ class Interpreter:
         # Phase P3 captures: when on, every park records a Suspension on this list.
         self.capture_suspensions = False
         self.suspensions: list[Suspension] = []
+        # Phase P3 host boundaries: a parking feed installs its driver here, which turns the host
+        # hooks in ``rt.suspension`` on; ``feed_run`` instead records host calls in
+        # ``host_journal`` and charges them against ``max_suspensions``.
+        self.park_on_host: Any = None
+        self.host_journal: list[dict[str, Any]] | None = None
+        self.suspensions_allowed: int | None = None
+        self.suspension_count = 0
 
     # -- entry points
     def run_module(self, frame: Frame) -> Any:
@@ -781,7 +795,10 @@ class Interpreter:
         return node["value"]
 
     def eval_Name(self, node: Node, frame: Frame) -> Any:
-        return frame.load(node["id"])
+        value = frame.load(node["id"])
+        if isinstance(value, DeferredName):
+            return deferred_name(self, value, node, frame)
+        return value
 
     def eval_Attribute(self, node: Node, frame: Frame) -> Any:
         return self.getattr(self.eval(node["value"], frame), node["attr"])
@@ -897,7 +914,10 @@ class Interpreter:
 
     def eval_Call(self, node: Node, frame: Frame) -> Any:
         self._resource_checkpoint()
-        func = self.eval(node["func"], frame)
+        target = node["func"]
+        # A bare name is loaded without ``eval_Name``'s name-lookup park: calling an unresolved
+        # name is what a parking feed asks the host for a *function*, not a value.
+        func = frame.load(target["id"]) if target.kind == "Name" else self.eval(target, frame)
         args: list[Any] = []
         for arg in node["args"]:
             if arg.kind == "Starred":
@@ -939,6 +959,11 @@ class Interpreter:
                     [frame.entry()],
                 )
             kwargs[name] = value
+        if isinstance(func, DeferredName):
+            return deferred_call(self, func, tuple(args), kwargs, node, frame)
+        if self.park_on_host is not None:
+            # A parking feed reports the *call* it stopped in, not the enclosing statement.
+            self.park_on_host.call_span = node.span
         return self.call(func, tuple(args), kwargs, frame)
 
     def eval_JoinedStr(self, node: Node, frame: Frame) -> str:
@@ -1295,6 +1320,10 @@ class Interpreter:
             owner_class=function.owner_class,
             self_obj=self_obj,
         )
+        if function.parent_frame is not None:
+            # The body's source is the feed that *defined* the function, so a suspension (and a
+            # traceback) inside it points into that feed even when a later feed calls it.
+            frame.program = function.parent_frame.program
         frame.generator = generator  # type: ignore[attr-defined]
         frame.pos = function.node.span
         previous = self.current_frame
@@ -2105,6 +2134,9 @@ class Interpreter:
         return False
 
     def name_missing(self, name: str) -> Any:
+        deferred = unresolved_name(self, name)
+        if deferred is not None:
+            return deferred
         wrapper = self._externals.get(name)
         if wrapper is None:
             host = self.external_lookup.get(name)
@@ -2118,7 +2150,7 @@ class Interpreter:
                         "external lookup values are host functions only in phase P1"
                     )
                 )
-            wrapper = NativeFunction(name, _ExternalCallable(host, self))
+            wrapper = NativeFunction(name, _ExternalCallable(host, self, name))
             self._externals[name] = wrapper
         return wrapper
 
@@ -2159,21 +2191,24 @@ class Interpreter:
 
 
 class _ExternalCallable:
-    """Wraps a host callable from ``external_lookup`` so its results re-enter as sandbox values."""
+    """Wraps a host callable from ``external_lookup`` so its results re-enter as sandbox values.
 
-    __slots__ = ("fn", "interp")
+    The call itself goes through ``rt.suspension``: a parking feed stops here and asks the host
+    instead of calling it, which is what makes a host boundary a suspension point.
+    """
 
-    def __init__(self, fn: Any, interp: Interpreter) -> None:
+    __slots__ = ("fn", "interp", "name")
+
+    def __init__(self, fn: Any, interp: Interpreter, name: str) -> None:
         self.fn = fn
         self.interp = interp
+        self.name = name
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        from pymonty.convert import import_external_result
-
-        # Each call is a host round trip, so it spends ``max_suspensions`` before it is made.
+        # Each call is a host round trip, so it spends ``max_suspensions`` before it is made;
+        # ``external_result`` then makes it (parking the feed when the host answers later).
         self.interp.note_host_interaction()
-        result = self.fn(*args, **kwargs)
-        return import_external_result(result)
+        return external_result(self.interp, self.name, self.fn, args, kwargs)
 
     def __repr__(self) -> str:
         return getattr(self.fn, "__name__", "external")
