@@ -109,7 +109,12 @@ def register_exception_class(name: str, cls: type[BaseException]) -> None:
 
 
 def name_of(exc: BaseException) -> str:
-    """The sandbox name of a native exception instance."""
+    """The sandbox name of a native exception instance.
+
+    A module's own exception class keeps its name even when it derives from a builtin one, which is
+    what CPython reports: ``statistics.StatisticsError`` and the ``decimal`` signals must not be
+    flattened to the ``ValueError`` or ``ArithmeticError`` they inherit from.
+    """
     cls = type(exc)
     named = _NAMED_CLASSES.get(cls)
     if named is not None:
@@ -117,10 +122,8 @@ def name_of(exc: BaseException) -> str:
     direct = _BY_CLASS.get(cls)
     if direct is not None:
         return direct
-    for base in cls.__mro__:
-        found = _BY_CLASS.get(base)
-        if found is not None:
-            return found
+    if cls.__name__ in EXCEPTION_CLASSES:
+        return cls.__name__
     return cls.__name__
 
 

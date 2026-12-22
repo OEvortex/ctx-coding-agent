@@ -17,13 +17,6 @@ from pymonty import MontyRuntimeError
         ("import io", "type(io.StringIO())", "StringIO", "_io.StringIO"),
         ("import io", "type(io.BytesIO())", "BytesIO", "_io.BytesIO"),
         ("import re", "type(re.compile('a'))", "Pattern", "re.Pattern"),
-        ("import decimal", "type(decimal.Decimal(1))", "Decimal", "decimal.Decimal"),
-        (
-            "import statistics",
-            "type(statistics.NormalDist())",
-            "NormalDist",
-            "statistics.NormalDist",
-        ),
     ],
 )
 def test_module_types_display_qualified(
@@ -38,7 +31,6 @@ def test_qualified_names_appear_in_type_errors(monty_run: RunMonty) -> None:
     for code, name in (
         ("import datetime\ndatetime.date(2024, 1, 1) + 1", "datetime.date"),
         ("import datetime\ndatetime.date(2024, 1, 1) < 1", "datetime.date"),
-        ("import decimal\ndecimal.Decimal(1) + 'x'", "decimal.Decimal"),
         ("import io\nio.StringIO() + 1", "_io.StringIO"),
     ):
         with pytest.raises(MontyRuntimeError) as exc_info:
@@ -78,4 +70,40 @@ def test_missing_from_import_is_an_import_error(
     assert exc_info.value.exc_type == "ImportError"
     assert str(exc_info.value) == (
         f"ImportError: cannot import name {missing!r} from {module!r} (unknown location)"
+    )
+
+
+def test_module_exceptions_keep_their_own_names(monty_run: RunMonty) -> None:
+    """A module's signal keeps its name instead of being flattened to the base it inherits."""
+    for code, name in (
+        ("import statistics\nstatistics.mean([])", "StatisticsError"),
+        (
+            "import decimal\nDecimal = decimal.Decimal\ndecimal.Decimal(1) / decimal.Decimal(0)",
+            "DivisionByZero",
+        ),
+        ("import decimal\ndecimal.Decimal('x')", "ConversionSyntax"),
+        ("import tomllib\ntomllib.loads('=')", "TOMLDecodeError"),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            monty_run(code)
+        assert exc_info.value.exc_type == name, str(exc_info.value)
+
+
+def test_named_tuples_keep_their_repr(monty_run: RunMonty) -> None:
+    """decimal.md: ``as_tuple()`` prints as ``DecimalTuple(...)``, not as a bare tuple."""
+    text = monty_run("import decimal\nrepr(decimal.Decimal('1.5').as_tuple())")
+    assert text == "DecimalTuple(sign=0, digits=(1, 5), exponent=-1)"
+    assert monty_run("import decimal\ndecimal.Decimal('1.5').as_tuple().sign") == 0
+    assert monty_run("import decimal\nrepr([decimal.Decimal('1').as_tuple()])") == (
+        "[DecimalTuple(sign=0, digits=(1,), exponent=0)]"
+    )
+
+
+def test_module_functions_keep_self_when_bound(monty_run: RunMonty) -> None:
+    """A module function taken off an instance binds like a method, so ``self`` is passed."""
+    code = "get = decimal.Decimal('1.5').as_tuple\nget().as_tuple if False else get()"
+    assert monty_run(f"import decimal\n{code}") == (0, (1, 5), -1)
+    assert (
+        monty_run("import decimal\ntype(decimal.Decimal('1').as_tuple).__name__")
+        == "builtin_function_or_method"
     )

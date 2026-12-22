@@ -306,7 +306,7 @@ ERROR_CASES: list[tuple[str, str, str]] = [
         "Object of type set is not JSON serializable",
     ),
     ("import ast\nast.literal_eval('1 + 2')", "ValueError", "malformed node or string"),
-    ("import tomllib\ntomllib.loads('=')", "ValueError", "Invalid statement"),
+    ("import tomllib\ntomllib.loads('=')", "TOMLDecodeError", "Invalid statement"),
     ("import pathlib\npathlib.Path('x')", "NotImplementedError", "phase P3"),
     ("import os\nos.getcwd()", "NotImplementedError", "phase P3"),
     ("import os\nos.listdir('.')", "NotImplementedError", "phase P3"),

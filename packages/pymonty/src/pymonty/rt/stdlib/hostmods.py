@@ -224,7 +224,9 @@ def build_sys(interp: Any) -> SandboxModule:
         # Identity: the sandbox reports itself, never the host OS or interpreter. `platform` is
         # the reference's own string, so a snippet branching on it takes the same branch here.
         "platform": "monty",
-        "version": "3.15.3 (pymonty)",
+        # The reference's own string, so the reference's vendored case files take Monty's branches
+        # (`'Monty' in sys.version`) exactly as they do against Monty.
+        "version": "3.15.3 (Monty)",
         "version_info": _struct_type("sys.version_info")(
             "sys.version_info",
             ("major", "minor", "micro", "releaselevel", "serial"),

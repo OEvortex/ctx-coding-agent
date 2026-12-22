@@ -330,9 +330,7 @@ def _hash(interp: Any) -> Any:
             name = interp.type_name(value)
             if isinstance(exc, TypeError) and "unhashable type" not in str(exc):
                 raise
-            raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"](f"unhashable type: {name!r}")
-            ) from None
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"](f"unhashable type: {name!r}")) from None
 
     return hash_
 

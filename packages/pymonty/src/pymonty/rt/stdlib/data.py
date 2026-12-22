@@ -145,7 +145,7 @@ def _dumps(interp: Any) -> Any:
         except MontyExit:
             raise
         except (TypeError, ValueError) as exc:
-            raise MontyExit(EXCEPTION_CLASSES[type(exc).__name__](str(exc))) from None
+            raise MontyExit(exc) from None
 
     return dumps_
 
@@ -172,7 +172,7 @@ def _loads(interp: Any) -> Any:
         except MontyExit:
             raise
         except (TypeError, ValueError) as exc:
-            raise MontyExit(EXCEPTION_CLASSES[type(exc).__name__](str(exc))) from None
+            raise MontyExit(exc) from None
 
     return loads_
 

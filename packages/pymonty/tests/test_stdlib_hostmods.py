@@ -30,7 +30,8 @@ from pymonty.rt.stdlib import hostmods
 #: ``(snippet, repr of the value)`` for every attribute ``docs/limitations/sys.md`` documents.
 SYS_SURFACE: list[tuple[str, str]] = [
     ("sys.platform", "'monty'"),
-    ("sys.version", "'3.15.3 (pymonty)'"),
+    # The reference's own string: the vendored case files branch on `'Monty' in sys.version`.
+    ("sys.version", "'3.15.3 (Monty)'"),
     (
         "sys.version_info",
         "sys.version_info(major=3, minor=15, micro=3, releaselevel='final', serial=0)",
