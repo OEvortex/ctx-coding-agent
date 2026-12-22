@@ -294,3 +294,94 @@ level_one()
         monty_run(code)
     names = [frame.function_name for frame in exc_info.value.traceback()]
     assert names == [None, "level_one", "level_two", "level_three"]
+
+
+def test_a_bare_assert_carries_no_message(monty_run: RunMonty):
+    """CPython's ``assert <expr>`` raises ``AssertionError`` with no message at all."""
+    code = """
+try:
+    assert False
+except AssertionError as exc:
+    outcome = (str(exc), exc.args)
+outcome
+"""
+    assert monty_run(code) == ("", ())
+    code = """
+try:
+    assert 1 == 2, 'sides differ'
+except AssertionError as exc:
+    outcome = str(exc)
+outcome
+"""
+    assert monty_run(code) == "sides differ\nassert 1 == 2"
+
+
+def test_with_exit_failure_is_blamed_on_the_with_statement(monty_run: RunMonty):
+    """A failing ``__exit__`` on the normal path reports the ``with`` line, as CPython does."""
+    code = """
+class CM:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, typ, val, tb):
+        raise ValueError('fail-exit')
+
+with CM():
+    pass
+"""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(code)
+    frames = exc_info.value.traceback()
+    assert [frame.line for frame in frames] == [9, 7]
+    assert frames[0].function_name is None
+    assert frames[1].function_name == "__exit__"
+
+
+def test_a_deleted_closure_cell_names_a_free_variable(monty_run: RunMonty):
+    """Reading or deleting an emptied cell is CPython's free-variable NameError."""
+    code = """
+def outer():
+    value = 1
+    def read():
+        return value
+    del value
+    return read
+
+def delete_twice():
+    captured = 1
+    def clear():
+        nonlocal captured
+        del captured
+    clear()
+    return clear
+
+result = []
+for maker in (outer, delete_twice):
+    try:
+        maker()()
+    except NameError as exc:
+        result.append(str(exc))
+result
+"""
+    message = (
+        "cannot access free variable '{}' where it is not associated with a value "
+        "in enclosing scope"
+    )
+    assert monty_run(code) == [message.format("value"), message.format("captured")]
+
+
+def test_deleting_an_unbound_local_is_an_unbound_local_error(monty_run: RunMonty):
+    code = """
+shadow = 10
+def f():
+    del shadow
+
+try:
+    f()
+except UnboundLocalError as exc:
+    outcome = str(exc)
+outcome
+"""
+    assert monty_run(code) == (
+        "cannot access local variable 'shadow' where it is not associated with a value"
+    )
