@@ -39,10 +39,7 @@ _CMPOPS = {
     ast.IsNot: "is not",
 }
 
-_UNSUPPORTED = {
-    ast.TypeAlias: "type aliases are not supported in the sandbox",
-    ast.Import: None,
-}
+_UNSUPPORTED = {ast.TypeAlias: "type aliases are not supported in the sandbox", ast.Import: None}
 
 
 def parse(source: str) -> list[tuple]:
@@ -97,7 +94,14 @@ def _statement(node: ast.stmt) -> tuple:
             line,
         )
     if isinstance(node, ast.AsyncFor):
-        raise _refuse(node)
+        return (
+            "AsyncFor",
+            _target(node.target),
+            _expression(node.iter),
+            _block(node.body),
+            _block(node.orelse),
+            line,
+        )
     if isinstance(node, ast.Break):
         return ("Break", line)
     if isinstance(node, ast.Continue):
@@ -105,8 +109,6 @@ def _statement(node: ast.stmt) -> tuple:
     if isinstance(node, ast.Pass):
         return ("Pass", line)
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        if isinstance(node, ast.AsyncFunctionDef) and _yields(node.body):
-            raise SyntaxIssue("async generators are not supported", line)
         args = node.args
         if args.posonlyargs:
             raise SyntaxIssue("positional-only parameters are not supported", line)
@@ -166,13 +168,18 @@ def _statement(node: ast.stmt) -> tuple:
         return ("Nonlocal", tuple(node.names), line)
     if isinstance(node, ast.Match):
         cases = [
-            (_pattern(case.pattern), None if case.guard is None else _expression(case.guard), _block(case.body))
+            (
+                _pattern(case.pattern),
+                None if case.guard is None else _expression(case.guard),
+                _block(case.body),
+            )
             for case in node.cases
         ]
         return ("Match", _expression(node.subject), cases, line)
     if isinstance(node, ast.TryStar):
         handlers = [
-            (_expression(h.type) if h.type else None, h.name, _block(h.body)) for h in node.handlers
+            (_expression(h.type) if h.type else None, h.name, _block(h.body))
+            for h in node.handlers
         ]
         return ("TryStar", _block(node.body), handlers, _block(node.finalbody), line)
     if isinstance(node, ast.Try):
@@ -199,7 +206,7 @@ def _statement(node: ast.stmt) -> tuple:
             [(alias.name, alias.asname or alias.name) for alias in node.names],
             line,
         )
-    if isinstance(node, ast.With):
+    if isinstance(node, (ast.With, ast.AsyncWith)):
         items = []
         for item in node.items:
             if item.optional_vars is not None and not isinstance(item.optional_vars, ast.Name):
@@ -210,9 +217,8 @@ def _statement(node: ast.stmt) -> tuple:
                     item.optional_vars.id if item.optional_vars else None,
                 )
             )
-        return ("With", items, _block(node.body), line)
-    if isinstance(node, ast.AsyncWith):
-        raise _refuse(node)
+        kind = "With" if isinstance(node, ast.With) else "AsyncWith"
+        return (kind, items, _block(node.body), line)
     raise _refuse(node)
 
 
@@ -385,13 +391,12 @@ def _fstring_part(node: ast.expr) -> tuple:
 def _generators(generators: list[ast.comprehension]) -> list[tuple]:
     clauses = []
     for generator in generators:
-        if generator.is_async:
-            raise SyntaxIssue("async comprehensions are not supported", generator.target.lineno)
         clauses.append(
             (
                 _target(generator.target),
                 _expression(generator.iter),
                 [_expression(item) for item in generator.ifs],
+                bool(generator.is_async),
             )
         )
     return clauses
@@ -425,19 +430,9 @@ def _pattern(node: ast.pattern) -> tuple:
             "class",
             _expression(node.cls),
             [_pattern(item) for item in node.patterns],
-            [(name, _pattern(item)) for name, item in zip(node.kwd_attrs, node.kwd_patterns, strict=True)],
+            [
+                (name, _pattern(item))
+                for name, item in zip(node.kwd_attrs, node.kwd_patterns, strict=True)
+            ],
         )
     raise SyntaxIssue("this match pattern is not supported", getattr(node, "lineno", 0))
-
-
-def _yields(body: list[ast.stmt]) -> bool:
-    """Whether these statements yield, without descending into nested functions."""
-    pending: list[ast.AST] = list(body)
-    while pending:
-        node = pending.pop()
-        if isinstance(node, (ast.Yield, ast.YieldFrom)):
-            return True
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            continue
-        pending.extend(ast.iter_child_nodes(node))
-    return False

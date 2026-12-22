@@ -373,7 +373,6 @@ def test_python_grammar_details():
     "code, phrase",
     [
         ("def f(a, /):\n    pass", "positional-only"),
-        ("async def f():\n    yield 1", "async generators"),
         ("type X = int", "type aliases"),
         ("from . import x", "relative imports"),
     ],
@@ -570,7 +569,10 @@ def test_generators_yield_and_iterate():
 
 
 def test_generator_protocol_next_send_and_return():
-    assert evaluate("def g():\n    yield 'a'\n    yield 'b'\nit = g()\nnext(it), next(it)") == ("a", "b")
+    assert evaluate("def g():\n    yield 'a'\n    yield 'b'\nit = g()\nnext(it), next(it)") == (
+        "a",
+        "b",
+    )
     code = (
         "def acc():\n"
         "    total = 0\n"
@@ -584,7 +586,9 @@ def test_generator_protocol_next_send_and_return():
     assert evaluate(code) == 8
     code = "def g():\n    yield 1\n    return 'done'\nit = g()\nnext(it)\ntry:\n    next(it)\nexcept StopIteration:\n    'stopped'"
     assert evaluate(code) == "stopped"
-    assert evaluate("def g():\n    yield 1\nit = g()\nnext(it, 'fallback'), next(it, 'fallback')") == (1, "fallback")
+    assert evaluate(
+        "def g():\n    yield 1\nit = g()\nnext(it, 'fallback'), next(it, 'fallback')"
+    ) == (1, "fallback")
 
 
 def test_generator_delegation_and_awaited_tools():
@@ -619,7 +623,10 @@ def test_del_names_items_and_attributes():
 
 
 def test_global_and_nonlocal():
-    assert evaluate("count = 0\ndef bump():\n    global count\n    count += 1\nbump()\nbump()\ncount") == 2
+    assert (
+        evaluate("count = 0\ndef bump():\n    global count\n    count += 1\nbump()\nbump()\ncount")
+        == 2
+    )
     code = (
         "def outer():\n"
         "    seen = []\n"
@@ -666,3 +673,214 @@ def test_except_star_reraises_what_no_handler_claimed():
         "    str(leftover)"
     )
     assert "TypeError" in evaluate(code)
+
+
+# -- async generators, async for, async comprehensions, async with ---------------
+
+
+def test_async_generator_yields_under_async_for():
+    code = (
+        "async def pages():\n"
+        "    yield 1\n"
+        "    yield 2\n"
+        "async def collect():\n"
+        "    out = []\n"
+        "    async for page in pages():\n"
+        "        out.append(page * 10)\n"
+        "    return out\n"
+        "await collect()"
+    )
+    assert evaluate(code) == [10, 20]
+
+
+def test_async_generator_awaits_tools_between_yields():
+    async def fetch(name):
+        await asyncio.sleep(0)
+        return f"data-{name}"
+
+    code = (
+        "async def gen():\n"
+        "    for name in ['a', 'b']:\n"
+        "        payload = await fetch(name)\n"
+        "        yield payload\n"
+        "out = []\n"
+        "async for item in gen():\n"
+        "    out.append(item)\n"
+        "out"
+    )
+    assert evaluate(code, tools={"fetch": fetch}) == ["data-a", "data-b"]
+
+
+def test_async_for_else_break_and_continue():
+    code = (
+        "async def nums():\n"
+        "    for i in range(5):\n"
+        "        yield i\n"
+        "async def run():\n"
+        "    kept = []\n"
+        "    async for i in nums():\n"
+        "        if i == 1:\n"
+        "            continue\n"
+        "        if i == 4:\n"
+        "            break\n"
+        "        kept.append(i)\n"
+        "    else:\n"
+        "        kept.append('else')\n"
+        "    return kept\n"
+        "await run()"
+    )
+    assert evaluate(code) == [0, 2, 3]
+
+
+def test_async_for_completes_else_branch():
+    code = (
+        "async def nums():\n"
+        "    yield 1\n"
+        "async def run():\n"
+        "    seen = []\n"
+        "    async for i in nums():\n"
+        "        seen.append(i)\n"
+        "    else:\n"
+        "        seen.append('done')\n"
+        "    return seen\n"
+        "await run()"
+    )
+    assert evaluate(code) == [1, "done"]
+
+
+def test_async_comprehensions():
+    code = (
+        "async def nums():\n"
+        "    for i in range(4):\n"
+        "        yield i\n"
+        "[i * 2 async for i in nums() if i % 2]"
+    )
+    assert evaluate(code) == [2, 6]
+    code = (
+        "async def nums():\n    for i in range(3):\n        yield i\nsum(x async for x in nums())"
+    )
+    assert evaluate(code) == 3
+
+
+def test_aiter_anext_and_stop_async_iteration():
+    code = (
+        "async def nums():\n"
+        "    yield 'a'\n"
+        "    yield 'b'\n"
+        "it = aiter(nums())\n"
+        "(await anext(it)), (await anext(it))"
+    )
+    assert evaluate(code) == ("a", "b")
+    code = (
+        "async def one():\n"
+        "    yield 1\n"
+        "it = one()\n"
+        "await anext(it)\n"
+        "try:\n"
+        "    await anext(it)\n"
+        "except StopAsyncIteration:\n"
+        "    'ended'"
+    )
+    assert evaluate(code) == "ended"
+    code = "async def one():\n    yield 1\nawait anext(one(), 'fallback')"
+    assert evaluate(code) == 1
+    code = "async def empty():\n    if False:\n        yield 1\nawait anext(empty(), 'fallback')"
+    assert evaluate(code) == "fallback"
+
+
+def test_async_generator_objects_are_not_sync_iterable_or_awaitable():
+    with pytest.raises(SandboxRuntimeError) as exc:
+        evaluate("async def one():\n    yield 1\nlist(one())")
+    assert exc.value.exc_type == "TypeError"
+    with pytest.raises(SandboxRuntimeError) as exc:
+        evaluate("async def one():\n    yield 1\nnext(one())")
+    assert exc.value.exc_type == "TypeError"
+    with pytest.raises(SandboxRuntimeError) as exc:
+        evaluate("async def one():\n    yield 1\nawait one()")
+    assert exc.value.exc_type == "TypeError"
+    with pytest.raises(SandboxRuntimeError) as exc:
+        evaluate(
+            "def sync():\n    yield 1\nasync def run():\n    async for x in sync():\n        pass\nawait run()"
+        )
+    assert exc.value.exc_type == "TypeError"
+
+
+def test_async_for_over_host_async_iterable():
+    async def stream():
+        for i in range(3):
+            await asyncio.sleep(0)
+            yield i
+
+    code = (
+        "async def collect():\n"
+        "    total = 0\n"
+        "    async for item in feed:\n"
+        "        total += item\n"
+        "    return total\n"
+        "await collect()"
+    )
+    assert evaluate(code, inputs={"feed": stream()}) == 3
+
+
+def test_guest_class_async_iterator_protocol():
+    code = (
+        "class Counter:\n"
+        "    def __init__(self, n):\n"
+        "        self.n = n\n"
+        "        self.i = 0\n"
+        "    def __aiter__(self):\n"
+        "        return self\n"
+        "    async def __anext__(self):\n"
+        "        if self.i >= self.n:\n"
+        "            raise StopAsyncIteration\n"
+        "        self.i += 1\n"
+        "        return self.i\n"
+        "async def run():\n"
+        "    return [x async for x in Counter(3)]\n"
+        "await run()"
+    )
+    assert evaluate(code) == [1, 2, 3]
+
+
+def test_async_with_guest_and_host_context_managers():
+    code = (
+        "log = []\n"
+        "class Guard:\n"
+        "    async def __aenter__(self):\n"
+        "        log.append('enter')\n"
+        "        return 'resource'\n"
+        "    async def __aexit__(self, *exc):\n"
+        "        log.append('exit')\n"
+        "        return False\n"
+        "async def run():\n"
+        "    async with Guard() as value:\n"
+        "        log.append(value)\n"
+        "    return log\n"
+        "await run()"
+    )
+    assert evaluate(code) == ["enter", "resource", "exit"]
+
+    lock = asyncio.Lock()
+    code = "async with guard:\n    inside = guard.locked()\ninside"
+    assert evaluate(code, inputs={"guard": lock}) is True
+    assert not lock.locked()
+
+
+def test_async_generator_methods_in_classes():
+    code = (
+        "class Bag:\n"
+        "    def __init__(self, items):\n"
+        "        self.items = items\n"
+        "    async def stream(self):\n"
+        "        for item in self.items:\n"
+        "            yield item\n"
+        "    def plain(self):\n"
+        "        for item in self.items:\n"
+        "            yield item\n"
+        "async def run():\n"
+        "    bag = Bag([1, 2])\n"
+        "    out = [x async for x in bag.stream()]\n"
+        "    return out, list(bag.plain())\n"
+        "await run()"
+    )
+    assert evaluate(code) == ([1, 2], [1, 2])

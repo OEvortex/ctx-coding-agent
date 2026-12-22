@@ -7,6 +7,7 @@ awaits it on the caller's event loop and sends the result back in.
 
 from __future__ import annotations
 
+import contextlib
 import time
 from collections.abc import Generator, Iterable
 from typing import Any, cast
@@ -62,7 +63,7 @@ class Env:
             raise Raised("NameError", f"name '{name}' is not defined")
         return env.vars[name]
 
-    def module(self) -> "Env":
+    def module(self) -> Env:
         """The outermost environment: the one a `global` declaration writes to."""
         env = self
         while env.parent is not None:
@@ -246,25 +247,27 @@ class TypeOf:
 
 
 class GuestGenerator:
-    """A guest generator function's suspended body.
+    """A guest generator or async generator function's suspended body.
 
     The function body runs on this interpreter's own generator chain, so resuming it is a
     `yield from` rather than a thread or a coroutine: a tool awaited inside a generator
     still suspends the whole program through the same driver.
     """
 
-    __slots__ = ("args", "body", "done", "func", "kwargs", "started")
+    __slots__ = ("args", "body", "done", "func", "is_async", "kwargs", "started")
 
-    def __init__(self, func: "Function", args: list, kwargs: dict) -> None:
+    def __init__(self, func: Function, args: list, kwargs: dict, is_async: bool = False) -> None:
         self.func = func
         self.args = args
         self.kwargs = kwargs
         self.body = None
         self.started = False
         self.done = False
+        self.is_async = is_async
 
     def __repr__(self) -> str:
-        return f"<generator object {self.func.name}>"
+        kind = "async_generator" if self.is_async else "generator"
+        return f"<{kind} object {self.func.name}>"
 
 
 class SnipGroup:
@@ -332,6 +335,18 @@ class Coroutine:
         self.kwargs = kwargs
 
 
+class AsyncStep:
+    """An awaitable over one step of the interpreter's own generator chain."""
+
+    __slots__ = ("make",)
+
+    def __init__(self, make) -> None:
+        self.make = make
+
+    def __repr__(self) -> str:
+        return "<awaitable>"
+
+
 class ExcClass:
     __slots__ = ("name", "parents")
 
@@ -388,6 +403,7 @@ EXC_TREE: dict[str, tuple[str, ...]] = {
     "PermissionError": ("OSError",),
     "FileNotFoundError": ("OSError",),
     "MemoryError": ("Exception",),
+    "StopAsyncIteration": ("Exception",),
 }
 
 _COMPARE_DUNDERS = {
@@ -513,6 +529,26 @@ class Interpreter:
             if not broke:
                 yield from self.exec_block(node[4], env)
             return
+        if kind == "AsyncFor":
+            iterable = yield from self.eval(node[2], env)
+            iterator = yield from self.async_iterator(iterable)
+            broke = False
+            while True:
+                finished, item = yield from self.async_next(iterator)
+                if not finished:
+                    break
+                self.tick()
+                yield from self.assign(node[1], item, env)
+                try:
+                    yield from self.exec_block(node[3], env)
+                except BreakSignal:
+                    broke = True
+                    break
+                except ContinueSignal:
+                    continue
+            if not broke:
+                yield from self.exec_block(node[4], env)
+            return
         if kind == "Return":
             value = None if node[1] is None else (yield from self.eval(node[1], env))
             raise ReturnSignal(value)
@@ -566,6 +602,9 @@ class Interpreter:
         if kind == "With":
             yield from self.exec_with(node, env)
             return
+        if kind == "AsyncWith":
+            yield from self.exec_async_with(node, env)
+            return
         if kind == "Global":
             env.globals.update(node[1])
             return
@@ -583,7 +622,7 @@ class Interpreter:
     def exec_def(self, node: tuple, env: Env) -> Generator[object, None, Any]:
         _, name, params, vararg, kwonly, kwarg, body, is_async, decorators, _line = node
         func = Function(name, params, vararg, kwonly, kwarg, body, env, is_async, self)
-        func.is_generator = not is_async and _contains_yield(body)
+        func.is_generator = _contains_yield(body)
         for pname, default_node in list(params) + list(kwonly):
             if default_node is not None:
                 func.defaults[pname] = self.eval_now(default_node, env)
@@ -611,6 +650,7 @@ class Interpreter:
                     fname, params, vararg, kwonly, kwarg, fbody, class_env, is_async, self
                 )
                 method.owner = klass
+                method.is_generator = _contains_yield(fbody)
                 attrs[fname] = method
                 for decorator in reversed(fdec):
                     target = yield from self.eval(decorator, class_env)
@@ -650,7 +690,9 @@ class Interpreter:
             yield from self.exec_block(body, env)
             return
 
-    def match_pattern(self, pattern: tuple, value: object, env: Env, bindings: dict) -> Generator:
+    def match_pattern(
+        self, pattern: tuple, value: object, env: Env, bindings: dict
+    ) -> Generator[object, None, bool]:
         """Bind `value` against one pattern; False without binding when it does not fit."""
         kind = pattern[0]
         if kind == "value":
@@ -677,7 +719,7 @@ class Interpreter:
         if kind == "seq":
             if self.type_name(value) not in ("list", "tuple"):
                 return False
-            items = list(value)
+            items = list(cast("Iterable[object]", value))
             patterns = pattern[1]
             star = next((index for index, item in enumerate(patterns) if item[0] == "star"), None)
             if star is None:
@@ -703,16 +745,17 @@ class Interpreter:
         if kind == "map":
             if self.type_name(value) != "dict":
                 return False
+            mapping = cast("dict", value)
             seen = set()
             for key_node, item_pattern in zip(pattern[1], pattern[2], strict=True):
                 key = yield from self.eval(key_node, env)
-                if key not in value:
+                if key not in mapping:
                     return False
                 seen.add(key)
-                if not (yield from self.match_pattern(item_pattern, value[key], env, bindings)):
+                if not (yield from self.match_pattern(item_pattern, mapping[key], env, bindings)):
                     return False
             if pattern[3]:
-                bindings[pattern[3]] = {k: v for k, v in value.items() if k not in seen}
+                bindings[pattern[3]] = {k: v for k, v in mapping.items() if k not in seen}
             return True
         if kind == "class":
             cls = yield from self.eval(pattern[1], env)
@@ -744,11 +787,11 @@ class Interpreter:
         if not count:
             return []
         marker = cls.lookup("__match_args__") if isinstance(cls, Class) else None
-        names = [item for item in marker if isinstance(item, str)] if isinstance(marker, tuple) else []
+        names = (
+            [item for item in marker if isinstance(item, str)] if isinstance(marker, tuple) else []
+        )
         if len(names) < count:
-            raise Raised(
-                "TypeError", "positional patterns need __match_args__ on the class"
-            )
+            raise Raised("TypeError", "positional patterns need __match_args__ on the class")
         return names[:count]
 
     def exec_try(self, node: tuple, env: Env) -> Generator[object, None, Any]:
@@ -767,9 +810,7 @@ class Interpreter:
                             if isinstance(exc.value, SnipGroup):
                                 env.set(alias, exc.value)
                             else:
-                                snip = SnipException(
-                                    self.exc_class(exc.exc_type), exc.message, ()
-                                )
+                                snip = SnipException(self.exc_class(exc.exc_type), exc.message, ())
                                 env.set(alias, snip)
                         frames = exc.frames
                         try:
@@ -809,7 +850,9 @@ class Interpreter:
                 pending = self.group_members(exc)
                 for exc_node, alias, handler_body in handlers:
                     caught = None if exc_node is None else (yield from self.eval(exc_node, env))
-                    matched = [item for item in pending if self.matches_exception(item, caught, env)]
+                    matched = [
+                        item for item in pending if self.matches_exception(item, caught, env)
+                    ]
                     if not matched:
                         continue
                     pending = [item for item in pending if not any(item is hit for hit in matched)]
@@ -817,7 +860,7 @@ class Interpreter:
                         env.set(alias, self.group_value(matched))
                     yield from self.exec_block(handler_body, env)
                 if pending:
-                    raise self.raised_group(pending)
+                    raise self.raised_group(pending) from None
         finally:
             if final:
                 yield from self.exec_block(final, env)
@@ -891,6 +934,53 @@ class Interpreter:
             except Raised:
                 pass
 
+    def exec_async_with(self, node: tuple, env: Env) -> Generator[object, None, Any]:
+        _, items, body, _line = node
+        entered: list[object] = []
+        try:
+            for context_node, alias in items:
+                context = yield from self.eval(context_node, env)
+                value = yield from self.async_dunder(context, "__aenter__", [])
+                entered.append(context)
+                if alias is not None:
+                    yield from self.assign(("Name", alias), value, env)
+            yield from self.exec_block(body, env)
+        except Raised:
+            for context in reversed(entered):
+                with contextlib.suppress(Raised):
+                    yield from self.async_dunder(context, "__aexit__", [None, None, None])
+            raise
+        for context in reversed(entered):
+            with contextlib.suppress(Raised):
+                yield from self.async_dunder(context, "__aexit__", [None, None, None])
+
+    def async_dunder(self, context: object, name: str, args: list) -> Generator[object, None, Any]:
+        """Call one leg of the async context manager protocol, awaiting its result."""
+        if isinstance(context, Instance):
+            method = self.find_method(context, name)
+            if method is None:
+                raise Raised(
+                    "TypeError",
+                    f"'{context.cls.name}' object does not support the asynchronous "
+                    "context manager protocol",
+                )
+            result = yield from self.call(BoundMethod(method, context), args, {}, None)
+        else:
+            method = getattr(context, name, None)
+            if method is None:
+                raise Raised(
+                    "TypeError",
+                    f"'{self.type_name(context)}' object does not support the asynchronous "
+                    "context manager protocol",
+                )
+            try:
+                result = method(*self.host_args(args))
+            except BaseException as exc:
+                raise self.translate(exc) from None
+        if isinstance(result, (Coroutine, Pending)) or hasattr(result, "__await__"):
+            return (yield from self.await_value(result))
+        return result
+
     # -- assignment -------------------------------------------------------
     def assign(self, target: tuple, value: object, env: Env) -> Generator[object, None, Any]:
         kind = target[0]
@@ -953,13 +1043,15 @@ class Interpreter:
                 if target[2] in obj.attrs:
                     del obj.attrs[target[2]]
                     return
-                raise Raised("AttributeError", f"'{obj.cls.name}' object has no attribute '{target[2]}'")
+                raise Raised(
+                    "AttributeError", f"'{obj.cls.name}' object has no attribute '{target[2]}'"
+                )
             raise Raised("AttributeError", f"cannot delete attributes of '{self.type_name(obj)}'")
         if kind == "Subscript":
             obj = self.eval_now(target[1], env)
             key = self.eval_now(target[2], env)
             try:
-                del obj[self.key(key)]
+                del cast("Any", obj)[self.key(key)]
             except (KeyError, IndexError):
                 raise Raised("KeyError", repr(key)) from None
             except TypeError as exc:
@@ -1054,6 +1146,8 @@ class Interpreter:
             source = yield from self.eval(node[1], env)
             sent: object = None
             if isinstance(source, GuestGenerator):
+                if source.is_async:
+                    raise Raised("TypeError", "'async_generator' object is not iterable")
                 while True:
                     finished, payload = yield from self.advance_generator(source, sent)
                     if finished == "return":
@@ -1184,20 +1278,34 @@ class Interpreter:
             else:
                 results.append((yield from self.eval(element, env)))
             return
-        target, source_node, conditions = clauses[index]
+        target, source_node, conditions, is_async = clauses[index]
         source = yield from self.eval(source_node, env)
+        if is_async:
+            iterator = yield from self.async_iterator(source)
+            while True:
+                finished, item = yield from self.async_next(iterator)
+                if not finished:
+                    return
+                self.tick()
+                yield from self.assign(target, item, env)
+                if (yield from self.comp_conditions(conditions, env)):
+                    yield from self._comp_clauses(
+                        clauses, env, index + 1, kind, element, results, collected
+                    )
+            return
         for item in self.iterate(source):
             self.tick()
             yield from self.assign(target, item, env)
-            keep = True
-            for condition in conditions:
-                if not self.truthy((yield from self.eval(condition, env))):
-                    keep = False
-                    break
-            if keep:
+            if (yield from self.comp_conditions(conditions, env)):
                 yield from self._comp_clauses(
                     clauses, env, index + 1, kind, element, results, collected
                 )
+
+    def comp_conditions(self, conditions: list, env: Env) -> Generator[object, None, bool]:
+        for condition in conditions:
+            if not self.truthy((yield from self.eval(condition, env))):
+                return False
+        return True
 
     # -- calling ----------------------------------------------------------
     def call(self, func: object, args: list, kwargs: dict, receiver: object):
@@ -1206,7 +1314,7 @@ class Interpreter:
             func = func.func
         if isinstance(func, Function):
             if func.is_generator:
-                return GuestGenerator(func, list(args), dict(kwargs))
+                return GuestGenerator(func, list(args), dict(kwargs), is_async=func.is_async)
             if func.is_async:
                 return Coroutine(func, args, kwargs)
             return (yield from self.run_function(func, args, kwargs))
@@ -1308,6 +1416,8 @@ class Interpreter:
     def await_value(self, value: object) -> Generator[object, None, Any]:
         if isinstance(value, Coroutine):
             return (yield from self.run_function(value.func, value.args, value.kwargs))
+        if isinstance(value, AsyncStep):
+            return (yield from value.make())
         if isinstance(value, Pending):
             return (yield value.awaitable)
         if hasattr(value, "__await__"):
@@ -1418,6 +1528,8 @@ class Interpreter:
 
     def iterate(self, value: object) -> Generator[object, None, Any]:
         if isinstance(value, GuestGenerator):
+            if value.is_async:
+                raise Raised("TypeError", "'async_generator' object is not iterable")
             while True:
                 finished, payload = yield from self.advance_generator(value, None)
                 if finished == "return":
@@ -1443,6 +1555,83 @@ class Interpreter:
             ) from None
         for item in iterator:
             yield item
+
+    def async_iterator(self, value: object) -> Generator[object, None, Any]:
+        """Resolve `async for`'s target to an object that ``async_next`` can advance."""
+        if isinstance(value, GuestGenerator):
+            if not value.is_async:
+                raise Raised("TypeError", "'generator' object is not async iterable")
+            return value
+        if isinstance(value, Instance):
+            method = self.find_method(value, "__aiter__")
+            if method is None:
+                raise Raised("TypeError", f"'{value.cls.name}' object is not async iterable")
+            result = yield from self.call(BoundMethod(method, value), [], {}, None)
+        else:
+            method = getattr(value, "__aiter__", None)
+            if method is None:
+                raise Raised(
+                    "TypeError", f"'{self.type_name(value)}' object is not async iterable"
+                )
+            try:
+                result = method()
+            except BaseException as exc:
+                raise self.translate(exc) from None
+        if isinstance(result, (Coroutine, Pending)) or hasattr(result, "__await__"):
+            return (yield from self.await_value(result))
+        return result
+
+    def async_next(self, iterator: object) -> Generator[object, None, tuple[bool, object]]:
+        """One step of an async iterator: ``(True, value)`` or ``(False, None)`` at the end."""
+        if isinstance(iterator, GuestGenerator):
+            if not iterator.is_async:
+                raise Raised("TypeError", "'generator' object is not an async iterator")
+            finished, payload = yield from self.advance_generator(iterator, None)
+            return finished == "yield", payload
+        if isinstance(iterator, Instance):
+            method = self.find_method(iterator, "__anext__")
+            if method is None:
+                raise Raised("TypeError", f"'{iterator.cls.name}' object is not an async iterator")
+            try:
+                result = yield from self.call(BoundMethod(method, iterator), [], {}, None)
+                if isinstance(result, (Coroutine, Pending)) or hasattr(result, "__await__"):
+                    result = yield from self.await_value(result)
+            except Raised as exc:
+                if exc.exc_type == "StopAsyncIteration":
+                    return False, None
+                raise
+            return True, result
+        method = getattr(iterator, "__anext__", None)
+        if method is None:
+            raise Raised(
+                "TypeError", f"'{self.type_name(iterator)}' object is not an async iterator"
+            )
+        try:
+            result = yield from self.await_value(method())
+        except Raised as exc:
+            if exc.exc_type == "StopAsyncIteration":
+                return False, None
+            raise
+        except StopAsyncIteration:
+            return False, None
+        except BaseException as exc:
+            raise self.translate(exc) from None
+        return True, result
+
+    def awaitable(self, make) -> AsyncStep:
+        """Wrap a generator factory as an awaitable over the interpreter's chain."""
+        return AsyncStep(make)
+
+    def anext_awaitable(self, target: object) -> AsyncStep:
+        """An awaitable resolving to the next item of `target`, like ``__anext__()``."""
+
+        def step():
+            finished, payload = yield from self.async_next(target)
+            if not finished:
+                raise Raised("StopAsyncIteration", "")
+            return payload
+
+        return AsyncStep(step)
 
     def key(self, value: object) -> object:
         return value
@@ -1535,11 +1724,18 @@ class Interpreter:
                 return obj.attrs[name]
             raise Raised("AttributeError", f"module '{obj.name}' has no attribute '{name}'")
         if isinstance(obj, GuestGenerator):
-            if name == "send":
-                return Builtin("send", _generator_method(obj, True))
-            if name == "close":
-                return Builtin("close", _generator_method(obj, False))
-            raise Raised("AttributeError", f"'generator' object has no attribute '{name}'")
+            if not obj.is_async:
+                if name == "send":
+                    return Builtin("send", _generator_method(obj, True))
+                if name == "close":
+                    return Builtin("close", _generator_method(obj, False))
+            else:
+                if name == "__aiter__":
+                    return Builtin("__aiter__", lambda _i, _a, _k: obj)
+                if name == "__anext__":
+                    return Builtin("__anext__", lambda i, _a, _k: i.anext_awaitable(obj))
+            kind = "async_generator" if obj.is_async else "generator"
+            raise Raised("AttributeError", f"'{kind}' object has no attribute '{name}'")
         if isinstance(obj, SnipException):
             if name == "args":
                 return obj.args
@@ -1550,6 +1746,13 @@ class Interpreter:
             if name == "name":
                 return obj.name
             raise Raised("AttributeError", f"type object has no attribute '{name}'")
+        if name in _SAFE_DUNDERS:
+            try:
+                return getattr(obj, name)
+            except AttributeError:
+                raise Raised(
+                    "AttributeError", f"'{self.type_name(obj)}' object has no attribute '{name}'"
+                ) from None
         if name.startswith("_"):
             raise Raised(
                 "AttributeError", f"'{self.type_name(obj)}' object has no attribute '{name}'"
@@ -1627,8 +1830,10 @@ class Interpreter:
     def type_name(self, value: object) -> str:
         if isinstance(value, Instance):
             return value.cls.name
+        if isinstance(value, AsyncStep):
+            return "awaitable"
         if isinstance(value, GuestGenerator):
-            return "generator"
+            return "async_generator" if value.is_async else "generator"
         if isinstance(value, SnipGroup):
             return value.name
         if isinstance(value, Class):
@@ -1705,7 +1910,19 @@ class Interpreter:
             self.sandbox.write(text)
 
 
-_SAFE_DUNDERS = frozenset({"__init__", "__enter__", "__exit__", "__len__", "__iter__"})
+_SAFE_DUNDERS = frozenset(
+    {
+        "__init__",
+        "__enter__",
+        "__exit__",
+        "__len__",
+        "__iter__",
+        "__aiter__",
+        "__anext__",
+        "__aenter__",
+        "__aexit__",
+    }
+)
 
 
 class Builtin:
@@ -1735,7 +1952,7 @@ class Tool:
         return f"<tool {self.name}>"
 
 
-def _group_text(group: "SnipGroup") -> str:
+def _group_text(group: SnipGroup) -> str:
     members = []
     for item in group.exceptions:
         if isinstance(item, SnipGroup):

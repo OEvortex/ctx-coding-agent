@@ -10,8 +10,6 @@ from __future__ import annotations
 from sandbox.errors import Raised
 from sandbox.interp import (
     EXC_TREE,
-    GuestGenerator,
-    SnipGroup,
     BoundMethod,
     Builtin,
     BuiltinType,
@@ -19,6 +17,7 @@ from sandbox.interp import (
     ClassMethod,
     ExcClass,
     Function,
+    GuestGenerator,
     Instance,
     Property,
     SnipException,
@@ -246,6 +245,8 @@ def make_builtins(interp) -> dict[str, object]:
     def _iter(i, args, kwargs):
         (value,) = _arity("iter", args, kwargs, 1)
         if isinstance(value, GuestGenerator):
+            if value.is_async:
+                raise Raised("TypeError", "'async_generator' object is not iterable")
             return value
         if isinstance(value, Instance):
             method = i.find_method(value, "__iter__")
@@ -265,6 +266,8 @@ def make_builtins(interp) -> dict[str, object]:
         missing = object()
         default = args[1] if len(args) > 1 else missing
         if isinstance(target, GuestGenerator):
+            if target.is_async:
+                raise Raised("TypeError", "'async_generator' object is not an iterator")
             finished, payload = yield from i.advance_generator(target, None)
             if finished == "yield":
                 return payload
@@ -279,6 +282,30 @@ def make_builtins(interp) -> dict[str, object]:
             raise Raised("StopIteration", "") from None
         except TypeError as exc:
             raise i.translate(exc) from None
+        yield
+
+    @builtin("aiter")
+    def _aiter(i, args, kwargs):
+        (value,) = _arity("aiter", args, kwargs, 1)
+        return (yield from i.async_iterator(value))
+
+    @builtin("anext")
+    def _anext(i, args, kwargs):
+        if not args:
+            raise Raised("TypeError", "anext() takes at least 1 argument")
+        target = args[0]
+        missing = object()
+        default = args[1] if len(args) > 1 else missing
+
+        def step():
+            finished, payload = yield from i.async_next(target)
+            if finished:
+                return payload
+            if default is not missing:
+                return default
+            raise Raised("StopAsyncIteration", "")
+
+        return i.awaitable(step)
         yield
 
     @builtin("reversed")

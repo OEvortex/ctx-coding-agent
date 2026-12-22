@@ -5,6 +5,15 @@ All notable changes to `ctx-sandbox` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Async generators: `async def` with `yield` returns an async generator object;
+  `async for` (including `else`, `break` and `continue`), `async with`, async
+  comprehensions, and `aiter`/`anext` builtins. `async for` also consumes host
+  async iterables. Generator methods defined in class bodies are now recognised
+  as generators.
+
 ## [0.2.0]
 
 ### Added

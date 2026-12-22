@@ -34,6 +34,7 @@ rows.sort(key=lambda r: -r["score"])
 | `for x in it: ... else: ...` | `break`, `continue`, `else` all supported |
 | `def f(a, b=2, *args, c=3, **kw): ...` | defaults, closures, recursion, decorators |
 | `async def f(): ...` + `await x` | awaits tools, coroutines and `asyncio.sleep` |
+| `async def f(): ... yield x` | async generators: `async for`, `async with`, `aiter`/`anext`, async comprehensions |
 | `class C(Base): ...` | inheritance, multiple bases, `super()`, dunders, descriptors |
 | `@property`, `@staticmethod`, `@classmethod` | getters only, no setters or deleters |
 | `try / except / except X as e / else / finally` | `raise`, `raise X("msg")`, `assert` |
@@ -62,8 +63,6 @@ These raise `SandboxSyntaxError` naming the construct, before anything runs:
 
 | construct | message |
 | --- | --- |
-| `async def` with `yield` | `async generators are not supported` |
-| `async for`, `async with`, async comprehensions | `async comprehensions are not supported` |
 | `def f(a, /)` | `positional-only parameters are not supported` |
 | relative imports | `relative imports are not supported` |
 | `type X = int` | `type aliases are not supported in the sandbox` |
@@ -72,8 +71,9 @@ Supported instead: `match`/`case` (literal, capture, wildcard, `|`, sequence wit
 `*rest`, mapping with `**rest`, class patterns with keyword attributes and
 `__match_args__`, guards), generator functions (`yield`, `yield from`, `next()`,
 `send()`, `close()`; a generator expression evaluates eagerly into a list),
-`global`/`nonlocal`, `del` on names, attributes and items, and `try`/`except*` with
-`ExceptionGroup`.
+async generators (`async for`, `async with`, async comprehensions, `aiter`,
+`anext`; `async for` also accepts host async iterables), `global`/`nonlocal`,
+`del` on names, attributes and items, and `try`/`except*` with `ExceptionGroup`.
 
 ## Not present
 
@@ -89,7 +89,7 @@ anything that touches files, processes or the network goes through a tool.
 abs all any bool bytes callable chr classmethod dict divmod enumerate filter float
 format getattr hasattr hash int isinstance issubclass iter len list map max min next
 ord pow print property range repr reversed round set setattr slice sorted staticmethod
-str sum super tuple type zip
+str sum super tuple type zip aiter anext
 ```
 
 `getattr`/`setattr`/`hasattr` reach non-underscore members only. `type(x).name` gives the
@@ -100,7 +100,7 @@ Exceptions available for `raise` and `except`: `Exception`, `BaseException`,
 `FloatingPointError`, `ImportError`, `ModuleNotFoundError`, `IndexError`, `KeyError`,
 `KeyboardInterrupt`, `LookupError`, `MemoryError`, `NameError`,
 `NotImplementedError`, `OSError`, `OverflowError`, `PermissionError`,
-`RecursionError`, `RuntimeError`, `StopIteration`, `SystemExit`, `TimeoutError`,
+`RecursionError`, `RuntimeError`, `StopAsyncIteration`, `StopIteration`, `SystemExit`, `TimeoutError`,
 `TypeError`, `UnboundLocalError`, `ValueError`, `ZeroDivisionError`.
 
 ## Modules
@@ -126,8 +126,9 @@ only to explain that file objects are unavailable.
   `except Exception as exc:` and degrade gracefully; unknown host types arrive as
   `Exception`.
 
-Awaiting is only legal for tools, `asyncio.sleep`, `asyncio.gather`, and coroutines
-returned by them. `await` inside a `__repr__`, `__bool__` or `__str__` is refused.
+Awaiting is only legal for tools, `asyncio.sleep`, `asyncio.gather`, `anext`,
+coroutines and async protocol methods. `await` inside a `__repr__`, `__bool__` or
+`__str__` is refused.
 
 ## Recipes
 
@@ -238,8 +239,8 @@ log
 
 - `list.sort(key=...)` and `sorted(key=...)` both accept guest functions; a guest
   callable handed to a host method cannot `await` inside.
-- Generator *expressions* work but evaluate eagerly into a list: `sum(x for x in ...)` is fine,
-  while a function that contains `yield` is refused.
+- Generator *expressions* work but evaluate eagerly into a list: `sum(x for x in ...)` is fine.
+  Async generator expressions (`x async for x in agen()`) are eager lists too.
 - No `del`, no mutating dict size while iterating it, no `setdefault` on a missing key
   while `pop`ing in the same expression.
 - Slice assignment (`a[1:2] = [...]`) is unsupported; build a new list.

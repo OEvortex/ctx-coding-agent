@@ -51,6 +51,8 @@ Supported: assignment and augmented assignment, `if`/`elif`/`else`, `while` with
 `else`, `for` with `else`, `break`/`continue`, functions (including defaults,
 `*args`, `**kwargs`, closures and recursion), `async def` with `await`,
 generator functions (`yield`, `yield from`, `next()`, `send()`, `close()`),
+async generators (`async for`, `async with`, async comprehensions, `aiter`,
+`anext`),
 `match` with literal, capture, wildcard, `|`, sequence, mapping, class and guard
 patterns, lambdas, classes (inheritance, multiple bases, `super()`, descriptors,
 dunder methods, `__match_args__`), `try`/`except`/`except as`/`else`/`finally`,
@@ -60,8 +62,7 @@ list/set/dict/tuple literals with unpacking, comprehensions with multiple `for`
 and `if` clauses, f-strings with conversion and format specs, `%` formatting,
 slicing with steps, the walrus operator and `import as`.
 
-Refused at parse time with a clear message: async generators, `async for`,
-`async with`, async comprehensions, relative imports, type aliases, and
+Refused at parse time with a clear message: relative imports, type aliases, and
 positional-only parameters. The refusal happens before any evaluation, so a
 model gets a precise reason instead of a traceback.
 
