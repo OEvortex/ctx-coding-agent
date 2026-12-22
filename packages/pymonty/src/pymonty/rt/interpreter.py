@@ -1970,7 +1970,9 @@ class Interpreter:
                     EXCEPTION_CLASSES["ValueError"](f"{kind}.index(x): x not in {kind}"),
                     [] if frame is None else [frame.entry()],
                 ) from None
-            error = ops.reword_bound_hash_error(func, exc)
+            error = ops.reword_argument_type_error(
+                self, ops.reword_bound_hash_error(func, exc), args
+            )
             if frame is not None:
                 raise MontyExit(_modernise(error), [frame.entry()]) from None
             raise MontyExit(_modernise(error)) from None
@@ -2351,6 +2353,12 @@ class Interpreter:
                     member = NativeFunction(name, slot)
                     obj.extra[name] = member
                     return member
+            if obj.cls is str and name == "maketrans":
+                from pymonty.rt.formatting import str_maketrans
+
+                return NativeFunction(
+                    "maketrans", lambda *a, **k: str_maketrans(self, a, k), no_receiver=True
+                )
             if name in ("__name__", "__qualname__"):
                 return obj.name
             if name == "__doc__":
@@ -2837,6 +2845,17 @@ class Interpreter:
                     )
                 )
             return qualified
+        if name == "translate" and isinstance(obj, str):
+            # The reference ports `str.translate`: the host's own ignores a mapping protocol it
+            # does not recognise and words its refusals differently.
+            from pymonty.rt.formatting import str_translate
+
+            return NativeFunction("translate", lambda *a, **k: str_translate(self, obj, a, k))
+        if name == "replace" and isinstance(obj, bytes | bytearray):
+            # The reference's bytes methods take `count` as a keyword, which the host refuses.
+            from pymonty.rt.ops import bytes_replace
+
+            return NativeFunction("replace", bytes_replace(self, obj))
         if name == "__class__":
             # A native value reports the type the sandbox knows it by, never the host class.
             return self.native_classes.get(type(obj), type(obj))

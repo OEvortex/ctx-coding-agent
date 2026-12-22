@@ -446,6 +446,29 @@ def _reword_hash(interp: Any, exc: BaseException, value: Any, target: Any) -> Ba
     return _hash_context(interp, exc, value, label)
 
 
+def reword_argument_type_error(
+    interp: Any, exc: BaseException, args: tuple[Any, ...]
+) -> BaseException:
+    """Name a refused constructor argument the way the snippet sees it.
+
+    ``bytes(instance)`` is the host's own constructor, so it spells the port's class
+    (``cannot convert 'SandboxInstance' object to bytes``).
+    """
+    if not isinstance(exc, TypeError):
+        return exc
+    text = str(exc)
+    if "cannot convert " not in text:
+        return exc
+    for arg in args:
+        name = interp.type_name(arg)
+        if f"'{name}'" in text:
+            continue
+        for port in _PORT_CLASS_NAMES:
+            if f"'{port}'" in text:
+                return EXCEPTION_CLASSES["TypeError"](text.replace(f"'{port}'", f"'{name}'"))
+    return exc
+
+
 def reword_bound_hash_error(func: Any, exc: BaseException) -> BaseException:
     """Name the container when a bound ``dict``/``set`` method met an unhashable argument.
 
@@ -462,6 +485,19 @@ def reword_bound_hash_error(func: Any, exc: BaseException) -> BaseException:
     return EXCEPTION_CLASSES["TypeError"](
         f"cannot use '{name}' as a {label} (unhashable type: '{name}')"
     )
+
+
+def bytes_replace(interp: Any, receiver: Any) -> Any:
+    """``bytes.replace`` as the reference takes it: ``count`` may be a keyword.
+
+    The host's own ``bytes.replace`` refuses keywords outright (``3.13``), while the reference
+    ports the method with ``count`` optional, as ``str.replace`` has it.
+    """
+
+    def replace(old: Any, new: Any, count: Any = -1) -> Any:
+        return receiver.replace(old, new, count)
+
+    return replace
 
 
 def dict_insert(interp: Any, target: dict[Any, Any], key: Any, value: Any) -> None:
@@ -776,6 +812,15 @@ def contains(interp: Any, needle: Any, haystack: Any) -> bool:
                 f"'in <string>' requires string as left operand, not {interp.type_name(needle)}"
             )
         )
+    if isinstance(haystack, bytes | bytearray):
+        # Bytes membership is a byte-range check, never a scan: a ``str`` probe is a TypeError
+        # and an int outside 0..255 a ValueError, both from the host in Monty's own wording.
+        try:
+            return needle in haystack
+        except MontyExit:
+            raise
+        except Exception as exc:
+            raise interp.fail(exc) from None
     if _is_instance(interp, needle) or _is_instance(interp, haystack):
         return _scan_for(interp, needle, haystack)
     try:

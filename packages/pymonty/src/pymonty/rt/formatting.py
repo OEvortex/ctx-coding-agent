@@ -792,3 +792,133 @@ def percent_format(interp: Any, template: Any, args: Any) -> Any:
         return _PercentFormat(interp, template, args).run()
     except _Failure as failure:
         raise interp.fail(EXCEPTION_CLASSES[failure.kind](failure.message)) from None
+
+
+def str_maketrans(interp: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    """``str.maketrans(x, y=None, z=None)``: the table ``str.translate`` reads."""
+    if kwargs:
+        raise interp.fail(
+            EXCEPTION_CLASSES["TypeError"]("str.maketrans() takes no keyword arguments")
+        )
+    if not args:
+        raise interp.fail(
+            EXCEPTION_CLASSES["TypeError"]("maketrans expected at least 1 argument, got 0")
+        )
+    if len(args) > 3:
+        raise interp.fail(
+            EXCEPTION_CLASSES["TypeError"](
+                f"maketrans expected at most 3 arguments, got {len(args)}"
+            )
+        )
+    table: dict[int, Any] = {}
+    if len(args) == 1:
+        source = args[0]
+        if not isinstance(source, dict):
+            raise interp.fail(
+                EXCEPTION_CLASSES["TypeError"](
+                    "if you give only one argument to maketrans it must be a dict"
+                )
+            )
+        for key, value in source.items():
+            table[_translate_key(interp, key)] = value
+        return table
+    first, second = args[0], args[1]
+    if not isinstance(first, str):
+        raise interp.fail(
+            EXCEPTION_CLASSES["TypeError"](
+                "first maketrans argument must be a string if there is a second argument"
+            )
+        )
+    if not isinstance(second, str):
+        raise interp.fail(
+            EXCEPTION_CLASSES["TypeError"](
+                f"maketrans() argument 2 must be str, not {interp.type_name(second)}"
+            )
+        )
+    if len(first) != len(second):
+        raise interp.fail(
+            EXCEPTION_CLASSES["ValueError"](
+                "the first two maketrans arguments must have equal length"
+            )
+        )
+    for source, target in zip(first, second, strict=True):
+        table[ord(source)] = ord(target)
+    if len(args) == 3:
+        deleted = args[2]
+        if not isinstance(deleted, str):
+            raise interp.fail(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"maketrans() argument 3 must be str, not {interp.type_name(deleted)}"
+                )
+            )
+        for source in deleted:
+            table[ord(source)] = None
+    return table
+
+
+def _translate_key(interp: Any, key: Any) -> int:
+    """A ``maketrans`` table key as a code point, with the reference's two refusals."""
+    if isinstance(key, str):
+        if len(key) != 1:
+            raise interp.fail(
+                EXCEPTION_CLASSES["ValueError"](
+                    "string keys in translatetable must be of length 1"
+                )
+            )
+        return ord(key)
+    if isinstance(key, int):
+        return int(key)
+    raise interp.fail(
+        EXCEPTION_CLASSES["TypeError"]("keys in translate table mustbe strings or integers")
+    )
+
+
+def str_translate(interp: Any, text: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    """``str.translate(table)``: a lookup miss keeps the character, ``None`` drops it."""
+    from pymonty.rt.ops import getitem
+
+    if kwargs:
+        raise interp.fail(
+            EXCEPTION_CLASSES["TypeError"]("str.translate() takes no keyword arguments")
+        )
+    if not args:
+        raise interp.fail(
+            EXCEPTION_CLASSES["TypeError"]("str.translate() takes exactly one argument (0 given)")
+        )
+    if len(args) > 1:
+        raise interp.fail(
+            EXCEPTION_CLASSES["TypeError"](
+                f"str.translate() takes exactly one argument ({len(args)} given)"
+            )
+        )
+    table = args[0]
+    pieces: list[str] = []
+    for character in text:
+        try:
+            mapped = getitem(interp, table, ord(character))
+        except MontyExit as exc:
+            if isinstance(exc.value, LookupError):
+                pieces.append(character)
+                continue
+            raise
+        pieces.append(_translated(interp, mapped))
+    return "".join(pieces)
+
+
+def _translated(interp: Any, mapped: Any) -> str:
+    """One ``translate`` value: a replacement string, a code point, or nothing at all."""
+    if mapped is None:
+        return ""
+    if isinstance(mapped, str):
+        return mapped
+    if isinstance(mapped, bool):
+        return chr(int(mapped))
+    if isinstance(mapped, int):
+        if not 0 <= mapped < 0x110000 or 0xD800 <= mapped <= 0xDFFF:
+            raise interp.fail(
+                EXCEPTION_CLASSES["ValueError"]("character mapping must be in range(0x110000)")
+            )
+        return chr(mapped)
+    raise interp.fail(
+        EXCEPTION_CLASSES["TypeError"]("character mapping must return integer, None or str")
+    )
