@@ -29,6 +29,10 @@ class MissingType:
         return f"<dataclasses._MISSING_TYPE object at {hex(id(self))}>"
 
 
+# An operand error names the host type, so the class carries the spelling a snippet expects.
+MissingType.__name__ = "dataclasses._MISSING_TYPE"
+MissingType.__qualname__ = "_MISSING_TYPE"
+
 MISSING = object.__new__(MissingType)
 
 
@@ -77,11 +81,11 @@ class SandboxField:
     def __repr__(self) -> str:
         return (
             f"Field(name={self.name!r},type={self.type!r},"
-            f"default={_missing_repr(self.default)},"
-            f"default_factory={_missing_repr(self.default_factory)},"
+            f"default={self.default!r},"
+            f"default_factory={self.default_factory!r},"
             f"init={self.init!r},repr={self.repr!r},hash={self.hash!r},"
             f"compare={self.compare!r},metadata=mappingproxy({{}}),"
-            f"kw_only={_missing_repr(self.kw_only)},doc={self.doc!r},_field_type=None)"
+            f"kw_only={self.kw_only!r},doc={self.doc!r},_field_type=None)"
         )
 
     def __getattr__(self, name: str) -> Any:
@@ -103,10 +107,6 @@ class SandboxField:
         # ``getattr(value, name, None)``, and the sandbox-facing wording comes from the
         # interpreter's own instance path.
         raise AttributeError(name)
-
-
-def _missing_repr(value: Any) -> str:
-    return "MISSING" if value is MISSING else repr(value)
 
 
 #: ``field()``'s arguments that exist and read back, with CPython's defaults.
@@ -241,6 +241,12 @@ def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
                 item.default = marker
         item.name = name
         item.type = annotation
+        # The class attribute is the default a snippet reads; a factory or a bare annotation
+        # leaves no value behind, as CPython's decorator does.
+        if item.default is not MISSING:
+            cls.namespace[name] = item.default
+        else:
+            cls.namespace.pop(name, None)
         if item.kw_only is MISSING:
             item.kw_only = False
         fields.append(item)
@@ -251,17 +257,32 @@ def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
     cls.is_dataclass = True
     cls.dataclass_params = _Params(eq=eq, frozen=frozen)
     cls.namespace["__dataclass_params__"] = cls.dataclass_params
-    cls.namespace["__init__"] = NativeFunction("__init__", _make_init(interp, cls, fields))
-    cls.namespace["__repr__"] = NativeFunction("__repr__", _make_repr(interp, cls, fields))
+    # The generated methods keep this snapshot: a shared ``field()`` may be adopted again.
+    specs = [_Spec(item.name, item.default, item.default_factory) for item in fields]
+    # The hook is decided now: CPython bakes the call into the generated ``__init__``.
+    found_post_init, post_init = cls.lookup("__post_init__")
+    if found_post_init:
+        try:
+            # A descriptor the class namespace holds is read with no instance; one whose
+            # ``__get__`` refuses means there is no hook at all.
+            post_init = interp.unbind_descriptor(post_init, cls)
+        except MontyExit as exc:
+            if not isinstance(exc.value, AttributeError):
+                raise
+            post_init = None
+    cls.namespace["__init__"] = NativeFunction(
+        "__init__", _make_init(interp, cls, specs, post_init if found_post_init else None)
+    )
+    cls.namespace["__repr__"] = NativeFunction("__repr__", _make_repr(interp, cls, specs))
     if eq:
-        cls.namespace["__eq__"] = NativeFunction("__eq__", _make_eq(interp, cls, fields))
+        cls.namespace["__eq__"] = NativeFunction("__eq__", _make_eq(interp, cls, specs))
         cls.namespace["__hash__"] = (
-            NativeFunction("__hash__", _make_hash(interp, cls, fields)) if frozen else None
+            NativeFunction("__hash__", _make_hash(interp, cls, specs)) if frozen else None
         )
     if frozen:
-        cls.namespace["__setattr__"] = NativeFunction("__setattr__", _frozen_setattr(cls, fields))
+        cls.namespace["__setattr__"] = NativeFunction("__setattr__", _frozen_setattr(cls, specs))
     if "__match_args__" not in cls.namespace:
-        cls.namespace["__match_args__"] = tuple(item.name for item in fields)
+        cls.namespace["__match_args__"] = tuple(item.name for item in specs)
     return cls
 
 
@@ -302,6 +323,21 @@ class _Params:
         )
 
 
+class _Spec:
+    """One field as the generated methods see it: a snapshot of what was adopted.
+
+    A single ``field()`` object may be adopted by more than one class, and each adoption
+    rewrites its name; the methods built for a class keep the snapshot taken for it.
+    """
+
+    __slots__ = ("default", "default_factory", "name")
+
+    def __init__(self, name: str, default: Any, default_factory: Any) -> None:
+        self.name = name
+        self.default = default
+        self.default_factory = default_factory
+
+
 def _annotations_of(interp: Any, cls: SandboxClass) -> dict[str, Any]:
     try:
         annotations = interp.getattr(cls, "__annotations__") or {}
@@ -313,11 +349,31 @@ def _annotations_of(interp: Any, cls: SandboxClass) -> dict[str, Any]:
     return {name: None for name in annotations.entries}
 
 
+def _safe_attr(value: Any, name: str) -> Any:
+    """A typing alias refuses attribute reads with the sandbox's error; treat it as absent."""
+    try:
+        return getattr(value, name, None)
+    except MontyExit:
+        return None
+
+
 def _text_of(annotation: Any) -> str | None:
     if isinstance(annotation, str):
         return annotation
-    name = getattr(annotation, "__name__", None)
+    name = _safe_attr(annotation, "__name__")
     return name if isinstance(name, str) else None
+
+
+def _origin_text(annotation: Any) -> str:
+    """The name a typed alias was made from: ``ClassVar[int]`` answers ``ClassVar``."""
+    origin = _safe_attr(annotation, "__origin__")
+    if origin is None:
+        return ""
+    for attr in ("__name__", "_name"):
+        name = _safe_attr(origin, attr)
+        if isinstance(name, str):
+            return name
+    return repr(origin).rsplit(".", 1)[-1]
 
 
 def _is_classvar(annotation: Any) -> bool:
@@ -325,20 +381,18 @@ def _is_classvar(annotation: Any) -> bool:
     text = _text_of(annotation)
     if text is not None:
         return text.startswith("ClassVar") or ".ClassVar" in text
-    origin = getattr(annotation, "__origin__", None)
-    return getattr(origin, "__name__", None) == "ClassVar" or _qualname(annotation) == "ClassVar"
+    return _origin_text(annotation) == "ClassVar" or _qualname(annotation) == "ClassVar"
 
 
 def _is_initvar(annotation: Any) -> bool:
     text = _text_of(annotation)
     if text is not None:
         return text.startswith("InitVar") or ".InitVar" in text
-    origin = getattr(annotation, "__origin__", None)
-    return getattr(origin, "__name__", None) == "InitVar" or _qualname(annotation) == "InitVar"
+    return _origin_text(annotation) == "InitVar" or _qualname(annotation) == "InitVar"
 
 
 def _qualname(value: Any) -> str:
-    name = getattr(value, "_name", None) or getattr(value, "__qualname__", None)
+    name = _safe_attr(value, "_name") or _safe_attr(value, "__qualname__")
     return name if isinstance(name, str) else ""
 
 
@@ -360,7 +414,7 @@ def _has_default(item: SandboxField) -> bool:
     return item.default is not MISSING or item.default_factory is not MISSING
 
 
-def _check_ordering(fields: list[SandboxField]) -> None:
+def _check_ordering(fields: list[Any]) -> None:
     seen: SandboxField | None = None
     for item in fields:
         if _has_default(item):
@@ -373,7 +427,7 @@ def _check_ordering(fields: list[SandboxField]) -> None:
             )
 
 
-def _frozen_setattr(cls: SandboxClass, fields: list[SandboxField]) -> Any:
+def _frozen_setattr(cls: SandboxClass, fields: list[Any]) -> Any:
     names = {item.name for item in fields}
 
     def __setattr__(self: Any, name: str, value: Any) -> None:
@@ -390,51 +444,81 @@ def _frozen_setattr(cls: SandboxClass, fields: list[SandboxField]) -> Any:
     return __setattr__
 
 
-def _make_init(interp: Any, cls: SandboxClass, fields: list[SandboxField]) -> Any:
+def _make_init(interp: Any, cls: SandboxClass, fields: list[Any], post_init: Any) -> Any:
+    names = [item.name for item in fields]
+
     def __init__(self: Any, *args: Any, **kwargs: Any) -> None:
+        # CPython reports the keyword faults of the *arguments it was given* before arity.
+        for key in kwargs:
+            if key not in names:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"{cls.name}.__init__() got an unexpected keyword argument '{key}'"
+                    )
+                )
+        for item in fields[: len(args)]:
+            if item.name in kwargs:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"{cls.name}.__init__() got multiple values for argument '{item.name}'"
+                    )
+                )
         if len(args) > len(fields):
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
-                    f"{cls.name}.__init__() takes {len(fields) + 1} positional arguments but "
-                    f"{len(args) + 1} were given"
+                    f"{cls.name}.__init__() {_arity_text(fields, len(args))}"
                 )
             )
-        values: dict[str, Any] = {}
-        for index, item in enumerate(fields):
-            if index < len(args):
-                values[item.name] = args[index]
-                continue
+        values: dict[str, Any] = dict(zip(names, args, strict=False))
+        # CPython binds every argument before the body runs, so a missing one is reported
+        # without running any factory.
+        missing = [
+            item.name
+            for item in fields[len(args) :]
+            if item.name not in kwargs
+            and item.default is MISSING
+            and item.default_factory is MISSING
+        ]
+        if missing:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{cls.name}.__init__() {_missing_arguments(missing)}"
+                )
+            )
+        for item in fields[len(args) :]:
             if item.name in kwargs:
-                values[item.name] = kwargs.pop(item.name)
-                continue
-            if item.default_factory is not MISSING:
+                values[item.name] = kwargs[item.name]
+            elif item.default_factory is not MISSING:
                 values[item.name] = interp.call(item.default_factory, (), {}, None)
-                continue
-            if item.default is not MISSING:
+            else:
                 values[item.name] = item.default
-                continue
-            raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"](
-                    f"{cls.name}.__init__() missing 1 required positional argument: '{item.name}'"
-                )
-            )
-        if kwargs:
-            key = next(iter(kwargs))
-            raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"](
-                    f"{cls.name}.__init__() got an unexpected keyword argument '{key}'"
-                )
-            )
         for name, value in values.items():
             self.attrs[name] = value
-        found, post_init = cls.lookup("__post_init__")
-        if found:
+        if post_init is not None:
             interp.call(post_init, (self,), {}, None)
 
     return __init__
 
 
-def _make_repr(interp: Any, cls: SandboxClass, fields: list[SandboxField]) -> Any:
+def _arity_text(fields: list[Any], given: int) -> str:
+    """CPython's report of a call with too many positional arguments."""
+    required = sum(1 for item in fields if not _has_default(item))
+    lowest, highest = required + 1, len(fields) + 1
+    count = given + 1
+    if lowest == highest:
+        return f"takes {highest} positional arguments but {count} were given"
+    return f"takes from {lowest} to {highest} positional arguments but {count} were given"
+
+
+def _missing_arguments(names: list[str]) -> str:
+    """CPython's report of the required arguments a constructor did not get."""
+    quoted = [f"'{name}'" for name in names]
+    joined = quoted[0] if len(quoted) == 1 else f"{', '.join(quoted[:-1])} and {quoted[-1]}"
+    plural = "" if len(quoted) == 1 else "s"
+    return f"missing {len(quoted)} required positional argument{plural}: {joined}"
+
+
+def _make_repr(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
     def __repr__(self: Any) -> str:
         parts = []
         for item in fields:
@@ -445,7 +529,7 @@ def _make_repr(interp: Any, cls: SandboxClass, fields: list[SandboxField]) -> An
     return __repr__
 
 
-def _make_eq(interp: Any, cls: SandboxClass, fields: list[SandboxField]) -> Any:
+def _make_eq(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
     def __eq__(self: Any, other: Any) -> Any:
         if not isinstance(other, SandboxInstance) or other.cls is not cls:
             return NotImplemented
@@ -459,7 +543,7 @@ def _make_eq(interp: Any, cls: SandboxClass, fields: list[SandboxField]) -> Any:
     return __eq__
 
 
-def _make_hash(interp: Any, cls: SandboxClass, fields: list[SandboxField]) -> Any:
+def _make_hash(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
     """CPython's generated ``__hash__``: the hash of the field tuple, so ``eq`` implies it."""
 
     def __hash__(self: Any) -> int:
