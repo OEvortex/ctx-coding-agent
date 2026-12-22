@@ -28,6 +28,7 @@ from pymonty.rt.classes import (
     make_super_type,
 )
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
+from pymonty.rt.externals import HostFunction
 from pymonty.rt.generators import SandboxGenerator
 from pymonty.rt.ops import _NOT_IMPLEMENTED as _NOT_IMPLEMENTED_DUNDER
 
@@ -366,6 +367,9 @@ def _type_of(interp: Any, value: Any) -> Any:
         return interp.builtins["type"]
     if isinstance(value, BoundMethod | SandboxFunction):
         return _FUNCTION_TYPE
+    if isinstance(value, HostFunction):
+        # A host function is a plain function to a snippet, as the reference's own functions are.
+        return _FUNCTION_TYPE
     if isinstance(value, NativeFunction):
         return _BUILTIN_FUNCTION_TYPE
     if isinstance(value, SandboxGenerator):
@@ -491,7 +495,9 @@ def _getattr(interp: Any) -> Any:
         try:
             return interp.getattr(obj, name)
         except MontyExit as exc:
-            if default:
+            # The default stands in for an attribute that is not there, nothing else: a property
+            # of a host object that raises keeps raising, as it does in CPython.
+            if default and isinstance(exc.value, AttributeError):
                 return default[0]
             raise exc from None
 
@@ -701,7 +707,7 @@ class _CallUntil:
     def __next__(self) -> Any:
         if self.done:
             raise StopIteration
-        from pymonty.rt.ops import compare
+        from pymonty.rt.ops import compare_bool
 
         try:
             value = self.interp.call(self.callable, (), {}, None)
@@ -714,7 +720,7 @@ class _CallUntil:
             raise
         # CPython tests identity first, then ``sentinel == value`` (the sentinel is the left
         # operand, so a reflective ``__eq__`` is what answers).
-        if value is self.sentinel or compare(self.interp, "Eq", self.sentinel, value):
+        if value is self.sentinel or compare_bool(self.interp, "Eq", self.sentinel, value):
             self.done = True
             raise StopIteration
         return value
@@ -787,6 +793,44 @@ def _locals(interp: Any) -> Any:
     return locals_
 
 
+def _eval_first_line(source: Any) -> Any:
+    """``eval`` reads its first line whatever its indentation, as CPython's tokenizer does."""
+    if isinstance(source, str):
+        return source.lstrip(" \t")
+    if isinstance(source, bytes | bytearray):
+        return source.lstrip(b" \t")
+    return source
+
+
+def _mapping_like(interp: Any, value: Any) -> bool:
+    """CPython's ``PyMapping_Check``: anything with ``__getitem__``, a list included."""
+    if isinstance(value, SandboxInstance):
+        return value.cls.lookup("__getitem__")[0]
+    return hasattr(type(value), "__getitem__")
+
+
+def _check_snippet_namespaces(interp: Any, mode: str, globals_: Any, locals_: Any) -> None:
+    """``eval``/``exec`` name their bad ``globals``/``locals`` differently, each after its kind."""
+    if globals_ is not None and not isinstance(globals_, dict):
+        if mode == "exec":
+            message = (
+                f"exec() globals must be a dict or a frozendict, not {interp.type_name(globals_)}"
+            )
+        elif _mapping_like(interp, globals_):
+            message = "globals must be a real dict or a frozendict; try eval(expr, {}, mapping)"
+        else:
+            message = "globals must be a dict or a frozendict"
+        raise MontyExit(EXCEPTION_CLASSES["TypeError"](message))
+    if locals_ is not None and not isinstance(locals_, dict):
+        if mode == "exec":
+            message = f"locals must be a mapping or None, not {interp.type_name(locals_)}"
+        elif _mapping_like(interp, locals_):
+            message = "locals must be a real dict or a frozendict; try eval(expr, {}, mapping)"
+        else:
+            message = "locals must be a mapping"
+        raise MontyExit(EXCEPTION_CLASSES["TypeError"](message))
+
+
 def _eval_exec(interp: Any, mode: str) -> Any:
     def eval_exec_(
         source: Any = _MISSING, globals_: Any = None, locals_: Any = None, *extra: Any, **kw: Any
@@ -797,12 +841,29 @@ def _eval_exec(interp: Any, mode: str) -> Any:
                     f"{mode}() takes at least 1 positional argument (0 given)"
                 )
             )
-        if mode == "exec" and "closure" in kw and kw.pop("closure") is not None:
-            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("exec() closure must be None"))
-        if kw or extra:
+        if mode == "eval":
+            name = "eval"
+        else:
+            name = "exec"
+            closure = kw.pop("closure", None)
+            if closure is not None:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        "closure can only be used when source is a code object"
+                    )
+                )
+        given = 1 + (globals_ is not None) + (locals_ is not None) + len(extra)
+        if kw or given > 3:
             raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"](f"{mode}() takes 1 to 3 positional arguments")
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{name}() takes at most 3 arguments ({max(given, 4)} given)"
+                    if mode == "eval"
+                    else f"exec() takes at most 3 positional arguments ({max(given, 4)} given)"
+                )
             )
+        _check_snippet_namespaces(interp, mode, globals_, locals_)
+        if mode == "eval":
+            source = _eval_first_line(source)
         return interp.run_snippet(source, mode, globals_, locals_)
 
     return eval_exec_
@@ -919,9 +980,9 @@ class _SortKey:
         self.value = value
 
     def __lt__(self, other: _SortKey) -> bool:
-        from pymonty.rt.ops import compare
+        from pymonty.rt.ops import compare_bool
 
-        return compare(self.interp, "Lt", self.value, other.value)
+        return compare_bool(self.interp, "Lt", self.value, other.value)
 
 
 def _sort(interp: Any, items: list[Any], reverse: bool) -> list[Any]:
@@ -959,11 +1020,11 @@ def _minmax(interp: Any, which: str) -> Any:
             )
         chosen = items[0]
         chosen_key = chosen if key is None else interp.call(key, (chosen,), {}, None)
-        from pymonty.rt.ops import compare
+        from pymonty.rt.ops import compare_bool
 
         for item in items[1:]:
             item_key = item if key is None else interp.call(key, (item,), {}, None)
-            if compare(interp, "Lt" if which == "min" else "Gt", item_key, chosen_key):
+            if compare_bool(interp, "Lt" if which == "min" else "Gt", item_key, chosen_key):
                 chosen = item
                 chosen_key = item_key
         return chosen

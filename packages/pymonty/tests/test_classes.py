@@ -877,6 +877,66 @@ plain.__bool__ = lambda: False
     )
 
 
+def test_a_class_that_defines_only_eq_is_unhashable(monty_run: RunMonty):
+    """classes.md: ``__eq__`` without ``__hash__`` sets ``__hash__`` to None, as CPython does.
+
+    ``class__basic`` pins the three wordings: the bare one from ``hash()`` and the dict/set
+    literal ones, which name the container the value could not enter.
+    """
+    code = """
+class EqPoint:
+    def __init__(self, x):
+        self.x = x
+    def __eq__(self, other):
+        return self.x == other.x
+
+point = EqPoint(1)
+errors = []
+try:
+    hash(point)
+except TypeError as exc:
+    errors.append(str(exc))
+try:
+    {point: 'value'}
+except TypeError as exc:
+    errors.append(str(exc))
+try:
+    {point}
+except TypeError as exc:
+    errors.append(str(exc))
+try:
+    {point: 'value' for _ in range(1)}
+except TypeError as exc:
+    errors.append(str(exc))
+errors
+"""
+    assert monty_run(code) == [
+        "unhashable type: 'EqPoint'",
+        "cannot use 'EqPoint' as a dict key (unhashable type: 'EqPoint')",
+        "cannot use 'EqPoint' as a set element (unhashable type: 'EqPoint')",
+        "cannot use 'EqPoint' as a dict key (unhashable type: 'EqPoint')",
+    ]
+
+
+def test_an_instance_without_eq_hashes_by_identity(monty_run: RunMonty):
+    code = """
+class Plain:
+    def __init__(self, value):
+        self.value = value
+
+class Hashed:
+    def __eq__(self, other):
+        return True
+    def __hash__(self):
+        return 7
+
+plain = Plain(1)
+table = {plain: 'found'}
+(hash(plain) == hash(plain), table[plain], len({plain}), hash(Hashed()))
+"""
+    assert monty_run(code) == (True, "found", 1, 7)
+
+
 def test_special_method_descriptor_attribute_error_reaches_the_snippet(monty_run: RunMonty):
     """A ``__get__`` that raises ``AttributeError`` reaches the snippet's own handler."""
     code = """
@@ -941,3 +1001,39 @@ class Unhashable:
         "Node(child=Node(child=...))",
         True,
     )
+
+
+def test_a_cyclic_dataclass_still_compares_with_itself(monty_run: RunMonty):
+    """``dataclass__repr_eq``: identity answers a cycle, distinct cycles still recurse.
+
+    3.14 generates direct field comparisons, so the identity guard sits on the instances — two
+    distinct instances sharing a field object still run that field's ``__eq__``.
+    """
+    code = """
+from dataclasses import dataclass
+
+@dataclass
+class Classy:
+    __class__: object
+    def __init__(self) -> None:
+        pass
+
+@dataclass
+class Node:
+    x: object = None
+
+@dataclass
+class IdentityField:
+    value: object
+
+class NeverEqual:
+    def __eq__(self, other):
+        return False
+
+shared = NeverEqual()
+cyc = Node(None)
+cyc.x = cyc
+left = IdentityField(shared) == IdentityField(shared)
+(Classy() == Classy(), cyc == cyc, left)
+"""
+    assert monty_run(code) == (True, True, False)

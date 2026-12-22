@@ -333,6 +333,11 @@ class NativeFunction:
 
     __slots__ = ("__weakref__", "doc", "func", "name", "no_receiver")
 
+    #: The name ``type()`` and the attribute errors report for this callable. A host function
+    #: handed in through ``external_lookup`` is a plain ``function`` to a snippet, while the
+    #: port's own builtins answer ``builtin_function_or_method``; a subclass settles it.
+    type_display = "builtin_function_or_method"
+
     def __init__(
         self, name: str, func: Any, doc: str | None = None, no_receiver: bool = False
     ) -> None:

@@ -61,6 +61,9 @@ _SYMBOLS = {
     "BitXor": "^",
     "BitAnd": "&",
     "FloorDiv": "//",
+    "USub": "-",
+    "UAdd": "+",
+    "Invert": "~",
 }
 
 
@@ -179,6 +182,10 @@ def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
             result = inplace(left, right)
         except MontyExit:
             raise
+        except TypeError as exc:
+            if _host_names_operand_pair(interp, left, right):
+                raise _type_error(interp, op, left, right) from None
+            raise interp.fail(exc) from None
         except Exception as exc:
             raise interp.fail(exc) from None
         if result is not NotImplemented:
@@ -187,6 +194,10 @@ def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
         return host(left, right)
     except MontyExit:
         raise
+    except TypeError as exc:
+        if _host_names_operand_pair(interp, left, right):
+            raise _type_error(interp, op, left, right) from None
+        raise interp.fail(exc) from None
     except Exception as exc:
         raise interp.fail(exc) from None
 
@@ -210,6 +221,10 @@ def binop(interp: Any, op: str, left: Any, right: Any) -> Any:
             return host(left, right)
         except MontyExit:
             raise
+        except TypeError as exc:
+            if _host_names_operand_pair(interp, left, right):
+                raise _type_error(interp, op, left, right) from None
+            raise interp.fail(exc) from None
         except Exception as exc:
             raise interp.fail(exc) from None
     if op == "Mult" and _is_sequence(left) and _is_instance(interp, right):
@@ -323,6 +338,19 @@ _NOT_IMPLEMENTED = _NotImplemented()
 NOT_IMPLEMENTED = _NOT_IMPLEMENTED
 
 
+def _host_names_operand(interp: Any, value: Any) -> bool:
+    """Does the host spell ``value`` differently from the snippet's own type name?
+
+    ``len + 1`` reaches the host operator, whose refusal names the port's ``NativeFunction``
+    instead of the sandbox's ``builtin_function_or_method``.
+    """
+    return interp.type_name(value) != type(value).__name__
+
+
+def _host_names_operand_pair(interp: Any, left: Any, right: Any) -> bool:
+    return _host_names_operand(interp, left) or _host_names_operand(interp, right)
+
+
 def _type_error(interp: Any, op: str, left: Any, right: Any) -> MontyExit:
     from pymonty.rt.exceptions import EXCEPTION_CLASSES
 
@@ -352,8 +380,6 @@ def unary(interp: Any, op: str, value: Any) -> Any:
         result = interp.call_dunder(value, dunder, ())
         if result is not _NOT_IMPLEMENTED:
             return result
-        from pymonty.rt.exceptions import EXCEPTION_CLASSES
-
         raise interp.fail(
             EXCEPTION_CLASSES["TypeError"](
                 f"bad operand type for unary {_SYMBOLS.get(op, op)}: '{interp.type_name(value)}'"
@@ -363,8 +389,90 @@ def unary(interp: Any, op: str, value: Any) -> Any:
         return host(value)
     except MontyExit:
         raise
+    except TypeError as exc:
+        if _host_names_operand(interp, value):
+            raise interp.fail(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"bad operand type for unary {_SYMBOLS.get(op, op)}: "
+                    f"'{interp.type_name(value)}'"
+                )
+            ) from None
+        raise interp.fail(exc) from None
     except Exception as exc:
         raise interp.fail(exc) from None
+
+
+_UNHASHABLE_MARKER = "unhashable type: "
+
+
+def _hash_context(interp: Any, exc: BaseException, value: Any, container: str) -> BaseException:
+    """Monty words a failed hash by the container it kept the value out of.
+
+    ``SandboxInstance.__hash__`` hands its ``MontyExit`` up to host code as the native
+    ``TypeError``, so both forms arrive here.
+    """
+    error = exc.value if isinstance(exc, MontyExit) else exc
+    if not isinstance(error, TypeError) or _UNHASHABLE_MARKER not in str(error):
+        return error
+    name = interp.type_name(value)
+    return EXCEPTION_CLASSES["TypeError"](
+        f"cannot use '{name}' as a {container} (unhashable type: '{name}')"
+    )
+
+
+_DICT_VIEW_TYPES = (type({}.items()), type({}.keys()), type({}.values()))
+
+
+def _container_label(target: Any) -> str | None:
+    """How Monty names the container in a hash failure, for the containers that word one."""
+    if isinstance(target, dict):
+        return "dict key"
+    if isinstance(target, set):
+        return "set element"
+    if isinstance(target, _DICT_VIEW_TYPES):
+        return "dict key"
+    return None
+
+
+def _reword_hash(interp: Any, exc: BaseException, value: Any, target: Any) -> BaseException:
+    label = _container_label(target)
+    if label is None:
+        return exc.value if isinstance(exc, MontyExit) else exc
+    return _hash_context(interp, exc, value, label)
+
+
+def reword_bound_hash_error(func: Any, exc: BaseException) -> BaseException:
+    """Name the container when a bound ``dict``/``set`` method met an unhashable argument.
+
+    ``d.get(key)``, ``d.setdefault(key)`` and the view methods are host bound methods, so their
+    hash failure surfaces as the host's bare ``unhashable type:`` message.
+    """
+    label = _container_label(getattr(func, "__self__", None))
+    if label is None or not isinstance(exc, TypeError):
+        return exc
+    text = str(exc)
+    if _UNHASHABLE_MARKER not in text:
+        return exc
+    name = text.split(_UNHASHABLE_MARKER, 1)[1].strip("'\"")
+    return EXCEPTION_CLASSES["TypeError"](
+        f"cannot use '{name}' as a {label} (unhashable type: '{name}')"
+    )
+
+
+def dict_insert(interp: Any, target: dict[Any, Any], key: Any, value: Any) -> None:
+    """Store one literal/comprehension item, naming the dict when the key cannot be hashed."""
+    try:
+        target[key] = value
+    except (MontyExit, TypeError) as exc:
+        raise interp.fail(_hash_context(interp, exc, key, "dict key")) from None
+
+
+def set_add(interp: Any, target: set[Any], value: Any) -> None:
+    """Store one literal/comprehension element, naming the set when it cannot be hashed."""
+    try:
+        target.add(value)
+    except (MontyExit, TypeError) as exc:
+        raise interp.fail(_hash_context(interp, exc, value, "set element")) from None
 
 
 #: The operator a refused comparison names in CPython's message (never the opcode's own name).
@@ -379,6 +487,10 @@ def compare(interp: Any, op: str, left: Any, right: Any, raw: bool = False) -> A
             return host(left, right)
         except MontyExit:
             raise
+        except TypeError as exc:
+            if _host_names_operand_pair(interp, left, right):
+                raise _compare_type_error(interp, op, left, right) from None
+            raise interp.fail(exc) from None
         except Exception as exc:
             raise interp.fail(exc) from None
     if _is_instance(interp, left):
@@ -402,9 +514,11 @@ def compare(interp: Any, op: str, left: Any, right: Any, raw: bool = False) -> A
         return left is not right
     if op == "Eq":
         return left is right
-    from pymonty.rt.exceptions import EXCEPTION_CLASSES
+    raise _compare_type_error(interp, op, left, right)
 
-    raise interp.fail(
+
+def _compare_type_error(interp: Any, op: str, left: Any, right: Any) -> MontyExit:
+    return interp.fail(
         EXCEPTION_CLASSES["TypeError"](
             f"'{COMPARE_SYMBOLS.get(op, op)}' not supported between instances of "
             f"'{interp.type_name(left)}' and '{interp.type_name(right)}'"
@@ -602,6 +716,11 @@ def _index_dunder(interp: Any, value: Any) -> Any:
         return _NOT_IMPLEMENTED
 
 
+def compare_bool(interp: Any, op: str, left: Any, right: Any) -> bool:
+    """A comparison where CPython's ``RichCompareBool`` wants a bool, not the hook's answer."""
+    return truth(interp, compare(interp, op, left, right))
+
+
 def compare_op(interp: Any, op: str, left: Any, right: Any) -> Any:
     """Any comparison operator: identity, membership and the six rich comparisons."""
     if op == "Is":
@@ -658,21 +777,35 @@ def contains(interp: Any, needle: Any, haystack: Any) -> bool:
         return needle in haystack
     except MontyExit:
         raise
-    except TypeError:
+    except TypeError as exc:
+        if _container_label(haystack) is not None and _UNHASHABLE_MARKER in str(exc):
+            # A hashable container cannot scan instead: Monty names what the value could not
+            # enter, as CPython's dict and set raise here rather than fall back to iteration.
+            from pymonty.rt.exceptions import EXCEPTION_CLASSES
+
+            name = str(exc).split(_UNHASHABLE_MARKER, 1)[1].strip("'\"")
+            raise interp.fail(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"cannot use '{name}' as a {_container_label(haystack)} "
+                    f"(unhashable type: '{name}')"
+                )
+            ) from None
         return _scan_for(interp, needle, haystack)
     except Exception as exc:
         raise interp.fail(exc) from None
 
 
 def _scan_for(interp: Any, needle: Any, haystack: Any) -> bool:
-    """Membership by iterating and comparing, for values whose container cannot answer itself."""
+    """Membership by iterating and comparing, for values whose container cannot answer itself.
+
+    ``PyObject_RichCompareBool``'s identity shortcut comes first, so an object whose ``__eq__``
+    says False still matches itself.
+    """
     try:
-        iterator = interp.iterate(haystack)
+        items = interp.iterate(haystack)
     except MontyExit as exc:
         if isinstance(exc.value, TypeError):
-            from pymonty.rt.exceptions import EXCEPTION_CLASSES
-
-            # CPython's ``in`` reports the non-container operand in its own words.
+            # CPython's ``in`` names the operand it could not read, in its own words.
             raise interp.fail(
                 EXCEPTION_CLASSES["TypeError"](
                     f"argument of type '{interp.type_name(haystack)}' is not a container or "
@@ -680,8 +813,7 @@ def _scan_for(interp: Any, needle: Any, haystack: Any) -> bool:
                 )
             ) from None
         raise
-    # ``PyObject_RichCompareBool`` accepts an identical object before it asks ``__eq__``.
-    return any(item is needle or compare(interp, "Eq", item, needle) for item in iterator)
+    return any(item is needle or compare_bool(interp, "Eq", item, needle) for item in items)
 
 
 def getitem(interp: Any, obj: Any, key: Any) -> Any:
@@ -718,7 +850,7 @@ def getitem(interp: Any, obj: Any, key: Any) -> Any:
                     "slice indices must be integers or have an __index__ method"
                 )
             ) from None
-        raise interp.fail(exc) from None
+        raise interp.fail(_reword_hash(interp, exc, key, obj)) from None
     except Exception as exc:
         raise interp.fail(exc) from None
 
@@ -750,7 +882,7 @@ def setitem(interp: Any, obj: Any, key: Any, value: Any) -> None:
             raise interp.fail(interp.dict_key_error(key, exc)) from None
         raise interp.fail(exc) from None
     except Exception as exc:
-        raise interp.fail(exc) from None
+        raise interp.fail(_reword_hash(interp, exc, key, obj)) from None
 
 
 def delitem(interp: Any, obj: Any, key: Any) -> None:
@@ -770,4 +902,4 @@ def delitem(interp: Any, obj: Any, key: Any) -> None:
     except MontyExit:
         raise
     except Exception as exc:
-        raise interp.fail(exc) from None
+        raise interp.fail(_reword_hash(interp, exc, key, obj)) from None

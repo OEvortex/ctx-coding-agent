@@ -11,7 +11,7 @@ from typing import Any
 
 from pymonty.rt.classes import NativeFunction
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
-from pymonty.rt.stdlib import algos, data, hostmods, maths, texts, times
+from pymonty.rt.stdlib import algos, data, hostmods, maths, pydantic_rt, texts, times
 from pymonty.rt.stdlib._facade import SandboxModule
 
 
@@ -101,6 +101,7 @@ BUILDERS: dict[str, Any] = {
     "os.path": hostmods.build_posixpath,
     "pathlib": hostmods.build_pathlib,
     "posixpath": hostmods.build_posixpath,
+    "pydantic": pydantic_rt.build_pydantic,
     "quopri": texts.build_quopri,
     "random": maths.build_random,
     "re": texts.build_re,
@@ -120,9 +121,7 @@ BUILDERS: dict[str, Any] = {
 }
 
 #: Reference modules this port does not implement, each with the reason.
-UNSUPPORTED: dict[str, str] = {
-    "pydantic": "needs pydantic's own validation stack, which the sandbox has no copy of"
-}
+UNSUPPORTED: dict[str, str] = {}
 
 #: Dotted names that resolve to a top-level module, as CPython's aliasing does.
 ALIASES: dict[str, str] = {"os.path": "posixpath"}

@@ -16,7 +16,16 @@ from __future__ import annotations
 
 import threading
 import weakref
-from types import BuiltinMethodType, MethodType, MethodWrapperType
+from types import (
+    BuiltinMethodType,
+    ClassMethodDescriptorType,
+    GetSetDescriptorType,
+    MemberDescriptorType,
+    MethodDescriptorType,
+    MethodType,
+    MethodWrapperType,
+    WrapperDescriptorType,
+)
 from typing import Any
 
 from pymonty.errors import MontySyntaxError
@@ -34,6 +43,7 @@ from pymonty.rt.classes import (
     TypeObject,
     bare_type_name,
     make_object_class,
+    sandbox_type_value,
     type_attribute_error,
     type_object_member,
 )
@@ -45,6 +55,7 @@ from pymonty.rt.exceptions import (
     MontyExit,
     ReturnSignal,
 )
+from pymonty.rt.externals import HostCallable, HostFunction
 from pymonty.rt.formatting import format_of, repr_of, str_of
 from pymonty.rt.frame import Frame
 from pymonty.rt.generators import SandboxGenerator
@@ -56,7 +67,6 @@ from pymonty.rt.suspension import (
     Suspension,
     deferred_call,
     deferred_name,
-    external_result,
     unresolved_name,
 )
 
@@ -182,7 +192,18 @@ _ALLOWED_PRIVATE = frozenset(
 
 #: The descriptor protocol a `property`/`classmethod`/`staticmethod` exposes for explicit calls.
 _DESCRIPTOR_SPECIALS = frozenset({"__get__", "__set__", "__delete__", "__set_name__"})
-_DESCRIPTOR_TYPES = (property, classmethod, staticmethod)
+_DESCRIPTOR_TYPES = (
+    property,
+    classmethod,
+    staticmethod,
+    # The native descriptors a snippet reaches through a class: ``list.append``,
+    # ``complex.real``, ``decimal.Context.prec``.
+    MemberDescriptorType,
+    GetSetDescriptorType,
+    MethodDescriptorType,
+    WrapperDescriptorType,
+    ClassMethodDescriptorType,
+)
 
 #: Messages a host older than the targeted CPython 3.15 words differently, and their 3.15 text.
 #: The sandbox promises one wording whatever interpreter it happens to run on.
@@ -194,6 +215,22 @@ _LEGACY_MESSAGES = {
 
 def _host_type(cls: Any) -> Any:
     return cls.cls if isinstance(cls, NativeClass | TypeObject) else cls
+
+
+def _decode_snippet(source: bytes, filename: str) -> str:
+    """Decode snippet bytes, wording a bad start byte as CPython's tokenizer does."""
+    try:
+        return source.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        line = source.count(b"\n", 0, exc.start) + 1
+        octet = f"\\x{source[exc.start]:02x}"
+        raise MontyExit(
+            EXCEPTION_CLASSES["SyntaxError"](
+                f"Non-UTF-8 code starting with '{octet}' on line {line}, but no encoding "
+                "declared; see https://peps.python.org/pep-0263/ for details",
+                (filename, line, 1, None),
+            )
+        ) from None
 
 
 def _modernise(exc: BaseException) -> BaseException:
@@ -1221,18 +1258,25 @@ class Interpreter:
         return result
 
     def eval_Compare(self, node: Node, frame: Frame) -> Any:
+        # A comparison yields its hook's own answer; a chain stops at the first falsy link, which
+        # CPython leaves on the stack as the chain's value.
         left = self.eval(node["left"], frame)
         operator_names = node["ops"]
         comparators = node["comparators"]
         if len(operator_names) == 1:
             # A single comparison is the operator's own result, not a coerced truth value.
             return ops.compare_op(self, operator_names[0], left, self.eval(comparators[0], frame))
-        for operator_name, comparator in zip(operator_names, comparators, strict=True):
+        result: Any = True
+        links = len(operator_names)
+        for index, (operator_name, comparator) in enumerate(
+            zip(operator_names, comparators, strict=True)
+        ):
             right = self.eval(comparator, frame)
-            if not ops.compare_op(self, operator_name, left, right):
-                return False
+            result = ops.compare_op(self, operator_name, left, right)
+            if index < links - 1 and not ops.truth(self, result):
+                return result
             left = right
-        return True
+        return result
 
     def eval_IfExp(self, node: Node, frame: Frame) -> Any:
         if ops.truth(self, self.eval(node["test"], frame)):
@@ -1280,7 +1324,10 @@ class Interpreter:
 
     def _build_set(self, items: list[Any]) -> set[Any]:
         """A set display or comprehension, wording an unhashable element CPython's way."""
-        return {hashing.hashed(self, item, "set element") for item in items}
+        result: set[Any] = set()
+        for item in items:
+            ops.set_add(self, result, item)
+        return result
 
     def eval_Dict(self, node: Node, frame: Frame) -> Any:
         result: dict[Any, Any] = {}
@@ -1305,13 +1352,7 @@ class Interpreter:
                         [frame.entry()],
                     )
                 continue
-            item_key = hashing.hashed(self, self.eval(key, frame), "dict key")
-            try:
-                result[item_key] = self.eval(value, frame)
-            except MontyExit:
-                raise
-            except TypeError as exc:
-                raise MontyExit(_modernise(exc), [frame.entry()]) from None
+            ops.dict_insert(self, result, self.eval(key, frame), self.eval(value, frame))
         return result
 
     def eval_Lambda(self, node: Node, frame: Frame) -> Any:
@@ -1465,7 +1506,7 @@ class Interpreter:
     def eval_SetComp(self, node: Node, frame: Frame) -> set[Any]:
         out: set[Any] = set()
         for value in self._comp_iter(node, frame):
-            out.add(value)
+            ops.set_add(self, out, value)
         return out
 
     def eval_DictComp(self, node: Node, frame: Frame) -> dict[Any, Any]:
@@ -1473,7 +1514,9 @@ class Interpreter:
         scope = node.scope
         comp_frame = Frame("<dictcomp>", scope, {}, frame.globals, frame, self)
         for _ in self._comp_loop(node, 0, comp_frame, frame):
-            out[self.eval(node["key"], comp_frame)] = self.eval(node["value"], comp_frame)
+            ops.dict_insert(
+                self, out, self.eval(node["key"], comp_frame), self.eval(node["value"], comp_frame)
+            )
         return out
 
     def eval_GeneratorExp(self, node: Node, frame: Frame) -> Any:
@@ -1513,7 +1556,7 @@ class Interpreter:
         kind = pattern.kind
         if kind == "MatchValue":
             value = self.eval(pattern["value"], frame)
-            return ops.compare(self, "Eq", subject, value)
+            return ops.compare_bool(self, "Eq", subject, value)
         if kind == "MatchSingleton":
             value = pattern["value"]
             if value is None:
@@ -1843,16 +1886,13 @@ class Interpreter:
         except BaseException as exc:
             if isinstance(exc, BreakSignal | ContinueSignal | ReturnSignal | GeneratorExitSignal):
                 raise
-            if isinstance(exc, TypeError) and "unhashable" in str(exc):
-                receiver = getattr(func, "__self__", None)
-                role = "set element" if isinstance(receiver, set | frozenset) else "dict key"
-                constructor = receiver is None and getattr(func, "__name__", "") in (
-                    "dict",
-                    "set",
-                    "frozenset",
-                )
-                if args and (isinstance(receiver, dict | set | frozenset) or constructor):
-                    entries = [frame.entry()] if frame is not None else []
+            if isinstance(exc, TypeError) and "unhashable" in str(exc) and args:
+                # A container *constructor* hashes its argument here; the bound methods go
+                # through ``ops.reword_bound_hash_error`` below.
+                name = getattr(func, "__name__", "")
+                if name in ("dict", "set", "frozenset"):
+                    role = "dict key" if name == "dict" else "set element"
+                    entries = [] if frame is None else [frame.entry()]
                     raise MontyExit(hashing.hashed(self, args[0], role), entries) from None
             if (
                 isinstance(exc, ValueError)
@@ -1865,11 +1905,12 @@ class Interpreter:
                     EXCEPTION_CLASSES["ValueError"](
                         f"{interp_type_name(receiver)}.index(x): x not in list"
                     ),
-                    [frame.entry()] if frame is not None else [],
+                    [] if frame is None else [frame.entry()],
                 ) from None
+            error = ops.reword_bound_hash_error(func, exc)
             if frame is not None:
-                raise MontyExit(_modernise(exc), [frame.entry()]) from None
-            raise MontyExit(_modernise(exc)) from None
+                raise MontyExit(_modernise(error), [frame.entry()]) from None
+            raise MontyExit(_modernise(error)) from None
         finally:
             _CURRENT.interp = previous
 
@@ -1967,9 +2008,9 @@ class Interpreter:
         from pymonty.parser import parse, parse_expression
 
         if isinstance(source, bytes):
-            source = source.decode("utf-8")
+            source = _decode_snippet(source, "<string>")
         elif isinstance(source, bytearray):
-            source = bytes(source).decode("utf-8")
+            source = _decode_snippet(bytes(source), "<string>")
         if not isinstance(source, str):
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
@@ -2007,11 +2048,18 @@ class Interpreter:
                 else parse(source, "<string>")
             )
         except MontySyntaxError as exc:
-            # ``exec``/``eval`` of unparseable source raises a *catchable* SyntaxError.
+            # ``exec``/``eval`` of unparseable source raises a *catchable* SyntaxError, its
+            # location carried the way CPython's ``<msg> (<string>, line N)`` text shows it.
             message = str(exc) or "invalid syntax"
-            raise MontyExit(
-                EXCEPTION_CLASSES["SyntaxError"](message), self._frame_for(caller)
-            ) from None
+            blamed = exc.traceback()
+            if blamed:
+                first = blamed[0]
+                value: BaseException = EXCEPTION_CLASSES["SyntaxError"](
+                    message, (first.filename, first.line, first.column, first.source_line)
+                )
+            else:
+                value = EXCEPTION_CLASSES["SyntaxError"](message)
+            raise MontyExit(value, self._frame_for(caller)) from None
         saved = self.program
         saved_frame = getattr(self._local, "frame", None)
         self.program = program
@@ -2608,6 +2656,26 @@ class Interpreter:
                     return getattr(obj, name)
                 except AttributeError:
                     raise type_attribute_error(obj, name) from None
+        if name == "__objclass__":
+            # A host descriptor names the class it is defined on, as the sandbox knows that class.
+            owner = getattr(obj, "__objclass__", None)
+            if owner is None:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '__objclass__'"
+                    )
+                )
+            return sandbox_type_value(self, owner)
+        if name == "__qualname__" and not isinstance(obj, type):
+            # A host descriptor carries the qualified name of the class member it was written as.
+            qualified = getattr(obj, "__qualname__", None)
+            if qualified is None:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '__qualname__'"
+                    )
+                )
+            return qualified
         if name == "__class__":
             # A native value reports the type the sandbox knows it by, never the host class.
             return self.native_classes.get(type(obj), type(obj))
@@ -2615,7 +2683,15 @@ class Interpreter:
             obj, MethodType | BuiltinMethodType | MethodWrapperType
         ):
             # A host method keeps its receiver and function: ``[].__iter__.__self__`` is the list.
-            value = getattr(obj, name)
+            # A bound C method has only the receiver: ``[].append`` has no ``__func__``.
+            try:
+                value = getattr(obj, name)
+            except AttributeError:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '{name}'"
+                    )
+                ) from None
             if name == "__self__" and isinstance(value, type):
                 # A classmethod's receiver is a host type: a snippet knows it as its wrapper.
                 return self.native_classes.get(value, value)
@@ -2789,7 +2865,29 @@ class Interpreter:
             if self._descriptor_hook(attr, "__delete__") is not None:
                 # CPython names the missing slot, not the attribute, for a mutation-only member.
                 raise MontyExit(EXCEPTION_CLASSES["AttributeError"]("__set__"))
+        if found:
+            hook = self._descriptor_hook(attr, "__set__")
+            if hook is not None:
+                self.store_native_descriptor(hook, instance, value)
+                return
         instance.attrs[name] = value
+
+    def store_native_descriptor(self, hook: Any, instance: SandboxInstance, value: Any) -> None:
+        """Store through a native data descriptor, naming the sandbox class in its refusal."""
+        try:
+            self.call(hook, (instance, value), {}, None)
+        except MontyExit as exc:
+            message = str(exc.value.args[0]) if getattr(exc.value, "args", ()) else ""
+            if "a 'SandboxInstance' object" in message:
+                # The host descriptor saw our internal value, not the class the snippet knows.
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        message.replace(
+                            "a 'SandboxInstance' object", f"a '{instance.cls.name}' object"
+                        )
+                    )
+                ) from None
+            raise
 
     def delattr(self, obj: Any, name: str) -> None:
         if isinstance(obj, SandboxInstance):
@@ -3191,9 +3289,7 @@ class Interpreter:
         if isinstance(value, NativeFunction):
             # A host function handed in through ``external_lookup`` is a plain function to a
             # snippet; only the port's own builtins answer ``builtin_function_or_method``.
-            if isinstance(value.func, _ExternalCallable):
-                return "function"
-            return "builtin_function_or_method"
+            return value.type_display
         if isinstance(value, NativeClass):
             return "type"
         if value is None:
@@ -3272,18 +3368,11 @@ class Interpreter:
             return deferred
         wrapper = self._externals.get(name)
         if wrapper is None:
-            host = self.external_lookup.get(name)
-            if host is None:
+            if not callable(self.external_lookup.get(name)):
                 return None
-            # Resolving a host name is a host round trip: it spends ``max_suspensions``.
-            self.note_host_interaction()
-            if not callable(host):
-                raise MontyExit(
-                    EXCEPTION_CLASSES["NotImplementedError"](
-                        "external lookup values are host functions only in phase P1"
-                    )
-                )
-            wrapper = NativeFunction(name, _ExternalCallable(host, self, name))
+            # The proxy dispatches by name against the feed's current lookup, so replacing the
+            # entry retargets a proxy the snippet retained; the call itself is the round trip.
+            wrapper = HostFunction(name, HostCallable(self, name))
             self._externals[name] = wrapper
         return wrapper
 
@@ -3323,28 +3412,28 @@ class Interpreter:
         return SuperProxy(owner, obj, objtype, self)
 
 
-class _ExternalCallable:
-    """Wraps a host callable from ``external_lookup`` so its results re-enter as sandbox values.
+class _IndexedSequence:
+    """A host sequence read by index, so a pattern match never materializes it."""
 
-    The call itself goes through ``rt.suspension``: a parking feed stops here and asks the host
-    instead of calling it, which is what makes a host boundary a suspension point.
-    """
+    __slots__ = ("interp", "length", "subject")
 
-    __slots__ = ("fn", "interp", "name")
-
-    def __init__(self, fn: Any, interp: Interpreter, name: str) -> None:
-        self.fn = fn
+    def __init__(self, interp: Any, subject: Any, length: int) -> None:
         self.interp = interp
-        self.name = name
+        self.subject = subject
+        self.length = length
 
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        # Each call is a host round trip, so it spends ``max_suspensions`` before it is made;
-        # ``external_result`` then makes it (parking the feed when the host answers later).
-        self.interp.note_host_interaction()
-        return external_result(self.interp, self.name, self.fn, args, kwargs)
+    def __len__(self) -> int:
+        return self.length
 
-    def __repr__(self) -> str:
-        return getattr(self.fn, "__name__", "external")
+    def __getitem__(self, index: Any) -> Any:
+        if isinstance(index, slice):
+            return [self.position(item) for item in range(*index.indices(self.length))]
+        return self.position(index)
+
+    def position(self, index: int) -> Any:
+        from pymonty.rt.ops import getitem
+
+        return getitem(self.interp, self.subject, index)
 
 
 class _GeneratorIterator:

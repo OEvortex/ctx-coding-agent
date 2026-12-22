@@ -6104,12 +6104,12 @@ def _st_median_high(session: _MathSession, args: Any, kwargs: Any) -> Any:
 
 def _count_items(session: _MathSession, items: list[Any]) -> list[tuple[Any, int]]:
     """Count by equality, keeping first-encounter order (``Counter``'s own behaviour)."""
-    from pymonty.rt.ops import compare
+    from pymonty.rt.ops import compare_bool
 
     counts: list[tuple[Any, int]] = []
     for item in items:
         for index, (seen, count) in enumerate(counts):
-            if compare(session.interp, "Eq", seen, item):
+            if compare_bool(session.interp, "Eq", seen, item):
                 counts[index] = (seen, count + 1)
                 break
         else:
@@ -6264,7 +6264,7 @@ def _st_stdev(session: _MathSession, args: Any, kwargs: Any) -> Any:
 
 
 def _st_quantiles(session: _MathSession, args: Any, kwargs: Any) -> list[Any]:
-    from pymonty.rt.ops import binop, compare
+    from pymonty.rt.ops import binop, compare_bool
 
     extra = dict(kwargs)
     n = extra.pop("n", 4)
@@ -6281,7 +6281,7 @@ def _st_quantiles(session: _MathSession, args: Any, kwargs: Any) -> list[Any]:
         )
     interp = session.interp
     # `n` is compared with `<`, used as a repeat count, and only then as a `range` bound.
-    if compare(interp, "Lt", n, 1):
+    if compare_bool(interp, "Lt", n, 1):
         raise MontyExit(StatisticsError("n must be at least 1"))
     items = _sorted_items(session, _collect(session, args[0]))
     if not items:

@@ -274,3 +274,100 @@ data |= {'b': 2}
 (data, alias, data is alias)
 """
     assert monty_run(plain) == ({"a": 1, "b": 2}, {"a": 1, "b": 2}, True)
+
+
+def test_a_rich_comparison_returns_the_dunder_s_own_answer(monty_run: RunMonty):
+    """CPython hands ``__eq__``'s value back untouched and only test sites coerce it.
+
+    ``comparison_operators.md`` keeps that: ``a == b`` on a class body that answers ``'eq!'`` is
+    that string, while ``if``, ``bool()``, ``and``, ``sorted``/``min``/``max`` and ``match`` still
+    read it as a truth value.
+    """
+    code = """
+class Raw:
+    def __eq__(self, other): return 'eq!'
+    def __ne__(self, other): return 'ne!'
+    def __lt__(self, other): return 'lt!'
+    def __le__(self, other): return 'le!'
+    def __gt__(self, other): return 'gt!'
+    def __ge__(self, other): return 'ge!'
+
+r = Raw()
+o = Raw()
+(r == o, r != o, r < o, r <= o, r > o, r >= o)
+"""
+    assert monty_run(code) == ("eq!", "ne!", "lt!", "le!", "gt!", "ge!")
+
+
+def test_a_comparison_answer_is_coerced_where_a_condition_is_read(monty_run: RunMonty):
+    code = """
+class Empty:
+    def __init__(self, value=0): self.value = value
+    def __eq__(self, other): return ''
+    def __lt__(self, other): return '' if self.value >= other.value else 'less'
+
+class Full:
+    def __eq__(self, other): return 'yes'
+    def __bool__(self): return False
+
+e, f = Empty(), Full()
+tests = []
+if e == e:
+    tests.append('if-empty')
+if f == f:
+    tests.append('if-full')
+tests.append(bool(f == f))
+tests.append((f == f) and 'and')
+tests.append((e == e) or 'or')
+sorted_items = sorted([Empty(2), Empty(1)])
+tests.append([item.value for item in sorted_items])
+tests.append(min([Empty(3), Empty(1)]).value)
+match e:
+    case Empty():
+        tests.append('match')
+tests
+"""
+    # `e == e` is '' and `f == f` is 'yes', so plain truthiness decides every one of these.
+    assert monty_run(code) == ["if-full", True, "and", "or", [1, 2], 1, "match"]
+
+
+def test_inequality_negates_eq_when_only_eq_is_defined(monty_run: RunMonty):
+    """``object.__ne__`` calls ``__eq__`` again and negates it, as ``class__basic`` checks."""
+    code = """
+class NeverEqual:
+    def __init__(self):
+        self.calls = 0
+    def __eq__(self, other):
+        self.calls += 1
+        return False
+
+never_equal = NeverEqual()
+(never_equal == never_equal, never_equal.calls, never_equal != never_equal,
+ never_equal.calls, never_equal in [never_equal], [never_equal].count(never_equal),
+ [never_equal].index(never_equal))
+"""
+    assert monty_run(code) == (False, 1, True, 2, True, 1, 0)
+
+
+def test_a_builtin_operand_is_named_as_the_snippet_sees_it(monty_run: RunMonty):
+    """``builtin__add_type_error``: the port's own objects report the sandbox's type name."""
+    for code, message in [
+        ("len + 1", "unsupported operand type(s) for +: 'builtin_function_or_method' and 'int'"),
+        (
+            "len < 1",
+            "'<' not supported between instances of 'builtin_function_or_method' and 'int'",
+        ),
+        ("-len", "bad operand type for unary -: 'builtin_function_or_method'"),
+        (
+            "abs + abs",
+            "unsupported operand type(s) for +: 'builtin_function_or_method' and "
+            "'builtin_function_or_method'",
+        ),
+    ]:
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            monty_run(code)
+        assert str(exc_info.value) == f"TypeError: {message}"
+    # A pair the host already spells the way a snippet does keeps the host's own wording.
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("'a' + 1")
+    assert str(exc_info.value) == 'TypeError: can only concatenate str (not "int") to str'
