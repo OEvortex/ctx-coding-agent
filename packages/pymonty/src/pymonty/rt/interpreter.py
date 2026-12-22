@@ -310,7 +310,8 @@ class Interpreter:
         self._generators: weakref.WeakSet[Any] = weakref.WeakSet()
         # Phase P3 captures: when on, every park records a Suspension on this list.
         self.capture_suspensions = False
-        self.readonly_types: set[type] = set()
+        # The C types whose members replay ``readonly attribute`` when a snippet writes them.
+        self.readonly_types: set[type] = {range, slice, complex}
         self._buffer_exports: dict[int, list[Any]] = {}
         self.suspensions: list[Suspension] = []
         # Phase P3 host boundaries: a parking feed installs its driver here, which turns the host
