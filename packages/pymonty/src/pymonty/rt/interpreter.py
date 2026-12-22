@@ -59,7 +59,7 @@ from pymonty.rt.externals import HostCallable, HostFunction
 from pymonty.rt.formatting import format_of, repr_of, str_of
 from pymonty.rt.frame import Frame
 from pymonty.rt.generators import SandboxGenerator
-from pymonty.rt.hostmodules import FileModule
+from pymonty.rt.hostmodules import FileModule, HostModule
 from pymonty.rt.modules import SandboxModule
 from pymonty.rt.ops import _NOT_IMPLEMENTED
 from pymonty.rt.resources import LOOP_CHECK_INTERVAL, ResourceError, ResourceTracker
@@ -2728,6 +2728,12 @@ class Interpreter:
         if isinstance(obj, FileModule):
             # A module file's namespace is the snippet's own: `m.x = 1` rebinds its globals.
             obj.set_attribute(name, value)
+            return
+        if isinstance(obj, SandboxModule) and not isinstance(obj, HostModule):
+            # A bundled module's attribute table is writable, as in CPython: an existing name
+            # rebinds and a new one is defined, so `quopri.b2a_qp = None` reaches the fallback.
+            # A host module keeps refusing (its table belongs to the host, seam 3).
+            obj.attrs[name] = value
             return
         if isinstance(obj, SandboxInstance):
             self.setattr_instance(obj, name, value)

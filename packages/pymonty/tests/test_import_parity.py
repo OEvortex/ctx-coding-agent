@@ -206,6 +206,32 @@ def test_a_partly_initialised_module_says_so() -> None:
     assert message.endswith("(/mnt/circ/__init__.py)")
 
 
+# -- bundled modules ------------------------------------------------------------------------
+
+
+def test_writing_an_attribute_rebinds_a_bundled_module() -> None:
+    code = "import html\nold = html.escape\nhtml.escape = lambda s: s\n"
+    code += "(html.escape('&'), html.escape is old)"
+    assert run({}, code) == ("&", False)
+
+
+def test_writing_a_new_attribute_defines_it_on_a_bundled_module() -> None:
+    code = "import keyword\nkeyword.custom = 5\nimport keyword as again\n"
+    code += "(again.custom, again is keyword)"
+    assert run({}, code) == (5, True)
+
+
+def test_setting_a_native_hook_to_none_reaches_the_python_fallback() -> None:
+    code = "import quopri\nquopri.b2a_qp = None\n(quopri.b2a_qp, quopri.encodestring(b'a=b'))"
+    assert run({}, code) == (None, b"a=3Db")
+
+
+def test_a_file_module_and_a_bundled_module_share_the_assignment_rule() -> None:
+    files = {"mod.py": "x = 1\n"}
+    code = "import mod\nmod.x = 2\nmod.y = 3\n(mod.x, mod.y)"
+    assert run(files, code) == (2, 3)
+
+
 # -- star imports ---------------------------------------------------------------------------
 
 
