@@ -1,8 +1,8 @@
 """``pydantic.ValidationError`` and the misuse errors pydantic raises.
 
 A failed validation collects :class:`~pymonty.rt.stdlib.pydantic_rt.catalogue.LineError` records;
-the exception snapshots each input and renders ``str(exc)`` once, so ``errors()``, ``error_count()``,
-``json()`` and ``title`` read plain data, as the reference does.
+the exception snapshots each input and renders ``str(exc)`` once, so ``errors()``,
+``error_count()``, ``json()`` and ``title`` read plain data, as the reference does.
 """
 
 from __future__ import annotations

@@ -84,6 +84,8 @@ def _bool(validator: Validator, value: Any, state: State, interp: Any) -> bool:
         return value
     if not state.strict:
         text = _text_of(value)
+        if _text_like(value) and text is None:
+            validator.fail("bool_parsing", value)
         if text is not None:
             found, why = coerce.str_as_bool(text)
             if why is None:
@@ -97,6 +99,8 @@ def _bool(validator: Validator, value: Any, state: State, interp: Any) -> bool:
             validator.fail(why, value)
         whole = _as_float(value)
         if whole is not None:
+            # Only a whole number this fits is a candidate; anything else falls through to the
+            # type error, as the reference's ``if let Ok(..)`` does.
             integer, why = coerce.float_as_int(whole)
             if why is None:
                 found, why = coerce.int_as_bool(integer)
@@ -115,6 +119,8 @@ def _int(validator: Validator, value: Any, state: State, interp: Any) -> int:
         return value
     if not state.strict:
         text = _text_of(value)
+        if _text_like(value) and text is None:
+            validator.fail("int_parsing", value)
         if text is not None:
             found, why = coerce.str_as_int(text)
             if why is None:
@@ -143,6 +149,8 @@ def _float(validator: Validator, value: Any, state: State, interp: Any) -> float
         return value
     if not state.strict:
         text = _text_of(value)
+        if _text_like(value) and text is None:
+            validator.fail("float_parsing", value)
         if text is not None:
             found, why = coerce.str_as_float(text)
             if why is None:
@@ -246,10 +254,16 @@ def _text_of(value: Any) -> str | None:
     return None
 
 
+def _text_like(value: Any) -> bool:
+    """Whether the input is text at all, so a decode failure is a parsing error not a type one."""
+    return isinstance(value, str | bytes)
+
+
 def _as_int(value: Any) -> int | None:
+    """``int``/``bool`` as an ``i64``-bounded integer, the range the reference reads."""
     if isinstance(value, bool):
         return int(value)
-    if isinstance(value, int):
+    if isinstance(value, int) and -(2**63) <= value < 2**63:
         return value
     return None
 
@@ -260,12 +274,20 @@ def _as_float(value: Any) -> float | None:
     if isinstance(value, (int, float)):
         return coerce.float_as_f64(value)
     decimal = _decimal_value(value)
+    if decimal is not None and decimal.is_infinite():
+        return float("-inf") if decimal.sign else float("inf")
     if decimal is not None and decimal.is_finite():
         try:
-            return coerce.float_as_f64(int(decimal.coeff)) / (10 ** decimal.exp)
+            magnitude = coerce.float_as_f64(int(decimal.coeff)) * (10.0**decimal.exp)
         except (OverflowError, ValueError):
             return None
+        return None if magnitude is None else _decimal_sign(decimal) * magnitude
     return None
+
+
+def _decimal_sign(decimal: Any) -> int:
+    """The port's ``_D`` stores the sign as ``0`` for positive and ``1`` for negative."""
+    return -1 if decimal.sign else 1
 
 
 def _decimal_as_int(decimal: Any) -> int | None:
@@ -273,11 +295,11 @@ def _decimal_as_int(decimal: Any) -> int | None:
     if not decimal.is_finite():
         return None
     if decimal.exp >= 0:
-        return decimal.sign * decimal.coeff * 10**decimal.exp
+        return _decimal_sign(decimal) * decimal.coeff * 10**decimal.exp
     divisor = 10 ** (-decimal.exp)
     if decimal.coeff % divisor:
         return None
-    return decimal.sign * (decimal.coeff // divisor)
+    return _decimal_sign(decimal) * (decimal.coeff // divisor)
 
 
 _SCALARS = {

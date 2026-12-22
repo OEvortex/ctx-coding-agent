@@ -22,11 +22,7 @@ class LineError:
     __slots__ = ("ctx", "error_type", "input", "loc", "message")
 
     def __init__(
-        self,
-        error_type: str,
-        message: str,
-        input: Any,
-        ctx: dict[str, Any] | None = None,
+        self, error_type: str, message: str, input: Any, ctx: dict[str, Any] | None = None
     ) -> None:
         self.error_type = error_type
         self.message = message
@@ -57,7 +53,9 @@ class LineError:
         return entry
 
 
-def _error(error_type: str, message: str, ctx: dict[str, Any] | None = None) -> tuple[str, str, Any]:
+def _error(
+    error_type: str, message: str, ctx: dict[str, Any] | None = None
+) -> tuple[str, str, Any]:
     return error_type, message, ctx
 
 

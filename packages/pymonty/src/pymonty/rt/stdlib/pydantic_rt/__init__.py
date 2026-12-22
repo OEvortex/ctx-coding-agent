@@ -59,18 +59,12 @@ def build_pydantic(interp: Any) -> Any:
             "pydantic.PydanticSchemaGenerationError",
         ),
         "PydanticUserError": klass(
-            interp,
-            "PydanticUserError",
-            _errors._PydanticUserError,
-            "pydantic.PydanticUserError",
+            interp, "PydanticUserError", _errors._PydanticUserError, "pydantic.PydanticUserError"
         ),
         "TypeAdapter": _type_adapter_class(interp),
         "VERSION": PYDANTIC_VERSION,
         "ValidationError": klass(
-            interp,
-            "ValidationError",
-            _errors._ValidationError,
-            "pydantic.ValidationError",
+            interp, "ValidationError", _errors._ValidationError, "pydantic.ValidationError"
         ),
         "__version__": PYDANTIC_VERSION,
         "__name__": "pydantic",

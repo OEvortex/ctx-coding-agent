@@ -52,6 +52,4 @@ def build(hint: Any, interp: Any) -> Validator:
 
 
 def _unsupported_message(hint: Any) -> str:
-    from pymonty.rt.formatting import repr_of
-
     return f"Unable to generate pydantic-core schema for {hint!r}"
