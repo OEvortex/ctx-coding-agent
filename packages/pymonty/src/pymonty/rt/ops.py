@@ -11,7 +11,7 @@ import operator
 import sys
 from typing import Any
 
-from pymonty.rt.exceptions import MontyExit
+from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 from pymonty.rt.formatting import percent_format
 from pymonty.rt.resources import ResourceError
 
@@ -167,9 +167,11 @@ def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
         return _inplace_repeat(interp, left, right)
     preflight(interp, op, left, right)
     inplace = getattr(type(left), dunder, None)
-    if isinstance(left, _AUGASSIGN_BINARY):
+    if type(left) in _AUGASSIGN_BINARY:
         # classes.md: the builtin containers keep the binary answer, so `alias = data;
-        # data += [2]` leaves `alias` alone. A module type's own `__iadd__` still mutates.
+        # data += [2]` leaves `alias` alone. A module type's own `__iadd__` still mutates —
+        # and so does a subclass's, which is why this tests the type exactly: a Counter is a
+        # dict, but `c |= Counter(...)` must run Counter's own `__ior__`.
         inplace = None
         host = BINARY_OPS[op][0]
     if inplace is not None:
@@ -403,35 +405,119 @@ def compare(interp: Any, op: str, left: Any, right: Any) -> bool:
 def truth(interp: Any, value: Any) -> bool:
     if value is NotImplemented:
         # CPython only warns; the reference refuses it, so a predicate returning it fails loudly.
-        from pymonty.rt.exceptions import EXCEPTION_CLASSES
-
         raise interp.fail(
             EXCEPTION_CLASSES["TypeError"](
                 "NotImplemented should not be used in a boolean context"
             )
         )
     if _is_instance(interp, value):
-        result = interp.call_dunder(value, "__bool__", ())
-        if result is not _NOT_IMPLEMENTED:
+        found, _ = value.cls.lookup("__bool__")
+        if found:
+            result = interp.call_dunder(value, "__bool__", ())
+            if result is _NOT_IMPLEMENTED:
+                result = NotImplemented
             if not isinstance(result, bool):
-                from pymonty.rt.exceptions import EXCEPTION_CLASSES
-
                 raise interp.fail(
                     EXCEPTION_CLASSES["TypeError"](
-                        f"__bool__ should return bool, returned {interp.type_name(result)}"
+                        f"{interp.type_name(value)}.__bool__() must return a bool, "
+                        f"not {interp.type_name(result)}"
                     )
                 )
             return result
-        length = interp.call_dunder(value, "__len__", ())
-        if length is not _NOT_IMPLEMENTED:
-            return length != 0
-        return True
+        # ``call_dunder`` reports a hook that returned ``NotImplemented`` the same way it reports
+        # an absent hook, so existence is decided from the class and the answer is validated as
+        # the value it was.
+        found, _ = value.cls.lookup("__len__")
+        if not found:
+            return True
+        return length_result(interp, interp.call_dunder(value, "__len__", ())) != 0
     try:
         return bool(value)
     except MontyExit:
         raise
     except Exception as exc:
         raise interp.fail(exc) from None
+
+
+def ternary_pow(interp: Any, base: Any, exponent: Any, modulus: Any) -> Any:
+    """``pow(base, exponent, modulus)`` over the two dunders, which carry the modulus too.
+
+    ``value.rs:py_pow`` runs the same left-then-reflected order as ``**`` — same-class instances
+    skip the retry, a subclass that overrides ``__rpow__`` goes first — and gives both hooks the
+    modulus. Everything else about the modular form (the float, integer and zero-modulus
+    refusals, in CPython's order) stays with the caller, which sees the sentinel here.
+    """
+    if _subclass_overrides(interp, base, exponent, "__rpow__"):
+        result = interp.call_dunder(exponent, "__rpow__", (base, modulus))
+        if result is not _NOT_IMPLEMENTED:
+            return result
+        if _is_instance(interp, base):
+            result = interp.call_dunder(base, "__pow__", (exponent, modulus))
+            if result is not _NOT_IMPLEMENTED:
+                return result
+        return _NOT_IMPLEMENTED
+    if _is_instance(interp, base):
+        result = interp.call_dunder(base, "__pow__", (exponent, modulus))
+        if result is not _NOT_IMPLEMENTED:
+            return result
+    if _is_instance(interp, base) and _is_instance(interp, exponent) and base.cls is exponent.cls:
+        return _NOT_IMPLEMENTED
+    if _is_instance(interp, exponent):
+        result = interp.call_dunder(exponent, "__rpow__", (base, modulus))
+        if result is not _NOT_IMPLEMENTED:
+            return result
+    return _NOT_IMPLEMENTED
+
+
+#: The largest length CPython accepts, ``ssize_t`` on a 64-bit host.
+_SSIZE_MAX = 2**63 - 1
+
+
+def length_result(interp: Any, result: Any) -> int:
+    """``__len__``'s answer as CPython reads it: through ``__index__``, bounded by ``ssize_t``.
+
+    ``truthiness.rs`` runs the hook's result through the index protocol and then
+    ``ValidateLength``, so a negative answer is a ``ValueError``, one past ``sys.maxsize`` is an
+    ``OverflowError``, and anything the protocol cannot turn into an ``int`` names *its own*
+    type. ``len()`` reaches :meth:`interpreter.length`, which needs the same treatment.
+    """
+    if result is _NOT_IMPLEMENTED:
+        result = NotImplemented
+    if isinstance(result, bool):
+        return int(result)
+    if not isinstance(result, int):
+        index = _index_dunder(interp, result)
+        if index is _NOT_IMPLEMENTED:
+            raise interp.fail(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"'{interp.type_name(result)}' object cannot be interpreted as an integer"
+                )
+            )
+        if not isinstance(index, (bool, int)):
+            raise interp.fail(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{interp.type_name(result)}.__index__() must return an int, "
+                    f"not {interp.type_name(index)}"
+                )
+            )
+        result = int(index)
+    if result < 0:
+        raise interp.fail(EXCEPTION_CLASSES["ValueError"]("__len__() should return >= 0"))
+    if result > _SSIZE_MAX:
+        raise interp.fail(
+            EXCEPTION_CLASSES["OverflowError"]("cannot fit 'int' into an index-sized integer")
+        )
+    return result
+
+
+def _index_dunder(interp: Any, value: Any) -> Any:
+    """``value.__index__()`` for a sandbox instance, or the sentinel when it has none."""
+    if _is_instance(interp, value):
+        return interp.call_dunder(value, "__index__", ())
+    try:
+        return operator.index(value)
+    except TypeError:
+        return _NOT_IMPLEMENTED
 
 
 def compare_op(interp: Any, op: str, left: Any, right: Any) -> bool:

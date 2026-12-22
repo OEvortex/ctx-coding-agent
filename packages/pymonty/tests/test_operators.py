@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from conftest import RunMonty
+from pymonty import MontyRuntimeError
 
 
 @pytest.mark.parametrize(
@@ -183,3 +184,71 @@ def test_ternary_precedence(monty_run: RunMonty):
 
 def test_attribute_and_call_precedence(monty_run: RunMonty):
     assert monty_run('"a,b".split(",")[1]') == "b"
+
+
+def test_three_argument_pow_reaches_the_reflected_dunder(monty_run: RunMonty):
+    """value.rs: ``py_pow`` gives ``__pow__``/``__rpow__`` the modulus and keeps the ** order."""
+    code = """
+class R:
+    def __rpow__(self, other, modulus):
+        return ('rpow', other, modulus)
+
+class A:
+    def __pow__(self, other, modulus):
+        return NotImplemented
+    def __rpow__(self, other, modulus):
+        return 'peer reflected'
+
+pow(2, R(), 1000)
+"""
+    assert monty_run(code) == ("rpow", 2, 1000)
+    peer = """
+class Peer:
+    def __pow__(self, other, modulus):
+        return NotImplemented
+    def __rpow__(self, other, modulus):
+        return 'peer reflected'
+pow(Peer(), Peer(), 2)
+"""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(peer)
+    assert str(exc_info.value) == (
+        "TypeError: unsupported operand type(s) for ** or pow(): 'Peer', 'Peer', 'int'"
+    )
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("pow(2.0, 3, 5)")
+    assert str(exc_info.value) == (
+        "TypeError: pow() 3rd argument not allowed unless all arguments are integers"
+    )
+    assert str(monty_run("from decimal import Decimal\npow(2, Decimal(10), 1000)")) == "24"
+
+
+def test_augmented_assignment_keeps_a_module_subclass_s_own_dunder(monty_run: RunMonty):
+    """classes.md keeps the binary answer for the builtin containers, but only for those types.
+
+    ``Counter`` is a ``dict`` subclass with its own ``__ior__``, so ``c |= other`` has to mutate
+    the Counter in place instead of taking dict's binary ``|``.
+    """
+    code = """
+from collections import Counter
+c = Counter(a=1)
+alias = c
+c |= Counter(a=2, b=5)
+(dict(c), type(c).__name__, c is alias)
+"""
+    assert monty_run(code) == ({"a": 2, "b": 5}, "Counter", True)
+    # Counter's `__ior__` compares the incoming count with the stored one, which is how the
+    # reference tells it apart from dict's binary union (`int` vs `str` the other way round).
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("from collections import Counter\nc = Counter(a=1)\nc |= Counter(a='x')")
+    assert (
+        str(exc_info.value) == "TypeError: '>' not supported between instances of 'str' and 'int'"
+    )
+    # A plain dict still keeps the binary answer, so an alias does not see the merge.
+    plain = """
+data = {'a': 1}
+alias = data
+data |= {'b': 2}
+(data, alias, data is alias)
+"""
+    assert monty_run(plain) == ({"a": 1, "b": 2}, {"a": 1}, False)

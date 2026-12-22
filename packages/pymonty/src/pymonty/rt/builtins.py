@@ -209,10 +209,11 @@ def _pow(interp: Any) -> Any:
 
             return binop(interp, "Pow", base, exponent)
         modulus = args[2]
-        if _is_sandbox(interp, base):
-            result = interp.call_dunder(base, "__pow__", (exponent, modulus))
-            if result is not _NOT_IMPLEMENTED_DUNDER:
-                return result
+        from pymonty.rt.ops import NOT_IMPLEMENTED, ternary_pow
+
+        result = ternary_pow(interp, base, exponent, modulus)
+        if result is not NOT_IMPLEMENTED:
+            return result
         for value in (base, exponent, modulus):
             if isinstance(value, float):
                 raise MontyExit(

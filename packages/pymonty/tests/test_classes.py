@@ -626,3 +626,51 @@ b = B()
 (isinstance(b, B), isinstance(b, A), issubclass(B, A), issubclass(B, int))
 """
     assert monty_run(code) == (True, True, True, False)
+
+
+def test_truth_validates_the_len_answer(monty_run: RunMonty):
+    """truthiness.rs: `bool()` reads `__len__` through `__index__` and bounds it like `len()`."""
+    code = """
+class Sized:
+    def __init__(self, result):
+        self.result = result
+    def __len__(self):
+        return self.result
+
+class Index:
+    def __init__(self, result):
+        self.result = result
+    def __index__(self):
+        return self.result
+
+def probe(raw):
+    try:
+        return bool(Sized(raw))
+    except Exception as exc:
+        return type(exc).__name__ + ': ' + str(exc)
+
+(
+    probe(-1), probe(-(10**100)), probe(Index(-1)),
+    probe(2**63), probe(Index(10**100)),
+    probe('bad'), probe(None), probe(NotImplemented), probe([]),
+    probe(Index('bad')),
+    probe(0), probe(3), probe(True), probe(False), probe(Index(4)),
+)
+"""
+    assert monty_run(code) == (
+        "ValueError: __len__() should return >= 0",
+        "ValueError: __len__() should return >= 0",
+        "ValueError: __len__() should return >= 0",
+        "OverflowError: cannot fit 'int' into an index-sized integer",
+        "OverflowError: cannot fit 'int' into an index-sized integer",
+        "TypeError: 'str' object cannot be interpreted as an integer",
+        "TypeError: 'NoneType' object cannot be interpreted as an integer",
+        "TypeError: 'NotImplementedType' object cannot be interpreted as an integer",
+        "TypeError: 'list' object cannot be interpreted as an integer",
+        "TypeError: Index.__index__() must return an int, not str",
+        False,
+        True,
+        True,
+        False,
+        True,
+    )
