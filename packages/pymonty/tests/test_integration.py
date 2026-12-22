@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from conftest import RunMonty
-from pymonty import MontyRuntimeError
+from pymonty import Monty, MontyRuntimeError
 
 
 @pytest.mark.parametrize(
@@ -231,3 +231,77 @@ result
 """
     )
     assert monty_run(code) == "caught"
+
+
+def test_type_of_a_class_is_type(monty_run: RunMonty) -> None:
+    """``type(SomeClass)`` is the metaclass, which a snippet only knows as ``type``."""
+    code = """class A:
+    pass
+(type(A).__name__, type(A) is type, type(type) is type)"""
+    assert monty_run(code) == ("type", True, True)
+
+
+def test_generator_expression_is_a_generator(monty_run: RunMonty) -> None:
+    """A genexpr answers ``types.GeneratorType`` and ``type()`` as a generator function's does."""
+    code = """import types
+def g():
+    yield 1
+expr = (x for x in [1])
+(type(expr) is types.GeneratorType, isinstance(expr, types.GeneratorType),
+ type(g()) is types.GeneratorType, repr(expr))"""
+    assert monty_run(code) == (
+        True,
+        True,
+        True,
+        "<generator object <genexpr>>",
+    )
+
+
+def test_checkout_timezone_sets_the_session_zone() -> None:
+    """``checkout(timezone=...)`` is the public route to the zone ``datetime`` reads."""
+    code = (
+        "import datetime\n"
+        "(repr(datetime.datetime(2024, 6, 15, 12).astimezone().utcoffset()),\n"
+        " datetime.datetime(2024, 6, 15, 12).astimezone().tzname())"
+    )
+    with Monty() as pool:
+        with pool.checkout(timezone="Asia/Kathmandu") as session:
+            assert session.feed_run(code) == ("datetime.timedelta(seconds=20700)", "+0545")
+        with pool.checkout(os_policy={"timezone": {"offset_seconds": -5 * 3600, "name": "EST"}}) as session:
+            assert session.feed_run(code) == ("datetime.timedelta(days=-1, seconds=68400)", "EST")
+        with pool.checkout() as session:
+            assert session.feed_run(code) == ("datetime.timedelta(0)", "UTC")
+
+
+def test_checkout_refuses_an_unknown_timezone() -> None:
+    """``datetime.md``: an unknown IANA name is refused when the session is checked out."""
+    with Monty() as pool:
+        with pytest.raises(ValueError) as exc_info:
+            pool.checkout(timezone="Mars/Olympus")
+        assert "unknown timezone 'Mars/Olympus'" in str(exc_info.value)
+        with pytest.raises(TypeError):
+            pool.checkout(timezone=5)
+        with pytest.raises(NotImplementedError):
+            pool.checkout(os_policy={"datetime": "system"})
+
+
+def test_two_sessions_on_one_thread_keep_their_zones() -> None:
+    """Each feed re-installs its own session's zone, so interleaved sessions stay exact."""
+    code = "import datetime\ndatetime.datetime(2024, 6, 15, 12).astimezone().tzname()"
+    with Monty() as pool:
+        west = pool.checkout(timezone="America/New_York")
+        east = pool.checkout(timezone="Asia/Tokyo")
+        try:
+            assert west.feed_run(code) == "EDT"
+            east.feed_run("import datetime")
+            assert west.feed_run(code) == "EDT"
+            assert east.feed_run(code) == "JST"
+        finally:
+            west.close()
+            east.close()
+
+
+def test_vendored_classes_name_their_module(monty_run: RunMonty) -> None:
+    """A class the sandbox compiles from a vendored module reports that module."""
+    code = "import difflib\n(difflib.SequenceMatcher.__module__, repr(difflib.SequenceMatcher))"
+    assert monty_run(code) == ("difflib", "<class 'difflib.SequenceMatcher'>")

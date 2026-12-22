@@ -497,15 +497,8 @@ def test_strptime_directive_errors(monty_run: RunMonty, arguments: str, message:
 
 @contextmanager
 def zoned(name: str) -> Generator[Any, None, None]:
-    """One session whose clock names an IANA zone, as the reference harness configures one.
-
-    ``checkout(timezone=...)`` is the core request that will hand this to the interpreter
-    (see the seam report); until it lands the attribute is set the way the clock tests set
-    ``resources``.
-    """
-    with Monty() as pool, pool.checkout() as session:
-        session.feed_run("pass")
-        session._interp.session_zone = name
+    """One session whose clock names an IANA zone, as the reference harness configures one."""
+    with Monty() as pool, pool.checkout(timezone=name) as session:
         yield session
 
 

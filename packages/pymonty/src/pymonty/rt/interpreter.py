@@ -171,7 +171,7 @@ class Interpreter:
         self._resource_ticks = 0
         self._execution_depth = 0
         self._local = threading.local()
-        from pymonty.rt.builtins import make_builtins
+        from pymonty.rt.builtins import _GENERATOR_TYPE, make_builtins
 
         self.builtins = make_builtins(self)
         self.native_classes: dict[type, NativeClass] = {
@@ -179,7 +179,7 @@ class Interpreter:
         }
         # A generator expression is a generator to a snippet: it answers ``types.GeneratorType``
         # and ``type()`` the way a generator function's does, though it runs without a thread.
-        self.native_classes[_GeneratedExpression] = self.native_classes[SandboxGenerator]
+        self.native_classes.setdefault(_GeneratedExpression, _GENERATOR_TYPE)
         self._externals: dict[str, Any] = {}
         self._generators: weakref.WeakSet[Any] = weakref.WeakSet()
         # Phase P3 captures: when on, every park records a Suspension on this list.
@@ -632,8 +632,14 @@ class Interpreter:
         bases = [self.eval(base, frame) for base in node["bases"]]
         if not bases:
             bases = [self.object_class]
-        namespace: dict[str, Any] = {"__module__": "__main__", "__qualname__": node["name"]}
-        cls = SandboxClass(node["name"], node["name"], tuple(bases), namespace, self)
+        module = frame.globals.get("__name__")
+        if not isinstance(module, str):
+            module = "__main__"
+        namespace: dict[str, Any] = {"__module__": module, "__qualname__": node["name"]}
+        # A class compiled from a vendored module carries its module in the display name, as a
+        # CPython class does; ``__name__`` still reads bare and ``__module__`` reads the module.
+        display = node["name"] if module == "__main__" else f"{module}.{node['name']}"
+        cls = SandboxClass(display, node["name"], tuple(bases), namespace, self)
         class_frame = Frame(
             node["name"], node.scope, namespace, frame.globals, frame, self, owner_class=cls
         )
