@@ -702,16 +702,23 @@ exec('from token import *', ns)
 def test_types_reports_the_interpreter_type_objects(monty_run: RunMonty):
     """types.md: each exposed type is the object ``type()`` answers, not a second wrapper."""
     code = """
-import types
+import asyncio, types
 
 
 def generate():
     yield 1
 
 
+async def result():
+    return 1
+
+
+coro = result()
 (
     types.FunctionType is type(generate),
     types.GeneratorType is type(generate()),
+    types.CoroutineType is type(coro),
+    asyncio.run(coro),
     types.BuiltinFunctionType is type(len),
     types.BuiltinMethodType is types.BuiltinFunctionType,
     types.ModuleType is type(types),
@@ -720,7 +727,7 @@ def generate():
     types.NotImplementedType is type(NotImplemented),
 )
 """
-    assert monty_run(code) == (True, True, True, True, True, True, True, True)
+    assert monty_run(code) == (True, True, True, 1, True, True, True, True, True, True)
 
 
 # --- time ----------------------------------------------------------------------------------
