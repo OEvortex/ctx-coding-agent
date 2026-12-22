@@ -214,10 +214,19 @@ _QNAN = _D(0, 0, 0, "n", "")
 
 
 def _digits(coeff: int) -> int:
-    """Number of decimal digits in a non-negative coefficient (1 for zero)."""
-    if coeff == 0:
+    """Number of decimal digits in a non-negative coefficient (1 for zero).
+
+    Counted from the bit length, so a coefficient too long for the host's ``int``-to-``str``
+    limit still reports its size.
+    """
+    if coeff < 10:
         return 1
-    return len(str(coeff))
+    guess = coeff.bit_length() * 30103 // 100_000 + 1
+    if coeff < 10 ** (guess - 1):
+        return guess - 1
+    if coeff >= 10**guess:
+        return guess + 1
+    return guess
 
 
 def _adjusted(value: _D) -> int:
@@ -399,13 +408,67 @@ def _nan_result(ctx: _Context, condition: type[DecimalException]) -> _D:
 
 def _signal(ctx: _Context, condition: type[DecimalException], *args: Any) -> _D | None:
     """Record a condition, then raise it when the context traps it."""
+    if _record(ctx, condition):
+        _trap(ctx, condition)
+    return _handle(condition, ctx, *args)
+
+
+def _record(ctx: _Context, condition: type[DecimalException]) -> bool:
+    """Flag a condition and answer whether the context traps it."""
     reported = _CONDITIONS.get(condition, condition)
     if reported in ctx.ignored:
-        return _handle(condition, ctx, *args)
+        return False
     ctx.flags[reported] = 1
-    if not ctx.traps.get(reported, 0):
-        return _handle(condition, ctx, *args)
-    raise condition(f"[<class 'decimal.{condition.__name__}'>]")
+    return bool(ctx.traps.get(reported, 0))
+
+
+def _trap(ctx: _Context, *conditions: type[DecimalException]) -> None:
+    """Raise the trapped conditions of one operation, in C ``_decimal``'s order.
+
+    The class is the first trapped signal in ``signal_map`` order and the message lists every
+    trapped condition, as ``_decimal`` does.
+    """
+    trapped = [item for item in conditions if _CONDITIONS.get(item, item) not in ctx.ignored]
+    trapped = [item for item in trapped if ctx.traps.get(_CONDITIONS.get(item, item), 0)]
+    if not trapped:
+        return
+    listed = [item for item in _MESSAGE_ORDER if item in trapped]
+    message = "[" + ", ".join(f"<class 'decimal.{item.__name__}'>" for item in listed) + "]"
+    signals = {_CONDITIONS.get(item, item) for item in trapped}
+    first = next(item for item in _SIGNAL_ORDER if item in signals)
+    # The class names the first trapped condition, as `_pydecimal` raises per condition.
+    raise next(item for item in trapped if _CONDITIONS.get(item, item) is first)(message)
+
+
+#: C ``_decimal``'s ``signal_map`` order: the class a trapped operation raises.
+_SIGNAL_ORDER: tuple[type[DecimalException], ...] = (
+    InvalidOperation,
+    FloatOperation,
+    DivisionByZero,
+    Overflow,
+    Underflow,
+    Subnormal,
+    Inexact,
+    Rounded,
+    Clamped,
+)
+
+#: C ``_decimal``'s ``cond_map`` order, which a trap message lists conditions in.
+_MESSAGE_ORDER: tuple[type[DecimalException], ...] = (
+    InvalidOperation,
+    ConversionSyntax,
+    DivisionImpossible,
+    DivisionUndefined,
+    InvalidContext,
+    FloatOperation,
+    DivisionByZero,
+    Overflow,
+    Underflow,
+    Subnormal,
+    Inexact,
+    Rounded,
+    Clamped,
+)
 
 
 # ======================================================================================
@@ -436,10 +499,10 @@ def _fix(value: _D, ctx: _Context) -> _D:
         return value.copy()
     exp_min = _digits(value.coeff) + value.exp - ctx.prec
     if exp_min > etop:
-        ans = _signal(ctx, Overflow, value.sign)
-        _signal(ctx, Inexact)
-        _signal(ctx, Rounded)
-        return ans if ans is not None else _QNAN.copy()
+        for condition in (Overflow, Inexact, Rounded):
+            _record(ctx, condition)
+        _trap(ctx, Overflow, Inexact, Rounded)
+        return _handle(Overflow, ctx, value.sign) or _QNAN.copy()
     subnormal = exp_min < etiny
     if subnormal:
         exp_min = etiny
@@ -456,20 +519,22 @@ def _fix(value: _D, ctx: _Context) -> _D:
                 coeff //= 10
                 exp_min += 1
         if exp_min > etop:
-            ans = _signal(ctx, Overflow, value.sign)
+            ans = _handle(Overflow, ctx, value.sign) or _QNAN.copy()
         else:
             ans = _D(value.sign, coeff, exp_min)
+        raised: list[type[DecimalException]] = [Overflow] if exp_min > etop else []
         if changed and subnormal:
-            _signal(ctx, Underflow)
+            raised.append(Underflow)
         if subnormal:
-            _signal(ctx, Subnormal)
+            raised.append(Subnormal)
         if changed:
-            _signal(ctx, Inexact)
-        _signal(ctx, Rounded)
-        if ans is None:
-            ans = _QNAN.copy()
+            raised.append(Inexact)
+        raised.append(Rounded)
         if ans.is_zero():
-            _signal(ctx, Clamped)
+            raised.append(Clamped)
+        for condition in raised:
+            _record(ctx, condition)
+        _trap(ctx, *raised)
         return ans
     if subnormal:
         _signal(ctx, Subnormal)
@@ -503,20 +568,30 @@ def _rescale(value: _D, exp: int, rounding: str) -> _D:
 # ======================================================================================
 
 
+def _ignored_nans(a: _D, b: _D, ctx: _Context) -> _D | None:
+    """``max``/``min``: a quiet NaN is ignored in favour of the other operand."""
+    left_nan, right_nan = a.is_nan(), b.is_nan()
+    if left_nan and right_nan:
+        return _signal(ctx, InvalidOperation, a) if a.is_snan() else _fix_nan(a, ctx)
+    if left_nan:
+        return (a.is_snan() and _signal(ctx, InvalidOperation, a)) or b.copy()
+    if right_nan:
+        return (b.is_snan() and _signal(ctx, InvalidOperation, b)) or a.copy()
+    return None
+
+
 def _quiet_nans(a: _D, b: _D | None, ctx: _Context, *, signaling: bool = False) -> _D | None:
     """``_check_nans``/``_compare_check_nans``: the NaN result, or None when there is none."""
     operands = (a,) if b is None else (a, b)
     nans = [item for item in operands if item.is_nan()]
     if not nans:
         return None
+    for item in nans:
+        if item.is_snan():
+            return _signal(ctx, InvalidOperation, item)
     if signaling:
-        for item in nans:
-            if item.is_snan():
-                return _signal(ctx, InvalidOperation, item)
-    else:
-        for item in nans:
-            if item.is_snan():
-                return _signal(ctx, InvalidOperation, item)
+        # A signaling comparison answers with the first NaN, quieted: ordering signals on any.
+        return _signal(ctx, InvalidOperation, nans[0])
     return _fix_nan(nans[0], ctx)
 
 
@@ -668,12 +743,12 @@ def _divmod(a: _D, b: _D, ctx: _Context) -> tuple[_D, _D]:
         if a.is_zero():
             ans = _signal(ctx, DivisionUndefined) or _QNAN.copy()
             return ans, ans
-        return (
-            _signal(ctx, DivisionByZero, sign) or _infinity(sign),
-            _signal(ctx, InvalidOperation) or _QNAN.copy(),
-        )
+        for condition in (DivisionByZero, InvalidOperation):
+            _record(ctx, condition)
+        _trap(ctx, DivisionByZero, InvalidOperation)
+        return _infinity(sign), _QNAN.copy()
     quotient, remainder = _divide_pair(a, b, ctx)
-    return quotient, _fix(remainder, ctx)
+    return _fix(quotient, ctx), _fix(remainder, ctx)
 
 
 def _floor_divide(a: _D, b: _D, ctx: _Context) -> _D:
@@ -688,7 +763,7 @@ def _floor_divide(a: _D, b: _D, ctx: _Context) -> _D:
         if a.is_zero():
             return _signal(ctx, DivisionUndefined) or _QNAN.copy()
         return _signal(ctx, DivisionByZero, a.sign ^ b.sign) or _infinity(a.sign ^ b.sign)
-    return _divide_pair(a, b, ctx)[0]
+    return _fix(_divide_pair(a, b, ctx)[0], ctx)
 
 
 def _modulo(a: _D, b: _D, ctx: _Context) -> _D:
@@ -744,71 +819,750 @@ def _remainder_near(a: _D, b: _D, ctx: _Context) -> _D:
 
 
 def _integer_value(value: _D) -> int | None:
-    """The exact integer a finite decimal denotes, or None when it denotes something else."""
+    """The exact signed integer a finite decimal denotes, or None for anything else."""
     if not value.is_finite():
         return None
     if value.exp >= 0:
-        return value.coeff * 10**value.exp
-    dropped = 10**-value.exp
-    if value.coeff % dropped:
-        return None
-    return value.coeff // dropped
+        result = value.coeff * 10**value.exp
+    else:
+        dropped = 10**-value.exp
+        if value.coeff % dropped:
+            return None
+        result = value.coeff // dropped
+    return -result if value.sign else result
+
+
+def _is_integral(value: _D) -> bool:
+    """``is_integer``: a finite value whose exponent is not negative past its coefficient."""
+    if value.kind != "f":
+        return False
+    if value.exp >= 0 or value.coeff == 0:
+        return True
+    return value.coeff % 10 ** (-value.exp) == 0
+
+
+def _is_even(value: _D) -> bool:
+    """``_iseven``: for an integral value, whether it is even."""
+    if value.is_zero() or value.exp > 0:
+        return True
+    if value.exp == 0:
+        return value.coeff % 2 == 0
+    return (value.coeff // 10 ** (-value.exp)) % 2 == 0
+
+
+def _numerically_one(value: _D) -> bool:
+    return value.kind == "f" and not value.sign and _compare(value, _D(0, 1, 0)) == 0
+
+
+def _strip_tens(value: _D) -> tuple[int, int]:
+    """The coefficient and exponent with the coefficient's trailing zeros moved into it."""
+    coeff = value.coeff
+    exp = value.exp
+    if coeff:
+        text = str(coeff)
+        zeros = len(text) - len(text.rstrip("0"))
+        coeff //= 10**zeros
+        exp += zeros
+    return coeff, exp
+
+
+def _integral_parts(value: _D) -> tuple[int, int]:
+    """An integral value as ``(coeff, exp)`` with a non-negative exponent."""
+    if value.exp >= 0:
+        return value.coeff, value.exp
+    coeff, exp = _strip_tens(value)
+    return coeff, max(exp, 0)
+
+
+def _integral_value(value: _D) -> int:
+    coeff, exp = _integral_parts(value)
+    return coeff * 10**exp
 
 
 def _power(a: _D, b: _D, ctx: _Context) -> _D:
-    """``a ** b``: exact for integral exponents that fit the precision, refused otherwise."""
+    """``a ** b``: special cases, exact powers, then ``exp(b * ln(a))``."""
     nan = _quiet_nans(a, b, ctx)
     if nan is not None:
         return nan
     if b.is_zero():
         if a.is_zero():
             return _signal(ctx, InvalidOperation) or _QNAN.copy()
-        return _fix(_D(0, 1, 0), ctx)
-    if b.is_infinite():
-        if a.kind == "F":
-            return _infinity(0)
-        if a.is_zero():
-            return _infinity(0) if b.sign == 0 else _D(0, 0, 0)
-        magnitude = _compare_magnitude(a, 1)
-        if magnitude == 0:
-            return _fix(_D(0, 1, 0), ctx)
-        larger = magnitude > 0
-        if b.sign == 0:
-            return _infinity(0) if larger else _D(0, 0, 0)
-        return _D(0, 0, 0) if larger else _infinity(0)
-    exponent = _integer_value(b)
-    if a.is_infinite():
-        if exponent is None:
+        return _D(0, 1, 0)
+    result_sign = 0
+    if a.sign:
+        if _is_integral(b):
+            result_sign = 0 if _is_even(b) else 1
+        elif not a.is_zero():
             return _signal(ctx, InvalidOperation) or _QNAN.copy()
-        if exponent == 0:
-            return _fix(_D(0, 1, 0), ctx)
-        if exponent > 0:
-            return _infinity(0 if exponent % 2 == 0 else a.sign)
-        return _D(0 if exponent % 2 == 0 else a.sign, 0, 0)
-    if exponent is None:
-        raise NotImplementedError(
-            "decimal power with a non-integer exponent needs correctly rounded exp/ln, "
-            "which arrive in phase P5"
-        )
-    if exponent == 0:
-        return _fix(_D(0, 1, 0), ctx)
-    if a.is_zero():
-        if exponent > 0:
-            sign = a.sign if exponent % 2 else 0
-            return _fix(_D(sign, 0, a.exp * exponent), ctx)
-        return _signal(ctx, DivisionByZero, a.sign if exponent % 2 else 0) or _infinity(
-            a.sign if exponent % 2 else 0
-        )
-    magnitude = abs(exponent)
-    if _digits(a.coeff) * magnitude > max(ctx.prec, 1) + 8:
-        raise NotImplementedError(
-            "decimal power whose exact coefficient exceeds the context precision needs "
-            "correctly rounded exp/ln, which arrive in phase P5"
-        )
-    exact = _D(a.sign if exponent % 2 else 0, a.coeff**magnitude, a.exp * magnitude)
-    if exponent > 0:
-        return _fix(exact, ctx)
-    return _divide(_D(0, 1, 0), exact, ctx)
+    base = _D(0, a.coeff, a.exp, a.kind, a.payload)
+    if base.is_zero():
+        return _infinity(result_sign) if b.sign else _D(result_sign, 0, 0)
+    if base.is_infinite():
+        return _D(result_sign, 0, 0) if b.sign else _infinity(result_sign)
+    if _numerically_one(base):
+        return _power_of_one(base, b, result_sign, ctx)
+    base_adj = _adjusted(base)
+    if b.is_infinite():
+        if (b.sign == 1) == (base_adj < 0):
+            return _infinity(result_sign)
+        return _D(result_sign, 0, 0)
+    prec = ctx.prec
+    bound = _log10_exp_bound(base) + _adjusted(b)
+    far = None
+    if (base_adj >= 0) == (b.sign == 1):
+        etiny = ctx.Etiny()
+        if bound >= _dec_len(-etiny):
+            far = _D(result_sign, 1, etiny - 1)
+    elif bound >= _dec_len(ctx.emax):
+        far = _D(result_sign, 1, ctx.emax + 1)
+    if far is not None:
+        return _fix(far, ctx)
+    if not _is_integral(b):
+        return _power_real(base, b, ctx)
+    exact = _power_exact(base, b, prec + 1)
+    if exact is None:
+        coeff, exp = _dpower_for(base, b, prec)
+        answer = _D(result_sign, coeff, exp)
+    else:
+        answer = _D(result_sign, exact.coeff, exact.exp)
+    return _fix(answer, ctx)
+
+
+def _dpower_for(base: _D, other: _D, prec: int) -> tuple[int, int]:
+    """``dpower`` raising the working precision until the result is unambiguously roundable."""
+    xc, xe = _strip_tens(base)
+    yc, ye = _strip_tens(other)
+    if other.sign:
+        yc = -yc
+    extra = 3
+    while True:
+        coeff, exp = _dpower(xc, xe, yc, ye, prec + extra)
+        if _roundable(coeff, prec):
+            return coeff, exp
+        extra += 3
+
+
+def _power_real(base: _D, other: _D, ctx: _Context) -> _D:
+    """A non-integer power of a positive finite value, as libmpdec's ``_mpd_qpow_real``."""
+    prec = ctx.prec
+    work_prec = max(_digits(base.coeff), prec) + _LIBMPDEC_POW_GUARD_DIGITS
+    work = _work_context(work_prec)
+    log = _ln_value(base, work)
+    product_exp = log.exp + other.exp
+    product = _fix(_D(log.sign ^ other.sign, log.coeff * other.coeff, product_exp), work)
+    raised = _work_context(work_prec)
+    result = _exp_value(product, raised)
+    _merge_flags(ctx, raised)
+    if result.kind == "f" and _numerically_one(result):
+        result = _D(0, 10 ** (prec - 1), 1 - prec)
+    elif result.is_infinite():
+        result = _D(0, 1, _LIBMPDEC_EXP_INF)
+    return _fix(result, ctx)
+
+
+def _power_of_one(value: _D, other: _D, result_sign: int, ctx: _Context) -> _D:
+    """``1 ** other``: the exponent of the answer and its flags depend on ``other``."""
+    prec = ctx.prec
+    if _is_integral(other):
+        if other.sign:
+            multiplier = 0
+        elif _compare(other, _D(0, prec, 0)) > 0:
+            multiplier = prec
+        else:
+            multiplier = _integral_value(other)
+        exponent = value.exp * multiplier
+        if exponent < 1 - prec:
+            _signal(ctx, Rounded)
+            exponent = 1 - prec
+    else:
+        _signal(ctx, Inexact)
+        _signal(ctx, Rounded)
+        exponent = 1 - prec
+    return _D(result_sign, 10 ** abs(exponent), exponent)
+
+
+def _power_exact(value: _D, other: _D, p: int) -> _D | None:
+    """``value ** other`` when it is exactly representable in ``p`` digits, else None."""
+    xc, xe = _strip_tens(value)
+    yc, ye = _strip_tens(other)
+    if xc == 1:
+        product = xe * yc
+        while product and product % 10 == 0:
+            product //= 10
+            ye += 1
+        if ye < 0:
+            return None
+        exponent = product * 10**ye
+        if other.sign:
+            exponent = -exponent
+        if _is_integral(other) and not other.sign:
+            ideal = value.exp * _integral_value(other)
+            zeros = min(exponent - ideal, p - 1)
+        else:
+            zeros = 0
+        return _D(0, 10 ** max(zeros, 0), _clamp_exponent(exponent - zeros))
+    if other.sign:
+        last_digit = int(str(xc).rstrip("0")[-1])
+        if last_digit in (2, 4, 6, 8):
+            if xc & (xc - 1):
+                return None
+            e = xc.bit_length() - 1
+            emax = p * 93 // 65
+            shifted = _negative_power_exponent(e, xe, yc, ye, emax)
+            if shifted is None:
+                return None
+            e, xe = shifted
+            base = 5
+        elif last_digit == 5:
+            e = xc.bit_length() * 28 // 65
+            quotient, remainder = divmod(5**e, xc)
+            if remainder:
+                return None
+            while quotient % 5 == 0:
+                quotient //= 5
+                e -= 1
+            emax = p * 10 // 3
+            shifted = _negative_power_exponent(e, xe, yc, ye, emax)
+            if shifted is None:
+                return None
+            e, xe = shifted
+            base = 2
+        else:
+            return None
+        result = base**e
+        if len(str(result)) > p:
+            return None
+        return _D(0, result, _clamp_exponent(-e - xe))
+    m = yc * 10**ye
+    if xc > 1 and m > p * 100 // _log10_lb(xc):
+        return None
+    coeff = xc**m
+    exponent = xe * m
+    length = len(str(coeff))
+    if length > p:
+        return None
+    if _is_integral(other) and not other.sign:
+        ideal = value.exp * _integral_value(other)
+        zeros = min(exponent - ideal, p - length)
+    else:
+        zeros = 0
+    return _D(0, coeff * 10 ** max(zeros, 0), _clamp_exponent(exponent - zeros))
+
+
+def _negative_power_exponent(
+    e: int, xe: int, yc: int, ye: int, emax: int
+) -> tuple[int, int] | None:
+    """``-e*y`` and ``-xe*y`` must both be integers no larger than ``emax``."""
+    if ye >= _dec_len(emax):
+        return None
+    scaled = _decimal_lshift_exact(e * yc, ye)
+    scaled_xe = _decimal_lshift_exact(xe * yc, ye)
+    if scaled is None or scaled_xe is None or scaled > emax:
+        return None
+    return scaled, scaled_xe
+
+
+def _clamp_exponent(exp: int) -> int:
+    return max(-_EXPONENT_CLAMP, min(exp, _EXPONENT_CLAMP))
+
+
+def _power_modulo(a: _D, b: _D, modulo: _D, ctx: _Context) -> _D:
+    """``pow(a, b, modulo)``: exact, for integers only."""
+    operands = (a, b, modulo)
+    for item in operands:
+        if item.is_snan():
+            return _signal(ctx, InvalidOperation, item) or _QNAN.copy()
+    for item in operands:
+        if item.kind == "n":
+            return _fix_nan(item, ctx)
+    if (
+        not (_is_integral(a) and _is_integral(b) and _is_integral(modulo))
+        or (b.sign and not b.is_zero())
+        or modulo.is_zero()
+        or _adjusted(modulo) >= ctx.prec
+        or (b.is_zero() and a.is_zero())
+    ):
+        return _signal(ctx, InvalidOperation) or _QNAN.copy()
+    sign = 0 if _is_even(b) else a.sign
+    modulus = _integral_value(modulo)
+    base_int, base_exp = _integral_parts(a)
+    exp_int, exp_exp = _integral_parts(b)
+    base = base_int % modulus * pow(10, base_exp, modulus) % modulus
+    if exp_exp <= _MAX_DIRECT_EXPONENT_DIGITS:
+        result = pow(base, exp_int * 10**exp_exp, modulus)
+    else:
+        acc = pow(base, exp_int, modulus)
+        for _ in range(exp_exp):
+            acc = pow(acc, 10, modulus)
+        result = acc
+    return _D(sign, result, 0)
+
+
+# ======================================================================================
+# decimal — correctly rounded exp, ln and log10
+# ======================================================================================
+
+#: ``libmpdec``'s guard digits for a non-integer power: ``4 + MPD_EXPDIGITS`` on 64-bit.
+_LIBMPDEC_POW_GUARD_DIGITS = 23
+#: ``libmpdec``'s ``MPD_EXP_INF``, the exponent it gives an overflowed power before rounding.
+_LIBMPDEC_EXP_INF = 2_000_000_000_000_000_001
+#: Exact exponents are clamped to this magnitude when they do not fit an ``i64``.
+_EXPONENT_CLAMP = 4_000_000_000_000_000_000
+#: The largest power of ten the three-argument form multiplies into its exponent.
+_MAX_DIRECT_EXPONENT_DIGITS = 10_000
+
+
+def _work_context(prec: int) -> _Context:
+    """A quiet context at ``prec`` digits with libmpdec's widest exponent range."""
+    work = _Context(
+        prec=prec,
+        rounding=ROUND_HALF_EVEN,
+        emin=MIN_EMIN,
+        emax=MAX_EMAX,
+        clamp=0,
+        traps=dict.fromkeys(_SIGNALS, 0),
+    )
+    return work
+
+
+def _merge_flags(ctx: _Context, source: _Context) -> None:
+    """Carry a scratch context's conditions into ``ctx``, raising the trapped ones."""
+    for signal in _SIGNALS:
+        if source.flags.get(signal):
+            _signal(ctx, signal)
+
+
+def _round_half_even(value: _D, ctx: _Context) -> _D:
+    """``_fix`` under ``ROUND_HALF_EVEN``, whatever the context's rounding."""
+    rounding = ctx.rounding
+    ctx.rounding = ROUND_HALF_EVEN
+    try:
+        return _fix(value, ctx)
+    finally:
+        ctx.rounding = rounding
+
+
+def _exp_value(value: _D, ctx: _Context) -> _D:
+    """``exp()``: correctly rounded, always round half-even."""
+    nan = _quiet_nans(value, None, ctx)
+    if nan is not None:
+        return nan
+    if value.kind == "F":
+        return _D(0, 0, 0) if value.sign else value.copy()
+    if value.is_zero():
+        return _D(0, 1, 0)
+    p = ctx.prec
+    adj = _adjusted(value)
+    if not value.sign and adj > _dec_len((ctx.emax + 1) * 3):
+        answer = _D(0, 1, ctx.emax + 1)
+    elif value.sign and adj > _dec_len((-ctx.Etiny() + 1) * 3):
+        answer = _D(0, 1, ctx.Etiny() - 1)
+    elif not value.sign and adj < -p:
+        answer = _D(0, 10**p + 1, -p)
+    elif value.sign and adj < -p - 1:
+        answer = _D(0, int("9" * (p + 1)), -p - 1)
+    else:
+        coeff = -value.coeff if value.sign else value.coeff
+        extra = 3
+        while True:
+            digits, exp = _dexp(coeff, value.exp, p + extra)
+            if _roundable(digits, p):
+                break
+            extra += 3
+        answer = _D(0, digits, exp)
+    return _round_half_even(answer, ctx)
+
+
+def _ln_value(value: _D, ctx: _Context) -> _D:
+    """``ln()``: correctly rounded, always round half-even."""
+    nan = _quiet_nans(value, None, ctx)
+    if nan is not None:
+        return nan
+    if value.is_zero():
+        return _infinity(1)
+    if value.kind == "F":
+        return _infinity(0) if not value.sign else (_signal(ctx, InvalidOperation) or _QNAN.copy())
+    if _numerically_one(value):
+        return _D(0, 0, 0)
+    if value.sign:
+        return _signal(ctx, InvalidOperation) or _QNAN.copy()
+    p = ctx.prec
+    places = p - _ln_exp_bound(value) + 2
+    while True:
+        coeff = _dlog(value.coeff, value.exp, places)
+        if _roundable(coeff, p):
+            break
+        places += 3
+    answer = _D(1 if coeff < 0 else 0, abs(coeff), -places)
+    return _round_half_even(answer, ctx)
+
+
+def _log10_value(value: _D, ctx: _Context) -> _D:
+    """``log10()``: correctly rounded, always round half-even."""
+    nan = _quiet_nans(value, None, ctx)
+    if nan is not None:
+        return nan
+    if value.is_zero():
+        return _infinity(1)
+    if value.kind == "F":
+        return _infinity(0) if not value.sign else (_signal(ctx, InvalidOperation) or _QNAN.copy())
+    if value.sign:
+        return _signal(ctx, InvalidOperation) or _QNAN.copy()
+    if _numerically_one(value):
+        return _D(0, 0, 0)
+    if str(value.coeff).rstrip("0") == "1":
+        adjusted = _adjusted(value)
+        answer = _D(1 if adjusted < 0 else 0, abs(adjusted), 0)
+    else:
+        p = ctx.prec
+        places = p - _log10_exp_bound(value) + 2
+        while True:
+            coeff = _dlog10(value.coeff, value.exp, places)
+            if _roundable(coeff, p):
+                break
+            places += 3
+        answer = _D(1 if coeff < 0 else 0, abs(coeff), -places)
+    return _round_half_even(answer, ctx)
+
+
+def _logb_value(value: _D, ctx: _Context) -> _D:
+    """``logb()``: the adjusted exponent; ``logb(0)`` is ``-Infinity`` with DivisionByZero."""
+    nan = _quiet_nans(value, None, ctx)
+    if nan is not None:
+        return nan
+    if value.is_infinite():
+        return _infinity(0)
+    if value.is_zero():
+        return _signal(ctx, DivisionByZero, 1) or _infinity(1)
+    adjusted = _adjusted(value)
+    return _fix(_D(1 if adjusted < 0 else 0, abs(adjusted), 0), ctx)
+
+
+def _ln_exp_bound(value: _D) -> int:
+    """``_ln_exp_bound``: ``r`` such that ``ln(value) >= 10**r``."""
+    adj = _adjusted(value)
+    if adj >= 1:
+        return _dec_len(adj * 23 // 10) - 1
+    if adj <= -2:
+        return _dec_len((-1 - adj) * 23 // 10) - 1
+    whole = 10 ** (-value.exp)
+    if adj == 0:
+        num = str(value.coeff - whole)
+        den = str(value.coeff)
+        return len(num) - len(den) - (1 if num < den else 0)
+    return value.exp + _dec_len(whole - value.coeff) - 1
+
+
+def _log10_exp_bound(value: _D) -> int:
+    """``_log10_exp_bound``: ``r`` such that ``log10(value) >= 10**r``."""
+    adj = _adjusted(value)
+    if adj >= 1:
+        return _dec_len(adj) - 1
+    if adj <= -2:
+        return _dec_len(-1 - adj) - 1
+    whole = 10 ** (-value.exp)
+    if adj == 0:
+        num = str(value.coeff - whole)
+        den = str(value.coeff * 231)
+        return len(num) - len(den) - (1 if num < den else 0) + 2
+    num = str(whole - value.coeff)
+    return len(num) + value.exp - (1 if num < "231" else 0) - 1
+
+
+def _dec_len(n: int) -> int:
+    """``len(str(abs(n)))``."""
+    return len(str(abs(n)))
+
+
+def _str_len(n: int) -> int:
+    """``len(str(n))``, counting a minus sign."""
+    return len(str(n))
+
+
+def _div_nearest(a: int, b: int) -> int:
+    """The integer nearest ``a / b`` for ``b > 0``, ties to even."""
+    q, r = divmod(a, b)
+    return q + 1 if 2 * r + (q & 1) > b else q
+
+
+def _rshift_nearest(x: int, shift: int) -> int:
+    return _div_nearest(x, 1 << shift)
+
+
+def _sqrt_nearest(n: int, a: int) -> int:
+    """The integer nearest ``sqrt(n)`` for positive ``n``, from the estimate ``a``."""
+    b = 0
+    while a != b:
+        b = a
+        a = (a - (-n) // a) // 2
+    return a
+
+
+def _series_terms(m: int) -> int:
+    return (10 * _dec_len(m) + 23) // 24
+
+
+def _ilog(x: int, m: int) -> int:
+    """An integer approximation to ``m * log(x / m)``, with error at most 22."""
+    y = x - m
+    r = 0
+    while True:
+        big = (abs(y) << (8 - r)) >= m if r <= 8 else (abs(y) >> (r - 8)) >= m
+        if not big:
+            break
+        root = _sqrt_nearest(m * (m + _rshift_nearest(y, r)), m)
+        y = _div_nearest((m * y) << 1, m + root)
+        r += 1
+    terms = _series_terms(m)
+    yshift = _rshift_nearest(y, r)
+    w = _div_nearest(m, terms)
+    for k in range(terms - 1, 0, -1):
+        w = _div_nearest(m, k) - _div_nearest(yshift * w, m)
+    return _div_nearest(w * y, m)
+
+
+def _iexp(x: int, m: int) -> int:
+    """An integer approximation to ``m * exp(x / m)`` for small non-negative ``x``."""
+    r = ((x << 8) // m).bit_length() if x else 0
+    terms = _series_terms(m)
+    y = _div_nearest(x, terms)
+    mshift = m << r
+    for i in range(terms - 1, 0, -1):
+        y = _div_nearest(x * (mshift + y), mshift * i)
+    for k in range(r - 1, -1, -1):
+        mshift = m << (k + 2)
+        y = _div_nearest(y * (y + mshift), mshift)
+    return m + y
+
+
+def _roundable(coeff: int, p: int) -> bool:
+    """Whether an approximation with an error below one unit in its last place rounds safely."""
+    below = _dec_len(coeff) - p - 1
+    if below < 0:
+        return True
+    return coeff % (10**below * 5) != 0
+
+
+def _log10_digits(p: int) -> int:
+    """``floor(10**p * ln(10))`` for ``p >= 0``."""
+    take = p + 1
+    if take <= len(_LOG10_DIGITS):
+        return int(_LOG10_DIGITS[:take])
+    extra = 3
+    while True:
+        m = 10 ** (p + extra + 2)
+        digits = str(_div_nearest(_ilog(m * 10, m), 100))
+        if digits[-extra:].strip("0"):
+            break
+        extra += 3
+    trimmed = digits.rstrip("0")
+    return int(trimmed[:-1][:take])
+
+
+def _dlog(c: int, e: int, p: int) -> int:
+    """An integer approximation to ``10**p * ln(c * 10**e)`` with error at most one."""
+    p += 2
+    length = _dec_len(c)
+    f = e + length - (1 if e + length >= 1 else 0)
+    if p > 0:
+        shift = e + p - f
+        scaled = c * 10**shift if shift >= 0 else _div_nearest(c, 10 ** (-shift))
+        log_d = _ilog(scaled, 10**p)
+    else:
+        log_d = 0
+    if f:
+        extra = _dec_len(f) - 1
+        if p + extra >= 0:
+            f_log_ten = _div_nearest(f * _log10_digits(p + extra), 10**extra)
+        else:
+            f_log_ten = 0
+    else:
+        f_log_ten = 0
+    return _div_nearest(f_log_ten + log_d, 100)
+
+
+def _dlog10(c: int, e: int, p: int) -> int:
+    """An integer approximation to ``10**p * log10(c * 10**e)`` with error at most one."""
+    p += 2
+    length = _dec_len(c)
+    f = e + length - (1 if e + length >= 1 else 0)
+    if p > 0:
+        m = 10**p
+        shift = e + p - f
+        scaled = c * 10**shift if shift >= 0 else _div_nearest(c, 10 ** (-shift))
+        log_d = _div_nearest(_ilog(scaled, m) * m, _log10_digits(p))
+        log_tenpower = f * m
+    else:
+        log_d = 0
+        log_tenpower = _div_nearest(f, 10 ** (-p))
+    return _div_nearest(log_tenpower + log_d, 100)
+
+
+def _dexp(c: int, e: int, p: int) -> tuple[int, int]:
+    """``(d, f)`` with ``10**(p-1) <= d <= 10**p`` and ``d * 10**f`` within one unit of
+    ``exp(c * 10**e)``."""
+    p += 2
+    extra = max(e + _str_len(c) - 1, 0)
+    shift = e + p + extra
+    scaled = c * 10**shift if shift >= 0 else c // 10 ** (-shift)
+    quot, rem = divmod(scaled, _log10_digits(p + extra))
+    rem = _div_nearest(rem, 10**extra)
+    coeff = _div_nearest(_iexp(rem, 10**p), 1000)
+    return coeff, quot - p + 3
+
+
+def _dpower(xc: int, xe: int, yc: int, ye: int, p: int) -> tuple[int, int]:
+    """``(c, e)`` with ``10**(p-1) <= c <= 10**p`` and ``c * 10**e`` within one unit of
+    ``x**y``, for positive ``x != 1`` and non-zero ``y``."""
+    b = _dec_len(yc) + ye
+    lxc = _dlog(xc, xe, p + b + 1)
+    shift = ye - b
+    pc = lxc * yc * 10**shift if shift >= 0 else _div_nearest(lxc * yc, 10 ** (-shift))
+    if pc == 0:
+        if (_dec_len(xc) + xe >= 1) == (yc > 0):
+            return 10 ** (p - 1) + 1, 1 - p
+        return 10**p - 1, -p
+    coeff, exp = _dexp(pc, -(p + 1), p + 1)
+    return _div_nearest(coeff, 10), exp + 1
+
+
+def _log10_lb(c: int) -> int:
+    """A lower bound for ``100 * log10(c)``, for positive ``c``."""
+    digits = str(c)
+    correction = {1: 100, 2: 70, 3: 53, 4: 40, 5: 31, 6: 23, 7: 16, 8: 10}.get(int(digits[0]), 5)
+    return 100 * len(digits) - correction
+
+
+def _decimal_lshift_exact(n: int, e: int) -> int | None:
+    """``n * 10**e`` if that is an integer, else None."""
+    if n == 0:
+        return 0
+    if e >= 0:
+        return n * 10**e
+    text = str(abs(n))
+    zeros = len(text) - len(text.rstrip("0"))
+    if zeros < -e:
+        return None
+    return n // 10 ** (-e)
+
+
+#: The first 1000 digits of ``ln(10)``, truncated.
+_LOG10_DIGITS = (
+    "2302585092994045684017991454684364207601101488628772976033327900967572609677352480235997205089598298"
+    "3419677840422862486334095254650828067566662873690987816894829072083255546808437998948262331985283935"
+    "0530896537773262884616336622228769821988674654366747440424327436515504893431493939147961940440022210"
+    "5101714174800368808401264708068556774321622835522011480466371565912137345074785694768346361679210180"
+    "6445070648000277502684916746550586856935673420670581136429224554405758925724208241314695689016758940"
+    "2567763113569192920333765871416602301057030896345720754403708474699401682692828084811842893148485249"
+    "4864487192780967627127577539702766860595249671667418348570442250719796500471495105049221477656763693"
+    "8662976979522110718264549734772662425709429322582798502585509785265383207606726317164309505995087807"
+    "5237103331011978575473315414218084275438635917781170543098274823850456480190956102992918243182375253"
+    "5770975053956518769751037497088869218020518933950723853920514463419726528728696511086257149219884997"
+)
+
+
+def _next_value(value: _D, ctx: _Context, *, down: bool) -> _D:
+    """The shared body of ``next_minus`` and ``next_plus``."""
+    nan = _quiet_nans(value, None, ctx)
+    if nan is not None:
+        return nan
+    if value.kind == "F":
+        if value.sign == (1 if down else 0):
+            return value.copy()
+        return _largest_finite(0 if down else 1, ctx)
+    quiet = _quiet_context(ctx, ROUND_FLOOR if down else ROUND_CEILING)
+    stepped = _fix(value, quiet)
+    if _compare(stepped, value) != 0:
+        return stepped
+    tiny = _D(0, 1, ctx.Etiny() - 1)
+    if down:
+        return _subtract(value, tiny, quiet)
+    return _add(value, tiny, quiet)
+
+
+def _next_toward_value(value: _D, other: _D, ctx: _Context) -> _D:
+    nan = _quiet_nans(value, other, ctx)
+    if nan is not None:
+        return nan
+    ordering = _compare(value, other)
+    if ordering == 0:
+        return _D(other.sign, value.coeff, value.exp, value.kind, value.payload)
+    answer = _next_value(value, ctx, down=ordering > 0)
+    if answer.is_infinite():
+        _signal(ctx, Overflow)
+        _signal(ctx, Inexact)
+        _signal(ctx, Rounded)
+    elif _adjusted(answer) < ctx.emin:
+        _signal(ctx, Underflow)
+        _signal(ctx, Subnormal)
+        _signal(ctx, Inexact)
+        _signal(ctx, Rounded)
+        if answer.is_zero():
+            _signal(ctx, Clamped)
+    return answer
+
+
+def _quiet_context(ctx: _Context, rounding: str | None = None) -> _Context:
+    """A copy that records conditions without raising them."""
+    quiet = ctx.copy()
+    quiet.ignored = set(_SIGNALS)
+    if rounding is not None:
+        quiet.rounding = rounding
+    return quiet
+
+
+def _rotate(value: _D, other: _D, ctx: _Context) -> _D:
+    """``rotate``: rotate the coefficient, padded to ``prec`` digits, by ``other`` places."""
+    nan = _quiet_nans(value, other, ctx)
+    if nan is not None:
+        return nan
+    places = _integer_value(other)
+    if other.exp != 0 or places is None or not -ctx.prec <= places <= ctx.prec:
+        return _signal(ctx, InvalidOperation) or _QNAN.copy()
+    if value.is_infinite():
+        return value.copy()
+    digits = str(value.coeff)
+    padding = ctx.prec - len(digits)
+    if padding > 0:
+        digits = "0" * padding + digits
+    elif padding < 0:
+        digits = digits[-padding:]
+    split = places if places >= 0 else len(digits) + places
+    rotated = digits[split:] + digits[:split]
+    return _D(value.sign, int(rotated.lstrip("0") or "0"), value.exp)
+
+
+def _logical(value: _D, other: _D | None, ctx: _Context, operation: str) -> _D:
+    """``logical_and``/``or``/``xor``/``invert``: digit-wise over the padded coefficients."""
+    nan = _quiet_nans(value, other, ctx)
+    if nan is not None:
+        return nan
+    if other is None:
+        other = _D(0, int("1" * ctx.prec), 0)
+    if not _is_logical(value) or not _is_logical(other):
+        return _signal(ctx, InvalidOperation) or _QNAN.copy()
+    prec = ctx.prec
+    left = str(value.coeff).rjust(prec, "0")[-prec:]
+    right = str(other.coeff).rjust(prec, "0")[-prec:]
+    pairs = zip(left, right, strict=True)
+    if operation == "and":
+        digits = "".join("1" if a == "1" and b == "1" else "0" for a, b in pairs)
+    elif operation == "or":
+        digits = "".join("1" if a == "1" or b == "1" else "0" for a, b in pairs)
+    elif operation == "xor":
+        digits = "".join("1" if a != b else "0" for a, b in pairs)
+    else:
+        digits = "".join("1" if a == "0" else "0" for a, _ in pairs)
+    return _D(0, int(digits or "0"), 0)
+
+
+def _is_logical(value: _D) -> bool:
+    return (
+        value.kind == "f"
+        and not value.sign
+        and value.exp == 0
+        and not str(value.coeff).strip("01")
+    )
 
 
 def _compare_magnitude(value: _D, whole: int) -> int:
@@ -889,7 +1643,7 @@ def _to_string(value: _D, ctx: _Context, eng: bool = False) -> str:
 def _to_tuple(value: _D) -> tuple[int, tuple[int, ...], int | str]:
     if value.kind != "f":
         if value.kind == "F":
-            return (value.sign, (), "F")
+            return (value.sign, (0,), "F")
         return (
             value.sign,
             tuple(int(char) for char in value.payload),
@@ -930,7 +1684,7 @@ _HASH_INF = 314159
 def _hash_value(value: _D, fallback: int) -> int:
     if value.kind != "f":
         if value.is_snan():
-            raise _error("TypeError", "Cannot hash a signaling NaN value.")
+            raise _error("TypeError", "Cannot hash a signaling NaN value")
         if value.is_nan():
             return fallback
         return -_HASH_INF if value.sign else _HASH_INF
@@ -976,61 +1730,106 @@ def _group(text: str, separator: str) -> str:
     return separator.join(parts)
 
 
-def _fixed_text(value: _D, places: int | None, ctx: _Context) -> str:
+def _fixed_text(value: _D, places: int | None, ctx: _Context, alternate: bool = False) -> str:
     """Fixed-point text: every digit, no exponent."""
     if value.kind != "f":
         return _to_string(value, ctx).lstrip("-")
-    scaled = value if places is None else _rescale(value, -places, ctx.rounding)
-    if scaled.coeff == 0:
-        if scaled.exp >= 0:
-            return "0"
-        return "0." + "0" * -scaled.exp
-    digits = str(scaled.coeff)
-    exponent = scaled.exp
-    if exponent >= 0:
-        return digits + "0" * exponent
-    if -exponent >= len(digits):
-        return "0." + "0" * (-exponent - len(digits)) + digits
-    return digits[: len(digits) + exponent] + "." + digits[len(digits) + exponent :]
+    if value.coeff == 0:
+        if places is None:
+            text = "0" if value.exp >= 0 else "0." + "0" * -value.exp
+        elif places:
+            text = "0." + "0" * places
+        else:
+            text = "0"
+        return text + "." if alternate and "." not in text else text
+    target = None if places is None else -places
+    if target is not None and value.exp < target:
+        scaled = _rescale(value, target, ctx.rounding)
+        digits, exponent = str(scaled.coeff), scaled.exp
+    else:
+        digits, exponent = str(value.coeff), value.exp
+    if target is not None and exponent > target:
+        # Pad to the requested number of fraction digits without building a huge integer.
+        digits += "0" * (exponent - target)
+        exponent = target
+    point = len(digits) + exponent
+    if point <= 0:
+        text = "0." + "0" * (-point) + digits
+    elif point >= len(digits):
+        text = digits + "0" * (point - len(digits))
+    else:
+        text = digits[:point] + "." + digits[point:]
+    # `#` keeps the decimal point even with nothing after it.
+    return text + "." if alternate and "." not in text else text
 
 
-def _exponential_text(value: _D, places: int | None, ctx: _Context, upper: bool = False) -> str:
+def _exponential_text(
+    value: _D, places: int | None, ctx: _Context, upper: bool = False, alternate: bool = False
+) -> str:
     """Scientific text with ``places`` fractional digits and ``%+d``-style exponents."""
     if value.kind != "f":
         text = _to_string(value, ctx).lstrip("-")
         return text.upper() if upper else text
     if places is None:
         places = max(_digits(value.coeff) - 1, 0)
+    if value.coeff == 0:
+        # A zero keeps its own exponent, and the written one carries the places.
+        marker = "E" if upper else "e"
+        mantissa = "0" + ("." + "0" * places if places or alternate else "")
+        return f"{mantissa}{marker}{value.exp + places:+d}"
     scaled = _round_significant(value, places + 1, ctx.rounding)
     digits = str(scaled.coeff)
     if len(digits) < places + 1:
         digits += "0" * (places + 1 - len(digits))
-    mantissa = digits[0] + ("." + digits[1:] if places else "")
+    mantissa = digits[0] + ("." + digits[1:] if places else ("." if alternate else ""))
     marker = "E" if upper else "e"
     return f"{mantissa}{marker}{_adjusted(scaled):+d}"
 
 
-def _general_text(value: _D, precision: int | None, ctx: _Context, upper: bool = False) -> str:
-    """``g``/``n``: significant-digit rounding with the ``%g``-style exponent switch."""
-    if value.kind != "f" or value.coeff == 0:
+def _general_text(
+    value: _D, precision: int | None, ctx: _Context, upper: bool = False, alternate: bool = False
+) -> str:
+    """``g``/``n``/no type: significant-digit rounding with the ``%g`` exponent switch."""
+    if value.kind != "f":
         text = _to_string(value, ctx).lstrip("-")
         return text.upper() if upper else text
-    rounded = value
-    if precision is not None and _digits(value.coeff) > precision:
-        rounded = _round_significant(value, precision, ctx.rounding)
-    adjusted = _adjusted(rounded)
-    limit = precision if precision is not None else _digits(rounded.coeff)
-    if adjusted < -4 or adjusted > limit - 1:
-        return (
-            _exponential_text(rounded, None if precision is None else 0, ctx, upper)
-            if False
-            else (
-                _exponential_text(rounded, None, ctx, upper)
-                if precision is None
-                else _exponential_mantissa(rounded, ctx, upper)
-            )
+    if precision is None:
+        # Without a precision, `g` writes the value as `str()` does.
+        return _marker_case(_to_string(value, ctx).lstrip("-"), upper)
+    else:
+        limit = precision or 1
+        rounded = (
+            _round_significant(value, limit, ctx.rounding)
+            if _digits(value.coeff) > limit
+            else value
         )
-    return _marker_case(_fixed_text(rounded, None, ctx), upper)
+        if rounded.coeff == 0:
+            return "0"
+    adjusted = _adjusted(rounded)
+    if adjusted < -4 or adjusted >= limit:
+        text = _exponential_text(
+            rounded, limit - 1 if precision is not None else None, ctx, upper, alternate
+        )
+        if precision is not None and not alternate:
+            text = _strip_mantissa_zeros(text)
+        return text
+    text = _fixed_text(rounded, None, ctx, alternate)
+    if precision is not None and not alternate:
+        text = _strip_fraction_zeros(text)
+    return _marker_case(text, upper)
+
+
+def _strip_mantissa_zeros(text: str) -> str:
+    mantissa, marker, exponent = text.partition("e" if "e" in text else "E")
+    if "." in mantissa:
+        mantissa = mantissa.rstrip("0").rstrip(".")
+    return mantissa + marker + exponent
+
+
+def _strip_fraction_zeros(text: str) -> str:
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
 
 
 def _exponential_mantissa(value: _D, ctx: _Context, upper: bool) -> str:
@@ -1042,21 +1841,34 @@ def _exponential_mantissa(value: _D, ctx: _Context, upper: bool) -> str:
 
 
 def _marker_case(text: str, upper: bool) -> str:
-    if upper:
-        return text
-    return text.replace("E", "e")
+    return text.replace("e", "E") if upper else text.replace("E", "e")
 
 
 class _FormatSpec:
-    __slots__ = ("align", "fill", "grouping", "precision", "sign", "type", "width", "zero")
+    __slots__ = (
+        "align",
+        "alternate",
+        "coerce_zero",
+        "fill",
+        "fraction_grouping",
+        "grouping",
+        "precision",
+        "sign",
+        "type",
+        "width",
+        "zero",
+    )
 
     def __init__(self) -> None:
+        self.alternate = False
         self.fill = " "
         self.align = ""
+        self.coerce_zero = False
         self.sign = ""
         self.zero = False
         self.width = 0
         self.grouping = ""
+        self.fraction_grouping = ""
         self.precision: int | None = None
         self.type = ""
 
@@ -1064,6 +1876,10 @@ class _FormatSpec:
 def _parse_format_spec(spec: str, original: str) -> _FormatSpec:
     parsed = _FormatSpec()
     rest = spec
+
+    def invalid() -> MontyExit:
+        return _error("ValueError", "invalid format string")
+
     if len(rest) >= 2 and rest[1] in "<>=^" and rest[0] not in "<>=^":
         parsed.fill, parsed.align = rest[0], rest[1]
         rest = rest[2:]
@@ -1075,18 +1891,24 @@ def _parse_format_spec(spec: str, original: str) -> _FormatSpec:
         rest = rest[1:]
     for option in "z#":
         if rest.startswith(option):
+            if option == "#":
+                parsed.alternate = True
+            else:
+                parsed.coerce_zero = True
             rest = rest[1:]
     if rest.startswith("0"):
         parsed.zero = True
         if not parsed.align:
             parsed.align, parsed.fill = "=", "0"
+        elif parsed.align in "<^":
+            raise invalid()
         rest = rest[1:]
     digits = ""
     while rest and rest[0].isdigit():
         digits += rest[0]
         rest = rest[1:]
     if digits:
-        parsed.width = int(digits)
+        parsed.width = _format_number(digits)
     if rest and rest[0] in ",_":
         parsed.grouping = rest[0]
         rest = rest[1:]
@@ -1096,15 +1918,30 @@ def _parse_format_spec(spec: str, original: str) -> _FormatSpec:
         while rest and rest[0].isdigit():
             digits += rest[0]
             rest = rest[1:]
-        parsed.precision = int(digits or "0")
+        if digits:
+            parsed.precision = _format_number(digits)
+        # A grouping option after the precision groups the fraction instead.
+        if rest and rest[0] in ",_":
+            parsed.fraction_grouping = rest[0]
+            rest = rest[1:]
+        elif not digits:
+            raise invalid()
     if rest and rest[0] in "eEfFgGn%":
         parsed.type = rest[0]
         rest = rest[1:]
-    if rest:
-        raise _error(
-            "ValueError", f"Invalid format specifier '{original}' for object of type 'Decimal'"
-        )
+    if rest or (parsed.type == "n" and (parsed.grouping or parsed.fraction_grouping)):
+        raise invalid()
     return parsed
+
+
+def _format_number(digits: str) -> int:
+    """A width or precision int, with C's ``ssize_t`` overflow."""
+    if len(digits.lstrip("0")) > 19:
+        raise _error("OverflowError", "Python int too large to convert to C ssize_t")
+    value = int(digits)
+    if value > 2**63 - 1:
+        raise _error("OverflowError", "Python int too large to convert to C ssize_t")
+    return value
 
 
 def _format_decimal(value: _D, spec: Any, ctx: _Context) -> str:
@@ -1113,30 +1950,51 @@ def _format_decimal(value: _D, spec: Any, ctx: _Context) -> str:
     kind = parsed.type
     upper = kind in "EFG"
     if value.kind != "f":
+        # A special keeps its spelling and is padded with spaces, never zeros.
         unsigned = _to_string(value, ctx).lstrip("-")
-        if upper:
-            unsigned = unsigned.upper()
+        if kind == "%":
+            unsigned += "%"
+        if parsed.fill == "0" and parsed.align == "=":
+            parsed.fill, parsed.align = " ", ">"
     elif kind in ("f", "F"):
-        unsigned = _fixed_text(value, parsed.precision, ctx)
+        unsigned = _fixed_text(value, parsed.precision, ctx, parsed.alternate)
     elif kind in ("e", "E"):
-        unsigned = _exponential_text(value, parsed.precision, ctx, upper)
+        unsigned = _exponential_text(value, parsed.precision, ctx, upper, parsed.alternate)
     elif kind in ("g", "G", "n"):
-        unsigned = _general_text(value, parsed.precision, ctx, upper)
+        unsigned = _general_text(value, parsed.precision, ctx, upper, parsed.alternate)
     elif kind == "%":
         percent = _D(value.sign, value.coeff, value.exp + 2)
         unsigned = _fixed_text(percent, parsed.precision, ctx) + "%"
     else:
         if parsed.precision is not None:
-            unsigned = _general_text(value, parsed.precision, ctx, upper)
+            rounded = _round_significant(value, parsed.precision or 1, ctx.rounding)
+            unsigned = _to_string(rounded, ctx).lstrip("-")
         else:
             unsigned = _to_string(value, ctx).lstrip("-")
-    if parsed.grouping:
-        head, _, tail = unsigned.partition(".")
-        unsigned = _group(head, parsed.grouping) + ("." + tail if tail else "")
+        if parsed.alternate and "." not in unsigned:
+            marker_at = unsigned.find("E") if "E" in unsigned else len(unsigned)
+            unsigned = unsigned[:marker_at] + "." + unsigned[marker_at:]
     negative = value.sign == 1
+    if parsed.coerce_zero and not unsigned.strip("0.,%eE+-_").strip():
+        # `z` drops the sign of a zero result.
+        negative = False
     sign_char = (
         "-" if negative else ("+" if parsed.sign == "+" else (" " if parsed.sign == " " else ""))
     )
+    if parsed.fraction_grouping and "." in unsigned:
+        head, _, tail = unsigned.partition(".")
+        separator = parsed.fraction_grouping
+        tail = separator.join(tail[at : at + 3] for at in range(0, len(tail), 3))
+        unsigned = head + "." + tail
+    if parsed.grouping:
+        head, _, tail = unsigned.partition(".")
+        suffix = "." + tail if tail else ""
+        unsigned = _group(head, parsed.grouping) + suffix
+        if parsed.align == "=" and parsed.fill == "0":
+            # Zero fill goes inside the groups, so the commas count towards the width.
+            while len(unsigned) + len(sign_char) < parsed.width:
+                head = "0" + head
+                unsigned = _group(head, parsed.grouping) + suffix
     body = sign_char + unsigned
     if len(body) >= parsed.width:
         return body
@@ -1300,9 +2158,7 @@ def _apply_rounding_arg(value: Any, default: str) -> str:
         return default
     if isinstance(value, str) and value in _ROUNDING_MODES:
         return value
-    raise _error(
-        "TypeError", f"rounding must be one of {', '.join(_ROUNDING_MODES)}, not {value!r}"
-    )
+    raise _error("TypeError", _ROUNDING_MESSAGE)
 
 
 def _number_class(value: _D, ctx: _Context) -> str:
@@ -1432,15 +2288,17 @@ class _SignalDict:
         signal = _signal_class(key)
         if signal is None or signal not in self._data:
             raise MontyExit(EXCEPTION_CLASSES["KeyError"](repr(key)))
-        return self._data[signal]
+        return bool(self._data[signal])
 
     def __setitem__(self, key: Any, value: Any) -> None:
         signal = _signal_class(key)
         if signal is None or signal not in self._data:
             raise MontyExit(EXCEPTION_CLASSES["KeyError"](repr(key)))
-        if not isinstance(value, bool) and not isinstance(value, int):
-            raise _error("TypeError", "flag or trap value must be 0 or 1")
         self._data[signal] = int(bool(value))
+
+    def __delitem__(self, key: Any) -> None:
+        del key
+        raise _error("ValueError", "signal keys cannot be deleted")
 
     def __contains__(self, key: Any) -> bool:
         signal = _signal_class(key)
@@ -1455,22 +2313,99 @@ class _SignalDict:
     def keys(self) -> list[Any]:
         return list(self._data)
 
-    def values(self) -> list[int]:
-        return list(self._data.values())
+    def values(self) -> list[bool]:
+        return [bool(flag) for flag in self._data.values()]
 
-    def items(self) -> list[tuple[Any, int]]:
-        return list(self._data.items())
+    def items(self) -> list[tuple[Any, bool]]:
+        return [(key, bool(flag)) for key, flag in self._data.items()]
 
     def get(self, key: Any, default: Any = None) -> Any:
         signal = _signal_class(key)
-        return self._data.get(signal, default) if signal is not None else default
+        if signal is None or signal not in self._data:
+            return default
+        return bool(self._data[signal])
+
+    def copy(self) -> dict[Any, bool]:
+        return {key: bool(flag) for key, flag in self._data.items()}
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        pairs: list[tuple[Any, Any]] = []
+        if args:
+            source = args[0]
+            if isinstance(source, _SignalDict):
+                pairs = list(source._data.items())
+            elif isinstance(source, dict):
+                pairs = list(source.items())
+            else:
+                for item in source:
+                    key, value = item
+                    pairs.append((key, value))
+        pairs.extend(kwargs.items())
+        for key, value in pairs:
+            signal = _signal_class(key)
+            if signal is None or signal not in self._data:
+                raise MontyExit(EXCEPTION_CLASSES["KeyError"](repr(key)))
+            self._data[signal] = int(bool(value))
 
     def clear(self) -> None:
-        for signal in self._data:
-            self._data[signal] = 0
+        raise _error("ValueError", "signal keys cannot be deleted")
+
+    def pop(self, key: Any, *default: Any) -> Any:
+        del key, default
+        raise _error("ValueError", "signal keys cannot be deleted")
+
+    def popitem(self) -> Any:
+        raise _error("ValueError", "signal keys cannot be deleted")
+
+    def setdefault(self, key: Any, default: Any = None) -> Any:
+        del key, default
+        raise _error("ValueError", "signal keys cannot be deleted")
+
+    def __eq__(self, other: Any) -> Any:
+        if isinstance(other, _SignalDict):
+            return all(
+                bool(self._data.get(signal)) == bool(other._data.get(signal))
+                for signal in _SIGNAL_ORDER
+            )
+        if isinstance(other, dict):
+            if not other:
+                raise _error("ValueError", "invalid signal dict")
+            if len(other) != len(_SIGNAL_ORDER):
+                return False
+            for key, flag in other.items():
+                signal = _signal_class(key)
+                if signal is None or bool(self._data.get(signal)) != bool(flag):
+                    return False
+            return True
+        return NotImplemented
+
+    def __ne__(self, other: Any) -> Any:
+        result = self.__eq__(other)
+        return result if result is NotImplemented else not result
+
+    def __hash__(self) -> int:
+        raise _error("TypeError", "unhashable type: 'SignalDict'")
+
+    def __reduce__(self) -> Any:
+        raise _error("TypeError", "cannot pickle 'SignalDict' object")
+
+    def __reduce_ex__(self, protocol: Any = None) -> Any:
+        del protocol
+        raise _error("TypeError", "cannot pickle 'SignalDict' object")
+
+    def __copy__(self) -> Any:
+        raise _error("TypeError", "cannot pickle 'SignalDict' object")
+
+    def __deepcopy__(self, memo: Any = None) -> Any:
+        del memo
+        raise _error("TypeError", "cannot pickle 'SignalDict' object")
 
     def __repr__(self) -> str:
-        return repr({key.__name__: value for key, value in self._data.items()})
+        inner = ", ".join(
+            f"<class 'decimal.{signal.__name__}'>{':True' if self._data[signal] else ':False'}"
+            for signal in _SIGNAL_ORDER
+        )
+        return "{" + inner + "}"
 
 
 class SignalDict(_SignalDict):
@@ -1505,25 +2440,41 @@ def _signal_class(value: Any) -> type[DecimalException] | None:
 
 
 class _DecimalSession:
-    __slots__ = ("context", "context_class", "current", "decimal_class", "interp", "local_class")
+    __slots__ = (
+        "context",
+        "context_class",
+        "current",
+        "decimal_class",
+        "default_settings",
+        "interp",
+        "local_class",
+        "templates",
+    )
 
     def __init__(self, interp: Any) -> None:
         self.interp = interp
         self.context = _Context()
+        self.default_settings = self.context
         self.current: Any = None
         self.decimal_class: Any = None
         self.context_class: Any = None
         self.local_class: Any = None
+        self.templates: Any = ()
 
 
-def _decimal_of(session: _DecimalSession, value: Any, method: bool = False) -> Any:
-    """An operand: a Decimal or an exact int; anything else is refused as ``_decimal`` does."""
+def _decimal_of(
+    session: _DecimalSession, value: Any, method: bool = False, floats: bool = False
+) -> Any:
+    """A Decimal, an exact int or a float; anything else is refused as `_decimal` does."""
     if isinstance(value, _DecInstance):
         return value.decimal
     if isinstance(value, bool):
         return _D(0, 1 if value else 0, 0)
     if isinstance(value, int):
         return _D(1 if value < 0 else 0, abs(value), 0)
+    if isinstance(value, float) and floats:
+        _record(session.context, FloatOperation)
+        return _from_float(session, value)
     if method:
         raise _error(
             "TypeError",
@@ -1550,7 +2501,7 @@ def _optional_context(session: _DecimalSession, kwargs: dict[str, Any]) -> _Cont
         if given is None:
             return session.context
         if not isinstance(given, _CtxInstance):
-            raise _error("TypeError", "context must be a Context instance or None")
+            raise _error("TypeError", "optional argument must be a context")
         return given.settings
     return session.context
 
@@ -1586,6 +2537,9 @@ def _parse_number(session: _DecimalSession, value: Any, ctx: _Context) -> _D:
     if isinstance(value, int):
         return _bounded(session, _D(1 if value < 0 else 0, abs(value), 0))
     if isinstance(value, float):
+        # A float operand is flagged, and trapped when the context says so.
+        _record(ctx, FloatOperation)
+        _trap(ctx, FloatOperation)
         return _from_float(session, value)
     if isinstance(value, str):
         return _parse_string(session, value, ctx)
@@ -1609,8 +2563,24 @@ def _from_float(session: _DecimalSession, value: float) -> _D:
     return _bounded(session, _D(sign, coeff, -shift))
 
 
+def _ascii_digits(text: str) -> str:
+    """Folds every Unicode decimal digit onto its ASCII form, as ``_decimal`` accepts them."""
+    if text.isascii():
+        return text
+    folded = []
+    for char in text:
+        if char.isascii():
+            folded.append(char)
+            continue
+        try:
+            folded.append(str(int(char)))
+        except ValueError:
+            folded.append(char)
+    return "".join(folded)
+
+
 def _parse_string(session: _DecimalSession, text: str, ctx: _Context) -> _D:
-    body = text.strip()
+    body = _ascii_digits(text.strip())
     sign = 0
     if body and body[0] in "+-":
         sign = 1 if body[0] == "-" else 0
@@ -1672,20 +2642,21 @@ def _parse_tuple(session: _DecimalSession, value: Any) -> _D:
     sign, digits, exponent = value
     if isinstance(sign, bool) or not isinstance(sign, int) or sign not in (0, 1):
         raise _error("ValueError", "sign must be an integer with the value 0 or 1")
-    if isinstance(exponent, str):
-        if exponent not in ("F", "n", "N", ""):
-            raise _error("ValueError", f"invalid exponent {exponent!r}")
-        return _D(sign, 0, 0, exponent or "f", "")
-    if isinstance(exponent, bool) or not isinstance(exponent, int):
-        raise _error("TypeError", "exponent must be an integer or a string")
+    if isinstance(exponent, str) and exponent not in ("F", "n", "N", ""):
+        raise _error("ValueError", "string argument in the third position must be 'F', 'n' or 'N'")
+    if not isinstance(exponent, str) and (
+        isinstance(exponent, bool) or not isinstance(exponent, int)
+    ):
+        raise _error("ValueError", "exponent must be an integer")
     payload = ""
     for digit in digits:
-        if isinstance(digit, bool) or not isinstance(digit, int) or not 0 <= digit <= 9:
-            raise _error(
-                "TypeError",
-                f"dictionary must be an integer in range(0, 10) for every digit, not {digit!r}",
-            )
-        payload += str(digit)
+        # A bool is an integer digit here, as in `_decimal`.
+        if not isinstance(digit, int) or not 0 <= digit <= 9:
+            raise _error("ValueError", "coefficient must be a tuple of digits")
+        payload += str(int(digit))
+    if isinstance(exponent, str):
+        # A NaN's payload is its digits; an infinity ignores them.
+        return _D(sign, 0, 0, exponent or "f", payload if exponent in ("n", "N") else "")
     if not payload:
         raise _error("ValueError", "digit tuple must be non-empty")
     return _bounded(session, _D(sign, int(payload), exponent))
@@ -1704,8 +2675,15 @@ def _m_new(session: _DecimalSession, cls: Any, *args: Any, **kwargs: Any) -> Any
     if kwargs:
         name = next(iter(kwargs))
         raise _error("TypeError", f"Decimal() got an unexpected keyword argument '{name}'")
-    if len(args) > 1:
-        raise _error("TypeError", f"Decimal() takes at most 1 argument ({len(args)} given)")
+    if len(args) > 2:
+        raise _error("TypeError", f"Decimal() takes at most 2 arguments ({len(args)} given)")
+    if len(args) == 2:
+        if args[1] is None:
+            rounds = False
+        elif isinstance(args[1], _CtxInstance):
+            ctx = args[1].settings
+        else:
+            raise _error("TypeError", "optional argument must be a context")
     value = _parse_number(session, args[0], ctx) if args else _D(0, 0, 0)
     return _DecInstance(cls, _fix(value, ctx) if rounds else value)
 
@@ -1802,25 +2780,31 @@ def _m_rdivmod(session: _DecimalSession, self_obj: Any, other: Any, **kwargs: An
 def _m_pow(
     session: _DecimalSession, self_obj: Any, other: Any, modulo: Any = None, **kwargs: Any
 ) -> Any:
-    if modulo is not None:
-        raise NotImplementedError("decimal power with a modulus arrives in phase P5")
     ctx = _optional_context(session, dict(kwargs))
     right = _decimal_of(session, other)
     if right is _MISSING:
         return NotImplemented
-    return _wrap_decimal(session, _power(_self_decimal(self_obj), right, ctx))
+    base = _self_decimal(self_obj)
+    if modulo is None:
+        return _wrap_decimal(session, _power(base, right, ctx))
+    return _wrap_decimal(
+        session, _power_modulo(base, right, _decimal_of(session, modulo, method=True), ctx)
+    )
 
 
 def _m_rpow(
     session: _DecimalSession, self_obj: Any, other: Any, modulo: Any = None, **kwargs: Any
 ) -> Any:
-    if modulo is not None:
-        raise NotImplementedError("decimal power with a modulus arrives in phase P5")
     ctx = _optional_context(session, dict(kwargs))
     left = _decimal_of(session, other)
     if left is _MISSING:
         return NotImplemented
-    return _wrap_decimal(session, _power(left, _self_decimal(self_obj), ctx))
+    exponent = _self_decimal(self_obj)
+    if modulo is None:
+        return _wrap_decimal(session, _power(left, exponent, ctx))
+    return _wrap_decimal(
+        session, _power_modulo(left, exponent, _decimal_of(session, modulo, method=True), ctx)
+    )
 
 
 def _unary(session: _DecimalSession, func: Any, self_obj: Any, kwargs: dict[str, Any]) -> Any:
@@ -1896,18 +2880,31 @@ def _comparison(
     signaling: bool,
     ordering: Any,
     equality: Any = None,
+    not_equal: bool = False,
 ) -> Any:
     ctx = session.context
-    right = _decimal_of(session, other)
+    if isinstance(other, complex):
+        if signaling:
+            return NotImplemented
+        if other.imag:
+            return not_equal
+        other = float(other.real)
+    right = _decimal_of(session, other, floats=True)
     if right is _MISSING:
         return NotImplemented
+    if isinstance(other, float):
+        # A float operand flags FloatOperation; only the ordering comparisons trap it.
+        _record(ctx, FloatOperation)
+        if signaling:
+            _trap(ctx, FloatOperation)
     left = _self_decimal(self_obj)
     if signaling:
         nan = _quiet_nans(left, right, ctx, signaling=True)
     else:
         nan = _quiet_nans(left, right, ctx)
     if nan is not None:
-        return False if equality is None else equality
+        # A NaN is unequal to everything, including itself.
+        return not_equal
     return ordering(_compare(left, right))
 
 
@@ -1916,7 +2913,9 @@ def _m_eq(session: _DecimalSession, self_obj: Any, other: Any) -> Any:
 
 
 def _m_ne(session: _DecimalSession, self_obj: Any, other: Any) -> Any:
-    return _comparison(session, self_obj, other, signaling=False, ordering=lambda c: c != 0)
+    return _comparison(
+        session, self_obj, other, signaling=False, ordering=lambda c: c != 0, not_equal=True
+    )
 
 
 def _m_lt(session: _DecimalSession, self_obj: Any, other: Any) -> Any:
@@ -1947,35 +2946,75 @@ def _m_str(session: _DecimalSession, self_obj: Any) -> str:
 
 
 def _m_format(session: _DecimalSession, self_obj: Any, spec: Any = "", *args: Any) -> str:
+    if not isinstance(spec, str):
+        raise _error(
+            "TypeError", f"format() argument 2 must be str, not {session.interp.type_name(spec)}"
+        )
     if args:
         override = args[0]
         if not isinstance(override, dict):
-            raise _error("TypeError", "override must be a dict")
-    return _format_decimal(_self_decimal(self_obj), spec, session.context)
+            raise _error("TypeError", "optional argument must be a dict")
+    text = _format_decimal(_self_decimal(self_obj), spec, session.context)
+    # A one-character result is a single-character string, which the sandbox interns.
+    return chr(ord(text)) if len(text) == 1 else text
 
 
-def _stub(name: str) -> Any:
-    def method(session: _DecimalSession, self_obj: Any, *args: Any, **kwargs: Any) -> Any:
-        del session, self_obj, args, kwargs
-        raise NotImplementedError(
-            f"decimal.Decimal.{name}: correctly rounded transcendental results need the "
-            "exp/ln kernels, which arrive in phase P5"
-        )
+def _m_exp(session: _DecimalSession, self_obj: Any, **kwargs: Any) -> Any:
+    ctx = _optional_context(session, dict(kwargs))
+    return _wrap_decimal(session, _exp_value(_self_decimal(self_obj), ctx))
 
-    return method
+
+def _m_ln(session: _DecimalSession, self_obj: Any, **kwargs: Any) -> Any:
+    ctx = _optional_context(session, dict(kwargs))
+    return _wrap_decimal(session, _ln_value(_self_decimal(self_obj), ctx))
+
+
+def _m_log10(session: _DecimalSession, self_obj: Any, **kwargs: Any) -> Any:
+    ctx = _optional_context(session, dict(kwargs))
+    return _wrap_decimal(session, _log10_value(_self_decimal(self_obj), ctx))
+
+
+def _m_logb(session: _DecimalSession, self_obj: Any, **kwargs: Any) -> Any:
+    ctx = _optional_context(session, dict(kwargs))
+    return _wrap_decimal(session, _logb_value(_self_decimal(self_obj), ctx))
+
+
+def _m_next_minus(session: _DecimalSession, self_obj: Any, **kwargs: Any) -> Any:
+    ctx = _optional_context(session, dict(kwargs))
+    return _wrap_decimal(session, _next_value(_self_decimal(self_obj), ctx, down=True))
+
+
+def _m_next_plus(session: _DecimalSession, self_obj: Any, **kwargs: Any) -> Any:
+    ctx = _optional_context(session, dict(kwargs))
+    return _wrap_decimal(session, _next_value(_self_decimal(self_obj), ctx, down=False))
+
+
+def _m_next_toward(session: _DecimalSession, self_obj: Any, other: Any, **kwargs: Any) -> Any:
+    ctx = _optional_context(session, dict(kwargs))
+    return _wrap_decimal(
+        session,
+        _next_toward_value(_self_decimal(self_obj), _decimal_of(session, other, method=True), ctx),
+    )
+
+
+def _m_rotate(session: _DecimalSession, self_obj: Any, other: Any, **kwargs: Any) -> Any:
+    ctx = _optional_context(session, dict(kwargs))
+    return _wrap_decimal(
+        session, _rotate(_self_decimal(self_obj), _decimal_of(session, other, method=True), ctx)
+    )
 
 
 def _m_float(session: _DecimalSession, self_obj: Any) -> float:
     value = _self_decimal(self_obj)
     if value.is_nan():
         if value.is_snan():
-            raise _error("ValueError", "Cannot convert signaling NaN to float")
+            raise _error("ValueError", "cannot convert signaling NaN to float")
         return float("-nan") if value.sign else float("nan")
     return float(_to_string(value, session.context))
 
 
 def _m_int(session: _DecimalSession, self_obj: Any) -> int:
-    return _truncate_to_int(_self_decimal(self_obj))
+    return _to_integer(_self_decimal(self_obj), ROUND_DOWN)
 
 
 def _m_complex(session: _DecimalSession, self_obj: Any) -> complex:
@@ -1986,33 +3025,28 @@ def _m_round(session: _DecimalSession, self_obj: Any, places: Any = None) -> Any
     value = _self_decimal(self_obj)
     if places is not None:
         if isinstance(places, bool) or not isinstance(places, int):
-            raise _error("TypeError", "Second argument to round should be integral")
+            raise _error("TypeError", "optional arg must be an integer")
         return _wrap_decimal(
             session, _quantize(value, _D(0, 1, -places), session.context.rounding, session.context)
         )
+    return _to_integer(value, ROUND_HALF_EVEN)
+
+
+def _to_integer(value: _D, rounding: str) -> int:
+    """``int(d)`` under a rounding, with ``_decimal``'s errors for the specials."""
     if value.is_nan():
-        raise _error("ValueError", "cannot round a NaN")
+        raise _error("ValueError", "cannot convert NaN to integer")
     if value.is_infinite():
-        raise _error("OverflowError", "cannot round an infinity")
-    return _truncate_to_int(_rescale(value, 0, ROUND_HALF_EVEN))
+        raise _error("OverflowError", "cannot convert Infinity to integer")
+    return _truncate_to_int(_rescale(value, 0, rounding))
 
 
 def _m_floor(session: _DecimalSession, self_obj: Any) -> int:
-    value = _self_decimal(self_obj)
-    if value.is_nan():
-        raise _error("ValueError", "cannot round a NaN")
-    if value.is_infinite():
-        raise _error("OverflowError", "cannot round an infinity")
-    return _truncate_to_int(_rescale(value, 0, ROUND_FLOOR))
+    return _to_integer(_self_decimal(self_obj), ROUND_FLOOR)
 
 
 def _m_ceil(session: _DecimalSession, self_obj: Any) -> int:
-    value = _self_decimal(self_obj)
-    if value.is_nan():
-        raise _error("ValueError", "cannot round a NaN")
-    if value.is_infinite():
-        raise _error("OverflowError", "cannot round an infinity")
-    return _truncate_to_int(_rescale(value, 0, ROUND_CEILING))
+    return _to_integer(_self_decimal(self_obj), ROUND_CEILING)
 
 
 def _m_conjugate(session: _DecimalSession, self_obj: Any) -> Any:
@@ -2057,7 +3091,7 @@ def _m_compare(session: _DecimalSession, self_obj: Any, other: Any, **kwargs: An
     nan = _quiet_nans(left, right, ctx)
     if nan is not None:
         return _wrap_decimal(session, nan)
-    return _wrap_decimal(session, _D(0, _compare(left, right), 0))
+    return _wrap_decimal(session, _signed_result(_compare(left, right)))
 
 
 def _m_compare_signal(session: _DecimalSession, self_obj: Any, other: Any, **kwargs: Any) -> Any:
@@ -2067,13 +3101,15 @@ def _m_compare_signal(session: _DecimalSession, self_obj: Any, other: Any, **kwa
     nan = _quiet_nans(left, right, ctx, signaling=True)
     if nan is not None:
         return _wrap_decimal(session, nan)
-    return _wrap_decimal(session, _D(0, _compare(left, right), 0))
+    return _wrap_decimal(session, _signed_result(_compare(left, right)))
 
 
 def _m_compare_total(session: _DecimalSession, self_obj: Any, other: Any, **kwargs: Any) -> Any:
     _optional_context(session, dict(kwargs))
     right = _decimal_of(session, other, method=True)
-    return _wrap_decimal(session, _D(0, _compare_total(_self_decimal(self_obj), right, False), 0))
+    return _wrap_decimal(
+        session, _signed_result(_compare_total(_self_decimal(self_obj), right, False))
+    )
 
 
 def _m_compare_total_mag(
@@ -2081,7 +3117,9 @@ def _m_compare_total_mag(
 ) -> Any:
     _optional_context(session, dict(kwargs))
     right = _decimal_of(session, other, method=True)
-    return _wrap_decimal(session, _D(0, _compare_total(_self_decimal(self_obj), right, True), 0))
+    return _wrap_decimal(
+        session, _signed_result(_compare_total(_self_decimal(self_obj), right, True))
+    )
 
 
 def _m_quantize(
@@ -2133,13 +3171,15 @@ def _m_remainder_near(session: _DecimalSession, self_obj: Any, other: Any, **kwa
     return _wrap_decimal(session, _remainder_near(_self_decimal(self_obj), right, ctx))
 
 
-def _m_same_quantum(session: _DecimalSession, self_obj: Any, other: Any, **kwargs: Any) -> bool:
-    _optional_context(session, dict(kwargs))
-    right = _decimal_of(session, other, method=True)
-    left = _self_decimal(self_obj)
+def _same_quantum(left: _D, right: _D) -> bool:
     if not left.is_finite() or not right.is_finite():
         return (left.is_nan() and right.is_nan()) or (left.is_infinite() and right.is_infinite())
     return left.exp == right.exp
+
+
+def _m_same_quantum(session: _DecimalSession, self_obj: Any, other: Any, **kwargs: Any) -> bool:
+    _optional_context(session, dict(kwargs))
+    return _same_quantum(_self_decimal(self_obj), _decimal_of(session, other, method=True))
 
 
 def _m_number_class(session: _DecimalSession, self_obj: Any, **kwargs: Any) -> str:
@@ -2159,28 +3199,28 @@ def _m_shift(session: _DecimalSession, self_obj: Any, places: Any, **kwargs: Any
     return _wrap_decimal(session, _shift(_self_decimal(self_obj), other, ctx))
 
 
+def _logical_method(
+    session: _DecimalSession, self_obj: Any, other: Any, kwargs: dict, op: str
+) -> Any:
+    ctx = _optional_context(session, dict(kwargs))
+    right = None if other is None else _decimal_of(session, other, method=True)
+    return _wrap_decimal(session, _logical(_self_decimal(self_obj), right, ctx, op))
+
+
 def _m_logical_and(session: _DecimalSession, self_obj: Any, other: Any, **kwargs: Any) -> Any:
-    raise NotImplementedError(
-        "decimal.Decimal.logical_and: the digit-wise logical family arrives in phase P5"
-    )
+    return _logical_method(session, self_obj, other, kwargs, "and")
 
 
 def _m_logical_or(session: _DecimalSession, self_obj: Any, other: Any, **kwargs: Any) -> Any:
-    raise NotImplementedError(
-        "decimal.Decimal.logical_or: the digit-wise logical family arrives in phase P5"
-    )
+    return _logical_method(session, self_obj, other, kwargs, "or")
 
 
 def _m_logical_xor(session: _DecimalSession, self_obj: Any, other: Any, **kwargs: Any) -> Any:
-    raise NotImplementedError(
-        "decimal.Decimal.logical_xor: the digit-wise logical family arrives in phase P5"
-    )
+    return _logical_method(session, self_obj, other, kwargs, "xor")
 
 
 def _m_logical_invert(session: _DecimalSession, self_obj: Any, **kwargs: Any) -> Any:
-    raise NotImplementedError(
-        "decimal.Decimal.logical_invert: the digit-wise logical family arrives in phase P5"
-    )
+    return _logical_method(session, self_obj, None, kwargs, "invert")
 
 
 def _m_maxmin(
@@ -2191,7 +3231,7 @@ def _m_maxmin(
     right = other
     left_value = _decimal_of(session, left, method=True)
     right_value = _decimal_of(session, right, method=True)
-    nan = _quiet_nans(left_value, right_value, ctx, signaling=True)
+    nan = _ignored_nans(left_value, right_value, ctx)
     if nan is not None:
         return _wrap_decimal(session, nan)
     magnitude = mode.endswith("_mag")
@@ -2286,17 +3326,9 @@ def _m_is_subnormal(session: _DecimalSession, self_obj: Any, **kwargs: Any) -> b
     return value.is_finite() and not value.is_zero() and _adjusted(value) < ctx.emin
 
 
-def _refuse_method(name: str) -> Any:
-    def method(session: _DecimalSession, self_obj: Any, *args: Any, **kwargs: Any) -> Any:
-        del session, self_obj, args, kwargs
-        raise NotImplementedError(f"decimal.Decimal.{name} arrives in phase P5")
-
-    return method
-
-
 def _m_from_float(session: _DecimalSession, cls: Any, value: Any) -> Any:
     if isinstance(value, bool) or not isinstance(value, int | float):
-        raise _error("TypeError", "argument must be int or float.")
+        raise _error("TypeError", "argument must be int or float")
     parsed = (
         _D(1 if value < 0 else 0, abs(value), 0)
         if isinstance(value, int)
@@ -2310,7 +3342,10 @@ def _m_from_number(session: _DecimalSession, cls: Any, value: Any) -> Any:
         return _m_from_float(session, cls, value)
     if isinstance(value, _DecInstance):
         return _DecInstance(cls, value.decimal.copy())
-    raise _error("TypeError", f"Cannot convert {value!r} to Decimal")
+    raise _error(
+        "TypeError",
+        f"conversion from {session.interp.type_name(value)} to Decimal is not supported",
+    )
 
 
 _DECIMAL_METHODS: dict[str, Any] = {
@@ -2326,7 +3361,7 @@ _DECIMAL_METHODS: dict[str, Any] = {
     "copy_abs": _m_copy_abs,
     "copy_negate": _m_copy_negate,
     "copy_sign": _m_copy_sign,
-    "exp": _stub("exp"),
+    "exp": _m_exp,
     "fma": _m_fma,
     "is_canonical": _m_is_canonical,
     "is_finite": _m_is_finite,
@@ -2338,9 +3373,9 @@ _DECIMAL_METHODS: dict[str, Any] = {
     "is_snan": _m_is_snan,
     "is_subnormal": _m_is_subnormal,
     "is_zero": _m_is_zero,
-    "ln": _stub("ln"),
-    "log10": _stub("log10"),
-    "logb": _stub("logb"),
+    "ln": _m_ln,
+    "log10": _m_log10,
+    "logb": _m_logb,
     "logical_and": _m_logical_and,
     "logical_invert": _m_logical_invert,
     "logical_or": _m_logical_or,
@@ -2349,15 +3384,15 @@ _DECIMAL_METHODS: dict[str, Any] = {
     "max_mag": _m_max_mag,
     "min": _m_min,
     "min_mag": _m_min_mag,
-    "next_minus": _refuse_method("next_minus"),
-    "next_plus": _refuse_method("next_plus"),
-    "next_toward": _refuse_method("next_toward"),
+    "next_minus": _m_next_minus,
+    "next_plus": _m_next_plus,
+    "next_toward": _m_next_toward,
     "normalize": _m_normalize,
     "number_class": _m_number_class,
     "quantize": _m_quantize,
     "radix": _m_radix,
     "remainder_near": _m_remainder_near,
-    "rotate": _refuse_method("rotate"),
+    "rotate": _m_rotate,
     "same_quantum": _m_same_quantum,
     "scaleb": _m_scaleb,
     "shift": _m_shift,
@@ -2383,73 +3418,141 @@ def _m_ctx_get(session: _DecimalSession, self_obj: Any, name: str) -> Any:
     return getattr(settings, name)
 
 
-def _m_ctx_set(session: _DecimalSession, self_obj: Any, name: str, value: Any) -> None:
-    settings = _ctx_settings(session, self_obj)
-    if name == "prec":
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise _error(
-                "TypeError", f"prec must be an integer, not {session.interp.type_name(value)}"
-            )
-        if not 1 <= value <= MAX_PREC:
-            raise _error("ValueError", "prec must be in [1, MAX_PREC]")
-        settings.prec = value
-    elif name == "rounding":
-        if not isinstance(value, str) or value not in _ROUNDING_MODES:
-            raise _error("TypeError", f"rounding must be one of {', '.join(_ROUNDING_MODES)}")
-        settings.rounding = value
-    elif name == "Emin":
-        settings.emin = value
-    elif name == "Emax":
-        settings.emax = value
-    elif name in ("capitals", "clamp"):
-        setattr(settings, name, int(bool(value)))
-    elif name in ("flags", "traps"):
-        if not isinstance(value, dict):
-            raise _error("TypeError", f"{name} must be a dict")
-        target = getattr(settings, name)
+_ROUNDING_MESSAGE = (
+    "valid values for rounding are:\n"
+    "  [ROUND_CEILING, ROUND_FLOOR, ROUND_UP, ROUND_DOWN,\n"
+    "   ROUND_HALF_UP, ROUND_HALF_DOWN, ROUND_HALF_EVEN,\n"
+    "   ROUND_05UP]"
+)
+_SIGNAL_MESSAGE = (
+    "valid values for signals are:\n"
+    "  [InvalidOperation, FloatOperation, DivisionByZero,\n"
+    "   Overflow, Underflow, Subnormal, Inexact, Rounded,\n"
+    "   Clamped]"
+)
+
+
+def _signal_set(value: Any, *, constructor: bool = False) -> dict[type[DecimalException], int]:
+    """A ``flags=``/``traps=`` value: a list of signals (in the constructor), a signal dict."""
+    if isinstance(value, _SignalDict):
+        return {signal: value._data.get(signal, 0) for signal in _SIGNAL_ORDER}
+    if constructor and isinstance(value, list):
+        chosen: dict[type[DecimalException], int] = dict.fromkeys(_SIGNAL_ORDER, 0)
+        for item in value:
+            signal = _signal_class(item)
+            if signal is None or signal not in _SIGNAL_ORDER:
+                raise MontyExit(EXCEPTION_CLASSES["KeyError"](_SIGNAL_MESSAGE))
+            chosen[signal] = 1
+        return chosen
+    if isinstance(value, dict):
+        if len(value) != len(_SIGNAL_ORDER):
+            raise MontyExit(EXCEPTION_CLASSES["KeyError"]("invalid signal dict"))
+        chosen = {}
         for key, flag in value.items():
             signal = _signal_class(key)
-            if signal is None:
-                raise _error("TypeError", "keys must be decimal conditions")
-            target[signal] = int(bool(flag))
+            if signal is None or signal not in _SIGNAL_ORDER:
+                raise MontyExit(EXCEPTION_CLASSES["KeyError"]("invalid signal dict"))
+            chosen[signal] = int(bool(flag))
+        return {signal: chosen.get(signal, 0) for signal in _SIGNAL_ORDER}
+    raise _error("TypeError", "argument must be a signal dict")
+
+
+def _ctx_integer(value: Any, type_name: Any) -> int:
+    """An integer attribute, with C's ``PyLong_AsSsize_t`` errors."""
+    if isinstance(value, int):
+        if -(2**63) <= value < 2**63:
+            return int(value)
+        raise _error("OverflowError", "Python int too large to convert to C ssize_t")
+    raise _error("TypeError", "an integer is required")
+
+
+def _m_ctx_set(
+    session: _DecimalSession, self_obj: Any, name: str, value: Any, *, constructor: bool = False
+) -> None:
+    settings = _ctx_settings(session, self_obj)
+    if name == "rounding":
+        if not isinstance(value, str) or value not in _ROUNDING_MODES:
+            raise _error("TypeError", _ROUNDING_MESSAGE)
+        settings.rounding = value
+        return
+    if name in ("flags", "traps"):
+        setattr(settings, name, _signal_set(value, constructor=constructor))
+        return
+    number = _ctx_integer(value, session.interp.type_name)
+    if name == "prec":
+        if not 1 <= number <= MAX_PREC:
+            raise _error("ValueError", "valid range for prec is [1, MAX_PREC]")
+        settings.prec = number
+    elif name == "Emin":
+        if not MIN_EMIN <= number <= 0:
+            raise _error("ValueError", "valid range for Emin is [MIN_EMIN, 0]")
+        settings.emin = number
+    elif name == "Emax":
+        if not 0 <= number <= MAX_EMAX:
+            raise _error("ValueError", "valid range for Emax is [0, MAX_EMAX]")
+        settings.emax = number
+    elif name == "capitals":
+        if number not in (0, 1):
+            raise _error("ValueError", "valid values for capitals are 0 or 1")
+        settings.capitals = number
+    elif name == "clamp":
+        if number not in (0, 1):
+            raise _error("ValueError", "valid values for clamp are 0 or 1")
+        settings.clamp = number
     else:
-        raise _error("AttributeError", f"'Context' object has no attribute '{name}'")
+        raise _error("AttributeError", "'decimal.Context' object has no attribute 'x'")
+
+
+#: ``Context()``'s parameters, in order.
+_CONTEXT_FIELDS = ("prec", "rounding", "Emin", "Emax", "capitals", "clamp", "flags", "traps")
 
 
 def _m_ctx_init(session: _DecimalSession, self_obj: Any, *args: Any, **kwargs: Any) -> None:
-    del args
-    settings = self_obj.settings
+    if len(args) > len(_CONTEXT_FIELDS):
+        raise _error("TypeError", f"Context() takes at most 8 arguments ({len(args)} given)")
+    for name, value in zip(_CONTEXT_FIELDS, args, strict=False):
+        if value is not None:
+            _m_ctx_set(session, self_obj, name, value, constructor=True)
     values = dict(kwargs)
-    for key in ("prec", "rounding", "Emin", "Emax", "capitals", "clamp", "flags", "traps"):
-        if key in values:
-            _m_ctx_set(session, self_obj, key, values.pop(key))
-    for key in values:
-        raise _error("TypeError", f"Context() got an unexpected keyword argument '{key}'")
-    del settings
+    for name in _CONTEXT_FIELDS:
+        if name in values:
+            value = values.pop(name)
+            if value is not None:
+                _m_ctx_set(session, self_obj, name, value, constructor=True)
+    for name in values:
+        raise _error("TypeError", f"Context() got an unexpected keyword argument '{name}'")
 
 
 def _m_ctx_new(session: _DecimalSession, cls: Any, *args: Any, **kwargs: Any) -> Any:
-    base = None
-    if args:
-        if len(args) > 1:
-            raise _error("TypeError", "Context() takes at most 1 positional argument")
-        base = args[0]
-        if not isinstance(base, _CtxInstance):
-            raise _error("TypeError", "argument must be a Context instance")
-    settings = base.settings.copy() if base is not None else _Context()
+    settings = session.default_settings.copy()
+    settings.flags = dict.fromkeys(_SIGNAL_ORDER, 0)
     instance = _CtxInstance(cls, settings)
-    _m_ctx_init(session, instance, **kwargs)
+    _m_ctx_init(session, instance, *args, **kwargs)
     return instance
+
+
+#: The order ``Context.__repr__`` lists conditions in, as ``_decimal`` prints them.
+_REPR_ORDER = (
+    Clamped,
+    InvalidOperation,
+    DivisionByZero,
+    Inexact,
+    FloatOperation,
+    Overflow,
+    Rounded,
+    Subnormal,
+    Underflow,
+)
 
 
 def _m_ctx_repr(session: _DecimalSession, self_obj: Any) -> str:
     settings = _ctx_settings(session, self_obj)
-    traps = {key.__name__: bool(value) for key, value in settings.traps.items() if value}
-    flags = {key.__name__: bool(value) for key, value in settings.flags.items() if value}
+    flags = ", ".join(signal.__name__ for signal in _REPR_ORDER if settings.flags.get(signal))
+    traps = ", ".join(signal.__name__ for signal in _REPR_ORDER if settings.traps.get(signal))
     return (
         f"Context(prec={settings.prec}, rounding={settings.rounding}, Emin={settings.emin}, "
         f"Emax={settings.emax}, capitals={settings.capitals}, clamp={settings.clamp}, "
-        f"flags={flags}, traps={traps})"
+        f"flags=[{flags}], traps=[{traps}])"
     )
 
 
@@ -2472,11 +3575,13 @@ def _m_ctx_copy(session: _DecimalSession, self_obj: Any) -> Any:
 
 
 def _m_ctx_create_decimal(
-    session: _DecimalSession, self_obj: Any, value: Any = 0, **kwargs: Any
+    session: _DecimalSession, self_obj: Any, *args: Any, **kwargs: Any
 ) -> Any:
     if kwargs:
-        name = next(iter(kwargs))
-        raise _error("TypeError", f"create_decimal() got an unexpected keyword argument '{name}'")
+        raise _error("TypeError", "Context.create_decimal() takes no keyword arguments")
+    if len(args) > 1:
+        raise _error("TypeError", f"create_decimal expected at most 1 argument, got {len(args)}")
+    value = args[0] if args else 0
     settings = _ctx_settings(session, self_obj)
     return _wrap_decimal(session, _fix(_parse_number(session, value, settings), settings))
 
@@ -2484,7 +3589,7 @@ def _m_ctx_create_decimal(
 def _m_ctx_create_decimal_from_float(session: _DecimalSession, self_obj: Any, value: Any) -> Any:
     settings = _ctx_settings(session, self_obj)
     if isinstance(value, bool) or not isinstance(value, int | float):
-        raise _error("TypeError", "argument must be int or float.")
+        raise _error("TypeError", "argument must be int or float")
     parsed = (
         _D(1 if value < 0 else 0, abs(value), 0)
         if isinstance(value, int)
@@ -2551,9 +3656,14 @@ def _m_ctx_divide_int(session: _DecimalSession, self_obj: Any, x: Any, y: Any) -
 def _m_ctx_power(
     session: _DecimalSession, self_obj: Any, x: Any, y: Any, modulo: Any = None
 ) -> Any:
-    if modulo is not None:
-        raise NotImplementedError("decimal.Context.power with a modulus arrives in phase P5")
-    return _ctx_binary(session, self_obj, _power, x, y)
+    settings = _ctx_settings(session, self_obj)
+    base = _decimal_of(session, x, method=True)
+    exponent = _decimal_of(session, y, method=True)
+    if modulo is None:
+        return _wrap_decimal(session, _power(base, exponent, settings))
+    return _wrap_decimal(
+        session, _power_modulo(base, exponent, _decimal_of(session, modulo, method=True), settings)
+    )
 
 
 def _m_ctx_abs(session: _DecimalSession, self_obj: Any, value: Any) -> Any:
@@ -2628,6 +3738,11 @@ def _m_ctx_to_integral_exact(
     )
 
 
+def _signed_result(value: int) -> _D:
+    """A small signed integer as a ``Decimal``, used by the ``compare*`` methods."""
+    return _D(1 if value < 0 else 0, abs(value), 0)
+
+
 def _m_ctx_compare(
     session: _DecimalSession, self_obj: Any, x: Any, y: Any, signal: bool = False
 ) -> Any:
@@ -2637,7 +3752,7 @@ def _m_ctx_compare(
     nan = _quiet_nans(left, right, settings, signaling=signal)
     if nan is not None:
         return _wrap_decimal(session, nan)
-    return _wrap_decimal(session, _D(0, _compare(left, right), 0))
+    return _wrap_decimal(session, _signed_result(_compare(left, right)))
 
 
 def _m_ctx_compare_signal(session: _DecimalSession, self_obj: Any, x: Any, y: Any) -> Any:
@@ -2690,25 +3805,253 @@ def _m_ctx_shift(session: _DecimalSession, self_obj: Any, x: Any, y: Any) -> Any
     )
 
 
+def _m_ctx_exp(session: _DecimalSession, self_obj: Any, value: Any) -> Any:
+    return _ctx_unary(session, self_obj, _exp_value, value)
+
+
+def _m_ctx_ln(session: _DecimalSession, self_obj: Any, value: Any) -> Any:
+    return _ctx_unary(session, self_obj, _ln_value, value)
+
+
+def _m_ctx_log10(session: _DecimalSession, self_obj: Any, value: Any) -> Any:
+    return _ctx_unary(session, self_obj, _log10_value, value)
+
+
+def _m_ctx_logb(session: _DecimalSession, self_obj: Any, value: Any) -> Any:
+    return _ctx_unary(session, self_obj, _logb_value, value)
+
+
+def _m_ctx_next_minus(session: _DecimalSession, self_obj: Any, value: Any) -> Any:
+    settings = _ctx_settings(session, self_obj)
+    return _wrap_decimal(
+        session, _next_value(_decimal_of(session, value, method=True), settings, down=True)
+    )
+
+
+def _m_ctx_next_plus(session: _DecimalSession, self_obj: Any, value: Any) -> Any:
+    settings = _ctx_settings(session, self_obj)
+    return _wrap_decimal(
+        session, _next_value(_decimal_of(session, value, method=True), settings, down=False)
+    )
+
+
+def _m_ctx_next_toward(session: _DecimalSession, self_obj: Any, x: Any, y: Any) -> Any:
+    settings = _ctx_settings(session, self_obj)
+    return _wrap_decimal(
+        session,
+        _next_toward_value(
+            _decimal_of(session, x, method=True), _decimal_of(session, y, method=True), settings
+        ),
+    )
+
+
+def _m_ctx_rotate(session: _DecimalSession, self_obj: Any, x: Any, y: Any) -> Any:
+    settings = _ctx_settings(session, self_obj)
+    return _wrap_decimal(
+        session,
+        _rotate(
+            _decimal_of(session, x, method=True), _decimal_of(session, y, method=True), settings
+        ),
+    )
+
+
+def _m_ctx_logical_and(session: _DecimalSession, self_obj: Any, x: Any, y: Any) -> Any:
+    return _ctx_logical(session, self_obj, x, y, "and")
+
+
+def _m_ctx_logical_or(session: _DecimalSession, self_obj: Any, x: Any, y: Any) -> Any:
+    return _ctx_logical(session, self_obj, x, y, "or")
+
+
+def _m_ctx_logical_xor(session: _DecimalSession, self_obj: Any, x: Any, y: Any) -> Any:
+    return _ctx_logical(session, self_obj, x, y, "xor")
+
+
+def _m_ctx_logical_invert(session: _DecimalSession, self_obj: Any, value: Any) -> Any:
+    settings = _ctx_settings(session, self_obj)
+    return _wrap_decimal(
+        session, _logical(_decimal_of(session, value, method=True), None, settings, "invert")
+    )
+
+
+def _ctx_logical(session: _DecimalSession, self_obj: Any, x: Any, y: Any, op: str) -> Any:
+    settings = _ctx_settings(session, self_obj)
+    return _wrap_decimal(
+        session,
+        _logical(
+            _decimal_of(session, x, method=True),
+            _decimal_of(session, y, method=True),
+            settings,
+            op,
+        ),
+    )
+
+
+def _m_ctx_compare_total(session: _DecimalSession, self_obj: Any, x: Any, y: Any) -> Any:
+    settings = _ctx_settings(session, self_obj)
+    left = _decimal_of(session, x, method=True)
+    right = _decimal_of(session, y, method=True)
+    nan = _quiet_nans(left, right, settings)
+    if nan is not None:
+        return _wrap_decimal(session, nan)
+    return _wrap_decimal(session, _signed_result(_compare_total(left, right, False)))
+
+
+def _m_ctx_compare_total_mag(session: _DecimalSession, self_obj: Any, x: Any, y: Any) -> Any:
+    settings = _ctx_settings(session, self_obj)
+    left = _decimal_of(session, x, method=True)
+    right = _decimal_of(session, y, method=True)
+    nan = _quiet_nans(left, right, settings)
+    if nan is not None:
+        return _wrap_decimal(session, nan)
+    return _wrap_decimal(session, _signed_result(_compare_total(left, right, True)))
+
+
+def _ctx_predicate(session: _DecimalSession, self_obj: Any, value: Any, name: str) -> bool:
+    settings = _ctx_settings(session, self_obj)
+    parsed = _decimal_of(session, value, method=True)
+    if name == "is_canonical":
+        return True
+    if name == "is_finite":
+        return parsed.is_finite()
+    if name == "is_infinite":
+        return parsed.is_infinite()
+    if name == "is_nan":
+        return parsed.is_nan()
+    if name == "is_qnan":
+        return parsed.kind == "n"
+    if name == "is_snan":
+        return parsed.is_snan()
+    if name == "is_signed":
+        return bool(parsed.sign)
+    if name == "is_zero":
+        return parsed.is_zero()
+    if name == "is_normal":
+        return parsed.is_finite() and not parsed.is_zero() and _adjusted(parsed) >= settings.emin
+    return parsed.is_finite() and not parsed.is_zero() and _adjusted(parsed) < settings.emin
+
+
+def _m_ctx_is_canonical(session: _DecimalSession, self_obj: Any, value: Any) -> bool:
+    return _ctx_predicate(session, self_obj, value, "is_canonical")
+
+
+def _m_ctx_is_finite(session: _DecimalSession, self_obj: Any, value: Any) -> bool:
+    return _ctx_predicate(session, self_obj, value, "is_finite")
+
+
+def _m_ctx_is_infinite(session: _DecimalSession, self_obj: Any, value: Any) -> bool:
+    return _ctx_predicate(session, self_obj, value, "is_infinite")
+
+
+def _m_ctx_is_nan(session: _DecimalSession, self_obj: Any, value: Any) -> bool:
+    return _ctx_predicate(session, self_obj, value, "is_nan")
+
+
+def _m_ctx_is_qnan(session: _DecimalSession, self_obj: Any, value: Any) -> bool:
+    return _ctx_predicate(session, self_obj, value, "is_qnan")
+
+
+def _m_ctx_is_snan(session: _DecimalSession, self_obj: Any, value: Any) -> bool:
+    return _ctx_predicate(session, self_obj, value, "is_snan")
+
+
+def _m_ctx_is_signed(session: _DecimalSession, self_obj: Any, value: Any) -> bool:
+    return _ctx_predicate(session, self_obj, value, "is_signed")
+
+
+def _m_ctx_is_zero(session: _DecimalSession, self_obj: Any, value: Any) -> bool:
+    return _ctx_predicate(session, self_obj, value, "is_zero")
+
+
+def _m_ctx_is_normal(session: _DecimalSession, self_obj: Any, value: Any) -> bool:
+    return _ctx_predicate(session, self_obj, value, "is_normal")
+
+
+def _m_ctx_is_subnormal(session: _DecimalSession, self_obj: Any, value: Any) -> bool:
+    return _ctx_predicate(session, self_obj, value, "is_subnormal")
+
+
+def _m_ctx_canonical(session: _DecimalSession, self_obj: Any, value: Any) -> Any:
+    if not isinstance(value, _DecInstance):
+        raise _error("TypeError", "argument must be a Decimal")
+    return value
+
+
+def _m_ctx_same_quantum(session: _DecimalSession, self_obj: Any, x: Any, y: Any) -> bool:
+    return _same_quantum(
+        _decimal_of(session, x, method=True), _decimal_of(session, y, method=True)
+    )
+
+
+def _m_ctx_number_class(session: _DecimalSession, self_obj: Any, value: Any) -> str:
+    settings = _ctx_settings(session, self_obj)
+    return _number_class(_decimal_of(session, value, method=True), settings)
+
+
+def _m_ctx_to_sci_string(session: _DecimalSession, self_obj: Any, value: Any) -> str:
+    settings = _ctx_settings(session, self_obj)
+    return _to_string(_decimal_of(session, value, method=True), settings)
+
+
+def _m_ctx_to_eng_string(session: _DecimalSession, self_obj: Any, value: Any) -> str:
+    settings = _ctx_settings(session, self_obj)
+    return _to_string(_decimal_of(session, value, method=True), settings, eng=True)
+
+
+def _m_ctx_apply(session: _DecimalSession, self_obj: Any, value: Any) -> Any:
+    settings = _ctx_settings(session, self_obj)
+    return _wrap_decimal(session, _fix(_decimal_of(session, value, method=True), settings))
+
+
+def _m_ctx_radix(session: _DecimalSession, self_obj: Any) -> Any:
+    return _wrap_decimal(session, _D(0, 10, 0))
+
+
+def _m_ctx_clear_traps(session: _DecimalSession, self_obj: Any) -> None:
+    settings = _ctx_settings(session, self_obj)
+    settings.traps = dict.fromkeys(_SIGNAL_ORDER, 0)
+
+
 def _m_ctx_maxmin(session: _DecimalSession, self_obj: Any, x: Any, y: Any, mode: str) -> Any:
     settings = _ctx_settings(session, self_obj)
     left = _decimal_of(session, x, method=True)
     right = _decimal_of(session, y, method=True)
-    nan = _quiet_nans(left, right, settings, signaling=True)
+    nan = _ignored_nans(left, right, settings)
     if nan is not None:
         return _wrap_decimal(session, nan)
-    ordering = _compare(left, right)
+    ordering = (
+        _compare_total(left, right, True) if mode.endswith("_mag") else _compare(left, right)
+    )
     if ordering == 0:
         ordering = _compare_total(left, right, False)
     if mode.startswith("max"):
-        chosen = right if ordering > 0 else left
-    else:
         chosen = right if ordering < 0 else left
+    else:
+        chosen = right if ordering > 0 else left
     return _wrap_decimal(session, _fix(chosen, settings))
 
 
 _CONTEXT_METHODS: dict[str, Any] = {
     "Etiny": _m_ctx_etiny,
+    "_apply": _m_ctx_apply,
+    "clear_traps": _m_ctx_clear_traps,
+    "radix": _m_ctx_radix,
+    "canonical": _m_ctx_canonical,
+    "same_quantum": _m_ctx_same_quantum,
+    "number_class": _m_ctx_number_class,
+    "to_sci_string": _m_ctx_to_sci_string,
+    "to_eng_string": _m_ctx_to_eng_string,
+    "to_integral": _m_ctx_to_integral_value,
+    "is_canonical": _m_ctx_is_canonical,
+    "is_finite": _m_ctx_is_finite,
+    "is_infinite": _m_ctx_is_infinite,
+    "is_nan": _m_ctx_is_nan,
+    "is_qnan": _m_ctx_is_qnan,
+    "is_snan": _m_ctx_is_snan,
+    "is_signed": _m_ctx_is_signed,
+    "is_zero": _m_ctx_is_zero,
+    "is_normal": _m_ctx_is_normal,
+    "is_subnormal": _m_ctx_is_subnormal,
     "Etop": _m_ctx_etop,
     "clear_flags": _m_ctx_clear_flags,
     "copy": _m_ctx_copy,
@@ -2742,22 +4085,22 @@ _CONTEXT_METHODS: dict[str, Any] = {
     "shift": _m_ctx_shift,
     "max": lambda session, self_obj, x, y: _m_ctx_maxmin(session, self_obj, x, y, "max"),
     "min": lambda session, self_obj, x, y: _m_ctx_maxmin(session, self_obj, x, y, "min"),
-    "exp": _refuse_method("Context.exp"),
-    "ln": _refuse_method("Context.ln"),
-    "log10": _refuse_method("Context.log10"),
-    "logb": _refuse_method("Context.logb"),
-    "logical_and": _refuse_method("Context.logical_and"),
-    "logical_or": _refuse_method("Context.logical_or"),
-    "logical_xor": _refuse_method("Context.logical_xor"),
-    "logical_invert": _refuse_method("Context.logical_invert"),
-    "next_minus": _refuse_method("Context.next_minus"),
-    "next_plus": _refuse_method("Context.next_plus"),
-    "next_toward": _refuse_method("Context.next_toward"),
-    "rotate": _refuse_method("Context.rotate"),
-    "compare_total": _refuse_method("Context.compare_total"),
-    "compare_total_mag": _refuse_method("Context.compare_total_mag"),
-    "max_mag": _refuse_method("Context.max_mag"),
-    "min_mag": _refuse_method("Context.min_mag"),
+    "exp": _m_ctx_exp,
+    "ln": _m_ctx_ln,
+    "log10": _m_ctx_log10,
+    "logb": _m_ctx_logb,
+    "logical_and": _m_ctx_logical_and,
+    "logical_or": _m_ctx_logical_or,
+    "logical_xor": _m_ctx_logical_xor,
+    "logical_invert": _m_ctx_logical_invert,
+    "next_minus": _m_ctx_next_minus,
+    "next_plus": _m_ctx_next_plus,
+    "next_toward": _m_ctx_next_toward,
+    "rotate": _m_ctx_rotate,
+    "compare_total": _m_ctx_compare_total,
+    "compare_total_mag": _m_ctx_compare_total_mag,
+    "max_mag": lambda session, self_obj, x, y: _m_ctx_maxmin(session, self_obj, x, y, "max_mag"),
+    "min_mag": lambda session, self_obj, x, y: _m_ctx_maxmin(session, self_obj, x, y, "min_mag"),
 }
 
 
@@ -2794,9 +4137,233 @@ class _AsTuple(DecimalTuple):
     __slots__ = ()
 
 
+#: Each ``Decimal`` method's arguments: the keyword names, in order, that C ``_decimal`` accepts,
+#: how many of them are required, and how many may be given positionally.
+_METHOD_ARGUMENTS: dict[str, tuple[tuple[str, ...], int, int]] = {
+    "compare": (("other",), 1, 2),
+    "compare_signal": (("other",), 1, 2),
+    "compare_total": (("other",), 1, 2),
+    "compare_total_mag": (("other",), 1, 2),
+    "copy_sign": (("other",), 1, 2),
+    "logical_and": (("other",), 1, 2),
+    "logical_or": (("other",), 1, 2),
+    "logical_xor": (("other",), 1, 2),
+    "max": (("other",), 1, 2),
+    "max_mag": (("other",), 1, 2),
+    "min": (("other",), 1, 2),
+    "min_mag": (("other",), 1, 2),
+    "next_toward": (("other",), 1, 2),
+    "remainder_near": (("other",), 1, 2),
+    "rotate": (("other",), 1, 2),
+    "same_quantum": (("other", "context"), 1, 2),
+    "scaleb": (("other",), 1, 2),
+    "shift": (("other",), 1, 2),
+    "quantize": (("exp", "rounding", "context"), 1, 3),
+    "fma": (("other", "third", "context"), 2, 3),
+    "to_integral": (("rounding", "context"), 0, 2),
+    "to_integral_exact": (("rounding", "context"), 0, 2),
+    "to_integral_value": (("rounding", "context"), 0, 2),
+    "__round__": (("ndigits", "context"), 0, 2),
+    "__format__": (("spec", "override"), 0, 2),
+    "__deepcopy__": (("memo",), 1, 1),
+}
+
+#: The methods that take only an optional ``context``.
+_CONTEXT_ARGUMENT_METHODS = frozenset(
+    {
+        "canonical",
+        "exp",
+        "is_normal",
+        "is_subnormal",
+        "ln",
+        "log10",
+        "logb",
+        "logical_invert",
+        "next_minus",
+        "next_plus",
+        "normalize",
+        "number_class",
+        "sqrt",
+        "to_eng_string",
+    }
+)
+
+
+def _bind_method(
+    name: str, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> tuple[list[Any], dict[str, Any]]:
+    """Bind one ``Decimal`` method call the way C ``_decimal`` does, with its error wording."""
+    if name in _CONTEXT_ARGUMENT_METHODS:
+        names, required, maximum = ("context",), 0, 1
+    elif name in _METHOD_ARGUMENTS:
+        names, required, maximum = _METHOD_ARGUMENTS[name]
+    else:
+        if args or kwargs:
+            raise _error("TypeError", f"Decimal.{name}() takes no arguments ({len(args)} given)")
+        return [], {}
+    if len(args) > maximum:
+        plural = "" if maximum == 1 else "s"
+        raise _error(
+            "TypeError", f"{name}() takes at most {maximum} argument{plural} ({len(args)} given)"
+        )
+    supplied: dict[str, Any] = {}
+    for index, parameter in enumerate(names):
+        if index < len(args):
+            if parameter in kwargs:
+                raise _error(
+                    "TypeError", f"{name}() got multiple values for argument '{parameter}'"
+                )
+            supplied[parameter] = args[index]
+        elif parameter in kwargs:
+            supplied[parameter] = kwargs[parameter]
+    for parameter in list(kwargs):
+        if parameter not in names:
+            raise _error("TypeError", f"{name}() got an unexpected keyword argument '{parameter}'")
+    for index, parameter in enumerate(names[:required]):
+        if parameter not in supplied:
+            raise _error(
+                "TypeError", f"{name}() missing required argument '{parameter}' (pos {index + 1})"
+            )
+    positional = [
+        supplied[parameter]
+        for parameter in names
+        if parameter != "context" and parameter in supplied
+    ]
+    while len(positional) > required and positional[-1] is None:
+        positional.pop()
+    extra = {"context": supplied["context"]} if "context" in supplied else {}
+    return positional, extra
+
+
+#: ``Context`` methods that take no arguments, one, or two.
+_CONTEXT_NO_ARGS = frozenset({"Etiny", "Etop", "clear_flags", "clear_traps", "copy", "radix"})
+_CONTEXT_UNARY = frozenset(
+    {
+        "_apply",
+        "abs",
+        "canonical",
+        "copy_abs",
+        "copy_negate",
+        "copy_decimal",
+        "exp",
+        "is_canonical",
+        "is_finite",
+        "is_infinite",
+        "is_nan",
+        "is_normal",
+        "is_qnan",
+        "is_signed",
+        "is_snan",
+        "is_subnormal",
+        "is_zero",
+        "ln",
+        "log10",
+        "logb",
+        "logical_invert",
+        "minus",
+        "next_minus",
+        "next_plus",
+        "normalize",
+        "number_class",
+        "plus",
+        "sqrt",
+        "to_eng_string",
+        "to_sci_string",
+    }
+)
+_CONTEXT_TWICE = frozenset(
+    {
+        "add",
+        "compare",
+        "compare_signal",
+        "compare_total",
+        "compare_total_mag",
+        "copy_sign",
+        "divide",
+        "divide_int",
+        "divmod",
+        "logical_and",
+        "logical_or",
+        "logical_xor",
+        "max",
+        "max_mag",
+        "min",
+        "min_mag",
+        "multiply",
+        "next_toward",
+        "remainder",
+        "remainder_near",
+        "rotate",
+        "scaleb",
+        "shift",
+        "subtract",
+    }
+)
+_CONTEXT_THRICE = frozenset(
+    {"fma", "quantize", "to_integral", "to_integral_exact", "to_integral_value"}
+)
+
+
+def _bind_context_method(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> list[Any]:
+    """Bind a ``Context`` method's positional arguments, with C ``_decimal``'s wording."""
+    if name == "power":
+        names = ("a", "b", "modulo")
+        supplied: dict[str, Any] = {}
+        for index, parameter in enumerate(names):
+            if index < len(args):
+                supplied[parameter] = args[index]
+            elif parameter in kwargs:
+                supplied[parameter] = kwargs[parameter]
+        for parameter in kwargs:
+            if parameter not in names:
+                raise _error(
+                    "TypeError", f"power() got an unexpected keyword argument '{parameter}'"
+                )
+        for index, parameter in enumerate(names[:2]):
+            if parameter not in supplied:
+                raise _error(
+                    "TypeError",
+                    f"power() missing required argument '{parameter}' (pos {index + 1})",
+                )
+        if len(args) > 3:
+            raise _error("TypeError", f"power() takes at most 3 arguments ({len(args)} given)")
+        ordered = [supplied["a"], supplied["b"]]
+        if "modulo" in supplied:
+            ordered.append(supplied["modulo"])
+        return ordered
+    if name in _CONTEXT_NO_ARGS:
+        if args:
+            raise _error("TypeError", f"Context.{name}() takes no arguments ({len(args)} given)")
+        return []
+    if name in _CONTEXT_UNARY:
+        required, maximum = 1, 1
+    elif name in _CONTEXT_TWICE:
+        required, maximum = 2, 2
+    elif name == "fma":
+        required, maximum = 3, 3
+    elif name in _CONTEXT_THRICE:
+        required, maximum = (2, 3) if name == "quantize" else (1, 3)
+    else:
+        return list(args)
+    if len(args) < required:
+        plural = "" if required == 1 else "s"
+        raise _error(
+            "TypeError",
+            f"{name}() takes exactly {required} positional argument{plural} ({len(args)} given)",
+        )
+    if len(args) > maximum:
+        plural = "" if maximum == 1 else "s"
+        raise _error(
+            "TypeError", f"{name}() takes at most {maximum} argument{plural} ({len(args)} given)"
+        )
+    return list(args)
+
+
 def _bound_table(
     session: _DecimalSession, table: dict[str, Any], owner: str, forward: Any
 ) -> dict[str, Any]:
+    """The `__getattr__` that serves ``owner``'s methods from ``table``."""
+
     def lookup(instance: Any, name: Any) -> Any:
         if not isinstance(name, str):
             raise _error(
@@ -2804,14 +4371,33 @@ def _bound_table(
             )
         method = table.get(name)
         if method is None:
-            raise _error("AttributeError", f"'{owner}' object has no attribute '{name}'")
+            qualifier = "decimal."
+            raise _error(
+                "AttributeError", f"'{qualifier}{owner}' object has no attribute '{name}'"
+            )
 
         def call(*args: Any, **kwargs: Any) -> Any:
-            return method(session, instance, *args, **kwargs)
+            if owner == "Decimal":
+                bound, extra = _bind_method(name, args, kwargs)
+                return method(session, instance, *bound, **extra)
+            if name in ("create_decimal", "create_decimal_from_float"):
+                return method(session, instance, *args, **kwargs)
+            bound = _bind_context_method(name, args, kwargs)
+            return method(session, instance, *bound)
 
         return NativeFunction(name, call)
 
     return {"__getattr__": NativeFunction("__getattr__", lookup), **forward}
+
+
+def _readonly_attribute(name: str) -> None:
+    raise _error(
+        "AttributeError", f"attribute '{name}' of 'decimal.Decimal' objects is not writable"
+    )
+
+
+def _m_reduce(session: _DecimalSession, self_obj: Any) -> Any:
+    return (session.decimal_class, (_to_string(_self_decimal(self_obj), session.context),))
 
 
 def _bind(session: _DecimalSession, func: Any) -> Any:
@@ -2862,12 +4448,17 @@ def _build_decimal_classes(session: _DecimalSession, object_class: Any) -> None:
         "__round__": _bind(session, _m_round),
         "__float__": _bind(session, _m_float),
         "__complex__": _bind(session, _m_complex),
-        "__copy__": _bind(session, _m_conjugate),
-        "__deepcopy__": lambda *args: args[1],
-        "real": property(fget=NativeFunction("real", lambda instance: instance)),
-        "imag": property(
-            fget=NativeFunction("imag", lambda instance: _wrap_decimal(session, _D(0, 0, 0)))
+        "__copy__": NativeFunction("__copy__", lambda instance: instance),
+        "__deepcopy__": NativeFunction("__deepcopy__", lambda instance, memo: instance),
+        "real": property(
+            fget=NativeFunction("real", lambda instance: instance),
+            fset=NativeFunction("real", lambda instance, value: _readonly_attribute("real")),
         ),
+        "imag": property(
+            fget=NativeFunction("imag", lambda instance: _wrap_decimal(session, _D(0, 0, 0))),
+            fset=NativeFunction("imag", lambda instance, value: _readonly_attribute("imag")),
+        ),
+        "__reduce__": _bind(session, _m_reduce),
     }
     decimal_class = SandboxClass("Decimal", "Decimal", (object_class,), namespace, session.interp)
     decimal_class.namespace["from_float"] = classmethod(_bind(session, _m_from_float))
@@ -2876,13 +4467,21 @@ def _build_decimal_classes(session: _DecimalSession, object_class: Any) -> None:
         decimal_class.namespace[name] = method
     session.decimal_class = decimal_class
 
+    def set_attribute(instance: Any, name: Any, value: Any) -> None:
+        if name not in _CONTEXT_FIELDS:
+            raise _error("AttributeError", f"'decimal.Context' object has no attribute '{name}'")
+        _m_ctx_set(session, instance, name, value)
+
     context_namespace: dict[str, Any] = {
         "__new__": _bind(session, _m_ctx_new),
+        "__setattr__": NativeFunction("__setattr__", set_attribute),
         "__init__": _bind(session, _m_ctx_init),
         "__repr__": _bind(session, _m_ctx_repr),
         "__str__": _bind(session, _m_ctx_repr),
-        "__copy__": _bind(session, _m_ctx_copy),
-        "__deepcopy__": _bind(session, _m_ctx_copy),
+        "__copy__": NativeFunction("__copy__", lambda instance: _m_ctx_copy(session, instance)),
+        "__deepcopy__": NativeFunction(
+            "__deepcopy__", lambda instance, memo: _m_ctx_copy(session, instance)
+        ),
         "prec": property(
             fget=NativeFunction("prec", lambda instance: _m_ctx_get(session, instance, "prec")),
             fset=NativeFunction(
@@ -2988,7 +4587,7 @@ def _m_local_init(session: _DecimalSession, self_obj: Any, ctx: Any = None) -> N
     elif isinstance(ctx, _CtxInstance):
         settings = ctx.settings.copy()
     else:
-        raise _error("TypeError", "argument must be a Context instance or None")
+        raise _error("TypeError", "optional argument must be a context")
     self_obj.manager.settings = settings
 
 
@@ -3012,25 +4611,41 @@ def _m_local_exit(session: _DecimalSession, self_obj: Any, *args: Any) -> None:
     return None
 
 
-def _m_getcontext(session: _DecimalSession) -> Any:
+def _m_getcontext(session: _DecimalSession, *args: Any) -> Any:
+    if args:
+        raise _error("TypeError", f"_decimal.getcontext() takes no arguments ({len(args)} given)")
     if session.current is None:
         session.current = _CtxInstance(session.context_class, session.context)
     return session.current
 
 
-def _m_setcontext(session: _DecimalSession, ctx: Any) -> None:
+def _m_setcontext(session: _DecimalSession, *args: Any) -> None:
+    if not args:
+        raise _error("TypeError", "_decimal.setcontext() takes exactly one argument (0 given)")
+    if len(args) > 1:
+        raise _error(
+            "TypeError", f"_decimal.setcontext() takes exactly one argument ({len(args)} given)"
+        )
+    ctx = args[0]
     if not isinstance(ctx, _CtxInstance):
-        raise _error("TypeError", "argument must be a Context instance")
+        raise _error("TypeError", "argument must be a context")
+    if any(ctx is template for template in session.templates):
+        # A template is installed as a copy, so it stays unchanged.
+        ctx = _CtxInstance(session.context_class, ctx.settings.copy())
     session.context = ctx.settings
     session.current = ctx
     return None
 
 
-def _m_localcontext(session: _DecimalSession, *args: Any) -> Any:
+def _m_localcontext(session: _DecimalSession, *args: Any, **kwargs: Any) -> Any:
+    if len(args) > 1:
+        raise _error("TypeError", f"localcontext() takes at most 1 argument ({len(args)} given)")
     manager = _LocalManager(session.context.copy())
     instance = _LocalInstance(session.local_class, manager)
-    if args:
+    if args and args[0] is not None:
         _m_local_init(session, instance, args[0])
+    if kwargs:
+        _m_ctx_init(session, _CtxInstance(session.context_class, manager.settings), **kwargs)
     return instance
 
 
@@ -3041,7 +4656,7 @@ def _m_ieee_context(session: _DecimalSession, bits: Any) -> Any:
             f"'{session.interp.type_name(bits)}' object cannot be interpreted as an integer",
         )
     if bits not in (32, 64, 128, 256):
-        raise ValueError(f"argument must be '32', '64', '128', or '256', not {bits}")
+        raise _error("ValueError", "argument must be a multiple of 32, with a maximum of 512")
     table = {
         32: (7, -95, 96),
         64: (16, -383, 384),
@@ -3107,6 +4722,8 @@ def build_decimal(interp: Any) -> SandboxModule:
     }
     for name, signal in _SIGNAL_CLASSES.items():
         attrs[name] = signal
+    session.default_settings = attrs["DefaultContext"].settings
+    session.templates = (attrs["DefaultContext"], attrs["BasicContext"], attrs["ExtendedContext"])
     return module("decimal", attrs)
 
 
@@ -3190,6 +4807,8 @@ def _positional(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> tup
 
 def _decimal_float(value: Any) -> float:
     parsed: _D = value.decimal
+    if parsed.is_snan():
+        raise _error("ValueError", "cannot convert signaling NaN to float")
     if parsed.is_nan():
         return float("nan")
     if parsed.is_infinite():
@@ -3589,10 +5208,11 @@ def _copysign(session: _MathSession, args: Any, kwargs: Any) -> float:
 
 
 def _isclose(session: _MathSession, args: Any, kwargs: Any) -> bool:
-    name = "isclose"
     extra = dict(kwargs)
     rel_tol = extra.pop("rel_tol", 1e-9)
     abs_tol = extra.pop("abs_tol", 0.0)
+    # `a` and `b` are positional-or-keyword, like CPython's `math.isclose`.
+    named = [extra.pop("a", _MISSING), extra.pop("b", _MISSING)]
     if extra:
         raise _error(
             "TypeError", f"isclose() got an unexpected keyword argument '{next(iter(extra))}'"
@@ -3601,14 +5221,20 @@ def _isclose(session: _MathSession, args: Any, kwargs: Any) -> bool:
         raise _error(
             "TypeError", f"isclose() takes at most 2 positional arguments ({len(args)} given)"
         )
-    if len(args) < 2:
-        missing = "a" if not args else "b"
-        raise _error(
-            "TypeError", f"isclose() missing required argument '{missing}' (pos {len(args) + 1})"
-        )
-    del name
-    left = _float_arg(session, args[0])
-    right = _float_arg(session, args[1])
+    operands: list[Any] = []
+    for position, (label, value) in enumerate(zip(("a", "b"), named, strict=True)):
+        if position < len(args):
+            if value is not _MISSING:
+                raise _error("TypeError", f"isclose() got multiple values for argument '{label}'")
+            operands.append(args[position])
+        elif value is not _MISSING:
+            operands.append(value)
+        else:
+            raise _error(
+                "TypeError", f"isclose() missing required argument '{label}' (pos {position + 1})"
+            )
+    left = _float_arg(session, operands[0])
+    right = _float_arg(session, operands[1])
     relative = _float_arg(session, rel_tol)
     absolute = _float_arg(session, abs_tol)
     if relative < 0.0 or absolute < 0.0:
@@ -3680,10 +5306,15 @@ def _nextafter(session: _MathSession, args: Any, kwargs: Any) -> float:
     target = _float_arg(session, args[1])
     if steps is _MISSING or steps is None:
         return _libm.nextafter(start, target)
-    count = _int_arg(session, steps)
+    # `steps` goes through `__index__` and saturates: any count past `u64` already covers every
+    # float between the two arguments.
+    if isinstance(steps, SandboxInstance):
+        count = session.interp.index_of(steps)
+    else:
+        count = _int_arg(session, steps)
     if count < 0:
         raise _error("ValueError", "steps must be a non-negative integer")
-    return _nextafter_steps(start, target, count)
+    return _nextafter_steps(start, target, min(count, (1 << 64) - 1))
 
 
 def _ulp(session: _MathSession, args: Any, kwargs: Any) -> float:
@@ -3908,10 +5539,14 @@ def _fast_two_sum(left: float, right: float) -> tuple[float, float]:
 
 def _two_product(left: float, right: float) -> tuple[float, float]:
     product = left * right
+    if not (
+        -float("inf") < left < float("inf")
+        and -float("inf") < right < float("inf")
+        and -float("inf") < product < float("inf")
+    ):
+        return product, 0.0
     if _FMA is not None:
         return product, _FMA(left, right, -product)
-    if not (-float("inf") < left < float("inf") and -float("inf") < right < float("inf")):
-        return product, 0.0
     split = 134217729.0
     scaled = split * left
     high_left = scaled - (scaled - left)
@@ -4258,7 +5893,15 @@ _MATH_FUNCTIONS: dict[str, Any] = {
 
 def _math_caller(session: _MathSession, implementation: Any) -> Any:
     def call(*args: Any, **kwargs: Any) -> Any:
-        return implementation(session, args, kwargs)
+        try:
+            return implementation(session, args, kwargs)
+        except MontyExit as exc:
+            # An error raised at the call site itself names the caller; one that already carries
+            # frames came from further in and keeps its own.
+            frame = session.interp.current_frame
+            if frame is not None and not exc.entries:
+                exc.add_entry(frame.entry())
+            raise
 
     return call
 
@@ -4287,9 +5930,14 @@ class StatisticsError(ValueError):
 
 def _statistics_data(session: _MathSession, name: str, args: Any, kwargs: Any) -> list[Any]:
     if kwargs:
-        raise _error("TypeError", f"{name}() takes no keyword arguments")
-    if len(args) != 1:
+        keyword = next(iter(kwargs))
+        raise _error("TypeError", f"{name}() got an unexpected keyword argument '{keyword}'")
+    if not args:
         raise _error("TypeError", f"{name}() missing 1 required positional argument: 'data'")
+    if len(args) > 1:
+        raise _error(
+            "TypeError", f"{name}() takes 1 positional argument but {len(args)} were given"
+        )
     return _collect(session, args[0])
 
 
@@ -4299,48 +5947,122 @@ def _sorted_items(session: _MathSession, items: list[Any]) -> list[Any]:
     return _sort(session.interp, items, False)
 
 
-def _exact_ratio(session: _MathSession, value: Any) -> Fraction:
-    """``_exact_ratio``: ints and floats exactly; anything else is refused as Monty does."""
+def _element(session: _MathSession, value: Any) -> tuple[Any, bool]:
+    """``statistics.element``: an exact ``Fraction``, or the float itself when it is not finite."""
     if isinstance(value, bool):
-        return Fraction(int(value), 1)
+        return Fraction(int(value), 1), False
     if isinstance(value, int):
-        return Fraction(value, 1)
+        return Fraction(value, 1), False
     if isinstance(value, float):
-        return Fraction(*value.as_integer_ratio())
+        if value != value or value in (float("inf"), float("-inf")):
+            return value, True
+        return Fraction(*value.as_integer_ratio()), True
     raise _error(
         "TypeError", f"can't convert type '{session.type_name(value)}' to numerator/denominator"
     )
 
 
-def _exact_mean(session: _MathSession, items: list[Any], name: str) -> tuple[Fraction, bool]:
-    if not items:
-        raise MontyExit(StatisticsError(f"{name} requires at least one data point"))
+def _sum_of(session: _MathSession, items: list[Any]) -> tuple[Any, bool, int]:
+    """An exact running sum: ``(total, has_float, count)``, the total float once non-finite."""
     total = Fraction(0, 1)
-    saw_float = False
+    special: float | None = None
+    has_float = False
+    count = 0
     for item in items:
-        total += _exact_ratio(session, item)
-        saw_float = saw_float or isinstance(item, float)
-    return total / len(items), saw_float
+        element, is_float = _element(session, item)
+        count += 1
+        has_float = has_float or is_float
+        if isinstance(element, Fraction):
+            total += element
+        else:
+            special = element if special is None else special + element
+    return (total if special is None else special), has_float, count
 
 
-def _convert_ratio(value: Fraction, saw_float: bool) -> Any:
-    if not saw_float and value.denominator == 1:
+def _exact_mean(session: _MathSession, items: list[Any], name: str) -> tuple[Any, bool]:
+    """The exact mean, so ``mean([0.1, 0.2, 0.3])`` is exactly ``0.2``."""
+    total, has_float, count = _sum_of(session, items)
+    if not count:
+        raise MontyExit(StatisticsError(f"{name} requires at least one data point"))
+    return total / count, has_float
+
+
+def _convert_ratio(value: Any, has_float: bool) -> Any:
+    if not isinstance(value, Fraction):
+        return value
+    value = Fraction(value)  # reduced
+    if not has_float and value.denominator == 1:
         return int(value)
     return float(value)
 
 
 def _st_mean(session: _MathSession, args: Any, kwargs: Any) -> Any:
     items = _statistics_data(session, "mean", args, kwargs)
-    mean, saw_float = _exact_mean(session, items, "mean")
-    return _convert_ratio(mean, saw_float)
+    mean, has_float = _exact_mean(session, items, "mean")
+    return _convert_ratio(mean, has_float)
 
 
 def _st_fmean(session: _MathSession, args: Any, kwargs: Any) -> float:
-    items = _statistics_data(session, "fmean", args, kwargs)
-    if not items:
+    if len(args) > 2:
+        raise _error(
+            "TypeError",
+            f"fmean() takes from 1 to 2 positional arguments but {len(args)} were given",
+        )
+    remaining = dict(kwargs)
+    data = remaining.pop("data", None)
+    if data is not None and args:
+        raise _error("TypeError", "fmean() got multiple values for argument 'data'")
+    if data is None and args:
+        data = args[0]
+    weights = remaining.pop("weights", None)
+    if weights is not None and len(args) == 2:
+        raise _error("TypeError", "fmean() got multiple values for argument 'weights'")
+    if weights is None and len(args) == 2:
+        weights = args[1]
+    if remaining:
+        name = next(iter(remaining))
+        raise _error("TypeError", f"fmean() got an unexpected keyword argument '{name}'")
+    if weights is not None:
+        # The weights are read first, and a sequence is kept by reference: `sumprod` walks both
+        # side by side, so a weight appended while the data is consumed is seen.
+        if isinstance(weights, list):
+            weight_items = weights
+        elif isinstance(weights, tuple):
+            weight_items = list(weights)
+        else:
+            weight_items = _collect(session, weights)
+        items = _collect(session, data)
+        weights = weight_items
+        if len(items) != len(weights):
+            raise MontyExit(StatisticsError("data and weights must be the same length"))
+        products = [
+            _float_arg(session, item) * _float_arg(session, weight)
+            for item, weight in zip(items, weights, strict=True)
+        ]
+        total = _fsum(session, (products,), {})
+        weight_total = _fsum(session, ([_float_arg(session, weight) for weight in weights],), {})
+        if not weight_total:
+            raise MontyExit(StatisticsError("sum of weights must be non-zero"))
+        return total / weight_total
+    count = _length_hint(session, data)
+    items = _collect(session, data)
+    if count is None:
+        count = len(items)
+    if not count:
         raise MontyExit(StatisticsError("fmean requires at least one data point"))
-    total = _fsum(session, ([_float_arg(session, item) for item in items],), {})
-    return total / len(items)
+    return _fsum(session, (items,), {}) / count
+
+
+def _length_hint(session: _MathSession, value: Any) -> int | None:
+    """``len()`` as ``list()`` uses it: a ``TypeError`` just means no hint is available."""
+    try:
+        return session.interp.length(value)
+    except MontyExit as exc:
+        if isinstance(exc.value, TypeError):
+            return None
+        raise
+    except TypeError:
+        return None
 
 
 def _st_median(session: _MathSession, args: Any, kwargs: Any) -> Any:
@@ -4403,44 +6125,138 @@ def _st_multimode(session: _MathSession, args: Any, kwargs: Any) -> list[Any]:
     return [value for value, count in counts if count == highest]
 
 
-def _variance_of(session: _MathSession, items: list[Any], name: str, ddof: int) -> Any:
-    if name == "pvariance" and not items:
-        raise MontyExit(StatisticsError("pvariance requires at least one data point"))
-    if name == "variance" and len(items) < 2:
-        raise MontyExit(StatisticsError("variance requires at least two data points"))
-    if name in ("pstdev", "stdev") and len(items) <= ddof:
-        raise MontyExit(StatisticsError(f"{name} requires at least {ddof + 1} data points"))
-    mean, saw_float = _exact_mean(session, items, name)
+def _sum_squares(session: _MathSession, items: list[Any]) -> tuple[Any, bool, int]:
+    """``_ss(data)``: the exact ``(n * sum(x*x) - sum(x)**2) / n`` from one pass over the data."""
+    total = Fraction(0, 1)
     squares = Fraction(0, 1)
+    special: float | None = None
+    has_float = False
+    count = 0
     for item in items:
-        difference = _exact_ratio(session, item) - mean
-        squares += difference * difference
-    return _convert_ratio(squares / (len(items) - ddof), saw_float)
+        element, is_float = _element(session, item)
+        count += 1
+        has_float = has_float or is_float
+        if isinstance(element, Fraction):
+            total += element
+            squares += element * element
+        else:
+            special = element if special is None else special + element
+    if special is not None:
+        return special, has_float, count
+    if not count:
+        return Fraction(0, 1), has_float, count
+    return (count * squares - total * total) / count, has_float, count
+
+
+def _sum_squares_about(
+    session: _MathSession, items: list[Any], center: Any
+) -> tuple[Any, bool, int]:
+    """``_ss(data, c)``: the exact sum of ``(x - c) * (x - c)``, using the data's own operators."""
+    from pymonty.rt.ops import binop
+
+    interp = session.interp
+    squares = []
+    for item in items:
+        deviation = binop(interp, "Sub", item, center)
+        squares.append(binop(interp, "Mult", deviation, deviation))
+    return _sum_of(session, squares)
+
+
+def _integer_sqrt_of_frac_rto(numerator: int, denominator: int) -> int:
+    """``isqrt(numerator / denominator)``, rounded to odd against double rounding."""
+    root = _libm.isqrt(numerator // denominator)
+    if root * root * denominator == numerator:
+        return root
+    return root | 1
+
+
+def _float_sqrt_of_frac(numerator: int, denominator: int) -> float:
+    """``_float_sqrt_of_frac``: the correctly rounded root of ``numerator / denominator``."""
+    sqrt_bit_width = 109  # 2 * float_info.mant_dig + 3
+    quotient = (numerator.bit_length() - denominator.bit_length() - sqrt_bit_width) // 2
+    if quotient >= 0:
+        scaled = _integer_sqrt_of_frac_rto(numerator, denominator << (2 * quotient))
+        return (scaled << quotient) / 1
+    scaled = _integer_sqrt_of_frac_rto(numerator << (-2 * quotient), denominator)
+    return scaled / (1 << -quotient)
+
+
+def _spread_binding(session: _MathSession, name: str, args: Any, kwargs: Any) -> tuple[Any, Any]:
+    """``spread(data, center=None)``: the center is optional, positional or by its own name."""
+    center_name = "xbar" if name in ("variance", "stdev") else "mu"
+    if len(args) > 2:
+        raise _error(
+            "TypeError",
+            f"{name}() takes from 1 to 2 positional arguments but {len(args)} were given",
+        )
+    remaining = dict(kwargs)
+    given = "data" in remaining
+    data = remaining.pop("data", None)
+    if given and args:
+        raise _error("TypeError", f"{name}() got multiple values for argument 'data'")
+    if given or args:
+        data = args[0] if args else data
+    else:
+        raise _error("TypeError", f"{name}() missing 1 required positional argument: 'data'")
+    center = remaining.pop(center_name, None)
+    if center is not None and len(args) == 2:
+        raise _error("TypeError", f"{name}() got multiple values for argument '{center_name}'")
+    if center is None and len(args) == 2:
+        center = args[1]
+    if remaining:
+        keyword = next(iter(remaining))
+        raise _error("TypeError", f"{name}() got an unexpected keyword argument '{keyword}'")
+    return data, center
+
+
+def _variance_of(
+    session: _MathSession, items: list[Any], name: str, ddof: int, center: Any = None
+) -> Any:
+    if center is None:
+        total, has_float, count = _sum_squares(session, items)
+    else:
+        total, has_float, count = _sum_squares_about(session, items, center)
+    divisor = count - ddof
+    if divisor <= 0:
+        requirement = "two data points" if ddof else "one data point"
+        raise MontyExit(StatisticsError(f"{name} requires at least {requirement}"))
+    if name in ("pstdev", "stdev"):
+        # A negative total means a user-defined `__sub__`/`__mul__` produced it.
+        if not isinstance(total, Fraction):
+            raise MontyExit(EXCEPTION_CLASSES["ValueError"]("inf or nan encountered in data"))
+        quotient = total / divisor
+        numerator, denominator = quotient.numerator, quotient.denominator
+        if numerator < 0:
+            raise MontyExit(
+                EXCEPTION_CLASSES["ValueError"]("isqrt() argument must be nonnegative")
+            )
+        return _float_sqrt_of_frac(numerator, denominator)
+    return _convert_ratio(total / divisor, has_float)
 
 
 def _st_pvariance(session: _MathSession, args: Any, kwargs: Any) -> Any:
-    return _variance_of(
-        session, _statistics_data(session, "pvariance", args, kwargs), "pvariance", 0
-    )
+    data, center = _spread_binding(session, "pvariance", args, kwargs)
+    return _variance_of(session, _collect(session, data), "pvariance", 0, center)
 
 
 def _st_variance(session: _MathSession, args: Any, kwargs: Any) -> Any:
-    return _variance_of(
-        session, _statistics_data(session, "variance", args, kwargs), "variance", 1
-    )
+    data, center = _spread_binding(session, "variance", args, kwargs)
+    return _variance_of(session, _collect(session, data), "variance", 1, center)
 
 
 def _st_pstdev(session: _MathSession, args: Any, kwargs: Any) -> Any:
-    value = _variance_of(session, _statistics_data(session, "pstdev", args, kwargs), "pstdev", 0)
-    return _libm.sqrt(value)
+    data, center = _spread_binding(session, "pstdev", args, kwargs)
+    return _variance_of(session, _collect(session, data), "pstdev", 0, center)
 
 
 def _st_stdev(session: _MathSession, args: Any, kwargs: Any) -> Any:
-    value = _variance_of(session, _statistics_data(session, "stdev", args, kwargs), "stdev", 1)
-    return _libm.sqrt(value)
+    data, center = _spread_binding(session, "stdev", args, kwargs)
+    return _variance_of(session, _collect(session, data), "stdev", 1, center)
 
 
 def _st_quantiles(session: _MathSession, args: Any, kwargs: Any) -> list[Any]:
+    from pymonty.rt.ops import binop, compare
+
     extra = dict(kwargs)
     n = extra.pop("n", 4)
     method = extra.pop("method", "exclusive")
@@ -4448,39 +6264,41 @@ def _st_quantiles(session: _MathSession, args: Any, kwargs: Any) -> list[Any]:
         raise _error(
             "TypeError", f"quantiles() got an unexpected keyword argument '{next(iter(extra))}'"
         )
-    if len(args) != 1:
+    if not args:
         raise _error("TypeError", "quantiles() missing 1 required positional argument: 'data'")
-    if isinstance(n, bool) or not isinstance(n, int):
+    if len(args) > 1:
         raise _error(
-            "TypeError", f"'{session.type_name(n)}' object cannot be interpreted as an integer"
+            "TypeError", f"quantiles() takes 1 positional argument but {len(args)} were given"
         )
-    if n < 1:
+    interp = session.interp
+    # `n` is compared with `<`, used as a repeat count, and only then as a `range` bound.
+    if compare(interp, "Lt", n, 1):
         raise MontyExit(StatisticsError("n must be at least 1"))
-    if method not in ("exclusive", "inclusive"):
-        raise MontyExit(StatisticsError(f"Unknown method {method!r}"))
     items = _sorted_items(session, _collect(session, args[0]))
-    count = len(items)
-    if count < 2:
-        if count == 1:
-            return [items[0]] * (n - 1)
+    if not items:
         raise MontyExit(StatisticsError("must have at least one data point"))
+    if len(items) == 1:
+        repeat = binop(interp, "Sub", n, 1)
+        return binop(interp, "Mult", [items[0]], repeat)
+    if method == "exclusive":
+        inclusive = False
+    elif method == "inclusive":
+        inclusive = True
+    else:
+        raise MontyExit(EXCEPTION_CLASSES["ValueError"](f"Unknown method: {method!r}"))
+    n = _int_arg(session, n)
+    span = len(items) - 1 if inclusive else len(items) + 1
     cuts = []
-    if method == "inclusive":
-        span = count - 1
-        for index in range(1, n):
-            position, delta = divmod(index * span, n)
-            left = _exact_ratio(session, items[position])
-            right = _exact_ratio(session, items[position + 1])
-            cuts.append(_convert_ratio((left * (n - delta) + right * delta) / n, False))
-        return cuts
-    span = count + 1
     for index in range(1, n):
-        position = index * span // n
-        position = 1 if position < 1 else (count - 1 if position > count - 1 else position)
-        delta = index * span - position * n
-        left = _exact_ratio(session, items[position - 1])
-        right = _exact_ratio(session, items[position])
-        cuts.append(_convert_ratio((left * (n - delta) + right * delta) / n, False))
+        scaled = index * span
+        position = scaled // n
+        if not inclusive:
+            position = max(1, min(len(items) - 1, position))
+        delta = scaled - position * n
+        low = position if inclusive else position - 1
+        left = binop(interp, "Mult", items[low], n - delta)
+        right = binop(interp, "Mult", items[low + 1], delta)
+        cuts.append(binop(interp, "Div", binop(interp, "Add", left, right), n))
     return cuts
 
 
@@ -4605,287 +6423,577 @@ class _MT19937:
 class _Random:
     """A generator: the MT core plus CPython's ``Lib/random.py`` method bodies."""
 
-    __slots__ = ("gauss_next", "mt", "seeded", "type_name")
+    __slots__ = ("gauss_next", "interp", "mt", "seeded")
 
     VERSION = 3
 
-    def __init__(self, type_name: Any = None) -> None:
+    def __init__(self, interp: Any) -> None:
+        self.interp = interp
         self.mt = _MT19937()
         self.gauss_next: float | None = None
         self.seeded = False
-        self.type_name = type_name or (lambda value: type(value).__name__)
 
     # -- seeding -----------------------------------------------------------------
-    def seed(self, value: Any = None, version: int = 2) -> None:
+    def seed(self, a: Any = None, version: Any = 2) -> None:
         self.gauss_next = None
-        if value is None:
-            used = _os_entropy(self)
-        elif isinstance(value, bool | int):
-            self.mt.seed_integer(int(value))
-            used = True
-        elif isinstance(value, float):
-            self.mt.seed_words(_float_hash(value) & 0xFFFFFFFFFFFFFFFF)
-            used = True
-        elif isinstance(value, bytearray) and version != 2:
+        version = _seed_version(version)
+        if a is None:
+            _os_entropy(self)
+        elif isinstance(a, bytearray) and version != 2:
             raise _error("TypeError", "unhashable type: 'bytearray'")
-        elif isinstance(value, str | bytes | bytearray):
+        elif isinstance(a, str | bytes | bytearray):
             if version == 1:
-                self.mt.seed_integer(_fold_text_seed(value))
+                self.mt.seed_integer(_fold_text_seed(a))
             elif version == 2:
-                self.mt.seed_integer(_digest_seed(value))
+                self.mt.seed_integer(_digest_seed(a))
             else:
-                raise _error("TypeError", _SEED_TYPE_MESSAGE)
-            used = True
+                self.mt.seed_words(_hash_seed(self.interp, a))
+        elif isinstance(a, bool | int):
+            self.mt.seed_integer(int(a))
+        elif isinstance(a, float):
+            self.mt.seed_words(_float_hash(a) & 0xFFFFFFFFFFFFFFFF)
         else:
             raise _error("TypeError", _SEED_TYPE_MESSAGE)
-        if used:
-            self.seeded = True
+        self.seeded = True
 
     def _ensure_seeded(self) -> None:
         if not self.seeded:
             self.seed(None)
 
+    def getstate(self) -> Any:
+        return _getstate(self)
+
+    def setstate(self, state: Any) -> None:
+        _setstate(self, state)
+
     # -- raw draws ---------------------------------------------------------------
     def random(self) -> float:
         self._ensure_seeded()
-        high = self.mt.next_uint32() >> 5
-        low = self.mt.next_uint32() >> 6
-        return (high * 67108864.0 + low) * (1.0 / 9007199254740992.0)
+        return _mt_random(self.mt)
 
-    def getrandbits(self, bits: int) -> int:
-        if bits < 0:
-            raise _error("ValueError", "number of bits must be non-negative")
-        if bits >= 2**63:
-            raise _error("OverflowError", "Python int too large for C uint64_t")
+    def getrandbits(self, k: Any) -> int:
+        k = _random_index(self.interp, k)
         self._ensure_seeded()
-        result = 0
+        if k < 0:
+            raise _error("ValueError", "Cannot convert negative int")
+        if k >= 2**64:
+            raise _error("OverflowError", "Python int too large for C uint64_t")
+        bits = 0
         shift = 0
-        remaining = bits
+        remaining = k
         while remaining > 0:
             word = self.mt.next_uint32()
             if remaining < 32:
                 word >>= 32 - remaining
-            result |= word << shift
+            bits |= word << shift
             shift += 32
             remaining -= 32
-        return result
+        return bits
 
-    def randbytes(self, count: int) -> bytes:
-        if count < 0:
-            raise _error("ValueError", "number of bytes must be non-negative")
-        if count >= 2**61:
+    def randbytes(self, n: Any) -> bytes:
+        n = _random_index(self.interp, n)
+        if n < 0:
+            raise _error("ValueError", "Cannot convert negative int")
+        if n > (2**64 - 1) // 8:
             raise _error("OverflowError", "Python int too large for C uint64_t")
-        return self.getrandbits(count * 8).to_bytes(count, "little")
+        if n == 0:
+            return b""
+        return self.getrandbits(n * 8).to_bytes(n, "little")
 
     def _randbelow(self, stop: int) -> int:
-        if stop <= 0:
-            raise _error("ValueError", "Upper bound for randbelow should be positive")
         bits = stop.bit_length()
-        while True:
+        candidate = self.getrandbits(bits) if bits else 0
+        while candidate >= stop:
             candidate = self.getrandbits(bits)
-            if candidate < stop:
-                return candidate
+        return candidate
 
     # -- integer distributions ---------------------------------------------------
-    def randrange(self, start: Any, stop: Any = None, step: Any = 1) -> int:
-        self._ensure_seeded()
-        istart = _as_size(start, "randrange")
+    def randrange(self, start: Any, stop: Any = None, step: Any = _MISSING) -> int:
+        interp = self.interp
+        istart = _random_index(interp, start)
         if stop is None:
+            # CPython tests `step is not _ONE` before calling `__index__` on it.
+            if step is not _MISSING and not (type(step) is int and step == 1):
+                raise _error("TypeError", "Missing a non-None stop argument")
             if istart > 0:
                 return self._randbelow(istart)
-            raise _error("ValueError", f"empty range for randrange() ({istart}, 0, 0)")
-        istop = _as_size(stop, "randrange")
-        istep = _as_size(step, "randrange")
-        width = istop - istart
-        if istep == 1:
-            if width > 0:
-                return istart + self._randbelow(width)
-            if width == 0:
-                raise _error(
-                    "ValueError", f"empty range for randrange() ({istart}, {istop}, {istep})"
-                )
-            raise _error("ValueError", f"empty range for randrange() ({istart}, {istop}, {istep})")
-        if istep > 0:
-            count = (width + istep - 1) // istep
-        elif istep < 0:
-            count = (width + istep + 1) // istep
+            raise _error("ValueError", "empty range for randrange()")
+        istop = _random_index(interp, stop)
+        if step is _MISSING or (type(step) is int and step == 1):
+            istep = 1
         else:
+            istep = _random_index(interp, step)
+        if istep == 0:
             raise _error("ValueError", "zero step for randrange()")
-        if count <= 0:
-            raise _error("ValueError", f"empty range for randrange() ({istart}, {istop}, {istep})")
-        return istart + istep * self._randbelow(count)
+        width = istop - istart
+        count = width if istep == 1 else -(-width // istep)
+        if count > 0:
+            return istart + istep * self._randbelow(count)
+        start_text = interp.str_value(start)
+        stop_text = interp.str_value(stop)
+        if istep == 1:
+            raise _error("ValueError", f"empty range in randrange({start_text}, {stop_text})")
+        step_text = interp.str_value(step)
+        raise _error(
+            "ValueError", f"empty range in randrange({start_text}, {stop_text}, {step_text})"
+        )
 
-    def randint(self, start: Any, stop: Any) -> int:
-        return self.randrange(start, stop + 1)
+    def randint(self, a: Any, b: Any) -> int:
+        start = _random_index(self.interp, a)
+        stop = _random_index(self.interp, b)
+        if stop < start:
+            raise _error("ValueError", f"empty range in randint({start}, {stop})")
+        return start + self._randbelow(stop - start + 1)
 
     # -- sequences ---------------------------------------------------------------
-    def choice(self, sequence: Any) -> Any:
-        length = _sequence_length(sequence, self.type_name)
-        if not length:
+    def choice(self, seq: Any) -> Any:
+        interp = self.interp
+        length = interp.length(seq)
+        if length != 0:
+            # A user-defined `__len__` can answer differently, and CPython reads it twice.
+            length = interp.length(seq)
+        if length == 0:
             raise _error("IndexError", "Cannot choose from an empty sequence")
-        return sequence[self._randbelow(length)]
+        return _getitem(interp, seq, self._randbelow(length))
 
-    def choices(
-        self, population: Any, weights: Any = None, cum_weights: Any = None, k: int = 1
-    ) -> list[Any]:
-        length = _sequence_length(population, self.type_name)
-        if cum_weights is None:
-            if weights is None:
-                total = float(length)
-                cumulative = None
-            else:
-                cumulative = []
-                total = 0.0
-                for weight in weights:
-                    total += float(weight)
-                    cumulative.append(total)
-        else:
-            cumulative = [float(weight) for weight in cum_weights]
-            if not cumulative:
-                raise _error("ValueError", "Total of weights must be greater than zero")
-            total = cumulative[-1]
-        if not total > 0.0:
-            raise _error("ValueError", "Total of weights must be greater than zero")
-        result = []
-        for _ in range(k):
-            if cumulative is None:
-                result.append(population[int(self.random() * total)])
-            else:
-                import bisect as _bisect
-
-                result.append(
-                    population[min(_bisect.bisect(cumulative, self.random() * total), length - 1)]
-                )
-        return result
-
-    def shuffle(self, sequence: Any) -> None:
-        for index in range(len(sequence) - 1, 0, -1):
+    def shuffle(self, x: Any) -> None:
+        interp = self.interp
+        length = interp.length(x)
+        for index in range(length - 1, 0, -1):
             position = self._randbelow(index + 1)
-            sequence[index], sequence[position] = sequence[position], sequence[index]
+            _swap_items(interp, x, index, position)
 
     def sample(self, population: Any, k: Any, counts: Any = None) -> list[Any]:
-        return _sample(self, population, k, counts)
+        interp = self.interp
+        if not _is_sequence(population):
+            raise _error(
+                "TypeError", "Population must be a sequence.  For dicts or sets, use sorted(d)."
+            )
+        n = interp.length(population)
+        count = _random_index(interp, k)
+        if counts is None:
+            indices = self._sample_indices(n, count)
+            return [_getitem(interp, population, index) for index in indices]
+        cumulative = _cumulative_counts(interp, counts)
+        if n != len(cumulative):
+            raise _error("ValueError", "The number of counts does not match the population")
+        total = cumulative[-1] if cumulative else 0
+        if total < 0:
+            raise _error("ValueError", "Counts must be non-negative")
+        if total > 2**63 - 1:
+            raise _error("OverflowError", "Python int too large to convert to C ssize_t")
+        indices = [
+            _bisect_right(cumulative, selection)
+            for selection in self._sample_indices(total, count)
+        ]
+        return [_getitem(interp, population, index) for index in indices]
+
+    def _sample_indices(self, n: int, k: int) -> list[int]:
+        if not 0 <= k <= n:
+            raise _error("ValueError", "Sample larger than population or is negative")
+        setsize = 21
+        if k > 5:
+            setsize += 4 ** _libm.ceil(_libm.log(k * 3, 4))
+        if n <= setsize:
+            pool = list(range(n))
+            result = []
+            for index in range(k):
+                position = self._randbelow(n - index)
+                result.append(pool[position])
+                pool[position] = pool[n - index - 1]
+            return result
+        selected: set[int] = set()
+        result = []
+        for _ in range(k):
+            position = self._randbelow(n)
+            while position in selected:
+                position = self._randbelow(n)
+            selected.add(position)
+            result.append(position)
+        return result
+
+    def choices(
+        self, population: Any, weights: Any = None, cum_weights: Any = None, k: Any = 1
+    ) -> list[Any]:
+        interp = self.interp
+        n = interp.length(population)
+        if cum_weights is None:
+            if weights is None:
+                cumulative = None
+            elif isinstance(weights, bool | int):
+                raise _error(
+                    "TypeError", f"The number of choices must be a keyword argument: k={weights}"
+                )
+            else:
+                cumulative = _cumulative_weights(interp, weights)
+        elif weights is None:
+            cumulative = [_random_float(interp, item) for item in interp.to_list(cum_weights)]
+        else:
+            raise _error("TypeError", "Cannot specify both weights and cumulative weights")
+        count = max(_random_index(interp, k), 0)
+        if cumulative is None:
+            indices = [int(self.random() * float(n)) for _ in range(count)]
+        else:
+            if n != len(cumulative):
+                raise _error("ValueError", "The number of weights does not match the population")
+            if not cumulative:
+                raise _error("IndexError", "list index out of range")
+            total = cumulative[-1]
+            if not total > 0.0:
+                raise _error("ValueError", "Total of weights must be greater than zero")
+            if not _libm.isfinite(total):
+                raise _error("ValueError", "Total of weights must be finite")
+            indices = [
+                _bisect_right(cumulative, self.random() * total, len(cumulative) - 1)
+                for _ in range(count)
+            ]
+        return [_getitem(interp, population, index) for index in indices]
 
     # -- real distributions ------------------------------------------------------
-    def uniform(self, low: float = 0.0, high: float = 1.0) -> float:
+    def uniform(self, a: Any, b: Any) -> float:
+        low = _random_float(self.interp, a)
+        high = _random_float(self.interp, b)
         return low + (high - low) * self.random()
 
-    def triangular(self, low: float = 0.0, high: float = 1.0, mode: Any = None) -> float:
-        if mode is None:
-            mode = (low + high) / 2
-        width = high - low
-        if not width > 0.0:
-            raise _error("ValueError", "empty range for triangular()")
-        if mode < low or mode > high or mode != mode:
-            raise _error("ValueError", "triangular() requires low <= mode <= high")
-        left = mode - low
-        if left == 0.0:
-            return low + width * _libm.sqrt(self.random())
-        right = high - mode
-        if right == 0.0:
-            return high - width * _libm.sqrt(1.0 - self.random())
-        draw = self.random()
-        if draw < left / width:
-            return low + _libm.sqrt(draw * width * left)
-        return high - _libm.sqrt((1.0 - draw) * width * right)
+    def triangular(self, low: Any = 0.0, high: Any = 1.0, mode: Any = None) -> float:
+        low_value = low
+        low_float = _random_float(self.interp, low)
+        high_float = _random_float(self.interp, high)
+        mode_float = None if mode is None else _random_float(self.interp, mode)
+        u = self.random()
+        if mode_float is None:
+            c = 0.5
+        elif high_float - low_float == 0.0:
+            return low_value
+        else:
+            c = (mode_float - low_float) / (high_float - low_float)
+        if u > c:
+            u = 1.0 - u
+            c = 1.0 - c
+            low_float, high_float = high_float, low_float
+        return low_float + (high_float - low_float) * _libm.sqrt(u * c)
 
-    def normalvariate(self, mu: float = 0.0, sigma: float = 1.0) -> float:
+    def normalvariate(self, mu: Any = 0.0, sigma: Any = 1.0) -> float:
+        mean = _random_float(self.interp, mu)
+        deviation = _random_float(self.interp, sigma)
+        return mean + self._normal_deviate() * deviation
+
+    def _normal_deviate(self) -> float:
+        magic = 4.0 * _libm.exp(-0.5) / _libm.sqrt(2.0)
         while True:
-            first = self.random()
-            second = 1.0 - self.random()
-            value = 4.0 * _libm.exp(-0.5) / _libm.sqrt(2.0) * (first - 0.5) / second
-            square = value * value / 4.0
-            if square <= -_libm.log(second):
-                return mu + value * sigma
+            u1 = self.random()
+            u2 = 1.0 - self.random()
+            z = magic * (u1 - 0.5) / u2
+            if z * z / 4.0 <= -_libm.log(u2):
+                return z
 
-    def gauss(self, mu: float = 0.0, sigma: float = 1.0) -> float:
-        if self.gauss_next is not None:
-            cached = self.gauss_next
+    def gauss(self, mu: Any = 0.0, sigma: Any = 1.0) -> float:
+        mean = _random_float(self.interp, mu)
+        deviation = _random_float(self.interp, sigma)
+        if self.gauss_next is None:
+            x2pi = self.random() * _libm.tau
+            g2rad = _libm.sqrt(-2.0 * _libm.log(1.0 - self.random()))
+            z = _libm.cos(x2pi) * g2rad
+            self.gauss_next = _libm.sin(x2pi) * g2rad
+        else:
+            z = self.gauss_next
             self.gauss_next = None
-            return cached
-        x2pi = self.random() * _libm.tau
-        g2rad = _libm.sqrt(-2.0 * _libm.log(1.0 - self.random()))
-        z = _libm.cos(x2pi) * g2rad
-        self.gauss_next = mu + _libm.sin(x2pi) * g2rad * sigma
-        return mu + z * sigma
+        return mean + z * deviation
 
-    def lognormvariate(self, mu: float = 0.0, sigma: float = 1.0) -> float:
-        return _libm.exp(self.normalvariate(mu, sigma))
+    def lognormvariate(self, mu: Any, sigma: Any) -> float:
+        mean = _random_float(self.interp, mu)
+        deviation = _random_float(self.interp, sigma)
+        exponent = mean + self._normal_deviate() * deviation
+        try:
+            result = _libm.exp(exponent)
+        except OverflowError:
+            raise _error("OverflowError", "math range error") from None
+        if result == float("inf") and _libm.isfinite(exponent):
+            raise _error("OverflowError", "math range error")
+        return result
 
-    def expovariate(self, lambd: float = 1.0) -> float:
-        return -_libm.log(1.0 - self.random()) / lambd
+    def expovariate(self, lambd: Any = 1.0) -> float:
+        rate = _random_float(self.interp, lambd)
+        numerator = -_libm.log(1.0 - self.random())
+        return _float_div(numerator, rate)
 
-    def vonmisesvariate(self, mu: float = 0.0, kappa: float = 1.0) -> float:
-        if kappa <= 1e-6:
+    def vonmisesvariate(self, mu: Any, kappa: Any) -> float:
+        mean = _random_float(self.interp, mu)
+        concentration = _random_float(self.interp, kappa)
+        if concentration <= 1e-6:
             return _libm.tau * self.random()
-        a = 1.0 + _libm.sqrt(1.0 + 4.0 * kappa * kappa)
-        b = (a - _libm.sqrt(2.0 * a)) / (2.0 * kappa)
-        r = (1.0 + b * b) / (2.0 * b)
+        s = 0.5 / concentration
+        r = s + _libm.sqrt(1.0 + s * s)
         while True:
             u1 = self.random()
             z = _libm.cos(_libm.pi * u1)
-            f = (1.0 + r * z) / (r + z)
-            c = kappa * (r - f)
+            d = z / (r + z)
             u2 = self.random()
-            if u2 < c * (2.0 - c) or u2 <= c * _libm.exp(1.0 - c):
+            if u2 < 1.0 - d * d or u2 <= (1.0 - d) * _libm.exp(d):
                 break
+        q = 1.0 / r
+        f = (q + z) / (1.0 + q * z)
         u3 = self.random()
-        base = mu % _libm.tau
+        angle = _libm.acos(f)
         if u3 > 0.5:
-            return base + _libm.acos(f)
-        return base - _libm.acos(f)
+            return (mean + angle) % _libm.tau
+        return (mean - angle) % _libm.tau
 
-    def gammavariate(self, alpha: float, beta: float) -> float:
-        if alpha <= 0.0 or beta <= 0.0:
+    def gammavariate(self, alpha: Any, beta: Any) -> float:
+        shape = _random_float(self.interp, alpha)
+        scale = _random_float(self.interp, beta)
+        if shape <= 0.0 or scale <= 0.0:
             raise _error("ValueError", "gammavariate: alpha and beta must be > 0.0")
+        return self._gamma_deviate(shape, scale)
+
+    def _gamma_deviate(self, alpha: float, beta: float) -> float:
         magic = 1.0 + _libm.log(4.5)
         if alpha > 1.0:
             inverse = _libm.sqrt(2.0 * alpha - 1.0)
             lower = alpha - _libm.log(4.0)
             upper = alpha + inverse
             while True:
-                first = self.random()
-                if not 1e-7 < first < 0.9999999:
+                u1 = self.random()
+                if not 1e-7 < u1 < 0.9999999:
                     continue
-                second = 1.0 - self.random()
-                offset = _libm.log(first / (1.0 - first)) / inverse
-                value = alpha * _libm.exp(offset)
-                z = first * first * second
-                residual = lower + upper * offset - value
-                if residual + magic - 4.5 * z >= 0.0 or residual >= _libm.log(z):
-                    return value * beta
+                u2 = 1.0 - self.random()
+                v = _libm.log(u1 / (1.0 - u1)) / inverse
+                x = alpha * _libm.exp(v)
+                z = u1 * u1 * u2
+                r = lower + upper * v - x
+                if r + magic - 4.5 * z >= 0.0 or r >= _libm.log(z):
+                    return x * beta
         if alpha == 1.0:
-            draw = self.random()
-            while draw <= 1e-7:
-                draw = self.random()
-            return -_libm.log(draw) * beta
+            return -_libm.log(1.0 - self.random()) * beta
         while True:
-            first = self.random()
-            second = 1.0 - self.random()
-            offset = _libm.log(first / (1.0 - first)) / alpha
-            value = alpha * _libm.exp(offset)
-            z = first * first * second
-            residual = -_libm.exp(offset)
-            if residual + magic - 4.5 * z >= 0.0 or residual >= _libm.log(z):
-                return value * beta
+            u = self.random()
+            b = (_libm.e + alpha) / _libm.e
+            p = b * u
+            x = p ** (1.0 / alpha) if p <= 1.0 else -_libm.log((b - p) / alpha)
+            u1 = self.random()
+            if (u1 <= x ** (alpha - 1.0)) if p > 1.0 else (u1 <= _libm.exp(-x)):
+                return x * beta
 
-    def betavariate(self, alpha: float, beta: float) -> float:
-        y = self.gammavariate(alpha, 1.0)
-        if y == 0:
+    def betavariate(self, alpha: Any, beta: Any) -> float:
+        first = _random_float(self.interp, alpha)
+        second = _random_float(self.interp, beta)
+        if first <= 0.0:
+            raise _error("ValueError", "gammavariate: alpha and beta must be > 0.0")
+        y = self._gamma_deviate(first, 1.0)
+        if y == 0.0:
             return 0.0
-        return y / (y + self.gammavariate(beta, 1.0))
+        if second <= 0.0:
+            raise _error("ValueError", "gammavariate: alpha and beta must be > 0.0")
+        z = self._gamma_deviate(second, 1.0)
+        return y / (y + z)
 
-    def paretovariate(self, alpha: float) -> float:
-        if alpha <= 0:
-            raise _error("ValueError", "paretovariate: alpha must be > 0")
-        return 1.0 / (1.0 - self.random()) ** (1.0 / alpha)
+    def paretovariate(self, alpha: Any) -> float:
+        shape = _random_float(self.interp, alpha)
+        exponent = _float_div(-1.0, shape)
+        u = 1.0 - self.random()
+        return _float_pow(u, exponent)
 
-    def weibullvariate(self, alpha: float, beta: float) -> float:
-        return alpha * (-_libm.log(1.0 - self.random())) ** (1.0 / beta)
+    def weibullvariate(self, alpha: Any, beta: Any) -> float:
+        scale = _random_float(self.interp, alpha)
+        shape = _random_float(self.interp, beta)
+        u = 1.0 - self.random()
+        return scale * _float_pow(-_libm.log(u), _float_div(1.0, shape))
+
+    def binomialvariate(self, n: Any = 1, p: Any = 0.5) -> int:
+        trials = _random_index(self.interp, n)
+        probability = _random_float(self.interp, p)
+        if trials < 0:
+            raise _error("ValueError", "n must be non-negative")
+        if probability <= 0.0 or probability >= 1.0:
+            if probability == 0.0:
+                return 0
+            if probability == 1.0:
+                return trials
+            raise _error("ValueError", "p must be in the range 0.0 <= p <= 1.0")
+        return self._binomial_deviate(trials, probability)
+
+    def _binomial_deviate(self, n: int, p: float) -> int:
+        if n == 1:
+            return int(self.random() < p)
+        if p > 0.5:
+            return n - self._binomial_deviate(n, 1.0 - p)
+        n_f = float(n)
+        if n_f * p < 10.0:
+            x = 0
+            y = 0
+            c = _libm.log2(1.0 - p)
+            if c == 0.0:
+                return x
+            while True:
+                r = self.random()
+                if r == 0.0:
+                    continue
+                y += _libm.floor(_libm.log2(r) / c) + 1
+                if y > n:
+                    return x
+                x += 1
+        if not (n_f * p >= 10.0 and p <= 0.5):
+            raise MontyExit(EXCEPTION_CLASSES["AssertionError"](""))
+        spq = _libm.sqrt(n_f * p * (1.0 - p))
+        b = 1.15 + 2.53 * spq
+        a = -0.0873 + 0.0248 * b + 0.01 * p
+        c = n_f * p + 0.5
+        vr = 0.92 - 4.2 / b
+        setup: tuple[float, float, float, float] | None = None
+        while True:
+            u = self.random() - 0.5
+            us = 0.5 - abs(u)
+            if us == 0.0:
+                continue
+            k = _libm.floor((2.0 * a / us + b) * u + c)
+            if k < 0.0 or k > n_f:
+                continue
+            k_int = int(k)
+            v = self.random()
+            if us >= 0.07 and v <= vr:
+                return k_int
+            if setup is None:
+                alpha = (2.83 + 5.1 / b) * spq
+                lpq = _libm.log(p / (1.0 - p))
+                m = _libm.floor((n_f + 1.0) * p)
+                h = _libm.lgamma(m + 1.0) + _libm.lgamma(n_f - m + 1.0)
+                setup = (alpha, lpq, m, h)
+            alpha, lpq, m, h = setup
+            v *= alpha / (a / (us * us) + b)
+            if (
+                _libm.log(v)
+                <= h - _libm.lgamma(k + 1.0) - _libm.lgamma(n_f - k + 1.0) + (k - m) * lpq
+            ):
+                return k_int
 
 
-def _wrap_angle(value: float) -> float:
-    return value % _libm.tau
+def _mt_random(mt: _MT19937) -> float:
+    """``random()``: 53 bits from two 32-bit draws, as CPython assembles them."""
+    high = mt.next_uint32() >> 5
+    low = mt.next_uint32() >> 6
+    return (high * 67108864.0 + low) * (1.0 / 9007199254740992.0)
+
+
+def _random_float(interp: Any, value: Any) -> float:
+    """``random.py``'s arithmetic coercion of a parameter to a float."""
+    if isinstance(value, float):
+        return value
+    if isinstance(value, bool):
+        return float(int(value))
+    if isinstance(value, int):
+        try:
+            return float(value)
+        except OverflowError:
+            raise _error("OverflowError", "int too large to convert to float") from None
+    if interp.is_sandbox_instance(value):
+        number = interp.call_dunder(value, "__float__", ())
+        if number is not _NO_DUNDER:
+            return float(number)
+        number = interp.call_dunder(value, "__index__", ())
+        if number is not _NO_DUNDER:
+            return float(number)
+    raise _error("TypeError", f"must be real number, not {interp.type_name(value)}")
+
+
+def _random_index(interp: Any, value: Any) -> int:
+    """``operator.index``, with CPython's TypeError for a type without ``__index__``."""
+    try:
+        return interp.index_of(value)
+    except MontyExit:
+        raise
+    except Exception:
+        raise _error(
+            "TypeError", f"'{interp.type_name(value)}' object cannot be interpreted as an integer"
+        ) from None
+
+
+def _float_div(numerator: float, divisor: float) -> float:
+    if divisor == 0.0:
+        raise _error("ZeroDivisionError", "division by zero")
+    return numerator / divisor
+
+
+def _float_pow(base: float, exponent: float) -> float:
+    """Python's ``float ** float``, whose overflow message comes from the C library."""
+    return base**exponent
+
+
+def _getitem(interp: Any, sequence: Any, index: int) -> Any:
+    from pymonty.rt.ops import getitem
+
+    return getitem(interp, sequence, index)
+
+
+def _swap_items(interp: Any, sequence: Any, i: int, j: int) -> None:
+    """``x[i], x[j] = x[j], x[i]``: both reads happen before either write."""
+    from pymonty.rt.ops import getitem, setitem
+
+    first = getitem(interp, sequence, j)
+    second = getitem(interp, sequence, i)
+    setitem(interp, sequence, i, first)
+    setitem(interp, sequence, j, second)
+
+
+def _is_sequence(value: Any) -> bool:
+    """Whether ``sample`` accepts the population: ``collections.abc.Sequence`` members only."""
+    if isinstance(value, list | tuple | str | bytes | bytearray | range):
+        return True
+    cls = getattr(value, "cls", None)
+    return bool(cls is not None and cls.name == "deque")
+
+
+def _cumulative_counts(interp: Any, counts: Any) -> list[int]:
+    cumulative: list[int] = []
+    total = 0
+    for item in interp.to_list(counts):
+        if isinstance(item, bool):
+            total += int(item)
+        elif isinstance(item, int):
+            total += item
+        else:
+            raise _error("TypeError", "Counts must be integers")
+        cumulative.append(total)
+    return cumulative
+
+
+def _cumulative_weights(interp: Any, weights: Any) -> list[float]:
+    cumulative: list[float] = []
+    total = 0.0
+    for item in interp.to_list(weights):
+        total += _random_float(interp, item)
+        cumulative.append(total)
+    return cumulative
+
+
+def _bisect_right(values: list[Any], target: Any, high: int | None = None) -> int:
+    low = 0
+    if high is None:
+        high = len(values)
+    while low < high:
+        middle = (low + high) // 2
+        if target < values[middle]:
+            high = middle
+        else:
+            low = middle + 1
+    return low
+
+
+def _seed_version(version: Any) -> int:
+    """The ``version`` a seed call named: anything but 1 or 2 hashes the seed instead."""
+    if isinstance(version, bool):
+        return int(version)
+    if isinstance(version, int):
+        return version if version in (1, 2) else 0
+    if isinstance(version, float) and version in (1.0, 2.0):
+        return int(version)
+    return 0
+
+
+def _hash_seed(interp: Any, value: Any) -> int:
+    """The fallback seed for a version CPython hashes: the value's own ``hash()``."""
+    from pymonty.rt.builtins import _hash
+
+    return _hash(interp)(value) % 2**64
 
 
 def _os_entropy(generator: _Random) -> bool:
@@ -4901,7 +7009,7 @@ def _os_urandom(count: int) -> bytes:
 
 
 _SEED_TYPE_MESSAGE = (
-    "The only supported seed types are: None, int, float, str, bytes, and bytearray."
+    "The only supported seed types are:\nNone, int, float, str, bytes, and bytearray."
 )
 
 
@@ -4934,107 +7042,98 @@ def _float_hash(value: float) -> int:
     return 0 if value != value else hash(value)
 
 
-def _as_size(value: Any, name: str) -> int:
-    del name
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, int):
-        if not -(2**63) <= value < 2**63:
-            raise _error("OverflowError", "Python int too large to convert to C ssize_t")
-        return value
-    raise _error(
-        "TypeError", f"'{type(value).__name__}' object cannot be interpreted as an integer"
-    )
-
-
-def _sequence_length(sequence: Any, type_name: Any) -> int:
-    if isinstance(sequence, list | tuple | str | bytes | bytearray | range):
-        return len(sequence)
-    name = type_name(sequence) if callable(type_name) else type(sequence).__name__
-    raise _error("TypeError", f"'{name}' object cannot be interpreted as a sequence")
-
-
-def _sample(generator: _Random, population: Any, k: Any, counts: Any = None) -> list[Any]:
-    import bisect as _bisect
-
-    length = _sequence_length(population, generator.type_name)
-    if counts is not None:
-        cumulative: list[int] = []
-        total = 0
-        for count in counts:
-            if isinstance(count, bool) or not isinstance(count, int):
-                raise _error("TypeError", "Counts must be integers")
-            if count < 0:
-                raise _error("ValueError", "Counts must be non-negative")
-            total += count
-            cumulative.append(total)
-        if len(cumulative) != length:
-            raise _error("ValueError", "The number of counts does not match the population")
-        if total <= 0:
-            raise _error("ValueError", "Total of counts must be greater than zero")
-        selections = _sample(generator, range(total), k)
-        return [population[_bisect.bisect(cumulative, value)] for value in selections]
-    if isinstance(k, bool) or not isinstance(k, int):
-        raise _error(
-            "TypeError", f"'{generator.type_name(k)}' object cannot be interpreted as an integer"
-        )
-    if k < 0 or k > length:
-        raise _error("ValueError", "Sample larger than population or is negative")
-    result: list[Any] = [None] * k
-    set_size = 21
-    if k > 5:
-        set_size += 4 ** _libm.ceil(_libm.log(k * 3, 4))
-    if length <= set_size:
-        pool = list(population)
-        for index in range(k):
-            position = generator._randbelow(length - index)
-            result[index] = pool[position]
-            pool[position] = pool[length - index - 1]
-    else:
-        chosen: set[int] = set()
-        for index in range(k):
-            position = generator._randbelow(length)
-            while position in chosen:
-                position = generator._randbelow(length)
-            chosen.add(position)
-            result[index] = population[position]
-    return result
-
-
 def _getstate(generator: _Random) -> Any:
     generator._ensure_seeded()
     return (3, (*generator.mt.state, generator.mt.index), generator.gauss_next)
 
 
 def _setstate(generator: _Random, state: Any) -> None:
-    if not isinstance(state, tuple) or len(state) != 3:
-        raise _error("TypeError", "state must be a 3-tuple")
-    version, internal, gauss_next = state
-    if version not in (2, 3):
-        raise _error(
-            "ValueError", f"state with version {version} passed to Random.setstate() of version 3"
-        )
-    if not isinstance(internal, tuple) or len(internal) < 2:
-        raise _error("TypeError", "random state must be a tuple of 625 integers")
-    *words, index = internal
-    if len(words) != _MT_N:
-        raise _error("ValueError", "state vector must be 624 words long")
-    for word in words:
-        if isinstance(word, bool) or not isinstance(word, int):
-            raise _error("TypeError", "state vector must contain integers")
-        if not 0 <= word < 2**64:
-            raise _error("ValueError", "state vector must contain non-negative integers")
-    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index <= _MT_N:
-        raise _error("ValueError", "state index out of range")
-    generator.mt.state = [word & 0xFFFFFFFF for word in words]
-    generator.mt.index = index
+    interp = generator.interp
+    version = _state_version(interp, _getitem(interp, state, 0))
+    items = _unpack_exact(interp, state, 3)
+    internal = items[1]
+    gauss_next = items[2]
     if gauss_next is None:
-        generator.gauss_next = None
-    elif isinstance(gauss_next, bool | int | float):
-        generator.gauss_next = float(gauss_next)
+        gauss: float | None = None
+    elif isinstance(gauss_next, float):
+        gauss = gauss_next
+    elif isinstance(gauss_next, bool | int):
+        gauss = float(int(gauss_next))
     else:
-        raise _error("TypeError", "third element of the state tuple must be None or a float")
+        raise _error(
+            "TypeError",
+            "Random.setstate() gauss_next must be a float or None, not "
+            f"{interp.type_name(gauss_next)}",
+        )
+    if version == 2:
+        from pymonty.rt.ops import binop
+
+        entries = [binop(interp, "Mod", item, 2**32) for item in interp.to_list(internal)]
+    else:
+        if not isinstance(internal, tuple):
+            raise _error("TypeError", "state vector must be a tuple")
+        if len(internal) != _MT_N + 1:
+            raise _error("ValueError", "state vector is the wrong size")
+        entries = list(internal)
+    if len(entries) != _MT_N + 1:
+        raise _error("ValueError", "state vector is the wrong size")
+    words = [_state_word(interp, entry) for entry in entries[:_MT_N]]
+    index = entries[_MT_N]
+    if isinstance(index, bool):
+        index = int(index)
+    elif not isinstance(index, int):
+        raise _error(
+            "TypeError", f"'{interp.type_name(index)}' object cannot be interpreted as an integer"
+        )
+    if not 0 <= index <= _MT_N:
+        raise _error("ValueError", "invalid state")
+    generator.mt.state = words
+    generator.mt.index = index
+    generator.gauss_next = gauss
     generator.seeded = True
+
+
+def _state_version(interp: Any, version: Any) -> int:
+    if isinstance(version, bool):
+        return int(version)
+    if isinstance(version, int):
+        if version in (2, 3):
+            return version
+    elif isinstance(version, float) and version in (2.0, 3.0):
+        return int(version)
+    raise _error(
+        "ValueError",
+        f"state with version {interp.str_value(version)} passed to Random.setstate() of version 3",
+    )
+
+
+def _unpack_exact(interp: Any, value: Any, expected: int) -> list[Any]:
+    items = interp.to_list(value)
+    if len(items) < expected:
+        raise _error(
+            "ValueError", f"not enough values to unpack (expected {expected}, got {len(items)})"
+        )
+    if len(items) > expected:
+        if isinstance(value, list | tuple | dict):
+            raise _error(
+                "ValueError", f"too many values to unpack (expected {expected}, got {len(items)})"
+            )
+        raise _error("ValueError", f"too many values to unpack (expected {expected})")
+    return items
+
+
+def _state_word(interp: Any, entry: Any) -> int:
+    negative = "can't convert negative value to unsigned int"
+    too_large = "Python int too large to convert to C unsigned long"
+    if isinstance(entry, bool):
+        return int(entry)
+    if isinstance(entry, int):
+        if entry < 0:
+            raise _error("OverflowError", negative)
+        if entry >= 2**64:
+            raise _error("OverflowError", too_large)
+        return entry & 0xFFFFFFFF
+    raise _error("TypeError", "an integer is required")
 
 
 class _RandomInstance(SandboxInstance):
@@ -5047,33 +7146,106 @@ class _RandomInstance(SandboxInstance):
         object.__setattr__(self, "generator", generator)
 
 
-def _random_methods() -> dict[str, Any]:
-    """Names a ``Random`` instance answers, and the arguments each one takes."""
-    return {
-        "random": lambda generator: generator.random(),
-        "seed": lambda generator, *args, **kwargs: generator.seed(*args, **kwargs),
-        "getstate": _getstate,
-        "setstate": _setstate,
-        "getrandbits": lambda generator, k: generator.getrandbits(k),
-        "randbytes": lambda generator, n: generator.randbytes(n),
-        "randrange": lambda generator, *args: generator.randrange(*args),
-        "randint": lambda generator, *args: generator.randint(*args),
-        "choice": lambda generator, seq: generator.choice(seq),
-        "choices": lambda generator, *args, **kwargs: generator.choices(*args, **kwargs),
-        "shuffle": lambda generator, seq: generator.shuffle(seq),
-        "sample": lambda generator, *args, **kwargs: generator.sample(*args, **kwargs),
-        "uniform": lambda generator, *args: generator.uniform(*args),
-        "triangular": lambda generator, *args: generator.triangular(*args),
-        "normalvariate": lambda generator, *args: generator.normalvariate(*args),
-        "gauss": lambda generator, *args: generator.gauss(*args),
-        "lognormvariate": lambda generator, *args: generator.lognormvariate(*args),
-        "expovariate": lambda generator, *args: generator.expovariate(*args),
-        "vonmisesvariate": lambda generator, *args: generator.vonmisesvariate(*args),
-        "gammavariate": lambda generator, *args: generator.gammavariate(*args),
-        "betavariate": lambda generator, *args: generator.betavariate(*args),
-        "paretovariate": lambda generator, *args: generator.paretovariate(*args),
-        "weibullvariate": lambda generator, *args: generator.weibullvariate(*args),
-    }
+_RANDOM_SPECS: dict[str, tuple[str, tuple[str, ...], int, tuple[str, ...], dict[str, Any]]] = {
+    "random": ("random", (), 0, (), {}),
+    "seed": ("seed", ("a", "version"), 0, (), {"a": None, "version": 2}),
+    "getstate": ("getstate", (), 0, (), {}),
+    "setstate": ("setstate", ("state",), 1, (), {}),
+    "getrandbits": ("getrandbits", ("k",), 1, (), {}),
+    "randbytes": ("randbytes", ("n",), 1, (), {}),
+    "randrange": ("randrange", ("start", "stop", "step"), 1, (), {"stop": None, "step": _MISSING}),
+    "randint": ("randint", ("a", "b"), 2, (), {}),
+    "choice": ("choice", ("seq",), 1, (), {}),
+    "choices": (
+        "choices",
+        ("population", "weights", "cum_weights", "k"),
+        1,
+        ("cum_weights", "k"),
+        {"weights": None, "cum_weights": None, "k": 1},
+    ),
+    "shuffle": ("shuffle", ("x",), 1, (), {}),
+    "sample": ("sample", ("population", "k", "counts"), 2, ("counts",), {"counts": None}),
+    "uniform": ("uniform", ("a", "b"), 2, (), {}),
+    "triangular": (
+        "triangular",
+        ("low", "high", "mode"),
+        0,
+        (),
+        {"low": 0.0, "high": 1.0, "mode": None},
+    ),
+    "normalvariate": ("normalvariate", ("mu", "sigma"), 0, (), {"mu": 0.0, "sigma": 1.0}),
+    "gauss": ("gauss", ("mu", "sigma"), 0, (), {"mu": 0.0, "sigma": 1.0}),
+    "lognormvariate": ("lognormvariate", ("mu", "sigma"), 2, (), {}),
+    "expovariate": ("expovariate", ("lambd",), 0, (), {"lambd": 1.0}),
+    "vonmisesvariate": ("vonmisesvariate", ("mu", "kappa"), 2, (), {}),
+    "gammavariate": ("gammavariate", ("alpha", "beta"), 2, (), {}),
+    "betavariate": ("betavariate", ("alpha", "beta"), 2, (), {}),
+    "paretovariate": ("paretovariate", ("alpha",), 1, (), {}),
+    "weibullvariate": ("weibullvariate", ("alpha", "beta"), 2, (), {}),
+    "binomialvariate": ("binomialvariate", ("n", "p"), 0, (), {"n": 1, "p": 0.5}),
+}
+
+_NO_KEYWORD_FUNCTIONS = frozenset({"getrandbits", "getstate", "setstate", "random", "randbytes"})
+
+
+def _bind_arguments(
+    name: str,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    params: tuple[str, ...],
+    required: int,
+    keyword_only: tuple[str, ...],
+    defaults: dict[str, Any],
+) -> dict[str, Any]:
+    """CPython's ``def``-style binding of one call, with its own error messages."""
+    positional = tuple(param for param in params if param not in keyword_only)
+    if len(args) > len(positional):
+        given = len(args)
+        if required == len(positional):
+            plural = "" if given == 1 else "s"
+            raise _error(
+                "TypeError",
+                f"{name}() takes {len(positional)} positional argument{plural} "
+                f"but {given} were given",
+            )
+        raise _error(
+            "TypeError",
+            f"{name}() takes from {required} to {len(positional)} positional arguments "
+            f"but {given} were given",
+        )
+    bound: dict[str, Any] = {}
+    for index, value in enumerate(args):
+        bound[positional[index]] = value
+    remaining = dict(kwargs)
+    for key in list(remaining):
+        if key not in params:
+            raise _error("TypeError", f"{name}() got an unexpected keyword argument '{key}'")
+        if key in bound:
+            raise _error("TypeError", f"{name}() got multiple values for argument '{key}'")
+        bound[key] = remaining.pop(key)
+    missing = [param for param in params if param not in bound and param not in defaults]
+    if missing:
+        noun = "arguments" if len(missing) > 1 else "argument"
+        named = ", ".join(repr(param) for param in missing)
+        raise _error(
+            "TypeError", f"{name}() missing {len(missing)} required positional {noun}: {named}"
+        )
+    for param, value in defaults.items():
+        bound.setdefault(param, value)
+    return bound
+
+
+def _call_random(
+    generator: _Random, name: str, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    """One `random` function or `Random` method, with its arguments bound."""
+    method, params, required, keyword_only, defaults = _RANDOM_SPECS[name]
+    if name in _NO_KEYWORD_FUNCTIONS and kwargs:
+        raise _error("TypeError", f"Random.{name}() takes no keyword arguments")
+    bound = _bind_arguments(
+        f"Random.{name}", args, kwargs, params, required, keyword_only, defaults
+    )
+    return getattr(generator, method)(**bound)
 
 
 class _RandomSession:
@@ -5081,57 +7253,65 @@ class _RandomSession:
 
     def __init__(self, interp: Any) -> None:
         self.interp = interp
-        self.generator = _Random(interp.type_name)
+        self.generator = _Random(interp)
         self.random_class: Any = None
 
 
 def build_random(interp: Any) -> SandboxModule:
     session = _RandomSession(interp)
-    methods = _random_methods()
 
     def lookup(instance: Any, name: Any) -> Any:
         if not isinstance(name, str):
             raise _error("TypeError", "attribute name must be string")
         if name == "VERSION":
             return 3
-        method = methods.get(name)
-        if method is None:
+        spec = _RANDOM_SPECS.get(name)
+        if spec is None:
             raise _error("AttributeError", f"'Random' object has no attribute '{name}'")
 
         def call(*args: Any, **kwargs: Any) -> Any:
-            return method(instance.generator, *args, **kwargs)
+            return _call_random(instance.generator, name, args, kwargs)
 
         return NativeFunction(name, call)
 
     def new(cls: Any, *args: Any, **kwargs: Any) -> Any:
         if len(args) > 1:
             raise _error("TypeError", "Random() takes at most 1 argument")
-        generator = _Random(interp.type_name)
-        if args or kwargs:
-            generator.seed(*args, **kwargs)
+        seed_value = args[0] if args else _MISSING
+        if "x" in kwargs:
+            if args:
+                raise _error(
+                    "TypeError", "argument for Random() given by name ('x') and position (1)"
+                )
+            seed_value = kwargs.pop("x")
+        if kwargs:
+            keyword = next(iter(kwargs))
+            raise _error("TypeError", f"Random() got an unexpected keyword argument '{keyword}'")
+        generator = _Random(interp)
+        if seed_value is not _MISSING:
+            generator.seed(seed_value)
         return _RandomInstance(cls, generator)
 
     def init(instance: Any, *args: Any, **kwargs: Any) -> None:
         del instance, args, kwargs
 
+    def representation(instance: Any) -> str:
+        return f"<random.Random object at {hex(id(instance))}>"
+
     namespace = {
         "__new__": NativeFunction("__new__", new),
         "__init__": NativeFunction("__init__", init),
         "__getattr__": NativeFunction("__getattr__", lookup),
-        "__repr__": NativeFunction(
-            "__repr__", lambda instance: f"<random.Random object at {hex(id(instance))}>"
-        ),
+        "__repr__": NativeFunction("__repr__", representation),
     }
     random_class = SandboxClass("Random", "Random", (interp.object_class,), namespace, interp)
     session.random_class = random_class
 
-    module_methods = {name: method for name, method in methods.items() if name != "VERSION"}
-
     attrs: dict[str, Any] = {"Random": random_class, "SEED_DEFAULT": None}
-    for name, method in module_methods.items():
+    for name in _RANDOM_SPECS:
 
-        def bound(*args: Any, _method: Any = method, **kwargs: Any) -> Any:
-            return _method(session.generator, *args, **kwargs)
+        def bound(*args: Any, _name: str = name, **kwargs: Any) -> Any:
+            return _call_random(session.generator, _name, args, kwargs)
 
         attrs[name] = fn(name, bound)
     return module("random", attrs)
