@@ -181,10 +181,9 @@ def test_not_implemented_phases_say_which_phase():
             session.feed_start("1 + 1")
         with pytest.raises(NotImplementedError, match="P3"):
             session.dump()
-        with pytest.raises(MontyRuntimeError, match="phase P2"):
+        with pytest.raises(MontyRuntimeError, match="phase P3"):
             session.feed_run('open("x")')
-        with pytest.raises(MontyRuntimeError, match="phase P2"):
-            session.feed_run("import math")
+        assert session.feed_run("import math\nmath.pi > 3.14") is True
         with pytest.raises(MontyRuntimeError, match="No module named 'socket'"):
             session.feed_run("import socket")
 

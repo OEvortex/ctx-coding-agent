@@ -442,7 +442,7 @@ def _print(interp: Any) -> Any:
         if file is not None:
             raise MontyExit(
                 EXCEPTION_CLASSES["NotImplementedError"](
-                    "print(file=...) needs mounts and files, added in phase P2"
+                    "print(file=...) needs mounts and files, added in phase P3"
                 )
             )
         if sep is not None and not isinstance(sep, str):
@@ -718,8 +718,7 @@ def _open() -> Any:
         del args, kwargs
         raise MontyExit(
             EXCEPTION_CLASSES["NotImplementedError"](
-                "open() needs virtual mounts, which arrive in phase P2 (the standard library) "
-                "and P3 (sandbox boundaries)"
+                "open() needs virtual mounts, which arrive in phase P3 (sandbox boundaries)"
             )
         )
 

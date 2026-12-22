@@ -1,9 +1,9 @@
 """The import gate: only modules the sandbox itself implements are reachable.
 
 Real ``os``, ``sys``, ``socket``, ``subprocess`` and ``importlib`` never exist here, so the gate
-resolves names only against this registry. Phase P1 needs ``dataclasses`` for ``@dataclass``; the
-rest of ``docs/limitations/modules.md`` arrives in phase P2, and asking a *host* for a module is
-phase P3 — both raise a ``NotImplementedError`` that names the phase rather than an empty module.
+resolves names only against the table in :mod:`pymonty.rt.stdlib`. A module the reference has but
+this port does not, and a host module that arrives in phase P3, get different errors: the first
+says why it is missing, the second names the phase that will add it.
 """
 
 from __future__ import annotations
@@ -13,24 +13,10 @@ from typing import Any
 from pymonty.rt.classes import NativeFunction
 from pymonty.rt.dataclass import field_marker, make_dataclass_decorator
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, FrozenInstanceError, MontyExit
+from pymonty.rt.stdlib import ALIASES, BLOCKED, BUILDERS, UNSUPPORTED
+from pymonty.rt.stdlib._facade import SandboxModule
 
-
-class SandboxModule:
-    """A module object: a name and the attributes it exports."""
-
-    __slots__ = ("attrs", "name")
-
-    def __init__(self, name: str, attrs: dict[str, Any]) -> None:
-        self.name = name
-        self.attrs = attrs
-
-    def export_all(self, frame: Any) -> None:
-        for name, value in self.attrs.items():
-            if not name.startswith("_"):
-                frame.store(name, value)
-
-    def __repr__(self) -> str:
-        return f"<module '{self.name}'>"
+__all__ = ["SandboxModule", "build_dataclasses", "import_from", "import_module"]
 
 
 def build_dataclasses(interp: Any) -> SandboxModule:
@@ -44,76 +30,25 @@ def build_dataclasses(interp: Any) -> SandboxModule:
     )
 
 
-_REGISTRY: dict[str, Any] = {"dataclasses": build_dataclasses}
-
-#: Modules Monty implements in later phases; naming them gives a useful error now.
-_DEFERRED = {
-    "math",
-    "json",
-    "re",
-    "itertools",
-    "functools",
-    "collections",
-    "string",
-    "statistics",
-    "decimal",
-    "datetime",
-    "time",
-    "random",
-    "base64",
-    "bisect",
-    "copy",
-    "csv",
-    "hashlib",
-    "heapq",
-    "html",
-    "io",
-    "keyword",
-    "operator",
-    "os",
-    "pathlib",
-    "shlex",
-    "stat",
-    "textwrap",
-    "tomllib",
-    "types",
-    "typing",
-    "unicodedata",
-    "asyncio",
-}
-
-_BLOCKED = {
-    "socket",
-    "subprocess",
-    "multiprocessing",
-    "threading",
-    "ctypes",
-    "sys",
-    "importlib",
-    "ctypes.util",
-}
+_REGISTRY: dict[str, Any] = {**BUILDERS, "dataclasses": build_dataclasses}
 
 
 def import_module(interp: Any, dotted: str) -> SandboxModule:
     """Resolve ``import dotted`` against the allowlist."""
-    top = dotted.split(".")[0]
-    module = interp._modules.get(top)
+    canonical = ALIASES.get(dotted, dotted)
+    module = interp._modules.get(canonical)
     if module is None:
-        factory = _REGISTRY.get(top)
+        factory = _REGISTRY.get(canonical)
         if factory is None:
-            raise _missing(dotted, top)
+            raise _missing(dotted)
         module = factory(interp)
-        interp._modules[top] = module
-        builtins = getattr(interp, "builtins", None)
-        if builtins is not None and top == "dataclasses":
-            builtins.setdefault("dataclass", module.attrs["dataclass"])
-            builtins.setdefault("field", module.attrs["field"])
-    if dotted != top:
-        raise MontyExit(
-            EXCEPTION_CLASSES["NotImplementedError"](
-                f"import {dotted}: submodules of {top!r} are added in phase P2"
-            )
-        )
+        module.name = canonical
+        interp._modules[canonical] = module
+        if canonical == "dataclasses":
+            builtins = getattr(interp, "builtins", None)
+            if builtins is not None:
+                builtins.setdefault("dataclass", module.attrs["dataclass"])
+                builtins.setdefault("field", module.attrs["field"])
     return module
 
 
@@ -121,16 +56,24 @@ def import_from(interp: Any, module_name: str, level: int) -> SandboxModule:
     del level
     if not module_name:
         raise MontyExit(EXCEPTION_CLASSES["ImportError"]("relative imports need a package"))
+    if module_name.endswith(".*"):
+        return import_module(interp, module_name[:-2])
     return import_module(interp, module_name)
 
 
-def _missing(dotted: str, top: str) -> MontyExit:
-    if top in _BLOCKED:
+def available() -> list[str]:
+    return sorted(_REGISTRY)
+
+
+def _missing(dotted: str) -> MontyExit:
+    top = dotted.split(".")[0]
+    if dotted == "gc" or top in BLOCKED:
         return MontyExit(EXCEPTION_CLASSES["ModuleNotFoundError"](f"No module named '{dotted}'"))
-    if top in _DEFERRED:
+    if dotted in UNSUPPORTED or top in UNSUPPORTED:
+        reason = UNSUPPORTED.get(dotted) or UNSUPPORTED[top]
         return MontyExit(
-            EXCEPTION_CLASSES["NotImplementedError"](
-                f"import {dotted}: the reimplemented standard library lands in phase P2"
+            EXCEPTION_CLASSES["ModuleNotFoundError"](
+                f"No module named '{dotted}': pymonty leaves it out because it {reason}"
             )
         )
     return MontyExit(

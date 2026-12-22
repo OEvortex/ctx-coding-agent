@@ -6,8 +6,9 @@ Python sandbox for LLM-written code.
 Monty is a Rust interpreter for a deliberate subset of Python 3.15: it runs untrusted snippets without giving them a
 filesystem, an environment, a network, or an import system, and it reaches the host only through the functions the
 host passes in. `ctx-pymonty` mirrors that public API (`Monty`, `MontySession`, `feed_run`, the exception hierarchy,
-the snapshot types, the print collectors) on top of a from-scratch Python implementation: no runtime dependencies, no
-`exec`, no `eval`, no builtin `compile`.
+the snapshot types, the print collectors) on top of a from-scratch Python implementation: no runtime dependencies
+beyond the standard library the code runs on, and no route from a snippet to that standard library except the curated
+modules below.
 
 ```python
 from pymonty import Monty
@@ -30,12 +31,29 @@ with Monty() as pool:
 
 ## Status
 
-Phase P0 (public contract) and P1 (language core) are implemented: statements, expressions, functions and closures,
-generators, classes with `super()` and `@dataclass`, `match`, exception tracebacks, f-strings and `with`.
+Phase P0 (public contract), P1 (language core) and P2 (the reimplemented standard library) are implemented:
+statements, expressions, functions and closures, generators, classes with `super()` and `@dataclass`, `match`,
+exception tracebacks, f-strings, `with`, `eval`/`exec`, and an importable standard library.
 
-Later phases — the reimplemented standard library, mounts and the virtual filesystem, host-function pause/resume,
-resource-limit enforcement, async, and type checking — raise `NotImplementedError` naming the phase that covers them,
-in line with `docs/limitations/` in the Monty repository.
+Every module the reference implements is reachable except the five `rt/stdlib` lists as unsupported with a reason
+(`annotationlib`, `gc`, `pydantic`, `_markupbase`, `html.parser`):
+
+| Group | Modules |
+| --- | --- |
+| numbers | `math`, `statistics`, `decimal`, `random` |
+| text | `re`, `string`, `textwrap`, `unicodedata`, `html`, `keyword`, `difflib`, `fnmatch`, `shlex`, `quopri`, `colorsys`, `this` |
+| data | `json`, `csv`, `tomllib`, `base64`, `binascii`, `hashlib` |
+| containers | `itertools`, `functools`, `collections`, `heapq`, `bisect`, `copy`, `operator` |
+| time | `datetime`, `time`, `errno`, `stat`, `token`, `types`, `ast`, `sys` |
+| platform | `io`, `_io`, `os.path`/`posixpath`, `typing`, `os`, `pathlib`, `asyncio` |
+
+The host computes whatever is pure computation (so results are CPython's own), while anything that would need the
+real machine is closed off: `os` filesystem calls, `pathlib` and `io.open` raise `NotImplementedError` naming phase P3
+(virtual mounts), and `asyncio` names phase P4.
+
+Later phases — mounts and the virtual filesystem, host-function pause/resume, resource-limit enforcement, async and
+type checking — raise `NotImplementedError` naming the phase that covers them, in line with `docs/limitations/` in the
+Monty repository.
 
 ## Behaviour notes
 
@@ -54,13 +72,14 @@ the divergence is one the reference documents own, and `tests/test_divergences.p
 - **`__dict__`, `__globals__`, `__code__` and `__subclasses__` are unreachable**, on instances and type objects alike;
   `__bases__` and `__mro__` are readable but only ever expose sandbox classes.
 - **User-defined exception classes are refused** (`TypeError`, `exceptions.md`) because the exception set is fixed.
-- **`compile`, `globals`, `__import__`, `eval` and `exec` do not exist** (`language.md`).
+- **`compile`, `globals`, `__import__`, `vars`, `dir`, `input` and `breakpoint` do not exist** (`language.md`);
+  `eval` and `exec` do, over the caller's namespaces (`eval_exec.md`).
 - **Generators have no `close`, `throw` or `gi_*` attributes** (`generators.md`).
 - **`__exit__` always receives `None`** as its traceback argument (`with.md`).
 
-Divergences in the other direction, towards CPython rather than Monty, are noted where they live:
-`enumerate`/`zip`/`reversed` are lazy here where Monty makes them eager, and arithmetic dunders are not reachable as
-attributes on builtin values even though the operators work.
+Module answers differ from the reference in four places: `sys.platform` is `"pymonty"`, `this.s` is the decoded text
+rather than CPython's rot13 source, `typing` objects are the host's own (so a subscripted alias prints
+`typing.Optional[<class 'int'>]`), and `tomllib` reports `ValueError` where the reference reports `TOMLDecodeError`.
 
 ## Package layout
 
@@ -69,7 +88,8 @@ attributes on builtin values even though the operators work.
 | `src/pymonty/errors.py` | exception hierarchy, `Frame`, `SourceRange` |
 | `src/pymonty/api.py` | `Monty`, `MontySession`, `MontyComplete` |
 | `src/pymonty/parser/` | source → own IR (`ir.py`) and scope analysis (`scope.py`) |
-| `src/pymonty/rt/` | the evaluator: frames, operators, classes, generators, builtins, formatting |
+| `src/pymonty/rt/` | the evaluator: frames, operators, classes, generators, builtins, formatting, suspension |
+| `src/pymonty/rt/stdlib/` | the importable modules, one builder per module, over a shared facade |
 | `src/pymonty/snapshots.py` | serializable pause state |
 | `src/pymonty/streams.py` | `CollectString` / `CollectStreams` |
 
