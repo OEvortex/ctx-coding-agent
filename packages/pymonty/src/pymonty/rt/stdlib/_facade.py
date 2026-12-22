@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pymonty.rt.classes import NativeClass, NativeFunction
+from pymonty.rt.classes import ModuleFunction, NativeClass, NativeFunction
 
 
 class SandboxModule:
@@ -36,7 +36,8 @@ class SandboxModule:
 
 
 def fn(name: str, func: Any) -> NativeFunction:
-    return NativeFunction(name, func)
+    """A function of a reimplemented module; ``repr`` spells it ``<function name at 0x..>``."""
+    return ModuleFunction(name, func)
 
 
 def klass(interp: Any, name: str, cls: type) -> NativeClass:
@@ -73,4 +74,20 @@ def expose_public(interp: Any, host: Any, *, skip: tuple[str, ...] = ()) -> dict
 
 
 def module(name: str, attrs: dict[str, Any]) -> SandboxModule:
+    """Assemble a module, giving every type it exports the qualified name CPython would show."""
+    for attribute in attrs.values():
+        if isinstance(attribute, NativeClass) and attribute.display is None:
+            attribute.display = qualified_name(attribute.cls, name, attribute.name)
     return SandboxModule(name, attrs)
+
+
+def qualified_name(cls: type, module_name: str, bare: str) -> str:
+    """The ``tp_name`` CPython gives a C type: its own module, else the module that exports it."""
+    host_module = getattr(cls, "__module__", "") or ""
+    qualname = getattr(cls, "__qualname__", "") or ""
+    native = host_module and host_module != "builtins" and not host_module.startswith("pymonty")
+    if native and qualname and "." not in qualname:
+        return f"{host_module}.{qualname}"
+    if module_name == "builtins":
+        return bare
+    return f"{module_name}.{bare}"

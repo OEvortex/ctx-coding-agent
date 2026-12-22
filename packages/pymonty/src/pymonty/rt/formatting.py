@@ -33,9 +33,9 @@ def repr_of(interp: Any, value: Any) -> str:
     if isinstance(value, BoundMethod):
         return "<bound method>"
     if isinstance(value, NativeFunction):
-        return f"<built-in function {value.name}>"
+        return value.display_repr()
     if isinstance(value, NativeClass):
-        return f"<class '{value.name}'>"
+        return f"<class '{value.qualified()}'>"
     if isinstance(value, SuperProxy):
         return value.__repr__()
     try:

@@ -1,0 +1,81 @@
+"""Integration pins for the seams every module shares: display names, function repr, imports."""
+
+from __future__ import annotations
+
+import pytest
+from conftest import RunMonty
+from pymonty import MontyRuntimeError
+
+
+@pytest.mark.parametrize(
+    ("imports", "expression", "bare", "qualified"),
+    [
+        ("import collections", "type(collections.deque([1]))", "deque", "collections.deque"),
+        ("import collections", "type(collections.Counter())", "Counter", "collections.Counter"),
+        ("import datetime", "type(datetime.date(2024, 1, 1))", "date", "datetime.date"),
+        ("import datetime", "type(datetime.timedelta())", "timedelta", "datetime.timedelta"),
+        ("import io", "type(io.StringIO())", "StringIO", "_io.StringIO"),
+        ("import io", "type(io.BytesIO())", "BytesIO", "_io.BytesIO"),
+        ("import re", "type(re.compile('a'))", "Pattern", "re.Pattern"),
+        ("import decimal", "type(decimal.Decimal(1))", "Decimal", "decimal.Decimal"),
+        (
+            "import statistics",
+            "type(statistics.NormalDist())",
+            "NormalDist",
+            "statistics.NormalDist",
+        ),
+    ],
+)
+def test_module_types_display_qualified(
+    monty_run: RunMonty, imports: str, expression: str, bare: str, qualified: str
+) -> None:
+    """``__name__`` stays bare while ``repr(type(x))`` carries the module, as C types do."""
+    assert monty_run(f"{imports}\n{expression}.__name__") == bare
+    assert monty_run(f"{imports}\nrepr({expression})") == f"<class '{qualified}'>"
+
+
+def test_qualified_names_appear_in_type_errors(monty_run: RunMonty) -> None:
+    for code, name in (
+        ("import datetime\ndatetime.date(2024, 1, 1) + 1", "datetime.date"),
+        ("import datetime\ndatetime.date(2024, 1, 1) < 1", "datetime.date"),
+        ("import decimal\ndecimal.Decimal(1) + 'x'", "decimal.Decimal"),
+        ("import io\nio.StringIO() + 1", "_io.StringIO"),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            monty_run(code)
+        assert name in str(exc_info.value), str(exc_info.value)
+
+
+def test_module_functions_repr_as_functions(monty_run: RunMonty) -> None:
+    """bisect.md: a module's functions repr as ``<function name at 0x..>``, not builtins."""
+    for code, name in (
+        ("import bisect\nbisect.bisect_left", "bisect_left"),
+        ("import math\nmath.sqrt", "sqrt"),
+        ("import heapq\nheapq.heappush", "heappush"),
+        ("import json\njson.dumps", "dumps"),
+    ):
+        module, _, attribute = code.partition("\n")
+        text = monty_run(f"{module}\nrepr({attribute})")
+        assert text.startswith(f"<function {name} at 0x"), text
+    assert monty_run("import math\ntype(math.sqrt).__name__") == "builtin_function_or_method"
+
+
+@pytest.mark.parametrize(
+    ("code", "missing", "module"),
+    [
+        ("from collections import OrderedDict", "OrderedDict", "collections"),
+        ("from collections import ChainMap", "ChainMap", "collections"),
+        ("from math import nope", "nope", "math"),
+        ("from json import nope", "nope", "json"),
+    ],
+)
+def test_missing_from_import_is_an_import_error(
+    monty_run: RunMonty, code: str, missing: str, module: str
+) -> None:
+    """collections.md: a name a module does not export is an ImportError, not an AttributeError."""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(code)
+    assert exc_info.value.exc_type == "ImportError"
+    assert str(exc_info.value) == (
+        f"ImportError: cannot import name {missing!r} from {module!r} (unknown location)"
+    )

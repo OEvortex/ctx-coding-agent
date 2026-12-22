@@ -33,6 +33,9 @@ _FUNCTION_TYPE = NativeClass("function", SandboxFunction)
 #: A generator is its own type for ``type(g).__name__``, as in CPython.
 _GENERATOR_TYPE = NativeClass("generator", SandboxGenerator)
 
+#: ``type(len)`` is ``builtin_function_or_method`` in CPython, whatever host class wraps it.
+_BUILTIN_FUNCTION_TYPE = NativeClass("builtin_function_or_method", NativeFunction)
+
 
 def make_builtins(interp: Any) -> dict[str, Any]:
     builtins: dict[str, Any] = {}
@@ -141,6 +144,8 @@ def _type(interp: Any) -> Any:
                 return value
             if isinstance(value, BoundMethod | SandboxFunction):
                 return _FUNCTION_TYPE
+            if isinstance(value, NativeFunction):
+                return _BUILTIN_FUNCTION_TYPE
             if isinstance(value, SandboxGenerator):
                 return _GENERATOR_TYPE
             return interp.native_classes.get(type(value), type(value))
