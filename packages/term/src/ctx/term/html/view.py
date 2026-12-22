@@ -24,6 +24,10 @@ from .parser import _Tree
 from .properties import _length_px
 from .selectors import _Stylesheet
 
+#: Distinct (matched rules, inline declarations) shapes one render remembers.
+#: Past it the memo starts over, which only costs the merges again.
+_RESOLVED_MAX = 2048
+
 
 class HTMLView:
     """Render an HTML fragment into styled terminal rows.
@@ -38,6 +42,8 @@ class HTMLView:
         self._sheet = _Stylesheet(cols=self.cols)
         self._computed: dict[int, _Overrides] = {}
         self._pseudo: dict[int, tuple[str, str]] = {}
+        self._resolved: dict[tuple, tuple[_Overrides, tuple[str, str], _Style]] = {}
+        self._base_style = _Style(fg=theme.current().hint_style)
 
     def render(self, html: str) -> list[str]:
         tree = _Tree()
@@ -46,6 +52,8 @@ class HTMLView:
         self._sheet = _Stylesheet("\n".join([*tree.styles, self._extra_css]), cols=self.cols)
         self._computed = {}
         self._pseudo = {}
+        self._resolved = {}
+        self._base_style = _Style(fg=theme.current().hint_style)
         self._resolve_styles(tree.root.children)
         rows: list[str] = []
         self._blocks(tree.root.children, rows, self._base(), 0)
@@ -53,24 +61,46 @@ class HTMLView:
 
     def _resolve_styles(self, nodes: list[_Node]) -> None:
         for node in nodes:
-            css_normal, css_urgent = self._sheet.overrides_for(node)
-            inline_normal, inline_urgent = self._sheet.declarations(node.attrs.get("style", ""))
-            merged = css_normal.merge(inline_normal).merge(css_urgent).merge(inline_urgent)
+            key = self._style_key(node)
+            resolved = self._resolved.get(key)
+            if resolved is None:
+                resolved = self._resolve_node(node, key)
+            merged, pseudo, style = resolved
             self._computed[id(node)] = merged
-            pseudo = self._sheet.pseudo_for(node)
-            self._pseudo[id(node)] = (
-                ansi.sanitize_text(pseudo.before or ""),
-                ansi.sanitize_text(pseudo.after or ""),
-            )
-            style = _apply(self._base(), merged)
+            self._pseudo[id(node)] = pseudo
             if style.hidden:
                 continue  # display:none / visibility:hidden prune the subtree
             self._resolve_styles(node.children)
 
+    def _style_key(self, node: _Node) -> tuple:
+        """What a node's computed style depends on: the rules it matches and its
+        inline declarations. Two nodes sharing a key resolve identically, so the
+        second reuses the first one's merged overrides and computed style."""
+        matched = tuple(
+            index for index, rule in enumerate(self._sheet.rules) if rule[0].matches(node)
+        )
+        return (matched, node.attrs.get("style", ""))
+
+    def _resolve_node(self, node: _Node, key: tuple) -> tuple[_Overrides, tuple[str, str], _Style]:
+        sheet = self._sheet
+        css_normal, css_urgent = sheet.overrides_for(node)
+        inline_normal, inline_urgent = sheet.declarations(node.attrs.get("style", ""))
+        merged = css_normal.merge(inline_normal).merge(css_urgent).merge(inline_urgent)
+        pseudo = sheet.pseudo_for(node)
+        resolved = (
+            merged,
+            (ansi.sanitize_text(pseudo.before or ""), ansi.sanitize_text(pseudo.after or "")),
+            _apply(self._base(), merged),
+        )
+        if len(self._resolved) >= _RESOLVED_MAX:
+            self._resolved.clear()
+        self._resolved[key] = resolved
+        return resolved
+
     # -- inline -------------------------------------------------------------
 
     def _base(self) -> _Style:
-        return _Style(fg=theme.current().hint_style)
+        return self._base_style
 
     @staticmethod
     def _transform(text: str, style: _Style) -> str:

@@ -1,6 +1,7 @@
 """Mermaid diagrams as terminal text, standalone and through markdown fences."""
 
 import re
+import time
 
 from ctx.term import ansi, markdown, mermaid
 from ctx.term import theme as _theme
@@ -266,6 +267,73 @@ class TestLayoutQuality:
             first = plain(mermaid.render(src, 72) or [])
             again = plain(mermaid.render(src, 72) or [])
             assert first == again
+
+
+class TestWidthLadder:
+    """The wrap ladder fills the coarse rungs in so whole words survive."""
+
+    ARCH = (
+        "flowchart TD\n"
+        "  U[User Input] --> T[vx TUI]\n"
+        "  T --> C[ctx cli]\n"
+        "  C --> R[Agent Runtime]\n"
+        "  R --> S[Session Store]\n"
+        "  R --> G[Tool Registry]\n"
+        "  S --> K[ctx-sdk / ctx core]\n"
+        "  G --> F[File Tools]\n"
+        "  G --> H[Shell Tools]\n"
+        "  K --> P[Providers]\n"
+        "  F --> B[Sandbox]\n"
+        "  H --> B\n"
+        "  P --> L[LLM Backend]\n"
+        "  B --> L\n"
+        "  L --> X[Transcript]\n"
+    )
+
+    def test_a_word_stays_whole_when_a_fitting_wrap_exists(self):
+        # The rungs step 12 -> 8, but a wrap of 10 fits this graph in 40 cells;
+        # without it "Providers" splits into "Provider" / "s".
+        rows = plain(mermaid.render(self.ARCH, 40) or [])
+        assert rows and all(ansi.width(row) <= 40 for row in rows)
+        out = "\n".join(rows)
+        assert "│ Providers │" in out
+        assert "│ Transcript │" in out
+        assert "│ Provider │" not in out
+
+    def test_the_hub_takes_the_wrap_between_two_rungs(self):
+        # The 11-node hub steps 4 -> 2 at 80 cols; a wrap of 3 fits in 79.
+        rows = plain(mermaid.render(TestLayoutQuality.HUB, 80) or [])
+        assert rows and all(ansi.width(row) <= 80 for row in rows)
+        out = "\n".join(rows)
+        assert "│ Use │" in out  # "User request" at a 3-cell wrap
+        assert "│ Us │" not in out
+        assert "│ Pro │" in out  # "Provider pool"
+        assert "│ Pr │" not in out
+
+    def test_the_finer_ladder_is_deterministic(self):
+        for src in (self.ARCH, TestLayoutQuality.HUB):
+            for cols in (40, 80):
+                first = plain(mermaid.flowchart.render(src, cols) or [])
+                assert first, (cols, src.splitlines()[0])
+                assert plain(mermaid.flowchart.render(src, cols) or []) == first
+
+    def test_the_finer_ladder_stays_inside_its_time_budget(self):
+        def best_ms(src: str, cols: int, runs: int = 5) -> float:
+            mermaid.flowchart.render(src, cols)
+            fastest = float("inf")
+            for _ in range(runs):
+                started = time.perf_counter()
+                mermaid.flowchart.render(src, cols)
+                fastest = min(fastest, (time.perf_counter() - started) * 1000)
+            return fastest
+
+        hub = TestLayoutQuality.HUB
+        typical = best_ms(self.ARCH, 60)
+        narrow_hub = best_ms(hub, 80)
+        hostile = best_ms(hub, 40)
+        assert typical < 20, f"typical render took {typical:.1f} ms"
+        assert narrow_hub < 40, f"hub at 80 cols took {narrow_hub:.1f} ms"
+        assert hostile < 60, f"hostile hub took {hostile:.1f} ms"
 
 
 class TestFlowchartLR:

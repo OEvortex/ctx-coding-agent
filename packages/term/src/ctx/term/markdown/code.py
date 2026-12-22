@@ -348,6 +348,40 @@ def pygments_highlighter(*, style: str = "monokai") -> Highlighter:
     return highlighter
 
 
+#: One laid-out fence line: its highlighted rows and the source line's width.
+_LineRows = tuple[tuple[str, ...], int]
+
+#: Per-line layout memos, one per (language, theme, box width, grammar
+#: version). A streamed fence hands back the same lines plus a new tail every
+#: frame, so the memo turns a frame into lookups plus the new lines' work.
+_PANEL_LINES: dict[tuple[str, Any, int, int], dict[str, _LineRows]] = {}
+_PANEL_LINES_MAX = 4096
+_PANEL_LANGUAGES_MAX = 8
+
+
+def _panel_memo(language: str, theme: Any, cols: int, version: int) -> dict[str, _LineRows]:
+    """The line memo for one panel shape, made on first use."""
+    key = (language, theme, cols, version)
+    memo = _PANEL_LINES.get(key)
+    if memo is None:
+        if len(_PANEL_LINES) >= _PANEL_LANGUAGES_MAX:
+            _PANEL_LINES.clear()
+        memo = _PANEL_LINES[key] = {}
+    return memo
+
+
+def _panel_line(line: str, language: str, theme: Any, cols: int, memo) -> _LineRows:
+    """One source line as panel rows, memoized on the line itself."""
+    laid = memo.get(line)
+    if laid is None:
+        wrapped = ansi.hard_wrap_cached(line.expandtabs(4), max(1, cols - 2)) if line else ("",)
+        laid = (tuple(_highlight(chunk, theme, language) for chunk in wrapped), ansi.width(line))
+        if len(memo) >= _PANEL_LINES_MAX:
+            memo.clear()
+        memo[line] = laid
+    return laid
+
+
 def code_panel(body: list[str], language: str, cols: int) -> list[str]:
     """vx's transcript code panel: ``─ zig ─`` over the code and a rule below.
 
@@ -356,15 +390,20 @@ def code_panel(body: list[str], language: str, cols: int) -> list[str]:
     a panel as wide as the code or its label, whichever is wider.
     """
     code = [line for line in body if not line.startswith("\x00lang:")]
-    max_code = max((ansi.width(line) for line in code), default=0)
+    theme = _theme.current()
+    memo = _panel_memo(language, theme, cols, _version)
+    rows: list[str] = []
+    max_code = 0
+    for line in code or [""]:
+        line_rows, width = _panel_line(line, language, theme, cols, memo)
+        if width > max_code:
+            max_code = width
+        rows.extend(line_rows)
     label_width = min(ansi.width(language), max(0, cols - 4)) if language else 0
     panel = min(cols, max(6, max_code, label_width + 4))
     if panel <= 0:
         return []
-    rows: list[str] = [_panel_header(language, panel)]
-    for line in code or [""]:
-        for chunk in ansi.hard_wrap_cached(line.expandtabs(4), max(1, cols - 2)) if line else [""]:
-            rows.append(_highlight(chunk, _theme.current(), language))
+    rows.insert(0, _panel_header(language, panel))
     rows.append(f"{ansi.dim()}{ansi.repeat('─', panel)}{ansi.RESET}")
     return rows
 

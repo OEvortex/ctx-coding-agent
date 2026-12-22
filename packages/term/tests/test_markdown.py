@@ -845,3 +845,109 @@ class TestAStreamedReply:
             ansi._wrap_cached.cache_clear()
             markdown._inline_cached.cache_clear()
             assert streamed == markdown.render(text[:cut], 40), cut
+
+
+class TestAnOpenFenceKeepsItsLines:
+    """A streamed fence re-lays only the lines it has not laid out yet.
+
+    ``code_panel`` memoizes each line's highlighted rows and width, so the
+    frame cost of a fence that grows by a line is one line's work. The rows
+    must be the ones a cold render gives, and a theme, width, grammar or line
+    change must drop the memo for what it invalidates.
+    """
+
+    @staticmethod
+    def _lines(n: int) -> list[str]:
+        return [
+            f"    value = compute_{i}(request) + {i}  # step {i} of the loop" for i in range(n)
+        ]
+
+    @staticmethod
+    def _cold(body, language: str, cols: int) -> list[str]:
+        markdown.code._PANEL_LINES.clear()
+        return markdown.code_panel(list(body), language, cols)
+
+    def test_a_growing_fence_renders_as_a_cold_render_does(self):
+        body = self._lines(40)
+        for cols in (24, 60, 100):
+            for end in range(len(body) + 1):
+                grew = markdown.code_panel(list(body[:end]), "python", cols)
+                assert grew == self._cold(body[:end], "python", cols), (cols, end)
+
+    def test_only_the_new_lines_are_laid_out(self):
+        body = self._lines(200)
+        markdown.code_panel(body, "python", 100)
+        laid: list[tuple[str, ...]] = []
+        highlight = markdown.code._highlight
+
+        def spy(chunk, theme, language=""):
+            laid.append((chunk,))
+            return highlight(chunk, theme, language)
+
+        markdown.code._highlight = spy
+        try:
+            markdown.code_panel([*body, "    tail = 1"], "python", 100)
+        finally:
+            markdown.code._highlight = highlight
+        assert laid == [("    tail = 1",)]
+
+    def test_a_changed_line_is_laid_out_again(self):
+        body = self._lines(60)
+        before = markdown.code_panel(body, "python", 100)
+        body[30] = "    value = 0"
+        after = markdown.code_panel(body, "python", 100)
+        assert after != before
+        assert after == self._cold(body, "python", 100)
+
+    def test_a_wider_box_lays_the_lines_out_again(self):
+        body = [f"    call({i}) {{ return {i} }}" for i in range(30)]
+        wide = markdown.code_panel(body, "python", 100)
+        narrow = markdown.code_panel(body, "python", 20)
+        assert narrow == self._cold(body, "python", 20)
+        assert narrow != wide
+        assert markdown.code_panel(body, "python", 100) == wide
+
+    def test_a_theme_switch_lays_the_lines_out_again(self):
+        body = self._lines(10)
+        before = markdown.code_panel(body, "python", 60)
+        _theme.apply_theme(_theme.VX_LIGHT)
+        try:
+            after = markdown.code_panel(body, "python", 60)
+            assert after == self._cold(body, "python", 60)
+            assert after != before
+        finally:
+            _theme.apply_theme(_theme.VX_DARK)
+        assert markdown.code_panel(body, "python", 60) == before
+
+    def test_a_new_grammar_lays_the_lines_out_again(self):
+        body = ["alpha beta"]
+        before = markdown.code_panel(body, "ziggy", 40)
+        markdown.register_language("ziggy", keywords={"alpha"})
+        try:
+            after = markdown.code_panel(body, "ziggy", 40)
+            assert after == self._cold(body, "ziggy", 40)
+            assert after != before
+        finally:
+            markdown.unregister_language("ziggy")
+
+    def test_a_new_highlighter_lays_the_lines_out_again(self):
+        body = self._lines(4)
+        before = markdown.code_panel(body, "python", 60)
+        markdown.set_highlighter(lambda line, language: f"<{line}>")
+        try:
+            assert markdown.code_panel(body, "python", 60)[1] == f"<{body[0]}>"
+        finally:
+            markdown.set_highlighter(None)
+        assert markdown.code_panel(body, "python", 60) == before
+
+    def test_the_panel_stays_exactly_as_wide_as_its_content_demands(self):
+        body = ["short"]
+        first = markdown.code_panel(body, "python", 100)
+        assert ansi.width(first[-1]) == len("python") + 4  # the label decides, not 5 cells
+        markdown.code_panel([*body, "x" * 40], "python", 100)  # grow, then shrink back
+        assert markdown.code_panel(body, "python", 100) == first
+        grown = markdown.code_panel([*body, "x" * 40], "python", 100)
+        assert ansi.width(grown[-1]) == 40
+        assert markdown.code_panel([*body, "x" * 40], "", 100) == self._cold(
+            [*body, "x" * 40], "", 100
+        )

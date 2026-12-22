@@ -2,8 +2,8 @@
 
 import re
 
-from ctx.term import ansi
-from ctx.term.html import CSS, HTML, b, link, mark, raw, render
+from ctx.term import ansi, theme
+from ctx.term.html import CSS, HTML, HTMLView, b, link, mark, raw, render, selectors
 
 #: The only escapes the renderer itself has any business emitting: SGR styling
 #: and OSC 8 links.
@@ -646,3 +646,75 @@ class TestNarrowWidths:
             rows = render(fragment, cols)
             assert rows
             assert all(ansi.width(row) <= cols for row in rows), (cols, rows)
+
+
+class TestStyleResolutionIsMemoized:
+    """``_resolve_styles`` folds the cascade once per distinct node shape.
+
+    Every node used to re-merge its matched rules through
+    ``dataclasses.replace`` (~7k calls for a 100-paragraph document). The
+    merged overrides, the pseudo text and the computed style are now memoized
+    on (matched rules, inline declarations), which must not change a row.
+    """
+
+    CSS = ".card { margin-bottom: 1 } h2 { bold: true } p { color: #dddddd }"
+    DOC = "".join(
+        f'<div class="card"><h2>Section {i}</h2><p>body {i} with <b>bold</b></p></div>'
+        for i in range(50)
+    )
+
+    def test_the_same_document_renders_identically_twice(self):
+        view = HTMLView(80, self.CSS)
+        first = view.render(self.DOC)
+        assert view.render(self.DOC) == first
+        assert render(self.DOC, 80, css=self.CSS) == first
+
+    def test_identical_nodes_share_one_resolution(self):
+        calls = []
+        original = selectors._Stylesheet.overrides_for
+
+        def counted(self, node):
+            calls.append(node.tag)
+            return original(self, node)
+
+        selectors._Stylesheet.overrides_for = counted
+        try:
+            HTMLView(80, self.CSS).render(self.DOC)
+        finally:
+            selectors._Stylesheet.overrides_for = original
+        # 50 cards x (div, h2, p, b): four shapes, not two hundred nodes.
+        assert len(calls) <= 8, calls
+
+    def test_a_second_document_with_new_css_starts_the_memo_over(self):
+        red = "<style>.a { color: #ff0000 }</style><p class='a'>x</p>"
+        green = "<style>.a { color: #00ff00 }</style><p class='a'>x</p>"
+        view = HTMLView(80)
+        assert view.render(red) != view.render(green)
+        assert view.render(green) == HTMLView(80).render(green)
+
+    def test_a_different_inline_style_is_resolved_separately(self):
+        joined = "".join(
+            render(
+                '<p><span style="color:#ff0000">red</span>'
+                '<span style="color:#00ff00">green</span></p>',
+                80,
+            )
+        )
+        assert "\x1b[38;2;255;0;0m" in joined
+        assert "\x1b[38;2;0;255;0m" in joined
+
+    def test_a_theme_switch_re_resolves_the_cascade(self):
+        html = '<p class="q">themed <a href="#x">link</a></p>'
+        before = render(html, 80)
+        theme.apply_theme(theme.VX_LIGHT)
+        try:
+            after = render(html, 80)
+        finally:
+            theme.apply_theme(theme.VX_DARK)
+        assert after != before
+        assert render(html, 80) == before
+
+    def test_a_hidden_subtree_is_still_pruned(self):
+        rows = plain_rows('<div style="display:none"><p>gone <b>here</b></p></div><p>shown</p>')
+        assert "gone" not in "".join(rows)
+        assert "shown" in "".join(rows)

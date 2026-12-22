@@ -93,6 +93,22 @@ row map is now one entry per block instead of one per row). A drag highlight
 over 200 styled rows went 6.88 ms → 0.12 ms. The one deliberate cost is
 `viewport.hit_test` above.
 
+Two more paths, measured the same way (`time.process_time()`, 300 frames,
+checkout shared with sibling threads):
+
+| path | before | now |
+| --- | ---: | ---: |
+| open code fence, 300 lines, `code_panel` per frame (wrapping lines, 60 cols) | 1.48–2.15 ms | 0.099 ms |
+| the same per-frame case on the mixed fixture, 100 cols | 0.58 ms | 0.078 ms |
+| `markdown.render`, growing open fence, per frame | 0.87 ms | 0.36 ms |
+| 100-paragraph HTML document, `HTMLView.render` | 719 ms | 81–105 ms |
+| `dataclasses.replace` calls for that document | 20 706 | 1 439 |
+
+Each panel line's highlighted rows and width are memoized per
+`(language, theme, box width, grammar version)`, and `_resolve_styles` folds the
+cascade once per `(matched rules, inline style)` shape; the rows are identical
+either way.
+
 ### The `TERM=dumb` path
 
 `bench.py` pins `TERM=xterm-256color` on purpose, so the dumb-terminal path

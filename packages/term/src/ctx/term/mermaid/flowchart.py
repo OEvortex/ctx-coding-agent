@@ -765,17 +765,21 @@ def _draw_node(pen: _Pen, v: _V) -> None:
 # -- painting ----------------------------------------------------------------
 
 
-def _attempts(ideal: int) -> list[tuple[int, int, int]]:
-    """(pad, cross gap, wrap) from roomy to compact."""
-    wraps: list[int] = []
-    for w in (ideal, ideal - 4, 12, 8, 6, 4, 2, 1):
-        w = max(1, w)
-        if w not in wraps:
-            wraps.append(w)
-    plan = [(1, 2, w) for w in wraps]
-    plan += [(1, 1, w) for w in wraps]
-    plan += [(0, 1, w) for w in (6, 4, 2, 1)]
-    return plan
+#: (inner pad, cross gap) from roomy to compact.
+_GAPS = ((1, 2), (1, 1), (0, 1))
+
+#: Compact padding is the last resort, so it only retries the tightest wraps.
+_COMPACT_MAX_WRAP = 6
+
+#: Widest-first probes between a fitting rung and the one above it that
+#: overflowed. Every rung gap is at most 4 wide, so three reach all of them.
+_REFINE = 3
+
+
+def _rungs(ideal: int) -> list[int]:
+    """Label widths to try, roomy to tight."""
+    rungs = (ideal, ideal - 4, 12, 8, 6, 4, 2, 1)
+    return sorted({max(1, min(ideal, w)) for w in rungs}, reverse=True)
 
 
 def _paint(
@@ -1025,8 +1029,24 @@ def render(source: str, cols: int = 80) -> list[str] | None:
     td = not direction.startswith("L")
     longest = max((ansi.width(n.label or n.id) for n in nodes), default=1)
     ideal = max(6, min(18, longest))
-    for pad, gap, wrap in _attempts(ideal):
-        rows = _paint(g, td, pad, gap, wrap, cols, False)
-        if rows is not None:
+    rungs = _rungs(ideal)
+    for pad, gap in _GAPS:
+        tail = rungs if pad else [w for w in rungs if w <= _COMPACT_MAX_WRAP]
+        failed: int | None = None
+        for wrap in tail:
+            rows = _paint(g, td, pad, gap, wrap, cols, False)
+            if rows is None:
+                failed = wrap
+                continue
+            # The rungs are coarse: the widest wrap that still fits may sit
+            # between this one and the last that overflowed, so widen back up
+            # in single steps and take the first fit -- whole words where a
+            # fitting wrap keeps them whole.
+            if failed is None:
+                return rows
+            for finer in list(range(failed - 1, wrap, -1))[:_REFINE]:
+                wider = _paint(g, td, pad, gap, finer, cols, False)
+                if wider is not None:
+                    return wider
             return rows
     return _paint(g, td, 0, 1, 1, cols, True)

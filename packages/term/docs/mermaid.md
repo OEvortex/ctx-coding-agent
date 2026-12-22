@@ -110,10 +110,14 @@ rank gap.
 
 Width follows a ladder of attempts: a 2-cell cross gap, then 1 cell, then
 compact padding with no inner pad, each wrapping labels tighter than the last.
-The first attempt that fits `cols` wins; if none fit, the tightest one is
-drawn and clipped. So a parseable graph renders compact instead of falling
-back to a code block. Overlapping connectors merge into junctions (`┼`, `┬`,
-`├`, …) because routes are drawn as direction masks on a character grid.
+The rungs are coarse (the label's own width, four less, then 12, 8, 6, 4, 2,
+1), so once a rung fits, the widths between it and the rung above that
+overflowed are tried back up one cell at a time (at most three) and the widest
+that fits wins — a word stays whole whenever any fitting wrap keeps it whole.
+If none fit, the tightest attempt is drawn and clipped. So a parseable graph
+renders compact instead of falling back to a code block. Overlapping
+connectors merge into junctions (`┼`, `┬`, `├`, …) because routes are drawn as
+direction masks on a character grid.
 
 ## Sequence diagram
 

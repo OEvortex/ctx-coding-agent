@@ -2161,7 +2161,7 @@ class Interpreter:
         if isinstance(attr, staticmethod):
             return attr.__func__
         get = getattr(type(attr), "__get__", None)
-        if get is not None and obj is not None:
+        if get is not None and obj is not None and not getattr(attr, "construction_only", False):
             # A host descriptor (a bound method kept on a native class) binds to the instance.
             return get(attr, obj, owner)
         return attr

@@ -145,6 +145,7 @@ class AuthCommands(CommandSupport):
                 on_select=lambda picked: self._spawn(
                     self._run_oauth(picked.value or picked.label)
                 ),
+                filterable=True,
             )
             return
         if method == "apikey":
