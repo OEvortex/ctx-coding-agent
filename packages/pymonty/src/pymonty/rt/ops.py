@@ -183,7 +183,7 @@ def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
         except MontyExit:
             raise
         except TypeError as exc:
-            if _host_names_operand_pair(interp, left, right):
+            if _host_names_operand_pair(interp, left, right, str(exc)):
                 raise _type_error(interp, op, left, right) from None
             raise interp.fail(exc) from None
         except Exception as exc:
@@ -195,7 +195,7 @@ def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
     except MontyExit:
         raise
     except TypeError as exc:
-        if _host_names_operand_pair(interp, left, right):
+        if _host_names_operand_pair(interp, left, right, str(exc)):
             raise _type_error(interp, op, left, right) from None
         raise interp.fail(exc) from None
     except Exception as exc:
@@ -222,7 +222,7 @@ def binop(interp: Any, op: str, left: Any, right: Any) -> Any:
         except MontyExit:
             raise
         except TypeError as exc:
-            if _host_names_operand_pair(interp, left, right):
+            if _host_names_operand_pair(interp, left, right, str(exc)):
                 raise _type_error(interp, op, left, right) from None
             raise interp.fail(exc) from None
         except Exception as exc:
@@ -338,17 +338,22 @@ _NOT_IMPLEMENTED = _NotImplemented()
 NOT_IMPLEMENTED = _NOT_IMPLEMENTED
 
 
-def _host_names_operand(interp: Any, value: Any) -> bool:
-    """Does the host spell ``value`` differently from the snippet's own type name?
+def _host_names_operand(interp: Any, value: Any, message: str) -> bool:
+    """Does ``message`` name ``value`` by the host's name for its type?
 
     ``len + 1`` reaches the host operator, whose refusal names the port's ``NativeFunction``
-    instead of the sandbox's ``builtin_function_or_method``.
+    instead of the sandbox's ``builtin_function_or_method``. A refusal that names no operand at
+    all (``'int' object is not subscriptable`` from an in-place hook) is not rewording bait: it is
+    the answer, and rewriting it would replace the hook's own error with the operator's.
     """
-    return interp.type_name(value) != type(value).__name__
+    host_name = type(value).__name__
+    return interp.type_name(value) != host_name and host_name in message
 
 
-def _host_names_operand_pair(interp: Any, left: Any, right: Any) -> bool:
-    return _host_names_operand(interp, left) or _host_names_operand(interp, right)
+def _host_names_operand_pair(interp: Any, left: Any, right: Any, message: str) -> bool:
+    return _host_names_operand(interp, left, message) or _host_names_operand(
+        interp, right, message
+    )
 
 
 def _type_error(interp: Any, op: str, left: Any, right: Any) -> MontyExit:
@@ -390,7 +395,7 @@ def unary(interp: Any, op: str, value: Any) -> Any:
     except MontyExit:
         raise
     except TypeError as exc:
-        if _host_names_operand(interp, value):
+        if _host_names_operand(interp, value, str(exc)):
             raise interp.fail(
                 EXCEPTION_CLASSES["TypeError"](
                     f"bad operand type for unary {_SYMBOLS.get(op, op)}: "
@@ -488,7 +493,7 @@ def compare(interp: Any, op: str, left: Any, right: Any, raw: bool = False) -> A
         except MontyExit:
             raise
         except TypeError as exc:
-            if _host_names_operand_pair(interp, left, right):
+            if _host_names_operand_pair(interp, left, right, str(exc)):
                 raise _compare_type_error(interp, op, left, right) from None
             raise interp.fail(exc) from None
         except Exception as exc:
