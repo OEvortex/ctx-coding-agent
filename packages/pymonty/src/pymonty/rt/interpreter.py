@@ -2304,6 +2304,8 @@ class Interpreter:
                     f"module '{obj.name}' has no attribute '{name}'"
                 )
             )
+        if isinstance(obj, range) and name == "index":
+            return NativeFunction("index", _range_index(obj), "range.index")
         return self.getattr_host_value(obj, name)
 
     def getattr_instance(self, instance: SandboxInstance, name: str) -> Any:
@@ -3679,6 +3681,20 @@ class _IteratorType:
 
 
 _ITERATOR_TYPE = NativeClass("iterator", _IteratorType)
+
+
+def _range_index(value: range) -> Any:
+    """``range.index``: the reference names the method and the sequence it searched."""
+
+    def index(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return value.index(*args, **kwargs)
+        except ValueError:
+            raise MontyExit(
+                EXCEPTION_CLASSES["ValueError"]("range.index(x): x not in range")
+            ) from None
+
+    return index
 
 
 def _docstring(body: list[Node]) -> str | None:
