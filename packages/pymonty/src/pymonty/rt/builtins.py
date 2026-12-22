@@ -376,17 +376,25 @@ def _isinstance(interp: Any) -> Any:
                     f"isinstance expected 2 arguments, got {2 + len(extra)}"
                 )
             )
-        if cls is interp.object_class:
-            return True
-        if cls is interp.builtins.get("type"):
-            # Every class object is an instance of ``type``, the metaclass of ordinary classes.
-            return _is_class_object(interp, obj)
-        for host_type, name in _OWN_TYPES:
-            if cls is interp.builtins.get(name):
-                return isinstance(obj, host_type)
-        return interp.isinstance_(obj, cls)
+        return _instance_of(interp, obj, cls)
 
     return isinstance_
+
+
+def _instance_of(interp: Any, obj: Any, cls: Any) -> bool:
+    """One ``isinstance`` check, with ``object`` and the type objects this port owns."""
+    if isinstance(cls, tuple):
+        # A tuple short-circuits, so an invalid later element is never reached, as in CPython.
+        return any(_instance_of(interp, obj, item) for item in cls)
+    if cls is interp.object_class:
+        return True
+    if cls is interp.builtins.get("type"):
+        # Every class object is an instance of ``type``, the metaclass of ordinary classes.
+        return _is_class_object(interp, obj)
+    for host_type, name in _OWN_TYPES:
+        if cls is interp.builtins.get(name):
+            return isinstance(obj, host_type)
+    return interp.isinstance_(obj, cls)
 
 
 def _issubclass(interp: Any) -> Any:
@@ -397,11 +405,19 @@ def _issubclass(interp: Any) -> Any:
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"]("issubclass expected 2 arguments, got 1")
             )
+        if isinstance(cls, tuple):
+            return any(_subclass_of_any(interp, sub, item) for item in cls)
         if cls is interp.object_class:
             return True
         return interp.issubclass_(sub, cls)
 
     return issubclass_
+
+
+def _subclass_of_any(interp: Any, sub: Any, cls: Any) -> bool:
+    if cls is interp.object_class:
+        return True
+    return interp.issubclass_(sub, cls)
 
 
 def _getattr(interp: Any) -> Any:
@@ -692,12 +708,7 @@ def _print(interp: Any) -> Any:
                     f"print() got an unexpected keyword argument '{next(iter(extra))}'"
                 )
             )
-        if file is not None:
-            raise MontyExit(
-                EXCEPTION_CLASSES["NotImplementedError"](
-                    "print(file=...) needs mounts and files, added in phase P3"
-                )
-            )
+        # CPython reports ``sep`` and ``end`` before it looks at ``file``.
         if sep is not None and not isinstance(sep, str):
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
@@ -710,11 +721,41 @@ def _print(interp: Any) -> Any:
                     f"end must be None or a string, not {interp.type_name(end)}"
                 )
             )
+        target = _print_target(interp, file)
         text = (" " if sep is None else sep).join(interp.str_value(value) for value in args)
         text += "" if end is None else end
-        interp.sink._write("stdout", text)
+        if target == "stdout" or target == "stderr":
+            interp.sink._write(target, text)
+        else:
+            target.write(text)
 
     return print_
+
+
+def _print_target(interp: Any, file: Any) -> Any:
+    """Where ``print()`` writes: a stream name, or the in-memory stream itself.
+
+    print.md: only ``None``, ``sys.stdout``, ``sys.stderr`` and an ``io`` buffer are accepted; a
+    :class:`~io.BytesIO` takes the text and refuses it, as CPython's ``write`` does.
+    """
+    if file is None:
+        return "stdout"
+    from pymonty.rt.stdlib.hostmods import _BytesIO as _BinaryBuffer
+    from pymonty.rt.stdlib.hostmods import _Stderr, _Stdout
+    from pymonty.rt.stdlib.hostmods import _StringIO as _TextBuffer
+
+    if isinstance(file, _Stderr):
+        return "stderr"
+    if isinstance(file, _Stdout):
+        return "stdout"
+    if isinstance(file, _TextBuffer | _BinaryBuffer):
+        return file
+    raise MontyExit(
+        EXCEPTION_CLASSES["TypeError"](
+            "print() 'file' argument must be sys.stdout, sys.stderr, io.StringIO or "
+            f"io.BytesIO, not {interp.type_name(file)}"
+        )
+    )
 
 
 def _sorted(interp: Any) -> Any:

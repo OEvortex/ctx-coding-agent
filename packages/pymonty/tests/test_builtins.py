@@ -303,6 +303,36 @@ def test_errors_match_cpython(
         assert str(exc_info.value) == f"{exc_type}: {message}"
 
 
+def test_print_file_accepts_only_the_documented_targets(monty_run: RunMonty) -> None:
+    """print.md: ``None``, ``sys.stdout``, ``sys.stderr`` and an ``io`` buffer; nothing else."""
+    code = """
+import io, sys
+buf = io.StringIO()
+print('a', 'b', sep='-', file=buf)
+written = buf.getvalue()
+(print('x', file=sys.stdout) is None, print('y', file=sys.stderr) is None, written)
+"""
+    assert monty_run(code) == (True, True, "a-b\n")
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("import io\nprint('x', file=io.BytesIO())")
+    assert str(exc_info.value) == "TypeError: a bytes-like object is required, not 'str'"
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("print('x', file=object())")
+    assert str(exc_info.value) == (
+        "TypeError: print() 'file' argument must be sys.stdout, sys.stderr, io.StringIO or "
+        "io.BytesIO, not object"
+    )
+
+
+def test_isinstance_and_issubclass_know_object(monty_run: RunMonty) -> None:
+    """A native value is an ``object``, and every class object is an instance of ``type``."""
+    code = """
+(isinstance(1, object), isinstance(1, (object,)), isinstance(int, type), isinstance(1, type),
+ issubclass(int, object), issubclass(int, (str, object)), issubclass(object, int))
+"""
+    assert monty_run(code) == (True, True, True, False, True, True, False)
+
+
 def test_map_and_filter_are_lazy_iterators(monty_run: RunMonty) -> None:
     """builtins.md: both are lazy and their own type, and sources are acquired once."""
     code = """
