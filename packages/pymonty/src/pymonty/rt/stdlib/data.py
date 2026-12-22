@@ -2946,50 +2946,129 @@ def _a85_body(data: bytes, adobe: Any) -> bytes:
     return data[start:end]
 
 
-def _base64_a85encode(*args: Any, **kwargs: Any) -> Any:
-    if len(args) > 1:
-        raise TypeError(f"a85encode() takes 1 positional argument but {len(args)} were given")
-    data = args[0] if args else kwargs.get("b", kwargs.get("s"))
-    if isinstance(data, str):
-        raise TypeError("a bytes-like object is required, not 'str'")
-    for key in kwargs:
-        if key not in ("b", "s", "foldspaces", "wrapcol", "pad", "adobe"):
-            raise TypeError(f"a85encode() got an unexpected keyword argument {key!r}")
-    width = kwargs.get("wrapcol", 0)
+_A85_ENCODE_FLAGS = ("b", "foldspaces", "wrapcol", "pad", "adobe")
+_A85_DECODE_FLAGS = ("b", "s", "foldspaces", "adobe", "ignorechars")
+
+
+def _a85_width(interp: Any, width: Any) -> int:
+    """``wrapcol`` as the C ``size_t`` the encoder wraps to."""
     if not isinstance(width, int) or isinstance(width, bool):
-        kind = "float" if isinstance(width, float) else "str"
+        kind = "float" if isinstance(width, float) else interp.type_name(width)
         raise TypeError(f"'{kind}' object cannot be interpreted as an integer")
     if width < 0:
         raise ValueError("Cannot convert negative int")
     if width >= 2**64:
         raise OverflowError("Python int too large for C size_t")
-    return _binascii_raise(base64.a85encode, *args, **kwargs)
+    return width
 
 
-def _base64_a85decode(*args: Any, **kwargs: Any) -> Any:
-    if len(args) > 1:
-        raise TypeError(f"a85decode() takes 1 positional argument but {len(args)} were given")
-    data = args[0] if args else kwargs.get("b", kwargs.get("s"))
-    if isinstance(data, str):
-        data = data.encode("ascii", "strict")
-    elif not isinstance(data, bytes | bytearray):
-        raise TypeError(
-            f"argument should be bytes, buffer or ASCII string, not '{type(data).__name__}'"
+def _base64_a85encode(interp: Any) -> Any:
+    def call(*args: Any, **kwargs: Any) -> Any:
+        if len(args) > 1:
+            raise TypeError(f"a85encode() takes 1 positional argument but {len(args)} were given")
+        for key in kwargs:
+            if key not in _A85_ENCODE_FLAGS:
+                raise TypeError(f"a85encode() got an unexpected keyword argument {key!r}")
+        if args:
+            data = args[0]
+        elif "b" in kwargs:
+            data = kwargs["b"]
+        else:
+            # The missing argument is the absent one: let the host decoder word it.
+            return _binascii_raise(base64.a85encode, *args, **kwargs)
+        if isinstance(data, str):
+            raise TypeError("a bytes-like object is required, not 'str'")
+
+        def read_flags() -> tuple[bool, int, bool, bool]:
+            fold = _codec_truth(interp, kwargs.get("foldspaces", False))
+            width = _a85_width(interp, kwargs.get("wrapcol", 0))
+            keep = _codec_truth(interp, kwargs.get("pad", False))
+            return fold, width, keep, _codec_truth(interp, kwargs.get("adobe", False))
+
+        fold, width, keep, adobe = _with_buffer_exports((data,), read_flags)
+        return _binascii_raise(
+            base64.a85encode, data, foldspaces=fold, wrapcol=width, pad=keep, adobe=adobe
         )
-    for key in kwargs:
-        if key not in ("b", "s", "foldspaces", "adobe", "ignorechars"):
-            raise TypeError(f"a85decode() got an unexpected keyword argument {key!r}")
-    folded = kwargs.get("foldspaces", False)
-    ignorechars = kwargs.get("ignorechars")
-    if isinstance(ignorechars, str) or (
-        "ignorechars" in kwargs and not isinstance(ignorechars, bytes | bytearray)
-    ):
-        raise TypeError(f"a bytes-like object is required, not '{_type_of(ignorechars)}'")
-    return _a85_decode(_a85_body(data, kwargs.get("adobe", False)), folded, ignorechars)
+
+    return call
+
+
+def _base64_a85decode(interp: Any) -> Any:
+    def call(*args: Any, **kwargs: Any) -> Any:
+        if len(args) > 1:
+            raise TypeError(f"a85decode() takes 1 positional argument but {len(args)} were given")
+        for key in kwargs:
+            if key not in _A85_DECODE_FLAGS:
+                raise TypeError(f"a85decode() got an unexpected keyword argument {key!r}")
+        if args:
+            data = args[0]
+        elif "b" in kwargs:
+            data = kwargs["b"]
+        elif "s" in kwargs:
+            data = kwargs["s"]
+        else:
+            raise TypeError("a85decode() missing 1 required positional argument: 'b'")
+        data = _codec_bytes(interp, data, "bytes, buffer or ASCII string")
+        ignorechars = kwargs.get("ignorechars")
+        if isinstance(ignorechars, str) or (
+            "ignorechars" in kwargs and not isinstance(ignorechars, bytes | bytearray)
+        ):
+            raise TypeError(f"a bytes-like object is required, not '{_type_of(ignorechars)}'")
+
+        def read_flags() -> tuple[bool, bool]:
+            fold = _codec_truth(interp, kwargs.get("foldspaces", False))
+            return fold, _codec_truth(interp, kwargs.get("adobe", False))
+
+        fold, adobe = _with_buffer_exports((data,), read_flags)
+        return _a85_decode(_a85_body(data, adobe), fold, ignorechars)
+
+    return call
 
 
 def _type_of(value: Any) -> str:
     return "NoneType" if value is None else type(value).__name__
+
+
+def _codec_truth(interp: Any, value: Any) -> bool:
+    """A codec flag read through the sandbox, as CPython's ``p`` format conversion does."""
+    return interp.truth(value)
+
+
+def _flag_value(args: tuple[Any, ...], kwargs: dict[str, Any], position: int, name: str) -> Any:
+    """One flag argument, positional or by name, defaulting to ``False``."""
+    if len(args) > position:
+        return args[position]
+    return kwargs.get(name, False)
+
+
+def _set_flag(
+    args: tuple[Any, ...], kwargs: dict[str, Any], position: int, name: str, flag: Any
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """``(args, kwargs)`` with a given flag replaced by its truth value."""
+    if len(args) > position:
+        return (*args[:position], flag, *args[position + 1 :]), kwargs
+    if name in kwargs:
+        return args, {**kwargs, name: flag}
+    return args, kwargs
+
+
+def _codec_bytes(interp: Any, value: Any, described: str) -> bytes:
+    """One decoder's input conversion, so its type check runs before the flags are read."""
+    if isinstance(value, bytes | bytearray):
+        return bytes(value)
+    if isinstance(value, str):
+        try:
+            return value.encode("ascii")
+        except UnicodeEncodeError:
+            raise ValueError("string argument should contain only ASCII characters") from None
+    raise TypeError(f"argument should be {described}, not '{interp.type_name(value)}'")
+
+
+def _buffer_argument(interp: Any, value: Any) -> bytes | bytearray:
+    """One encoder's input conversion, which accepts only a bytes-like object."""
+    if isinstance(value, bytes | bytearray):
+        return value
+    raise TypeError(f"a bytes-like object is required, not '{interp.type_name(value)}'")
 
 
 def _base64_b85decode(*args: Any, **kwargs: Any) -> Any:
@@ -3030,10 +3109,23 @@ def _base64_altchars(value: Any) -> None:
         raise ValueError(f"invalid altchars: {value!r}")
 
 
-def _base64_b32decode(name: str) -> Any:
-    """``b32decode``/``b32hexdecode`` with the messages the reference pins."""
+def _base64_b32decode(interp: Any, name: str) -> Any:
+    """``b32decode``/``b32hexdecode`` with the messages the reference pins.
+
+    The input is converted before the flag is read, as CPython's body does.
+    """
 
     def call(*args: Any, **kwargs: Any) -> Any:
+        if args:
+            args = (
+                _codec_bytes(interp, args[0], "a bytes-like object or ASCII string"),
+                *args[1:],
+            )
+        elif "s" in kwargs:
+            kwargs = {
+                **kwargs,
+                "s": _codec_bytes(interp, kwargs["s"], "a bytes-like object or ASCII string"),
+            }
         data = args[0] if args else kwargs.get("s")
         if name == "b32decode":
             map01 = args[2] if len(args) > 2 else kwargs.get("map01")
@@ -3041,6 +3133,8 @@ def _base64_b32decode(name: str) -> Any:
                 digits = map01.encode("ascii") if isinstance(map01, str) else bytes(map01)
                 if len(digits) != 1:
                     raise ValueError("maketrans arguments must have same length")
+        folded = _codec_truth(interp, _flag_value(args, kwargs, 1, "casefold"))
+        args, kwargs = _set_flag(args, kwargs, 1, "casefold", folded)
         try:
             return _binascii_raise(getattr(base64, name), *args, **kwargs)
         except BinasciiError as exc:
@@ -3064,35 +3158,40 @@ def _base64_b64decode(*args: Any, **kwargs: Any) -> Any:
     return _binascii_raise(base64.b64decode, *args, **kwargs)
 
 
-def _base64_b16decode(*args: Any, **kwargs: Any) -> Any:
-    data = args[0] if args else kwargs.get("s")
-    folded = args[1] if len(args) > 1 else kwargs.get("casefold", False)
-    try:
-        if folded and isinstance(data, bytes | bytearray):
-            # CPython folds the case into a string first, so an invalid digit wins over
-            # the odd length that the hex decoder checks first.
-            upper = bytes(data).upper()
-            if any(byte not in b"0123456789ABCDEF" for byte in upper):
-                raise BinasciiError("Non-hexadecimal digit found")
-            return _binascii_raise(binascii.unhexlify, upper)
-        return _binascii_raise(base64.b16decode, *args, **kwargs)
-    except BinasciiError as exc:
-        if str(exc) == "Odd-length string":
-            raise BinasciiError("Odd number of hexadecimal digits") from None
-        raise
+def _base64_b16decode(interp: Any) -> Any:
+    def call(*args: Any, **kwargs: Any) -> Any:
+        # `b16decode` reads `casefold` before it touches the input at all.
+        folded = _codec_truth(interp, _flag_value(args, kwargs, 1, "casefold"))
+        args, kwargs = _set_flag(args, kwargs, 1, "casefold", folded)
+        data = args[0] if args else kwargs.get("s")
+        try:
+            if folded and isinstance(data, bytes | bytearray):
+                # CPython folds the case into a string first, so an invalid digit wins over
+                # the odd length that the hex decoder checks first.
+                upper = bytes(data).upper()
+                if any(byte not in b"0123456789ABCDEF" for byte in upper):
+                    raise BinasciiError("Non-hexadecimal digit found")
+                return _binascii_raise(binascii.unhexlify, upper)
+            return _binascii_raise(base64.b16decode, *args, **kwargs)
+        except BinasciiError as exc:
+            if str(exc) == "Odd-length string":
+                raise BinasciiError("Odd number of hexadecimal digits") from None
+            raise
+
+    return call
 
 
 def build_base64(interp: Any) -> SandboxModule:
     attrs: dict[str, Any] = {name: fn(name, _base64_forward(name)) for name in _BASE64_NAMES}
-    attrs["a85encode"] = fn("a85encode", _base64_a85encode)
-    attrs["a85decode"] = fn("a85decode", _base64_a85decode)
+    attrs["a85encode"] = fn("a85encode", _base64_a85encode(interp))
+    attrs["a85decode"] = fn("a85decode", _base64_a85decode(interp))
     attrs["b85decode"] = fn("b85decode", _base64_b85decode)
     attrs["z85decode"] = fn("z85decode", _base64_z85decode)
     attrs["b64encode"] = fn("b64encode", _base64_b64encode)
     attrs["b64decode"] = fn("b64decode", _base64_b64decode)
-    attrs["b32decode"] = fn("b32decode", _base64_b32decode("b32decode"))
-    attrs["b32hexdecode"] = fn("b32hexdecode", _base64_b32decode("b32hexdecode"))
-    attrs["b16decode"] = fn("b16decode", _base64_b16decode)
+    attrs["b32decode"] = fn("b32decode", _base64_b32decode(interp, "b32decode"))
+    attrs["b32hexdecode"] = fn("b32hexdecode", _base64_b32decode(interp, "b32hexdecode"))
+    attrs["b16decode"] = fn("b16decode", _base64_b16decode(interp))
     attrs["urlsafe_b64encode"] = fn("urlsafe_b64encode", _base64_urlsafe_encode)
     attrs["urlsafe_b64decode"] = fn("urlsafe_b64decode", _base64_urlsafe_decode)
     attrs["MAXBINSIZE"] = 57
@@ -3100,10 +3199,60 @@ def build_base64(interp: Any) -> SandboxModule:
     return module("base64", attrs)
 
 
+def _binascii_b2a_base64(interp: Any) -> Any:
+    def call(*args: Any, **kwargs: Any) -> bytes:
+        if len(args) > 1 or any(key != "newline" for key in kwargs):
+            return _binascii_raise(binascii.b2a_base64, *args, **kwargs)
+        data = _buffer_argument(interp, args[0]) if args else None
+        newline = _codec_truth(interp, kwargs.get("newline", True))
+        if data is None:
+            return _binascii_raise(binascii.b2a_base64, newline=newline)
+        return _binascii_raise(binascii.b2a_base64, data, newline=newline)
+
+    return call
+
+
+def _binascii_b2a_uu(interp: Any) -> Any:
+    def call(*args: Any, **kwargs: Any) -> bytes:
+        if len(args) > 1 or any(key != "backtick" for key in kwargs):
+            return _binascii_raise(binascii.b2a_uu, *args, **kwargs)
+        data = _buffer_argument(interp, args[0]) if args else None
+        backtick = _codec_truth(interp, kwargs.get("backtick", False))
+        if data is None:
+            return _binascii_raise(binascii.b2a_uu, backtick=backtick)
+        return _binascii_raise(binascii.b2a_uu, data, backtick=backtick)
+
+    return call
+
+
+_QP_FLAGS = ("quotetabs", "istext", "header")
+
+
+def _binascii_b2a_qp(interp: Any) -> Any:
+    def call(*args: Any, **kwargs: Any) -> bytes:
+        if len(args) > 4 or any(key not in _QP_FLAGS for key in kwargs):
+            return _binascii_raise(binascii.b2a_qp, *args, **kwargs)
+        if not args:
+            return _binascii_raise(binascii.b2a_qp, **dict.fromkeys(kwargs))
+        data = _buffer_argument(interp, args[0])
+        flags: dict[str, bool] = {}
+        for position, name in enumerate(_QP_FLAGS, start=1):
+            if len(args) > position:
+                flags[name] = _codec_truth(interp, args[position])
+            elif name in kwargs:
+                flags[name] = _codec_truth(interp, kwargs[name])
+        return _binascii_raise(binascii.b2a_qp, data, **flags)
+
+    return call
+
+
 def build_binascii(interp: Any) -> SandboxModule:
     attrs: dict[str, Any] = {
         name: fn(name, _binascii_forward(getattr(binascii, name))) for name in _BINASCII_NAMES
     }
+    attrs["b2a_base64"] = fn("b2a_base64", _binascii_b2a_base64(interp))
+    attrs["b2a_uu"] = fn("b2a_uu", _binascii_b2a_uu(interp))
+    attrs["b2a_qp"] = fn("b2a_qp", _binascii_b2a_qp(interp))
     attrs["hexlify"] = fn("hexlify", _binascii_hexlify)
     attrs["b2a_hex"] = fn("b2a_hex", _binascii_hexlify)
     attrs["unhexlify"] = fn("unhexlify", _binascii_unhexlify("unhexlify"))
