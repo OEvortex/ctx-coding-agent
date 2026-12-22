@@ -805,7 +805,13 @@ class Interpreter:
         # CPython's order: decorator expressions, then bases, then class keywords in source
         # order, then the body, then __set_name__/__init_subclass__, then the decorators.
         decorators = [self.eval(item, frame) for item in node.get("decorator_list") or ()]
-        bases = [self.eval(base, frame) for base in node["bases"]]
+        bases: list[Any] = []
+        for base in node["bases"]:
+            if base.kind == "Starred":
+                # ``class C(*bases)`` unpacks in place, in source order, as CPython does.
+                bases.extend(self.to_list(self.eval(base["value"], frame)))
+            else:
+                bases.append(self.eval(base, frame))
         keywords: dict[str, Any] = {}
         for keyword in node.get("keywords") or ():
             value = self.eval(keyword["value"], frame)
