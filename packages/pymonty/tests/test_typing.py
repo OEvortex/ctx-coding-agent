@@ -192,6 +192,81 @@ def test_get_type_hints_reports_a_missing_name(monty_run: RunMonty) -> None:
         monty_run("import typing\ndef f(a: 'Nowhere'): pass\ntyping.get_type_hints(f)")
 
 
+def _add_ints(a: int, b: int) -> int:
+    return a + b
+
+
+def _concat_strings(a: str, b: str) -> str:
+    return a + b
+
+
+def _raise_error(exc_type: str, message: str) -> None:
+    raise ValueError(message)
+
+
+def _return_value(x: object) -> object:
+    return x
+
+
+HOST_FIXTURES = {
+    "add_ints": _add_ints,
+    "concat_strings": _concat_strings,
+    "raise_error": _raise_error,
+    "return_value": _return_value,
+}
+
+
+def test_host_function_hints_come_from_the_host(monty_run: RunMonty) -> None:
+    code = """\
+from typing import get_type_hints
+hints = get_type_hints(add_ints)
+assert list(hints) == ['a', 'b', 'return']
+assert hints['a'] is int and hints['return'] is int
+assert get_type_hints(concat_strings) == {'a': str, 'b': str, 'return': str}
+assert get_type_hints(raise_error) == {'exc_type': str, 'message': str, 'return': type(None)}
+assert get_type_hints(return_value) == {'x': object, 'return': object}
+assert get_type_hints(add_ints, {}, {'unused': str}) == hints
+assert get_type_hints(add_ints, include_extras=True) == hints
+'ok'
+"""
+    assert monty_run(code, external_lookup=HOST_FIXTURES) == "ok"
+
+
+def test_host_hints_ask_again_and_answer_a_fresh_dict(monty_run: RunMonty) -> None:
+    code = """\
+from typing import get_type_hints
+first = get_type_hints(add_ints)
+first['extra'] = bytes
+assert first.pop('a') is int
+assert get_type_hints(add_ints) is not get_type_hints(add_ints)
+assert get_type_hints(add_ints) == {'a': int, 'b': int, 'return': int}
+'ok'
+"""
+    assert monty_run(code, external_lookup=HOST_FIXTURES) == "ok"
+
+
+def test_wrapped_host_functions_keep_their_hints(monty_run: RunMonty) -> None:
+    code = """\
+import functools
+from typing import get_type_hints
+assert get_type_hints(functools.lru_cache(add_ints)) == {'a': int, 'b': int, 'return': int}
+assert get_type_hints(functools.partial(add_ints, 1)) == {}
+
+@functools.lru_cache(maxsize=4)
+def wraps_host(a: int, b: str) -> int:
+    return add_ints(a, len(b))
+
+assert get_type_hints(wraps_host) == {'a': int, 'b': str, 'return': int}
+assert wraps_host(1, 'abc') == 4
+'ok'
+"""
+    assert monty_run(code, external_lookup=HOST_FIXTURES) == "ok"
+
+
+def test_a_builtin_has_no_hints(monty_run: RunMonty) -> None:
+    assert monty_run("import typing\ntyping.get_type_hints(len)") == {}
+
+
 def test_annotated_metadata_survives_include_extras(monty_run: RunMonty) -> None:
     code = """\
 import typing

@@ -33,6 +33,7 @@ from pymonty.rt.classes import (
     SandboxInstance,
 )
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
+from pymonty.rt.externals import HostFunction
 from pymonty.rt.frame import Frame
 from pymonty.rt.modules import SandboxModule
 
@@ -1431,6 +1432,10 @@ def _hint_source(interp: Any, obj: Any) -> tuple[str, Any]:
         if wrapped is not None:
             current = wrapped
             continue
+        if isinstance(current, HostFunction):
+            # A callable the embedder passed in through ``external_lookup``: its annotations
+            # live on the host, so the host evaluates them.
+            return ("host", current)
         if isinstance(current, SandboxModule | NativeClass | NativeFunction):
             return ("empty", current)
         if _is_callable(interp, current):
@@ -1540,6 +1545,63 @@ def ops_truth(interp: Any, value: Any) -> bool:
     return ops.truth(interp, value)
 
 
+#: The host types whose annotation spells a snippet-known builtin, by their builtin name.
+_HOST_HINT_TYPES = {
+    int: "int",
+    float: "float",
+    complex: "complex",
+    str: "str",
+    bytes: "bytes",
+    bytearray: "bytearray",
+    bool: "bool",
+    list: "list",
+    tuple: "tuple",
+    dict: "dict",
+    set: "set",
+    frozenset: "frozenset",
+    range: "range",
+    slice: "slice",
+}
+
+
+def _host_hints(interp: Any, target: Any, request: _HintsRequest) -> dict[str, Any]:
+    """A host callable's hints, evaluated and converted on the host side.
+
+    The embedder owns the function, so its annotations resolve against the host's globals. The
+    proxy resolves its name again, as a call does; the entry it names must still be callable.
+    """
+    import typing as host_typing
+
+    lookup = interp.external_lookup or {}
+    func = lookup.get(target.name)
+    if not callable(func):
+        raise _error("NameError", f"name '{target.name}' is not defined")
+    interp.note_host_interaction()
+    try:
+        hints = host_typing.get_type_hints(func, include_extras=request.include_extras)
+    except NameError as exc:
+        raise _error("NameError", str(exc)) from None
+    except TypeError as exc:
+        raise _error("TypeError", str(exc)) from None
+    return {name: _host_hint(interp, value) for name, value in hints.items()}
+
+
+def _host_hint(interp: Any, value: Any) -> Any:
+    """One host annotation value, as the snippet knows the same type."""
+    if value is None or value is type(None):
+        # ``get_type_hints`` reports a bare ``None`` annotation as ``NoneType``.
+        return type(None)
+    if isinstance(value, type):
+        builtin = _HOST_HINT_TYPES.get(value)
+        if builtin is not None:
+            return interp.builtins[builtin]
+        if value is object:
+            return interp.object_class
+        if value is type:
+            return interp.builtins["type"]
+    raise _error("TypeError", f"Cannot convert annotation {value!r} to a Monty value")
+
+
 def _collect(
     interp: Any, obj: Any, kind: str, target: Any, request: _HintsRequest
 ) -> dict[str, Any]:
@@ -1554,10 +1616,9 @@ def _collect(
                 "NotImplementedError",
                 f"{name}() format=Format.STRING is not supported for host functions and classes",
             )
-        raise _error(
-            "NotImplementedError",
-            "get_type_hints() for a host function needs the host, added in phase P3",
-        )
+        if request.task == "type_hints":
+            return _host_hints(interp, target, request)
+        raise _error("NotImplementedError", f"{request.task} for a host function is not supported")
     if kind == "none":
         raise _error("TypeError", f"{obj!r} does not have annotations")
     spec: _AnnotationSpec | None = None
