@@ -1026,7 +1026,7 @@ class Interpreter:
             return self.instantiate(func, args, kwargs, frame)
         if isinstance(func, SandboxInstance):
             result = self.call_dunder(func, "__call__", args, kwargs)
-            if result is _NO_VALUE:
+            if result is _NOT_IMPLEMENTED:
                 raise MontyExit(
                     EXCEPTION_CLASSES["TypeError"](
                         f"'{self.type_name(func)}' object is not callable"
@@ -1772,7 +1772,10 @@ class Interpreter:
             if index is not _NOT_IMPLEMENTED:
                 return float(index)
             raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"](f"must be real number, not {self.type_name(value)}")
+                EXCEPTION_CLASSES["TypeError"](
+                    "float() argument must be a string or a real number, "
+                    f"not {self.type_name(value)!r}"
+                )
             )
         return float(value)
 

@@ -12,9 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pymonty.rt.exceptions import EXCEPTION_CLASSES, FrozenInstanceError, MontyExit
-
-_NOT_IMPLEMENTED_SENTINEL = NotImplemented
+from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
 
 
 def _native_protocol(method: Any) -> Any:
@@ -363,15 +361,6 @@ class Field:
         raise TypeError("'Field' object is not callable")
 
 
-class _ObjectBase:
-    """``object()`` itself: an opaque sentinel value."""
-
-    __slots__ = ()
-
-    def __repr__(self) -> str:
-        return "<object object at 0x0>"
-
-
 def _linearise(name: str, bases: tuple[Any, ...]) -> tuple[Any, ...]:
     """CPython's C3 linearisation over sandbox classes."""
     mros = []
@@ -417,7 +406,3 @@ class ObjectClass(SandboxClass):
 
 def make_object_class() -> ObjectClass:
     return ObjectClass()
-
-
-def frozen_error(cls: Any, name: str) -> MontyExit:
-    return MontyExit(FrozenInstanceError(f"cannot assign to field {name!r}"))

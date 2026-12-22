@@ -138,6 +138,12 @@ bag = Bag([1, 2, 3])
     assert monty_run(code) == (3, True, False, [1, 2, 3], 2)
 
 
+def test_instances_without_call_are_not_callable(monty_run: RunMonty):
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("class A:\n    pass\nA()()")
+    assert str(exc_info.value) == "TypeError: 'A' object is not callable"
+
+
 def test_callable_instances(monty_run: RunMonty):
     code = """
 class Adder:
