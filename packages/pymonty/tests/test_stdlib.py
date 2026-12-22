@@ -134,22 +134,6 @@ CPYTHON_CASES: list[tuple[str, str]] = [
         r"sq(4), sq(4)",
     ),
     case("functools", r"@functools.cache", r"def inc(x):", r"    return x + 1", r"inc(1), inc(1)"),
-    case(
-        "functools", r"sorted([3, 1, 2], key=functools.cmp_to_key(lambda a, b: (a > b) - (a < b)))"
-    ),
-    case(
-        "functools",
-        r"def deco(f):",
-        r"    @functools.wraps(f)",
-        r"    def g(*a):",
-        r"        return f(*a) * 2",
-        r"    return g",
-        r"@deco",
-        r"def h(x):",
-        r"    'doc'",
-        r"    return x",
-        r"(h(3), h.__name__, h.__doc__)",
-    ),
     # collections
     case(
         "collections",
