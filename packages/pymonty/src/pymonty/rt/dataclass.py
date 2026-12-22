@@ -496,6 +496,11 @@ def _sandbox_def(
     return function
 
 
+def _store_field(interp: Any, instance: Any, name: str, value: Any) -> None:
+    """CPython's generated ``__init__`` stores through ``object.__setattr__``, not ``self``."""
+    interp.object_setattr(instance, name, value)
+
+
 def _make_init(interp: Any, cls: SandboxClass, fields: list[Any], post_init: Any) -> Any:
     receiver = "__dataclass_self__" if any(item.name == "self" for item in fields) else "self"
     namespace: dict[str, Any] = {}
@@ -514,7 +519,7 @@ def _make_init(interp: Any, cls: SandboxClass, fields: list[Any], post_init: Any
         for item, value in zip(fields, values, strict=False):
             if value is _FACTORY_SENTINEL:
                 value = interp.call(item.default_factory, (), {}, None)
-            instance.attrs[item.name] = value
+            _store_field(interp, instance, item.name, value)
         if post_init is not None:
             interp.call(post_init, (instance,), {}, None)
 

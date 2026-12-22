@@ -2197,6 +2197,12 @@ class Interpreter:
                 )
                 if data or name not in instance.attrs:
                     return self.call(getter, (instance, instance.cls), {}, None)
+            elif (
+                self._descriptor_hook(attr, "__set__") is not None
+                or self._descriptor_hook(attr, "__delete__") is not None
+            ):
+                # A data descriptor with no ``__get__`` reads as the class member itself.
+                return attr
         if name in instance.attrs:
             return instance.attrs[name]
         if found:
@@ -2514,6 +2520,38 @@ class Interpreter:
             # classes.md: a `property`/`classmethod`/`staticmethod` exposes its descriptor
             # protocol for explicit calls (`property(len).__get__([1, 2])`).
             try:
+                hook = getattr(obj, name)
+            except AttributeError:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '{name}'"
+                    )
+                ) from None
+            if name == "__get__" and isinstance(obj, classmethod):
+                # ``classmethod.__get__`` binds to ``type(receiver)``, or to the class it is
+                # given: a sandbox receiver binds to the sandbox class, never to the host
+                # dataclass that models it.
+                def bind(receiver: Any = None, owner: Any = None) -> Any:
+                    if isinstance(receiver, SandboxClass):
+                        return hook(None, receiver if owner is None else owner)
+                    if isinstance(receiver, SandboxInstance):
+                        return hook(None, receiver.cls if owner is None else owner)
+                    return hook(receiver, owner)
+
+                return NativeFunction("__get__", bind)
+            if isinstance(obj, property) and name in ("__get__", "__set__", "__delete__"):
+                return NativeFunction(name, _property_access(hook))
+            return hook
+        if isinstance(obj, classmethod | staticmethod) and name in (
+            "__func__",
+            "__wrapped__",
+            "__name__",
+            "__qualname__",
+            "__doc__",
+        ):
+            # The two decorator members carry the function they wrap, which a snippet may read
+            # to build a decorator of its own.
+            try:
                 return getattr(obj, name)
             except AttributeError:
                 raise MontyExit(
@@ -2683,6 +2721,20 @@ class Interpreter:
             return False
         self.call(hook, (instance,), {}, None)
         return True
+
+    def object_setattr(self, instance: SandboxInstance, name: str, value: Any) -> None:
+        """``object.__setattr__``: a data descriptor on the class takes the value, else the dict.
+
+        A frozen dataclass's ``__setattr__`` refuses every write, so its generated ``__init__``
+        and an explicit ``object.__setattr__`` both come through here instead.
+        """
+        found, attr = instance.cls.lookup(name)
+        if found:
+            hook = self._descriptor_hook(attr, "__set__")
+            if hook is not None:
+                self.call(hook, (instance, value), {}, None)
+                return
+        instance.attrs[name] = value
 
     def setattr_instance(self, instance: SandboxInstance, name: str, value: Any) -> None:
         from pymonty.rt.dataclass import frozen_error, is_frozen
@@ -3520,9 +3572,25 @@ def _object_new(interp: Any) -> Any:
     return __new__
 
 
+def _property_access(hook: Any) -> Any:
+    """A ``property``'s explicit slot call, naming the sandbox class in a receiver refusal."""
+
+    def access(*args: Any) -> Any:
+        try:
+            return hook(*args)
+        except AttributeError as exc:
+            message = str(exc)
+            receiver = args[0] if args else None
+            if "'SandboxInstance'" in message and isinstance(receiver, SandboxInstance):
+                message = message.replace("'SandboxInstance'", f"'{receiver.cls.bare_name()}'")
+            raise MontyExit(EXCEPTION_CLASSES["AttributeError"](message)) from None
+
+    return access
+
+
 def _object_setattr(interp: Any) -> Any:
     def __setattr__(self: Any, name: str, value: Any) -> None:
-        self.attrs[name] = value
+        interp.object_setattr(self, name, value)
 
     return __setattr__
 

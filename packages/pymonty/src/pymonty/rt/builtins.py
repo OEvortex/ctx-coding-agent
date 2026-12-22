@@ -577,6 +577,12 @@ def _delattr(interp: Any) -> Any:
                     f"attribute name must be string, not {interp.type_name(name)!r}"
                 )
             )
+        if isinstance(obj, SandboxClass) and name not in obj.namespace:
+            raise MontyExit(
+                EXCEPTION_CLASSES["AttributeError"](
+                    f"type object '{obj.bare_name()}' has no attribute '{name}'"
+                )
+            )
         interp.delattr(obj, name)
 
     return delattr_
