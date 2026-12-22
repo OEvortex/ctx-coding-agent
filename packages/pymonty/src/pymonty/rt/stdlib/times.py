@@ -3,12 +3,14 @@
 
 ``datetime`` is sandbox-native: ``date``/``datetime``/``time``/``timedelta``/``timezone`` are
 values this module owns, so a snippet never holds a host ``datetime`` object
-(``docs/limitations/datetime.md``). Only fixed offsets exist and the session zone is UTC; the
-clock is the host wall clock, which is Monty's default ``'system'`` clock in its default zone.
-``time`` is built on the same engine: its wall clocks read that clock, its process clocks are zero,
-``struct_time`` carries eleven items, and the zone constants describe UTC
-(``docs/limitations/time.md``). ``errno`` is a fixed Linux table, and ``ast`` is ``literal_eval``
-only.
+(``docs/limitations/datetime.md``). Only fixed offsets can be constructed, while the session zone
+the clock reads through is UTC by default and an IANA name otherwise; that name is resolved
+against the host's tz database, as Monty resolves it in its worker, with ``zoneinfo`` as the
+lookup kernel (see ``_Zone``). The clock itself is the host wall clock, Monty's default
+``'system'`` clock. ``time`` is built on the same engine: its wall clocks read that clock in the
+session zone, its process clocks are zero, ``struct_time`` carries eleven items, and its zone
+constants describe the session zone (``docs/limitations/time.md``). ``errno`` is a fixed Linux
+table, and ``ast`` is ``literal_eval`` only.
 """
 
 from __future__ import annotations
@@ -3856,6 +3858,8 @@ def build_types(interp: Any) -> SandboxModule:
             "UnionType": NativeClass("UnionType", type(int | str)),
             "GenericAlias": NativeClass("GenericAlias", type(list[int])),
             "resolve_bases": fn("resolve_bases", _resolve_bases(interp)),
+            "prepare_class": fn("prepare_class", _prepare_class(interp)),
+            "new_class": fn("new_class", _new_class(interp)),
             "get_original_bases": fn("get_original_bases", _get_original_bases),
         },
     )
@@ -3873,7 +3877,7 @@ def _resolve_bases(interp: Any) -> Any:
                 resolved.append(base)
                 continue
             changed = True
-            outcome = interp.call(hook, (base,) if _hook_is_bound(base) else (bases,), {}, None)
+            outcome = interp.call(hook, _mro_entries_arguments(base, hook, bases), {}, None)
             if not isinstance(outcome, tuple):
                 raise TypeError(f"__mro_entries__ must return a tuple, not {_type_label(outcome)}")
             resolved.extend(outcome)
@@ -3882,14 +3886,64 @@ def _resolve_bases(interp: Any) -> Any:
     return resolve_bases
 
 
+def _metaclass_of(interp: Any) -> Any:
+    """The metaclass a sandbox class is built with: ``type``, the only one this model has."""
+    return interp.builtins["type"]
+
+
+def _prepare_class(interp: Any) -> Any:
+    def prepare_class(name: Any, bases: Any = (), kwds: Any = None) -> Any:
+        """CPython's pure-Python ``prepare_class``, over this model's single metaclass."""
+        if not isinstance(name, str):
+            raise TypeError(f"prepare_class() argument 1 must be str, not {_arg_name(name)}")
+        if not isinstance(bases, tuple):
+            raise TypeError(f"prepare_class() argument 2 must be tuple, not {_arg_name(bases)}")
+        if kwds is None:
+            namespace_kwds: dict[str, Any] = {}
+        elif isinstance(kwds, dict):
+            namespace_kwds = dict(kwds)
+        else:
+            raise TypeError(f"prepare_class() argument 3 must be dict, not {_arg_name(kwds)}")
+        meta = namespace_kwds.pop("metaclass", None)
+        if meta is None:
+            meta = _metaclass_of(interp)
+        found, prepare = _lookup_dunder(meta, "__prepare__")
+        namespace = interp.call(prepare, (name, bases), namespace_kwds, None) if found else {}
+        return meta, namespace, namespace_kwds
+
+    return prepare_class
+
+
+def _new_class(interp: Any) -> Any:
+    resolve_bases = _resolve_bases(interp)
+    prepare_class = _prepare_class(interp)
+
+    def new_class(name: Any, bases: Any = (), kwds: Any = None, exec_body: Any = None) -> Any:
+        """CPython's ``new_class``: resolve the bases, prepare, fill and build the class."""
+        resolved = resolve_bases(bases)
+        meta, namespace, class_kwds = prepare_class(name, resolved, kwds)
+        if exec_body is not None:
+            interp.call(exec_body, (namespace,), {}, None)
+        if resolved is not bases:
+            namespace["__orig_bases__"] = bases
+        return interp.call(meta, (name, resolved, namespace), class_kwds, None)
+
+    return new_class
+
+
 def _lookup_dunder(value: Any, name: str) -> tuple[bool, Any]:
     if isinstance(value, SandboxInstance):
         return value.cls.lookup(name)
     return value.lookup(name) if isinstance(value, SandboxClass) else (False, None)
 
 
-def _hook_is_bound(value: Any) -> bool:
-    return isinstance(value, SandboxInstance)
+def _mro_entries_arguments(base: Any, hook: Any, bases: Any) -> tuple[Any, ...]:
+    """``base.__mro_entries__(bases)``, with the instance prepended to an unbound hook."""
+    from pymonty.rt.classes import BoundMethod
+
+    if isinstance(hook, BoundMethod) or not isinstance(base, SandboxInstance):
+        return (bases,)
+    return (base, bases)
 
 
 def _get_original_bases(cls: Any) -> Any:
