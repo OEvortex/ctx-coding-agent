@@ -6,7 +6,7 @@ check that no host ``date``/``datetime``/``timedelta`` instance is reachable fro
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
@@ -496,7 +496,7 @@ def test_strptime_directive_errors(monty_run: RunMonty, arguments: str, message:
 
 
 @contextmanager
-def zoned(name: str) -> Iterator[Any]:
+def zoned(name: str) -> Generator[Any]:
     """One session whose clock names an IANA zone, as the reference harness configures one.
 
     ``checkout(timezone=...)`` is the core request that will hand this to the interpreter
@@ -925,13 +925,14 @@ import ast
 @pytest.mark.parametrize(
     ("source", "message"),
     [
-        ("'1 + 2'", "malformed node or string"),
-        ("'(lambda: 42)()'", "malformed node or string"),
+        # ast.md: the node's line, not CPython's node repr follows the refusal.
+        ("'1 + 2'", "malformed node or string on line 1"),
+        ("'(lambda: 42)()'", "malformed node or string on line 1"),
         ("42", "malformed node or string"),
     ],
 )
 def test_ast_refusals(monty_run: RunMonty, source: str, message: str):
-    """ast.md: unsupported input is a plain ``ValueError`` with no node representation."""
+    """ast.md: unsupported input is a ``ValueError`` naming the node's line and nothing else."""
     exc_type, text = error(monty_run, f"import ast\nast.literal_eval({source})")
     assert (exc_type, text) == ("ValueError", f"ValueError: {message}")
 
