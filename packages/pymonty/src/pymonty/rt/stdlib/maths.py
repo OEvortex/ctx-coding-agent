@@ -2948,7 +2948,8 @@ def _m_str(session: _DecimalSession, self_obj: Any) -> str:
 def _m_format(session: _DecimalSession, self_obj: Any, spec: Any = "", *args: Any) -> str:
     if not isinstance(spec, str):
         raise _error(
-            "TypeError", f"format() argument 2 must be str, not {session.interp.type_name(spec)}"
+            "TypeError",
+            f"__format__() argument 1 must be str, not {session.interp.type_name(spec)}",
         )
     if args:
         override = args[0]

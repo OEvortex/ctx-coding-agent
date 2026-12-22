@@ -498,6 +498,15 @@ def test_decimal_as_tuple_exposes_the_three_fields(monty_run: RunMonty) -> None:
     ) == (0, (1, 2, 3), -2)
 
 
+def test_decimal_format_rejects_a_non_str_spec(monty_run: RunMonty) -> None:
+    """A direct ``__format__`` call validates its spec itself; ``format()`` is core's to check."""
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run("import decimal\ndecimal.Decimal('1.5').__format__(1)")
+    error = caught.value.exception()
+    assert type(error).__name__ == "TypeError"
+    assert str(error) == "__format__() argument 1 must be str, not int"
+
+
 def test_decimal_format_checks_its_override(monty_run: RunMonty) -> None:
     """``__format__(spec, override)`` requires a dict and ignores its keys."""
     assert monty_run("import decimal\nformat(decimal.Decimal('1.5'), '.2f')") == "1.50"
