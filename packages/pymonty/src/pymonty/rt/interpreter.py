@@ -16,7 +16,16 @@ from __future__ import annotations
 
 import threading
 import weakref
-from types import BuiltinMethodType, MethodType, MethodWrapperType
+from types import (
+    BuiltinMethodType,
+    ClassMethodDescriptorType,
+    GetSetDescriptorType,
+    MemberDescriptorType,
+    MethodDescriptorType,
+    MethodType,
+    MethodWrapperType,
+    WrapperDescriptorType,
+)
 from typing import Any
 
 from pymonty.errors import MontySyntaxError
@@ -183,7 +192,18 @@ _ALLOWED_PRIVATE = frozenset(
 
 #: The descriptor protocol a `property`/`classmethod`/`staticmethod` exposes for explicit calls.
 _DESCRIPTOR_SPECIALS = frozenset({"__get__", "__set__", "__delete__", "__set_name__"})
-_DESCRIPTOR_TYPES = (property, classmethod, staticmethod)
+_DESCRIPTOR_TYPES = (
+    property,
+    classmethod,
+    staticmethod,
+    # The native descriptors a snippet reaches through a class: ``list.append``,
+    # ``complex.real``, ``decimal.Context.prec``.
+    MemberDescriptorType,
+    GetSetDescriptorType,
+    MethodDescriptorType,
+    WrapperDescriptorType,
+    ClassMethodDescriptorType,
+)
 
 #: Messages a host older than the targeted CPython 3.15 words differently, and their 3.15 text.
 #: The sandbox promises one wording whatever interpreter it happens to run on.
@@ -2551,7 +2571,15 @@ class Interpreter:
             obj, MethodType | BuiltinMethodType | MethodWrapperType
         ):
             # A host method keeps its receiver and function: ``[].__iter__.__self__`` is the list.
-            value = getattr(obj, name)
+            # A bound C method has only the receiver: ``[].append`` has no ``__func__``.
+            try:
+                value = getattr(obj, name)
+            except AttributeError:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["AttributeError"](
+                        f"'{self.type_name(obj)}' object has no attribute '{name}'"
+                    )
+                ) from None
             if name == "__self__" and isinstance(value, type):
                 # A classmethod's receiver is a host type: a snippet knows it as its wrapper.
                 return self.native_classes.get(value, value)
@@ -2725,7 +2753,29 @@ class Interpreter:
             if self._descriptor_hook(attr, "__delete__") is not None:
                 # CPython names the missing slot, not the attribute, for a mutation-only member.
                 raise MontyExit(EXCEPTION_CLASSES["AttributeError"]("__set__"))
+        if found:
+            hook = self._descriptor_hook(attr, "__set__")
+            if hook is not None:
+                self.store_native_descriptor(hook, instance, value)
+                return
         instance.attrs[name] = value
+
+    def store_native_descriptor(self, hook: Any, instance: SandboxInstance, value: Any) -> None:
+        """Store through a native data descriptor, naming the sandbox class in its refusal."""
+        try:
+            self.call(hook, (instance, value), {}, None)
+        except MontyExit as exc:
+            message = str(exc.value.args[0]) if getattr(exc.value, "args", ()) else ""
+            if "a 'SandboxInstance' object" in message:
+                # The host descriptor saw our internal value, not the class the snippet knows.
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        message.replace(
+                            "a 'SandboxInstance' object", f"a '{instance.cls.name}' object"
+                        )
+                    )
+                ) from None
+            raise
 
     def delattr(self, obj: Any, name: str) -> None:
         if isinstance(obj, SandboxInstance):

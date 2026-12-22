@@ -532,3 +532,36 @@ unbound = list.append
 )
 """
     assert monty_run(code) == (True, "complex.real", True, "list.append", "real")
+
+
+def test_native_descriptors_run_their_protocol(monty_run: RunMonty) -> None:
+    """A native descriptor keeps its receiver; a bound C method has no function."""
+    code = """
+real = complex.real
+z = 2 + 3j
+(
+    real.__get__(None, complex) is real,
+    real.__get__(z),
+    hasattr(['a'].append, '__func__'),
+)
+"""
+    assert monty_run(code) == (True, 2.0, False)
+
+
+def test_native_member_on_a_python_class_checks_the_receiver(monty_run: RunMonty) -> None:
+    """Assigning through a native member descriptor names the sandbox class that holds it."""
+    code = """
+class Holder:
+    part = complex.real
+
+
+try:
+    Holder().part = 1
+except TypeError as exc:
+    message = str(exc)
+message
+"""
+    assert (
+        monty_run(code)
+        == "descriptor 'real' for 'complex' objects doesn't apply to a 'Holder' object"
+    )
