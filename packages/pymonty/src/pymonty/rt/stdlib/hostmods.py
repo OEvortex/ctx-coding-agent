@@ -269,7 +269,7 @@ def build_sys(interp: Any) -> SandboxModule:
         "copyright": "Copyright (c) Pydantic Services Inc. 2026 to present",
         "builtin_module_names": _builtin_module_names(),
         # Only this port's own script name: a host directory never reaches argv[0].
-        "argv": ["main.py"],
+        "argv": [getattr(interp, "script_name", "main.py")],
         "lazy_modules": set(),
         # Numeric and text limits of the values the sandbox actually stores.
         "maxsize": MAXSIZE,
@@ -309,11 +309,56 @@ def build_sys(interp: Any) -> SandboxModule:
     return built
 
 
+#: ``sys.builtin_module_names``: the reference's *native* modules
+#: (``reff/crates/monty/test_cases/import__sys_monty.py``). The modules CPython itself writes in
+#: Python — ``fnmatch``, ``difflib``, ``html``, ``string`` and the rest of the reference's
+#: ``stdlib/Lib`` — are importable here but are not builtin, exactly as in Monty.
+_NATIVE_MODULES = (
+    "_io",
+    "annotationlib",
+    "ast",
+    "asyncio",
+    "base64",
+    "binascii",
+    "bisect",
+    "builtins",
+    "collections",
+    "copy",
+    "csv",
+    "dataclasses",
+    "datetime",
+    "decimal",
+    "errno",
+    "functools",
+    "hashlib",
+    "itertools",
+    "json",
+    "math",
+    "os",
+    "os.path",
+    "pathlib",
+    "posixpath",
+    "pydantic",
+    "random",
+    "re",
+    "statistics",
+    "sys",
+    "time",
+    "tomllib",
+    "typing",
+    "unicodedata",
+)
+
+
 def _builtin_module_names() -> tuple[str, ...]:
-    """The importable names, from the same table the import gate consults."""
+    """The native modules, plus ``gc`` when this build registers it, as a test build does."""
     from pymonty.rt.modules import available
 
-    return tuple(sorted(available()))
+    registered = set(available())
+    names = [name for name in _NATIVE_MODULES if name in registered]
+    if "gc" in registered:
+        names.append("gc")
+    return tuple(sorted(names))
 
 
 def _setrecursionlimit(interp: Any) -> Any:

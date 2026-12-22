@@ -285,6 +285,11 @@ class MontySession:
         program = parse(code, self.script_name)
         interp = self._interpreter(make_sink(print_callback), externals)
         interp.host_modules = self.host_modules
+        # `__file__` is the script under the session's working directory, fixed for the module
+        # (module__dunders.md), so a later feed's `chdir` does not move it.
+        setattr(interp, "script_name", self.script_name)  # noqa: B010 - per-session, for `sys.argv`
+        cwd = filesystem.getcwd()
+        self._globals.setdefault("__file__", f"{cwd.rstrip('/')}/{self.script_name}")
         # A mount belongs to the feed it was passed to, so the session's own table comes back
         # afterwards; a feed with neither mount nor cwd runs on the session's table.
         mounted = mount is not None or cwd is not None
@@ -400,6 +405,7 @@ class MontySession:
                 None, sink, externals, limits=self.limits, session_zone=self.timezone
             )
             setattr(self._interp, "environ", dict(self.environment))  # noqa: B010 - runtime grant
+            setattr(self._interp, "script_name", self.script_name)  # noqa: B010 - runtime grant
         else:
             self._interp.sink = sink
             self._interp.external_lookup = externals

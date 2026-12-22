@@ -122,11 +122,62 @@ def test_sys_carries_no_host_identity() -> None:
     assert _run("'pymonty.rt' in str(sys.version_info) + sys.version") is False
 
 
-def test_sys_builtin_module_names_is_the_import_gate() -> None:
-    expected = tuple(sorted(available()))
-    assert _run("sys.builtin_module_names") == expected
-    assert "socket" not in expected
-    assert "subprocess" not in expected
+def test_sys_builtin_module_names_lists_the_native_modules() -> None:
+    """``import__sys_monty.py``: the reference's native set, minus ``gc`` outside a test build."""
+    names = _run("sys.builtin_module_names")
+    expected = (
+        "_io",
+        "annotationlib",
+        "ast",
+        "asyncio",
+        "base64",
+        "binascii",
+        "bisect",
+        "builtins",
+        "collections",
+        "copy",
+        "csv",
+        "dataclasses",
+        "datetime",
+        "decimal",
+        "errno",
+        "functools",
+        "hashlib",
+        "itertools",
+        "json",
+        "math",
+        "os",
+        "os.path",
+        "pathlib",
+        "posixpath",
+        "pydantic",
+        "random",
+        "re",
+        "statistics",
+        "sys",
+        "time",
+        "tomllib",
+        "typing",
+        "unicodedata",
+    )
+    assert tuple(name for name in names if name != "gc") == expected
+    assert "socket" not in names
+    assert "subprocess" not in names
+    # The modules CPython itself writes in Python are importable here but not builtin.
+    for name in ("fnmatch", "difflib", "html", "string", "textwrap", "this"):
+        assert name in available(), name
+        assert name not in names, name
+
+
+def test_argv_and_file_follow_the_script_name() -> None:
+    """``argv[0]`` is the script, and ``__file__`` places it under the working directory."""
+    with Monty() as pool, pool.checkout(script_name="case.py") as session:
+        assert session.feed_run("import sys\nsys.argv") == ["case.py"]
+        assert session.feed_run("__file__") == "/case.py"
+        assert session.feed_run("import sys\nsys.argv.append('--flag')\nsys.argv") == [
+            "case.py",
+            "--flag",
+        ]
 
 
 def test_sys_modules_is_a_snapshot_of_the_cache() -> None:
