@@ -363,7 +363,9 @@ import datetime
     ("arguments", "message"),
     [
         ("'2024-06-15', '%d/%m/%Y'", "time data '2024-06-15' does not match format '%d/%m/%Y'"),
-        ("'2024-06-15 10 +010203.5', '%Y-%m-%d %H %z'", "does not match format"),
+        # `%z` is optional, so a fractional offset is refused as unconsumed text rather than
+        # as a format mismatch (datetime.md: the fractional form is rejected outright).
+        ("'2024-06-15 10 +010203.5', '%Y-%m-%d %H %z'", "unconverted data remains: +010203.5"),
         ("'2024-06-15 10 +0102:03', '%Y-%m-%d %H %z'", "Inconsistent use of : in +0102:03"),
     ],
 )
