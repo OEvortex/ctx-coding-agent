@@ -662,25 +662,44 @@ import ast
 def test_time_sleep_is_charged_to_the_session_budget(monkeypatch: pytest.MonkeyPatch):
     """time.md: a sleep is charged against ``max_total_sleep_secs`` before the host waits."""
     from pymonty import Monty
-    from pymonty.rt.interpreter import Interpreter
+
+    class Observing:
+        """The session's real tracker with the sleep it is charged recorded for the test."""
+
+        def __init__(self, inner: object, charged: list[float]) -> None:
+            self.inner = inner
+            self.charged = charged
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self.inner, name)
+
+        def sandbox_sleep(self, seconds: float) -> None:
+            self.charged.append(seconds)
+            self.inner.sandbox_sleep(seconds)  # type: ignore[attr-defined]
 
     charged: list[float] = []
-
-    class Ledger:
-        def sandbox_sleep(self, seconds: float) -> None:
-            charged.append(seconds)
-
-    monkeypatch.setattr(Interpreter, "resources", Ledger(), raising=False)
     with Monty() as pool, pool.checkout() as session:
+        session.feed_run("1")
+        monkeypatch.setattr(
+            session._interp, "resources", Observing(session._interp.resources, charged)
+        )
         assert session.feed_run("import time\ntime.sleep(0.01)") is None
     assert charged == [0.01]
 
     class Capped:
+        def __init__(self, inner: object) -> None:
+            self.inner = inner
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self.inner, name)
+
         def sandbox_sleep(self, seconds: float) -> None:
             raise ValueError(f"max_total_sleep_secs exceeded, asked for {seconds}")
 
-    monkeypatch.setattr(Interpreter, "resources", Capped(), raising=False)
-    with Monty() as pool, pool.checkout() as session, pytest.raises(MontyRuntimeError) as exc_info:
-        session.feed_run("import time\ntime.sleep(1)")
+    with Monty() as pool, pool.checkout() as session:
+        session.feed_run("1")
+        monkeypatch.setattr(session._interp, "resources", Capped(session._interp.resources))
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            session.feed_run("import time\ntime.sleep(1)")
     assert exc_info.value.exc_type == "ValueError"
     assert "max_total_sleep_secs exceeded" in str(exc_info.value)
