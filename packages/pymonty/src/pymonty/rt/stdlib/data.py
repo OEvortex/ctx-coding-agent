@@ -1892,7 +1892,6 @@ def _toml_load(interp: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> An
     return tomllib.load(source)
 
 
-
 def build_tomllib(interp: Any) -> SandboxModule:
     return module(
         "tomllib",

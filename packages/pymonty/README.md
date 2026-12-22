@@ -104,6 +104,7 @@ the annotation machinery.
 | `src/pymonty/parser/` | source → own IR (`ir.py`) and scope analysis (`scope.py`) |
 | `src/pymonty/rt/` | the evaluator: frames, operators, classes, generators, builtins, formatting, suspension |
 | `src/pymonty/rt/stdlib/` | the importable modules, one builder per module, over a shared facade |
+| `NOTICE` | the PSF licence covering the `decimal`, `random` and `statistics` ports |
 | `src/pymonty/snapshots.py` | serializable pause state |
 | `src/pymonty/streams.py` | `CollectString` / `CollectStreams` |
 
