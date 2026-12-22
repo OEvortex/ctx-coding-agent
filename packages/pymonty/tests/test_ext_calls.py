@@ -86,10 +86,6 @@ def test_a_host_function_is_a_function_value(session: MontySession, mode: str):
     assert both(session, "add_ints is add_ints", lookup, mode) is True
 
 
-@pytest.mark.skip(
-    reason="needs the core hook in handoffs/VTX-106/core-patches.diff: a host-function proxy "
-    "must report Monty's type name for it (`function`), not a builtin's"
-)
 def test_a_host_function_reports_the_function_type(session: MontySession):
     code = """
 try:
@@ -109,17 +105,12 @@ def test_a_host_function_answers_to_its_lookup_key():
     assert HostFunction("lookup_key", lambda: 1).__name__ == "lookup_key"
 
 
-@pytest.mark.skip(
-    reason="needs the core hook in handoffs/VTX-106/core-patches.diff: a retained proxy must "
-    "dispatch by name against the current feed's lookup, not to the callable it first saw"
-)
 def test_a_retained_proxy_follows_the_lookup(session: MontySession):
     """Replacing the entry changes the target of every retained proxy for that name."""
     assert session.feed_run("g = f\n1", external_lookup={"f": lambda: 1}) == 1
     assert session.feed_run("g()", external_lookup={"f": lambda: 2}) == 2
 
 
-@pytest.mark.skip(reason="needs the same core hook: a replacement that is not callable")
 def test_replacing_an_entry_with_a_value_makes_the_call_a_type_error(session: MontySession):
     session.feed_run("g = f\n1", external_lookup={"f": lambda: 1})
     with pytest.raises(MontyRuntimeError) as excinfo:
