@@ -116,21 +116,23 @@ def test_no_module_exposes_host_introspection(module: str) -> None:
 
 
 def test_os_cannot_reach_the_host() -> None:
-    """Every ``os`` entry that would touch the machine is a phase stub, not a host call."""
+    """Every filesystem entry reads the sandbox's own mounts, so with none it denies the path."""
     with Monty() as pool, pool.checkout() as session:
         for call in (
-            "os.getcwd()",
             "os.listdir('.')",
             "os.stat('x')",
             "os.mkdir('x')",
             "os.remove('x')",
             "os.rename('a', 'b')",
-            "os.urandom(2)",
         ):
             with pytest.raises(MontyRuntimeError) as exc_info:
                 session.feed_run(f"import os\n{call}")
-            assert exc_info.value.exc_type == "NotImplementedError", call
-            assert "phase P3" in str(exc_info.value), call
+            assert exc_info.value.exc_type == "PermissionError", call
+            assert "Permission denied" in str(exc_info.value), call
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            session.feed_run("import os\nos.urandom(2)")
+        assert exc_info.value.exc_type == "NotImplementedError"
+        assert "phase P3" in str(exc_info.value)
         assert session.feed_run("import os\nos.getenv('PATH', 'missing')") == "missing"
         # `os.system` is not even a stub: the reference has no such name, so it stays unreachable.
         with pytest.raises(MontyRuntimeError) as exc_info:

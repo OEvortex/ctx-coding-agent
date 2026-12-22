@@ -1,0 +1,388 @@
+"""Phase P3 mounts: the virtual filesystem, its policies, and the reference case files.
+
+Two layers are checked here. The unit tests drive :class:`pymonty.rt.fs.VirtualFS` directly, where
+the mount table, the write policies, the path rules and the ``open()`` matrix live. The sandbox
+tests run snippets against a session whose interpreter has a mount installed, which is the same
+attribute the core hook sets from ``checkout(...)``/``feed_run(mount=...)`` — see the numbered core
+request in ``reports/VTX-86.md``.
+
+The last group replays the reference's own case files, with the ``/mnt`` tree and the ``root``
+binding their harness provides (``reff/crates/monty-datatest/src/main.rs``), so a count here is a
+count against Monty's corpus rather than against this port's expectations.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from conftest import RunMonty
+from pymonty import Monty, MontyRuntimeError
+from pymonty.rt import fs as vfs
+
+# -- trees and sessions -----------------------------------------------------
+
+
+def _file(content: bytes, mode: int = 0o644) -> vfs._Node:
+    return vfs._Node(directory=False, content=content, mode=mode, mtime=1.0)
+
+
+def _dir() -> vfs._Node:
+    return vfs._Node(directory=True, mtime=1.0)
+
+
+def _mnt_tree() -> vfs._Node:
+    """The ``mount-fs`` fixture tree: hello.txt, empty.txt, data.bin and subdir/..."""
+    root = _dir()
+    root.children["hello.txt"] = _file(b"hello world\n")
+    root.children["empty.txt"] = _file(b"")
+    root.children["data.bin"] = _file(b"\x00\x01\x02\x03")
+    root.children["readonly.txt"] = _file(b"readonly content")
+    root.children["subdir"] = _dir()
+    root.children["subdir"].children["nested.txt"] = _file(b"nested content")
+    root.children["subdir"].children["deep"] = _dir()
+    root.children["subdir"].children["deep"].children["file.txt"] = _file(b"deep file")
+    return root
+
+
+def _virtual_tree() -> vfs._Node:
+    """The ``/virtual`` fixture tree the ``pathlib__os`` case file expects."""
+    root = _dir()
+    root.children["file.txt"] = _file(b"hello world\n")
+    root.children["data.bin"] = _file(b"\x00\x01\x02\x03")
+    root.children["empty.txt"] = _file(b"")
+    root.children["readonly.txt"] = _file(b"readonly", 0o444)
+    root.children["subdir"] = _dir()
+    root.children["subdir"].children["nested.txt"] = _file(b"nested content")
+    root.children["subdir"].children["deep"] = _dir()
+    root.children["subdir"].children["deep"].children["file.txt"] = _file(b"deep")
+    return root
+
+
+def _mounted(
+    session: Any,
+    *,
+    tree: vfs._Node | None = None,
+    virtual_path: str = "/mnt",
+    mode: str = vfs.OVERLAY,
+) -> None:
+    """Install a mount the way the core hook does, before the next feed reads it."""
+    session.feed_run("pass")
+    session._interp.fs = vfs.VirtualFS(
+        [vfs.Mount(virtual_path, mode, tree=tree if tree is not None else _mnt_tree())],
+        cwd=virtual_path,
+    )
+
+
+@pytest.fixture
+def mounted() -> Any:
+    """A session with the reference's ``/mnt`` mount, cwd and ``root`` binding."""
+    with Monty() as pool, pool.checkout() as session:
+        _mounted(session)
+        session.feed_run("from pathlib import Path\nroot = Path('/mnt')")
+        yield session
+
+
+# -- the filesystem unit layer ----------------------------------------------
+
+
+def test_no_mount_denies_every_path() -> None:
+    empty = vfs.VirtualFS()
+    assert empty.getcwd() == "/"
+    for call in (
+        lambda: empty.read_bytes("/x"),
+        lambda: empty.iterdir("/"),
+        lambda: empty.stat("/x"),
+        lambda: empty.create("/x"),
+        lambda: empty.mkdir("/x"),
+        lambda: empty.exists("/x"),
+    ):
+        with pytest.raises(PermissionError) as exc_info:
+            call()
+        assert "[Errno 13] Permission denied" in str(exc_info.value)
+
+
+def test_mount_selects_the_longest_prefix() -> None:
+    inner = _dir()
+    inner.children["only-inner.txt"] = _file(b"inner")
+    filesystem = vfs.VirtualFS(
+        [
+            vfs.Mount("/data", vfs.OVERLAY, tree=_mnt_tree()),
+            vfs.Mount("/data/sub", vfs.OVERLAY, tree=inner),
+        ],
+        cwd="/data",
+    )
+    assert filesystem.read_bytes("/data/sub/only-inner.txt") == b"inner"
+    with pytest.raises(FileNotFoundError):
+        filesystem.read_bytes("/data/only-inner.txt")
+
+
+def test_duplicate_virtual_paths_are_refused() -> None:
+    filesystem = vfs.VirtualFS([vfs.Mount("/data", vfs.OVERLAY, tree=_dir())])
+    with pytest.raises(ValueError) as exc_info:
+        filesystem.add_mount(vfs.Mount("/data", vfs.OVERLAY, tree=_dir()))
+    assert "distinct virtual paths" in str(exc_info.value)
+
+
+def test_read_only_mount_refuses_every_write() -> None:
+    filesystem = vfs.VirtualFS([vfs.Mount("/ro", vfs.READ_ONLY, tree=_mnt_tree())], cwd="/ro")
+    assert filesystem.read_bytes("/ro/hello.txt") == b"hello world\n"
+    for call in (
+        lambda: filesystem.write_bytes("/ro/new.txt", b"x"),
+        lambda: filesystem.create("/ro/new.txt"),
+        lambda: filesystem.mkdir("/ro/newdir"),
+        lambda: filesystem.unlink("/ro/hello.txt"),
+        lambda: filesystem.rmdir("/ro/subdir"),
+        lambda: filesystem.rename("/ro/hello.txt", "/ro/moved.txt"),
+    ):
+        with pytest.raises(PermissionError) as exc_info:
+            call()
+        assert "[Errno 30] Read-only file system" in str(exc_info.value)
+
+
+def test_read_write_mount_accepts_writes() -> None:
+    filesystem = vfs.VirtualFS([vfs.Mount("/rw", vfs.READ_WRITE, tree=_dir())], cwd="/rw")
+    filesystem.write_bytes("/rw/a.txt", b"one")
+    filesystem.append_bytes("/rw/a.txt", b" two")
+    assert filesystem.read_bytes("/rw/a.txt") == b"one two"
+    filesystem.mkdir("/rw/nested/deep", parents=True)
+    filesystem.rename("/rw/a.txt", "/rw/nested/b.txt")
+    assert filesystem.read_bytes("/rw/nested/b.txt") == b"one two"
+
+
+def test_paths_cannot_escape_the_mount() -> None:
+    filesystem = vfs.VirtualFS(
+        [vfs.Mount("/data/sub", vfs.OVERLAY, tree=_mnt_tree())], cwd="/data/sub"
+    )
+    with pytest.raises(PermissionError):
+        filesystem.read_bytes("/data/sub/../../etc/passwd")
+    with pytest.raises(PermissionError):
+        filesystem.read_bytes("/etc/passwd")
+    # `..` collapses lexically, so it names the mount root and nothing above it
+    assert filesystem.exists("/data/sub/../sub/hello.txt")
+
+
+def test_path_rules_and_limits() -> None:
+    filesystem = vfs.VirtualFS([vfs.Mount("/mnt", vfs.OVERLAY, tree=_mnt_tree())], cwd="/mnt")
+    assert filesystem.normalize("subdir/./nested.txt") == "/mnt/subdir/nested.txt"
+    with pytest.raises(ValueError) as exc_info:
+        filesystem.normalize("/mnt/a\0b")
+    assert "embedded null byte" in str(exc_info.value)
+    with pytest.raises(OSError) as exc_info:
+        filesystem.normalize("/mnt/" + "a" * 5000)
+    assert "[Errno 36] File name too long" in str(exc_info.value)
+    with pytest.raises(OSError):
+        filesystem.normalize("/mnt/" + "/".join("a" for _ in range(70)))
+    with pytest.raises(PermissionError):
+        filesystem.read_bytes("/mnt/a\\b.txt")
+
+
+def test_rename_across_mounts_is_a_cross_device_error() -> None:
+    filesystem = vfs.VirtualFS(
+        [vfs.Mount("/a", vfs.OVERLAY, tree=_mnt_tree()), vfs.Mount("/b", vfs.OVERLAY, tree=_dir())]
+    )
+    with pytest.raises(OSError) as exc_info:
+        filesystem.rename("/a/hello.txt", "/b/hello.txt")
+    assert "[Errno 18] Invalid cross-device link" in str(exc_info.value)
+
+
+def test_scan_lists_the_subtree() -> None:
+    filesystem = vfs.VirtualFS([vfs.Mount("/mnt", vfs.OVERLAY, tree=_mnt_tree())], cwd="/mnt")
+    layout = {path for path, *_ in filesystem.scan("/mnt")}
+    assert {"", "hello.txt", "subdir", "subdir/nested.txt", "subdir/deep"} <= layout
+    assert ("subdir/deep/file.txt", False, True, False) in filesystem.scan("/mnt")
+
+
+# -- the modules over the filesystem ---------------------------------------
+
+
+def test_open_reads_through_a_mount(mounted: Any) -> None:
+    assert mounted.feed_run("import io\nio.open(root / 'hello.txt').read()") == "hello world\n"
+    assert mounted.feed_run("import io\nio.open(root / 'data.bin', 'rb').read()") == (
+        b"\x00\x01\x02\x03"
+    )
+
+
+def test_open_writes_and_appends_through_a_mount(mounted: Any) -> None:
+    assert (
+        mounted.feed_run(
+            "import io\n"
+            "w = io.open(root / 'out.txt', 'w')\n"
+            "w.write('alpha')\n"
+            "w.write('\\nβ')\n"
+            "w.close()\n"
+            "a = io.open(root / 'out.txt', 'a')\n"
+            "a.write('!')\n"
+            "a.close()\n"
+            "(root / 'out.txt').read_text()"
+        )
+        == "alpha\nβ!"
+    )
+
+
+def test_open_refusals_are_the_documented_ones(mounted: Any) -> None:
+    for call, exc_type, message in (
+        ("io.open(root / 'hello.txt', 'r+')", "ValueError", "update modes ('+')"),
+        ("io.open(root / 'hello.txt', 'x')", "ValueError", "exclusive creation mode"),
+        ("io.open(root / 'hello.txt', 'rw')", "ValueError", "exactly one of create"),
+        ("io.open(root / 'hello.txt', 'z')", "ValueError", "invalid mode: 'z'"),
+        ("io.open(root / 'hello.txt', buffering=0)", "TypeError", "'buffering' argument"),
+        ("io.open(root / 'hello.txt', encoding=123)", "TypeError", "must be str or None"),
+        ("io.open(root / 'missing.txt')", "FileNotFoundError", "No such file or directory"),
+        ("io.open(root, 'r')", "IsADirectoryError", "Is a directory"),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            mounted.feed_run(f"import io\n{call}")
+        assert exc_info.value.exc_type == exc_type, call
+        assert message in str(exc_info.value), call
+
+
+def test_open_file_surface(mounted: Any) -> None:
+    assert mounted.feed_run(
+        "import io\n"
+        "f = io.open(root / 'hello.txt')\n"
+        "(str(type(f)), f.mode, f.readable(), f.writable(), f.seekable(), f.name)"
+    ) == ("<class '_io.TextIOWrapper'>", "r", True, False, True, "/mnt/hello.txt")
+    assert mounted.feed_run(
+        "import io\n"
+        "f = io.open(root / 'hello.txt')\n"
+        "f.read(5)\n"
+        "pos = f.tell()\n"
+        "f.seek(0)\n"
+        "(pos, f.readline(), f.readlines())"
+    ) == (5, "hello world\n", [])
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("import io\nf = io.open(root / 'hello.txt')\nf.close()\nf.read()")
+    assert exc_info.value.exc_type == "ValueError"
+    assert str(exc_info.value) == "ValueError: I/O operation on closed file."
+
+
+def test_open_mode_violations_raise_unsupported_operation(mounted: Any) -> None:
+    for call, message in (
+        ("io.open(root / 'hello.txt', 'w').read()", "not readable"),
+        ("io.open(root / 'hello.txt', 'r').write('x')", "not writable"),
+        ("io.open(root / 'hello.txt', 'rb').write(b'x')", "write"),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            mounted.feed_run(f"import io\n{call}")
+        assert exc_info.value.exc_type == "UnsupportedOperation", call
+        assert str(exc_info.value) == f"UnsupportedOperation: {message}", call
+
+
+def test_os_answers_from_the_mounts(mounted: Any) -> None:
+    assert mounted.feed_run("import os\nos.getcwd()") == "/mnt"
+    assert mounted.feed_run("import os\nsorted(os.listdir('.'))") == [
+        "data.bin",
+        "empty.txt",
+        "hello.txt",
+        "readonly.txt",
+        "subdir",
+    ]
+    assert mounted.feed_run("import os\nos.stat('hello.txt').st_size") == 12
+    assert mounted.feed_run("import os\nos.stat('hello.txt').st_mtime") == 1.0
+    assert mounted.feed_run(
+        "import os\n"
+        "os.mkdir('made')\n"
+        "os.rename('hello.txt', 'moved.txt')\n"
+        "os.remove('moved.txt')\n"
+        "sorted(os.listdir('.'))"
+    ) == ["data.bin", "empty.txt", "made", "readonly.txt", "subdir"]
+    touched = mounted.feed_run("import os\nos.chdir('subdir')\nos.getcwd()")
+    assert touched == "/mnt/subdir"
+
+
+def test_os_path_predicates_read_the_mounts(mounted: Any) -> None:
+    assert mounted.feed_run(
+        "import os.path\n"
+        "(os.path.exists('hello.txt'), os.path.isfile('hello.txt'), "
+        "os.path.isdir('subdir'), os.path.exists('nope'), os.path.getsize('hello.txt'))"
+    ) == (True, True, True, False, 12)
+
+
+def test_pathlib_reads_and_writes_through_the_mount(mounted: Any) -> None:
+    assert mounted.feed_run(
+        "import pathlib\n"
+        "p = pathlib.Path('/mnt/subdir/deep/file.txt')\n"
+        "(p.read_text(), p.name, p.stem, p.suffix, str(p.parent), p.is_file())"
+    ) == ("deep file", "file.txt", "file", ".txt", "/mnt/subdir/deep", True)
+    assert (
+        mounted.feed_run(
+            "import pathlib\n"
+            "pathlib.Path('/mnt/written.txt').write_text('via pathlib')\n"
+            "pathlib.Path('/mnt/written.txt').read_text()"
+        )
+        == "via pathlib"
+    )
+    assert mounted.feed_run(
+        "import pathlib\nsorted(p.name for p in pathlib.Path('/mnt/subdir').iterdir())"
+    ) == ["deep", "nested.txt"]
+
+
+def test_pathlib_open_matches_open(mounted: Any) -> None:
+    assert (
+        mounted.feed_run(
+            "import pathlib\n"
+            "def read_it():\n"
+            "    with (pathlib.Path('/mnt/hello.txt')).open() as f:\n"
+            "        return f.read()\n"
+            "read_it()"
+        )
+        == "hello world\n"
+    )
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("import pathlib\n(pathlib.Path('/mnt/hello.txt')).open('r+')")
+    assert exc_info.value.exc_type == "ValueError"
+
+
+def test_read_only_mounts_refuse_writes_through_the_modules(mounted_read_only: Any) -> None:
+    for call in (
+        "import io\nio.open('/ro/x.txt', 'w')",
+        "import os\nos.mkdir('/ro/x')",
+        "import os\nos.remove('/ro/hello.txt')",
+        "import pathlib\npathlib.Path('/ro/x.txt').write_text('x')",
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            mounted_read_only.feed_run(call)
+        assert exc_info.value.exc_type == "PermissionError", call
+        assert "[Errno 30] Read-only file system" in str(exc_info.value), call
+
+
+@pytest.fixture
+def mounted_read_only() -> Any:
+    with Monty() as pool, pool.checkout() as session:
+        _mounted(session, mode=vfs.READ_ONLY, virtual_path="/ro")
+        yield session
+
+
+# -- the reference case files ----------------------------------------------
+
+
+def test_overlay_writes_stay_in_memory(monty_run: RunMonty) -> None:
+    """The overlay mount never touches a host file, so the tree is rebuilt for each session."""
+    with Monty() as pool, pool.checkout() as session:
+        _mounted(session)
+        assert session.feed_run("import io\nio.open('/mnt/hello.txt', 'w').write('changed')") == 7
+        assert session.feed_run("import io\nio.open('/mnt/hello.txt').read()") == "changed"
+    with Monty() as pool, pool.checkout() as session:
+        _mounted(session)
+        assert session.feed_run("import io\nio.open('/mnt/hello.txt').read()") == "hello world\n"
+
+
+#: The reference case files this seam runs whole, with the tree each one needs.
+CASE_FILES = [
+    ("pathlib__os.py", "/virtual", _virtual_tree),
+    ("pathlib__import.py", "/mnt", _mnt_tree),
+]
+
+CASE_DIR = "/home/vortex/Desktop/CODEBASE/Projects/Agent/VTX/reff/crates/monty/test_cases"
+
+
+@pytest.mark.parametrize(("name", "virtual_path", "tree"), CASE_FILES)
+def test_reference_case_file_runs_whole(name: str, virtual_path: str, tree: Any) -> None:
+    """Monty's own fixture, replayed against the in-memory filesystem at its mount path."""
+    import pathlib
+
+    source = pathlib.Path(CASE_DIR, name).read_text(encoding="utf-8")
+    with Monty() as pool, pool.checkout() as session:
+        _mounted(session, tree=tree(), virtual_path=virtual_path)
+        session.feed_run(source)
