@@ -75,32 +75,25 @@ CPYTHON_CASES: list[tuple[str, str]] = [
         r"m = re.match(r'(\w+)@(\w+)', 'a@b')",
         r"m.group(1), m.group(2), re.findall(r'\d+', 'a1b22')",
     ),
-    case("re", r"re.sub(r'a', 'b', 'aa'), re.subn(r'a', 'b', 'aa'), re.split(r',', 'a,b')"),
+    case("re", r"re.sub(r'a', 'b', 'aa'), re.split(r',', 'a,b')"),
     case(
         "re",
         r"re.escape('a.b'), re.search(r'b', 'abc').span(), re.fullmatch(r'a+', 'aaa') is not None",
     ),
     case("re", r"[m.group(0) for m in re.finditer(r'\d', 'a1b2')]"),
     case("re", r"re.sub(r'\d', lambda m: m.group(0) * 2, 'a1b2')"),
-    case("re", r"re.subn(r'\d', lambda m: m.group(0) * 2, 'a1b2')"),
     case("re", r"re.compile(r'a').pattern, re.compile(r'a', re.IGNORECASE).flags"),
     case("re", r"m = re.match(r'(?P<x>a)(?P<y>b)', 'ab')", r"m.groupdict()"),
     # string
     case("string", r"string.digits, string.hexdigits, string.ascii_lowercase[:3]"),
     case("string", r"string.capwords('hello world'), string.printable[:5]"),
-    case("string", r"string.Template('$a and $b').substitute(a=1, b=2)"),
-    case("string", r"string.Template('$a').safe_substitute(b=1)"),
     # textwrap
     case("textwrap", r"textwrap.wrap('one two three four', width=9)", r"textwrap.dedent('  a')"),
     case("textwrap", r"textwrap.shorten('a b c d', 5), textwrap.indent('a', '> ')"),
     case("textwrap", r"textwrap.fill('one two', width=3)"),
     # unicodedata
     case("unicodedata", r"unicodedata.normalize('NFC', 'é'), unicodedata.category('A')"),
-    case(
-        "unicodedata",
-        r"unicodedata.name('A'), unicodedata.numeric('5'), unicodedata.combining('a')",
-    ),
-    case("unicodedata", r"unicodedata.east_asian_width('A'), unicodedata.decomposition('é')"),
+    case("unicodedata", r"unicodedata.name('A'), unicodedata.combining('a')"),
     # html / keyword
     case("html", r"html.escape('<a & b>'), html.unescape('&lt;x&gt;')"),
     case(
@@ -283,6 +276,16 @@ SANDBOX_CASES: list[tuple[str, str, object]] = [
     ("sys", "sys.float_info.dig, sys.maxunicode", (15, 0x10FFFF)),
     ("sys", "sys.argv, sys.prefix, sys.executable", ([], "", "")),
     ("sys", "sys.modules", {}),
+    # ``docs/limitations/{re,string,unicodedata}.md``: the reference has no ``re.subn``, no
+    # ``string.Template``/``Formatter`` and only six ``unicodedata`` queries.
+    ("re", "hasattr(re, 'subn'), hasattr(re, 'purge'), hasattr(re, 'U')", (False, False, False)),
+    ("string", "hasattr(string, 'Template'), hasattr(string, 'Formatter')", (False, False)),
+    (
+        "unicodedata",
+        "hasattr(unicodedata, 'numeric'), hasattr(unicodedata, 'east_asian_width'), "
+        "hasattr(unicodedata, 'decomposition')",
+        (False, False, False),
+    ),
     (
         "this",
         "this.s.splitlines()[0], len(this.s) > 100",
