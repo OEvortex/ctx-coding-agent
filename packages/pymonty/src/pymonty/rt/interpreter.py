@@ -2784,18 +2784,9 @@ class Interpreter:
 
     def length(self, value: Any) -> int:
         if isinstance(value, SandboxInstance):
-            # Looked up rather than asked through ``call_dunder``: a hook that returns
-            # ``NotImplemented`` is a value the length refuses, not a missing hook.
-            found, method = value.cls.lookup("__len__")
-            if not found:
-                raise MontyExit(
-                    EXCEPTION_CLASSES["TypeError"](
-                        f"object of type '{self.type_name(value)}' has no len()"
-                    )
-                )
-            return self.length_of_hook(
-                self.call(self.bind_descriptor(method, value, value.cls), (), {}, None)
-            )
+            from pymonty.rt.ops import length_of
+
+            return length_of(self, value)
         try:
             return len(value)
         except MontyExit:
@@ -2803,38 +2794,6 @@ class Interpreter:
         except Exception as exc:
             raise MontyExit(exc) from None
 
-    def length_of_hook(self, result: Any) -> int:
-        """CPython's reading of a ``__len__`` result: an index-sized int, or its own refusal."""
-        if not isinstance(result, int):
-            # A non-int goes through ``__index__``; one without it is refused in its own name.
-            coerced = (
-                self.call_dunder(result, "__index__", ())
-                if isinstance(result, SandboxInstance)
-                else _NOT_IMPLEMENTED
-            )
-            if coerced is _NOT_IMPLEMENTED:
-                raise MontyExit(
-                    EXCEPTION_CLASSES["TypeError"](
-                        f"'{self.type_name(result)}' object cannot be interpreted as an integer"
-                    )
-                )
-            if not isinstance(coerced, int):
-                raise MontyExit(
-                    EXCEPTION_CLASSES["TypeError"](
-                        f"{self.type_name(result)}.__index__() must return an int, "
-                        f"not {self.type_name(coerced)}"
-                    )
-                )
-            result = coerced
-        if result < 0:
-            raise MontyExit(EXCEPTION_CLASSES["ValueError"]("__len__() should return >= 0"))
-        if result > _MAX_INDEX:
-            raise MontyExit(
-                EXCEPTION_CLASSES["OverflowError"]("cannot fit 'int' into an index-sized integer")
-            )
-        return int(result)
-
-    # -- conversions
     def fail(self, exc: BaseException) -> MontyExit:
         """Wrap a native exception as a sandbox exception carrying this frame's position."""
         frame = self.current_frame
