@@ -285,9 +285,17 @@ def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
         )
     if not callable(written.get("__repr__")):
         cls.namespace["__repr__"] = _make_repr(interp, cls, specs)
-    if eq and not callable(written.get("__eq__")):
+    body_eq = callable(written.get("__eq__"))
+    if eq and not body_eq:
         cls.namespace["__eq__"] = _make_eq(interp, cls, specs)
-        cls.namespace["__hash__"] = _make_hash(interp, cls, specs) if frozen else None
+        if "__hash__" in written:
+            # A ``__hash__`` the body declares is kept: only the ``None`` that pairs with a
+            # body ``__eq__`` is the class machinery's own opt-out for the decorator to replace.
+            pass
+        elif frozen:
+            cls.namespace["__hash__"] = _make_hash(interp, cls, specs)
+        else:
+            cls.namespace["__hash__"] = None
     if frozen:
         setattr_fn, delattr_fn = _frozen_setattr(interp, cls, specs)
         cls.namespace["__setattr__"] = setattr_fn

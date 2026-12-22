@@ -828,3 +828,40 @@ def message(operation, value):
 (bool(MissingBoth()), message(bool, MissingLength()), message(len, MissingBoth()))
 """
     assert monty_run(code) == (True, "lookup failed", "lookup failed")
+
+
+def test_dataclass_repr_elides_cycles_and_keeps_a_declared_hash(monty_run: RunMonty):
+    """A cycle reprs with ``...``, and a body-declared ``__hash__`` survives the decorator."""
+    code = """
+from dataclasses import dataclass
+
+
+@dataclass
+class Node:
+    child: object = None
+
+
+direct = Node()
+direct.child = direct
+through_list = Node()
+through_list.child = [through_list]
+nested = Node()
+nested.child = Node()
+nested.child.child = nested
+
+
+@dataclass(frozen=True)
+class Unhashable:
+    x: int = 1
+
+    __hash__ = None
+
+
+(repr(direct), repr(through_list), repr(nested), Unhashable.__hash__ is None)
+"""
+    assert monty_run(code) == (
+        "Node(child=...)",
+        "Node(child=[...])",
+        "Node(child=Node(child=...))",
+        True,
+    )
