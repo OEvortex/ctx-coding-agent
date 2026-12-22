@@ -101,7 +101,16 @@ class MontySession:
 
     def __exit__(self, *args: Any) -> bool:
         del args
+        self.close()
         return False
+
+    def close(self) -> None:
+        """Release the session: a live generator parks its thread until it is closed."""
+        if self._interp is not None:
+            self._interp.close_generators()
+
+    def __del__(self) -> None:
+        self.close()
 
     # -- running
     def feed_run(

@@ -15,6 +15,7 @@ plain recursive walk cannot suspend, so a generator body runs on a hand-off thre
 from __future__ import annotations
 
 import threading
+import weakref
 from typing import Any
 
 from pymonty.parser.ir import Node
@@ -129,6 +130,7 @@ class Interpreter:
             value.cls: value for value in self.builtins.values() if isinstance(value, NativeClass)
         }
         self._externals: dict[str, Any] = {}
+        self._generators: weakref.WeakSet[Any] = weakref.WeakSet()
 
     # -- entry points
     def run_module(self, frame: Frame) -> Any:
@@ -146,6 +148,15 @@ class Interpreter:
             value = self.exec_stmt(stmt, frame)
             result = value if stmt.kind == "Expr" else None
         return result
+
+    def track_generator(self, generator: Any) -> None:
+        """Remember a live generator so a closing session can unpark its thread."""
+        self._generators.add(generator)
+
+    def close_generators(self) -> None:
+        """Close every live generator: each hand-off thread then finishes and exits."""
+        for generator in list(self._generators):
+            generator.close_from_outside()
 
     @property
     def current_frame(self) -> Frame | None:
@@ -806,7 +817,7 @@ class Interpreter:
         sub = self.eval(node["value"], frame)
         return self._yield_from(generator, sub)
 
-    def _yield_from(self, generator: SandboxGenerator, sub: Any) -> Any:
+    def _yield_from(self, generator: Any, sub: Any) -> Any:
         iterator = self.iterate(sub)
         while True:
             ok, value, stop_value = self.next_or_stop(iterator)
@@ -1094,7 +1105,7 @@ class Interpreter:
         function: SandboxFunction,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
-        generator: SandboxGenerator | None,
+        generator: Any,
     ) -> Any:
         scope = function.scope
         local_vars: dict[str, Any] = {}
@@ -1125,9 +1136,9 @@ class Interpreter:
         finally:
             self._local.frame = previous
 
-    def run_generator_body(self, generator: SandboxGenerator) -> Any:
+    def run_generator_body(self, channel: Any) -> Any:
         """Run a generator function's body to completion in its hand-off thread."""
-        function = generator.func
+        function = channel.func
         self.depth += 1
         if self.depth > self.max_depth:
             self.depth -= 1
@@ -1135,7 +1146,7 @@ class Interpreter:
                 EXCEPTION_CLASSES["RecursionError"]("maximum recursion depth exceeded")
             )
         try:
-            return self.run_function_body(function, generator.args, generator.kwargs, generator)
+            return self.run_function_body(function, channel.args, channel.kwargs, channel)
         except MontyExit as exc:
             if isinstance(exc.value, StopIteration):
                 raise MontyExit(
