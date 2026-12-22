@@ -173,6 +173,7 @@ class Interpreter:
         # Phase P3 captures: when on, every park records a Suspension on this list.
         self.capture_suspensions = False
         self.readonly_types: set[type] = set()
+        self._buffer_exports: dict[int, list[Any]] = {}
         self.suspensions: list[Suspension] = []
         # Phase P3 host boundaries: a parking feed installs its driver here, which turns the host
         # hooks in ``rt.suspension`` on; ``feed_run`` instead records host calls in
@@ -1791,6 +1792,41 @@ class Interpreter:
     def mark_readonly(self, cls: type) -> None:
         """Record a module type whose attributes CPython refuses to let a snippet write."""
         self.readonly_types.add(cls)
+
+    # -- buffer exports
+    def export_buffer(self, value: Any) -> Any:
+        """Hold a real export on a mutable buffer, so CPython refuses to resize it meanwhile.
+
+        A consumer that scans a ``bytearray`` across a sandbox callback (``hashlib.blake2b(key=…)``
+        is the reference case) keeps the token alive and calls :meth:`release_buffer` afterwards;
+        a resize inside the callback then raises CPython's own ``BufferError``.
+        """
+        if not isinstance(value, bytearray | bytes):
+            return None
+        token = memoryview(value)
+        self._buffer_exports.setdefault(id(value), []).append(token)
+        return token
+
+    def release_buffer(self, value: Any, token: Any) -> None:
+        """Drop an export taken by :meth:`export_buffer`."""
+        if token is None:
+            return
+        tokens = self._buffer_exports.get(id(value))
+        if tokens and token in tokens:
+            tokens.remove(token)
+            if not tokens:
+                del self._buffer_exports[id(value)]
+        token.release()
+
+    def check_resizable(self, value: Any) -> None:
+        """Raise the reference's ``BufferError`` when a buffer still has live exports."""
+        if not isinstance(value, bytearray):
+            return
+        try:
+            value.append(0)
+        except BufferError as exc:
+            raise MontyExit(EXCEPTION_CLASSES["BufferError"](str(exc))) from None
+        del value[-1]
 
     def setattr_instance(self, instance: SandboxInstance, name: str, value: Any) -> None:
         from pymonty.rt.dataclass import frozen_error, is_frozen

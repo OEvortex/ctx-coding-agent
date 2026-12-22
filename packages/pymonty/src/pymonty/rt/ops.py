@@ -198,6 +198,10 @@ def unary(interp: Any, op: str, value: Any) -> Any:
         raise interp.fail(exc) from None
 
 
+#: The operator a refused comparison names in CPython's message (never the opcode's own name).
+COMPARE_SYMBOLS = {"Lt": "<", "LtE": "<=", "Gt": ">", "GtE": ">=", "Eq": "==", "NotEq": "!="}
+
+
 def compare(interp: Any, op: str, left: Any, right: Any) -> bool:
     host, forward, reflected = COMPARE_OPS[op]
     if not _is_instance(interp, left) and not _is_instance(interp, right):
@@ -223,7 +227,7 @@ def compare(interp: Any, op: str, left: Any, right: Any) -> bool:
 
     raise interp.fail(
         EXCEPTION_CLASSES["TypeError"](
-            f"'{op.lower()}' not supported between instances of "
+            f"'{COMPARE_SYMBOLS.get(op, op)}' not supported between instances of "
             f"'{interp.type_name(left)}' and '{interp.type_name(right)}'"
         )
     )

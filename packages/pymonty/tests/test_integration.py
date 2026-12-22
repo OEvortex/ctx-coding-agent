@@ -152,3 +152,35 @@ def test_module_type_names_are_bare_but_qualified_in_repr(monty_run: RunMonty) -
         "Task",
         "<class '_asyncio.Task'>",
     )
+
+
+def test_refused_comparisons_name_the_operator(monty_run: RunMonty) -> None:
+    """A refused comparison names CPython's operator symbol, not the bytecode's own name."""
+    for code, symbol in (
+        ("1 < 'a'", "<"),
+        ("1 <= 'a'", "<="),
+        ("'a' > 1", ">"),
+        ("'a' >= 1", ">="),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            monty_run(code)
+        assert str(exc_info.value).startswith(f"TypeError: '{symbol}' not supported"), str(
+            exc_info.value
+        )
+    # A class's own ``__lt__`` is consulted first, and only its NotImplemented reaches the error.
+    code = "class A:\n    def __lt__(self, other):\n        return NotImplemented\nA() < 1"
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run(code)
+    assert str(exc_info.value) == "TypeError: '<' not supported between instances of 'A' and 'int'"
+
+
+def test_buffer_exports_block_resizing(monty_run: RunMonty) -> None:
+    """A live export keeps a bytearray from being resized, as CPython's own tracking does."""
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("ba = bytearray(b'ab')\nm = memoryview(ba)\nba.append(1)")
+    assert exc_info.value.exc_type == "BufferError"
+    assert (
+        str(exc_info.value) == "BufferError: Existing exports of data: object cannot be re-sized"
+    )
+    # Without an export the same buffer resizes normally.
+    assert monty_run("ba = bytearray(b'ab')\nba.append(1)\nbytes(ba)") == b"ab\x01"
