@@ -799,3 +799,32 @@ plain.__bool__ = lambda: False
         )
         is True
     )
+
+
+def test_special_method_descriptor_attribute_error_reaches_the_snippet(monty_run: RunMonty):
+    """A ``__get__`` that raises ``AttributeError`` reaches the snippet's own handler."""
+    code = """
+class MissingMethod:
+    def __get__(self, obj, owner):
+        raise AttributeError('lookup failed')
+
+
+class MissingLength:
+    __len__ = MissingMethod()
+
+
+class MissingBoth(MissingLength):
+    __bool__ = MissingMethod()
+
+
+def message(operation, value):
+    try:
+        operation(value)
+    except AttributeError as exc:
+        return str(exc)
+    return None
+
+
+(bool(MissingBoth()), message(bool, MissingLength()), message(len, MissingBoth()))
+"""
+    assert monty_run(code) == (True, "lookup failed", "lookup failed")
