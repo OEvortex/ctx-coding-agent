@@ -133,6 +133,7 @@ _ALLOWED_DUNDERS = frozenset(
         "__exit__",
         "__getitem__",
         "__getnewargs__",
+        "__fspath__",
         "__setitem__",
         "__delitem__",
         "__str__",
@@ -239,7 +240,12 @@ class Interpreter:
         self._resource_ticks = 0
         self._execution_depth = 0
         self._local = threading.local()
-        from pymonty.rt.builtins import _GENERATOR_TYPE, make_builtins
+        from pymonty.rt.builtins import (
+            _GENERATOR_TYPE,
+            CALLABLE_ITERATOR_TYPE,
+            _CallUntil,
+            make_builtins,
+        )
 
         self.builtins = make_builtins(self)
         self.native_classes: dict[type, NativeClass] = {
@@ -254,6 +260,7 @@ class Interpreter:
         # and ``type()`` the way a generator function's does, though it runs without a thread.
         self.native_classes.setdefault(_GeneratedExpression, _GENERATOR_TYPE)
         self.native_classes.setdefault(_SequenceIterator, _ITERATOR_TYPE)
+        self.native_classes.setdefault(_CallUntil, CALLABLE_ITERATOR_TYPE)
         self._externals: dict[str, Any] = {}
         self._generators: weakref.WeakSet[Any] = weakref.WeakSet()
         # Phase P3 captures: when on, every park records a Suspension on this list.
@@ -864,7 +871,12 @@ class Interpreter:
             return self.bind_descriptor(attr, value, value.cls)
         if isinstance(value, SandboxClass | SandboxFunction | NativeClass | NativeFunction | type):
             return None
-        hook = getattr(value, name, None)
+        try:
+            hook = getattr(value, name, None)
+        except MontyExit:
+            # A sandbox value that delegates attribute reads (a typing alias to its origin) may
+            # answer the probe with a sandbox ``AttributeError``: that means "no hook".
+            return None
         if hook is None:
             return None
         return NativeFunction(name, hook)
@@ -1071,12 +1083,8 @@ class Interpreter:
             return items
         if len(items) > count:
             if total is None:
-                raise MontyExit(
-                    EXCEPTION_CLASSES["ValueError"](
-                        f"too many values to unpack (expected {count})"
-                    ),
-                    [frame.entry()],
-                )
+                # Count the rest of the iterator: CPython reports the true length.
+                total = len(items) + len(self._unpack_rest(value, frame))
             raise self._unpack_size_error(count, total, frame)
         raise self._unpack_size_error(count, len(items), frame)
 
@@ -1229,7 +1237,7 @@ class Interpreter:
         items: list[Any] = []
         for elt in elts:
             if elt.kind == "Starred":
-                items.extend(self.to_list(self.eval(elt["value"], frame)))
+                items.extend(self.star_items(self.eval(elt["value"], frame)))
             else:
                 items.append(self.eval(elt, frame))
         return factory(items)
@@ -2220,6 +2228,8 @@ class Interpreter:
             # no further, so `Bar.__repr__ = Greeter().greet` calls `greet` with one receiver.
             return attr
         if isinstance(attr, NativeFunction):
+            if attr.no_receiver:
+                return attr
             return NativeFunction(attr.name, BoundNativeCall(attr.func, obj), attr.doc)
         if isinstance(attr, classmethod):
             return BoundMethod(attr.__func__, owner, self)
@@ -2235,6 +2245,13 @@ class Interpreter:
         if get is not None and obj is not None:
             # A host descriptor (a bound method kept on a native class) binds to the instance.
             return get(attr, obj, owner)
+        if callable(attr) and obj is not None and not isinstance(attr, SandboxClass | NativeClass):
+            # CPython passes the receiver to a class member that is callable but not itself a
+            # descriptor, such as a ``functools.partial`` standing in for a hook. A class member
+            # is callable too, but stays unbound, so ``instance.Nested(...)`` builds a plain one.
+            return NativeFunction(
+                getattr(attr, "__name__", "call"), lambda *a, **k: attr(obj, *a, **k)
+            )
         return attr
 
     def getattr_class(self, cls: SandboxClass, name: str) -> Any:
@@ -2742,7 +2759,13 @@ class Interpreter:
         raise TypeError(dunder)
 
     def hash_of(self, value: Any) -> int:
-        found, _ = value.cls.lookup("__hash__")
+        found, method = value.cls.lookup("__hash__")
+        if (found and method is None) or (not found and self._defines_equality(value.cls)):
+            # CPython's rule: `__eq__` without `__hash__` (and an explicit `__hash__ = None`,
+            # which is what a non-frozen dataclass gets) makes the class unhashable.
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](f"unhashable type: '{value.cls.bare_name()}'")
+            )
         if not found:
             return id(value)
         result = self.call_dunder(value, "__hash__", ())
@@ -2754,12 +2777,29 @@ class Interpreter:
             )
         return result
 
+    def _defines_equality(self, cls: SandboxClass) -> bool:
+        """Does ``cls`` (or a base before any ``__hash__``) define ``__eq__``?"""
+        for klass in cls.mro:
+            if "__hash__" in klass.namespace:
+                return False
+            if "__eq__" in klass.namespace:
+                return True
+        return False
+
     # -- iteration
     def iterate(self, value: Any) -> Any:
         if isinstance(value, SandboxGenerator):
             return _GeneratorIterator(self, value)
         if isinstance(value, SandboxInstance):
-            found, _ = value.cls.lookup("__iter__")
+            found, member = value.cls.lookup("__iter__")
+            if found and member is None:
+                # ``__iter__ = None`` disables iteration outright, including the
+                # ``__getitem__`` fallback CPython would otherwise reach.
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"'{self.type_name(value)}' object is not iterable"
+                    )
+                )
             if found:
                 result = self.call_dunder(value, "__iter__", ())
                 if result is value:
@@ -2768,9 +2808,23 @@ class Interpreter:
                     # would recurse for ever.
                     return value
                 if isinstance(result, SandboxInstance):
-                    return self.iterate(result)
+                    if result is not value and not self.is_iterator(result):
+                        raise MontyExit(
+                            EXCEPTION_CLASSES["TypeError"](
+                                f"{value.cls.bare_name()}.__iter__() must return an iterator, "
+                                f"not {self.type_name(result)}"
+                            )
+                        )
+                    return self.iterate(result) if result is not value else value
                 if isinstance(result, SandboxGenerator):
                     return _GeneratorIterator(self, result)
+                if not hasattr(result, "__next__"):
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["TypeError"](
+                            f"{value.cls.bare_name()}.__iter__() must return an iterator, "
+                            f"not {self.type_name(result)}"
+                        )
+                    )
                 return result
             return self._sequence_iterator(value)
         try:
@@ -2783,6 +2837,10 @@ class Interpreter:
             ) from exc
         except Exception as exc:
             raise MontyExit(exc) from None
+
+    def is_iterator(self, value: SandboxInstance) -> bool:
+        """Does ``value``'s class provide ``__next__``?"""
+        return value.cls.lookup("__next__")[0]
 
     def _sequence_iterator(self, value: SandboxInstance) -> Any:
         found, _ = value.cls.lookup("__getitem__")
@@ -2821,6 +2879,24 @@ class Interpreter:
         except Exception as exc:
             raise MontyExit(exc) from None
 
+    def star_items(self, value: Any) -> list[Any]:
+        """Elements of ``value`` for a ``*`` element in a display, with CPython's message."""
+        if isinstance(value, list | tuple):
+            return self.to_list(value)
+        try:
+            iterator = self.iterate(value)
+        except MontyExit as exc:
+            if isinstance(exc.value, TypeError):
+                # A class that fills ``__iter__`` with ``None`` keeps the plain message.
+                message = (
+                    str(exc.value)
+                    if self._opts_out_of_iter(value)
+                    else f"Value after * must be an iterable, not {self.type_name(value)}"
+                )
+                raise MontyExit(EXCEPTION_CLASSES["TypeError"](message), exc.entries) from None
+            raise
+        return self.to_list(iterator)
+
     def to_list(self, value: Any) -> list[Any]:
         if isinstance(value, list):
             return list(value)
@@ -2850,6 +2926,22 @@ class Interpreter:
         except Exception as exc:
             raise MontyExit(exc) from None
 
+    def special_hook(self, value: SandboxInstance, name: str) -> tuple[bool, Any]:
+        """CPython's special-method lookup: the class's member, with its descriptor applied.
+
+        Instance storage is ignored, and a descriptor's ``__get__`` runs here so a failed lookup
+        reports what the descriptor raised rather than a missing method.
+        """
+        found, attr = value.cls.lookup(name)
+        if not found:
+            return False, None
+        if isinstance(attr, SandboxInstance):
+            getter = self._descriptor_hook(attr, "__get__")
+            if getter is not None:
+                return True, self.call(getter, (value, value.cls), {}, None)
+        return True, self.bind_descriptor(attr, value, value.cls)
+
+    # -- conversions
     def fail(self, exc: BaseException) -> MontyExit:
         """Wrap a native exception as a sandbox exception carrying this frame's position."""
         frame = self.current_frame
@@ -2938,7 +3030,19 @@ class Interpreter:
                     f"'{self.type_name(value)}' object cannot be interpreted as an integer"
                 )
             )
-        return value.__index__()
+        index = getattr(value, "__index__", None)
+        if index is None:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"'{self.type_name(value)}' object cannot be interpreted as an integer"
+                )
+            )
+        try:
+            return index()
+        except MontyExit:
+            raise
+        except Exception as exc:
+            raise self.fail(exc) from None
 
     def type_name(self, value: Any) -> str:
         if isinstance(value, SandboxInstance):
@@ -2959,6 +3063,8 @@ class Interpreter:
             return "type"
         if value is None:
             return "NoneType"
+        if value is _NOT_IMPLEMENTED:
+            return "NotImplementedType"
         native = self.native_classes.get(type(value))
         if native is not None:
             return native.qualified()
@@ -3449,6 +3555,9 @@ class _ObjectNew:
 _OBJECT_NEW = _ObjectNew()
 _OBJECT_INIT = _ObjectNew()
 
+
+#: CPython's ``PY_SSIZE_T_MAX``: the widest value ``__len__`` may return.
+_SSIZE_T_MAX = 2**63 - 1
 
 #: Bytes one list slot costs when a growing list is preflighted against ``max_memory``.
 _LIST_ITEM_BYTES = 8

@@ -151,6 +151,12 @@ def test_the_type_objects_are_shared_across_sessions(pool: Monty) -> None:
         assert first.feed_run("typing.Union") is second.feed_run("typing.Union")
 
 
+def test_a_generic_alias_as_a_class_attribute(monty_run: RunMonty) -> None:
+    """The class-body descriptor probe reads no ``__set_name__`` off a typing alias."""
+    code = "class A:\n    Other = list[str]\nA.Other"
+    assert str(monty_run(code)) == "list[str]"
+
+
 # -- annotations and get_type_hints -----------------------------------------
 
 

@@ -122,7 +122,14 @@ class SandboxInstance:
     def __getattr__(self, name: str) -> Any:
         if name in ("cls", "attrs") or (name.startswith("__") and name.endswith("__")):
             raise AttributeError(name)
-        return self._interp.getattr(self, name)
+        try:
+            return self._interp.getattr(self, name)
+        except MontyExit as exc:
+            # Host code that probes an attribute -- ``dict(obj)`` asking for ``keys`` -- has to
+            # see a real ``AttributeError`` to fall back to the iterable path.
+            if isinstance(exc.value, AttributeError):
+                raise AttributeError(str(exc.value)) from None
+            raise
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name in ("cls", "attrs"):
@@ -162,7 +169,8 @@ class SandboxInstance:
         found, method = self.cls.lookup("__next__")
         if not found:
             raise TypeError(f"'{self.cls.name}' object is not an iterator")
-        return self._interp.call(method, (self,), {}, None)
+        bound = self._interp.bind_descriptor(method, self, self.cls)
+        return self._interp.call(bound, (), {}, None)
 
     @_native_protocol
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -323,12 +331,17 @@ class BoundMethod:
 class NativeFunction:
     """A host callable exposed to the sandbox under a Monty-visible name."""
 
-    __slots__ = ("__weakref__", "doc", "func", "name")
+    __slots__ = ("__weakref__", "doc", "func", "name", "no_receiver")
 
-    def __init__(self, name: str, func: Any, doc: str | None = None) -> None:
+    def __init__(
+        self, name: str, func: Any, doc: str | None = None, no_receiver: bool = False
+    ) -> None:
         self.name = name
         self.func = func
         self.doc = doc
+        # A class member with this flag never receives the instance, as CPython's METH_NOARGS
+        # builtins do.
+        self.no_receiver = no_receiver
 
     def display_repr(self) -> str:
         """How ``repr()`` spells this callable; module functions override it."""
