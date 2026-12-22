@@ -6,7 +6,7 @@ check that no host ``date``/``datetime``/``timedelta`` instance is reachable fro
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
@@ -496,7 +496,7 @@ def test_strptime_directive_errors(monty_run: RunMonty, arguments: str, message:
 
 
 @contextmanager
-def zoned(name: str) -> Iterator[Any]:
+def zoned(name: str) -> Generator[Any, None, None]:
     """One session whose clock names an IANA zone, as the reference harness configures one.
 
     ``checkout(timezone=...)`` is the core request that will hand this to the interpreter

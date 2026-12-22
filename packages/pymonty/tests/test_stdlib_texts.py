@@ -695,7 +695,11 @@ def test_re_backtrack_boundary(monty_run: RunMonty):
     it immediately gives the reference's answer: the search never explores alternatives.
     """
     fails(
-        monty_run, "re", "re.match(r'(a+)+b', 'a' * 40)", "PatternError", "backtrack limit exceeded"
+        monty_run,
+        "re",
+        "re.match(r'(a+)+b', 'a' * 40)",
+        "PatternError",
+        "backtrack limit exceeded",
     )
     assert run(monty_run, "re", "re.match(r'(a+)+b', 'aaaab').span()") == (0, 5)
 
