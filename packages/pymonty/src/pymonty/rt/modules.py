@@ -60,14 +60,13 @@ def import_module(interp: Any, dotted: str) -> SandboxModule:
 
 def import_from(interp: Any, module_name: str, level: int) -> SandboxModule:
     """Resolve the module half of ``from ... import ...``."""
-    if level:
+    if level or not module_name:
+        # CPython's wording when a snippet, which is always a top-level module, uses `from .`.
         raise MontyExit(
             EXCEPTION_CLASSES["ImportError"](
-                "relative imports need a package, and a snippet is always a top-level module"
+                "attempted relative import with no known parent package"
             )
         )
-    if not module_name:
-        raise MontyExit(EXCEPTION_CLASSES["ImportError"]("relative imports need a package"))
     return import_module(interp, module_name)
 
 
