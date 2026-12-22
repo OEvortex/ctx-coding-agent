@@ -526,6 +526,51 @@ def test_decimal_format_rejects_a_non_str_spec(monty_run: RunMonty) -> None:
     assert str(error) == "__format__() argument 1 must be str, not int"
 
 
+def test_decimal_context_fields_are_getset_descriptors(monty_run: RunMonty) -> None:
+    """``Context.prec`` and friends are writable getset descriptors, not sandbox properties."""
+    assert monty_run(
+        "import decimal\n"
+        "from decimal import ROUND_DOWN, Context\n"
+        "prec = Context.prec\n"
+        "type(prec).__name__, prec.__objclass__ is Context, repr(prec)"
+    ) == ("getset_descriptor", True, "<attribute 'prec' of 'decimal.Context' objects>")
+    assert monty_run(
+        "import decimal\n"
+        "from decimal import Context\n"
+        "Context.prec.__qualname__, Context.prec.__doc__"
+    ) == ("Context.prec", None)
+    assert monty_run(
+        "import decimal\n"
+        "from decimal import ROUND_DOWN, Context\n"
+        "ctx = Context()\n"
+        "for name, value in [('prec', 8), ('rounding', ROUND_DOWN), ('Emin', -10),\n"
+        "                    ('Emax', 10), ('capitals', 0), ('clamp', 1)]:\n"
+        "    descriptor = getattr(Context, name)\n"
+        "    descriptor.__set__(ctx, value)\n"
+        "    assert descriptor.__get__(ctx) == value\n"
+        "    assert getattr(ctx, name) == value\n"
+        "ctx.prec, ctx.rounding, ctx.Emin, ctx.Emax, ctx.capitals, ctx.clamp"
+    ) == (8, "ROUND_DOWN", -10, 10, 0, 1)
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run("import decimal\ndecimal.Context.prec.__set__(1, [])")
+    error = caught.value.exception()
+    assert type(error).__name__ == "TypeError"
+    assert (
+        str(error)
+        == "descriptor 'prec' for 'decimal.Context' objects doesn't apply to a 'int' object"
+    )
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run("import decimal\nctx = decimal.Context()\ndel ctx.prec")
+    assert str(caught.value.exception()) == "context attributes cannot be deleted"
+    # `flags`/`traps` are instance-only in CPython, so the class does not answer them
+    for name in ("flags", "traps"):
+        assert monty_run(
+            "import decimal\n"
+            f"ctx = decimal.Context()\n"
+            f"hasattr(decimal.Context, {name!r}), hasattr(ctx, {name!r})"
+        ) == (False, True)
+
+
 def test_decimal_format_checks_its_override(monty_run: RunMonty) -> None:
     """``__format__(spec, override)`` requires a dict and ignores its keys."""
     assert monty_run("import decimal\nformat(decimal.Decimal('1.5'), '.2f')") == "1.50"
