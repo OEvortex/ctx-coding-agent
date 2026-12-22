@@ -966,9 +966,16 @@ def _walk(filesystem: Any, top: Any, topdown: bool) -> list[tuple[str, list[str]
 
 
 def _fspath(path: Any) -> Any:
-    """``os.fspath``: ``str`` and ``bytes`` only, since the sandbox has no path-like protocol."""
+    """``os.fspath``: ``str``, ``bytes`` and the sandbox's own ``pathlib.Path``.
+
+    ``docs/limitations/os.md`` refuses the ``__fspath__`` protocol, so a user class is rejected
+    even when it defines that method; only the virtual path type registered below is accepted.
+    """
     if isinstance(path, str | bytes):
         return path
+    base = globals().get("_PathBase")
+    if base is not None and isinstance(path, base):
+        return path.spelling
     raise MontyExit(
         EXCEPTION_CLASSES["TypeError"](
             f"expected str, bytes or os.PathLike object, not {_type_name(path)}"
