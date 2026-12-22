@@ -88,10 +88,10 @@ def expose_public(interp: Any, host: Any, *, skip: tuple[str, ...] = ()) -> dict
 
 def stamp_module(name: str, attrs: dict[str, Any]) -> None:
     """Give every function of a module its ``__module__``, as CPython's own do."""
-    from pymonty.rt.classes import ModuleFunction
+    from pymonty.rt.classes import NativeFunction
 
     for value in attrs.values():
-        if isinstance(value, ModuleFunction) and value.module is None:
+        if isinstance(value, NativeFunction) and value.module is None:
             value.module = name
 
 

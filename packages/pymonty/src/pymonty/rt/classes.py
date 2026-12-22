@@ -331,7 +331,15 @@ class BoundMethod:
 class NativeFunction:
     """A host callable exposed to the sandbox under a Monty-visible name."""
 
-    __slots__ = ("__weakref__", "doc", "func", "name", "no_receiver")
+    __slots__ = (
+        "__weakref__",
+        "doc",
+        "func",
+        "module",
+        "name",
+        "no_receiver",
+        "qualname_override",
+    )
 
     #: The name ``type()`` and the attribute errors report for this callable. A host function
     #: handed in through ``external_lookup`` is a plain ``function`` to a snippet, while the
@@ -339,7 +347,12 @@ class NativeFunction:
     type_display = "builtin_function_or_method"
 
     def __init__(
-        self, name: str, func: Any, doc: str | None = None, no_receiver: bool = False
+        self,
+        name: str,
+        func: Any,
+        doc: str | None = None,
+        no_receiver: bool = False,
+        qualname: str | None = None,
     ) -> None:
         self.name = name
         self.func = func
@@ -347,6 +360,10 @@ class NativeFunction:
         # A class member with this flag never receives the instance, as CPython's METH_NOARGS
         # builtins do.
         self.no_receiver = no_receiver
+        #: The spelling ``__qualname__`` answers when it differs from ``__name__``.
+        self.qualname_override = qualname
+        #: The module that owns this function, filled in when a module is assembled.
+        self.module: str | None = None
 
     def display_repr(self) -> str:
         """How ``repr()`` spells this callable; module functions override it."""
@@ -379,14 +396,7 @@ class BoundNativeCall:
 class ModuleFunction(NativeFunction):
     """A reimplemented module's function; CPython's pure-Python modules repr these as functions."""
 
-    __slots__ = ("module",)
-
-    def __init__(
-        self, name: str, func: Any, doc: str | None = None, no_receiver: bool = False
-    ) -> None:
-        super().__init__(name, func, doc, no_receiver)
-        #: The module that owns it, filled in when the module is built (``__module__``).
-        self.module: str | None = None
+    __slots__ = ()
 
     def display_repr(self) -> str:
         return f"<function {self.name} at {hex(id(self))}>"

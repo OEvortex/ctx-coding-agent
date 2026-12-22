@@ -2274,7 +2274,7 @@ class Interpreter:
                 slot = getattr(obj.cls, name, None)
                 if slot is not None and not isinstance(slot, type):
                     # Cached so ``list.__lt__ is list.__lt__``, as CPython's slot wrappers are.
-                    member = NativeFunction(name, slot)
+                    member = NativeFunction(name, slot, qualname=f"{obj.name}.{name}")
                     obj.extra[name] = member
                     return member
             if name in ("__name__", "__qualname__"):
@@ -2470,7 +2470,7 @@ class Interpreter:
                 return NativeFunction(
                     f"{cls.bare_name()}.{name}", lambda *a, **k: hook(cls, *a, **k)
                 )
-            return NativeFunction(f"object.{name}", fallback(self))
+            return NativeFunction(name, fallback(self), qualname=f"object.{name}")
         raise MontyExit(
             EXCEPTION_CLASSES["AttributeError"](
                 f"type object '{cls.name}' has no attribute '{name}'"
@@ -2558,9 +2558,9 @@ class Interpreter:
         if name in ("__init__", "__setattr__"):
             receiver = proxy.objtype if proxy.obj is None else proxy.obj
             return True, NativeFunction(
-                f"object.{name}", lambda *a, **k: member(receiver, *a, **k)
+                name, lambda *a, **k: member(receiver, *a, **k), qualname=f"object.{name}"
             )
-        return True, NativeFunction(f"object.{name}", member)
+        return True, NativeFunction(name, member, qualname=f"object.{name}")
 
     def getattr_function(self, function: SandboxFunction, name: str) -> Any:
         if name == "__annotations__":
@@ -2615,7 +2615,7 @@ class Interpreter:
             return function.name
         if name == "__qualname__":
             # A builtin has no nested spelling: its qualname is its name.
-            return getattr(function, "qualname", None) or function.name
+            return getattr(function, "qualname_override", None) or function.name
         if name == "__module__":
             # A reimplemented module's function belongs to that module, a port builtin to
             # ``builtins``.

@@ -39,8 +39,8 @@ def repr_of(interp: Any, value: Any) -> str:
     if isinstance(value, SandboxClass):
         return f"<class '{value.name}'>"
     if isinstance(value, SandboxFunction):
-        kind = "lambda" if value.is_lambda else "function"
-        return f"<{kind} {value.qualname} at {hex(id(value))}>"
+        # CPython spells a lambda ``<function <lambda> at 0x…>``, not ``<lambda …>``.
+        return f"<function {value.qualname} at {hex(id(value))}>"
     if isinstance(value, BoundMethod):
         return "<bound method>"
     if isinstance(value, NativeFunction):
