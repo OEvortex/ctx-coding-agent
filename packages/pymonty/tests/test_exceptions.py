@@ -23,9 +23,16 @@ def test_exception_args_and_type(monty_run: RunMonty):
 try:
     raise KeyError("k")
 except LookupError as exc:
-    (type(exc).__name__, exc.args, isinstance(exc, KeyError))
+    captured = (type(exc).__name__, exc.args, isinstance(exc, KeyError))
+captured
 """
     assert monty_run(code) == ("KeyError", ("k",), True)
+
+
+def test_trailing_compound_statement_has_no_value(monty_run: RunMonty):
+    """Only a trailing expression statement is the feed's value, as in CPython and Monty."""
+    assert monty_run('try:\n    1 / 0\nexcept ZeroDivisionError:\n    "z"') is None
+    assert monty_run("if True:\n    1 + 1") is None
 
 
 def test_else_runs_only_without_exception(monty_run: RunMonty):
@@ -97,7 +104,8 @@ try:
     except ValueError as exc:
         raise RuntimeError("effect") from exc
 except RuntimeError as exc:
-    (str(exc), type(exc.__cause__).__name__)
+    captured = (str(exc), type(exc.__cause__).__name__)
+captured
 """
     assert monty_run(code) == ("effect", "ValueError")
 
@@ -110,7 +118,8 @@ try:
     except ValueError:
         raise RuntimeError("effect") from None
 except RuntimeError as exc:
-    exc.__cause__
+    cause = exc.__cause__
+cause
 """
     assert monty_run(code) is None
 
@@ -124,7 +133,8 @@ def handle(value):
         raise TypeError("t")
     except (TypeError, ValueError) as exc:
         return type(exc).__name__
-handle(1), handle(2)
+result = (handle(1), handle(2))
+result
 """
     assert monty_run(code) == ("ValueError", "TypeError")
 
@@ -211,7 +221,8 @@ class Suppress:
         return True
 with Suppress():
     raise ValueError("swallowed")
-"survived"
+result = "survived"
+result
 """
     assert monty_run(code) == "survived"
 
@@ -221,7 +232,8 @@ def test_keyboard_interrupt_style_base_exceptions(monty_run: RunMonty):
 try:
     raise SystemExit(3)
 except BaseException as exc:
-    (type(exc).__name__, exc.args)
+    captured = (type(exc).__name__, exc.args)
+captured
 """
     assert monty_run(code) == ("SystemExit", (3,))
 
@@ -236,7 +248,13 @@ def classify(exc):
     if isinstance(exc, LookupError):
         return "lookup"
     return "other"
-classify(FileNotFoundError()), classify(OSError()), classify(KeyError()), classify(ValueError())
+result = (
+    classify(FileNotFoundError()),
+    classify(OSError()),
+    classify(KeyError()),
+    classify(ValueError()),
+)
+result
 """
     assert monty_run(code) == ("missing", "os", "lookup", "other")
 

@@ -43,6 +43,7 @@ def analyse(program: Program) -> ScopeInfo:
     collector = _Collector(root)
     collector.visit(program.module["body"], root)
     root.finish()
+    collector.validate()
     program.scope = root
     return root
 
@@ -68,6 +69,7 @@ def arguments_of(node: Node) -> list[str]:
 class _Collector:
     def __init__(self, root: ScopeInfo) -> None:
         self.chain: list[ScopeInfo] = [root]
+        self.scopes: list[ScopeInfo] = [root]
 
     # -- helpers
     def _bind_target(self, target: Any, scope: ScopeInfo) -> None:
@@ -106,6 +108,7 @@ class _Collector:
         outer = self.chain[-1]
         scope = ScopeInfo(kind, node, outer)
         node.scope = scope
+        self.scopes.append(scope)
         args = node.get("args")
         if args is not None:
             for name in arguments_of(node):
@@ -139,6 +142,7 @@ class _Collector:
             self.visit(generators[0]["iter"], outer)
         scope = ScopeInfo("comprehension", node, outer)
         node.scope = scope
+        self.scopes.append(scope)
         self.chain.append(scope)
         try:
             for index, gen in enumerate(generators):
@@ -193,6 +197,7 @@ class _Collector:
             self.visit(keyword, scope)
         child = ScopeInfo("class", node, scope)
         node.scope = child
+        self.scopes.append(child)
         self.chain.append(child)
         try:
             self.visit(node["body"], child)
@@ -307,6 +312,9 @@ class _Collector:
         elif kind == "MatchValue":
             self.visit(pattern["value"], scope)
 
+    def validate(self) -> None:
+        _check_declarations(self.scopes)
+
     def visit_comp_list(self, node: Node, scope: ScopeInfo) -> None:
         del scope
         self._comprehension(node, ("elt",))
@@ -314,6 +322,27 @@ class _Collector:
     def visit_comp_dict(self, node: Node, scope: ScopeInfo) -> None:
         del scope
         self._comprehension(node, ("key", "value"))
+
+
+def _check_declarations(scopes: list[ScopeInfo]) -> None:
+    """CPython's symbol-table checks for ``nonlocal``, once every scope's bindings are known."""
+    from pymonty.errors import MontySyntaxError
+
+    for scope in scopes:
+        if not scope.nonlocals:
+            continue
+        if scope.kind == "module":
+            raise MontySyntaxError("nonlocal declaration not allowed at module level")
+        for name in scope.nonlocals:
+            holder = scope.parent
+            found = False
+            while holder is not None:
+                if holder.kind == "function" and name in holder.binds:
+                    found = True
+                    break
+                holder = holder.parent
+            if not found:
+                raise MontySyntaxError(f"no binding for nonlocal '{name}' found")
 
 
 _HANDLERS = {

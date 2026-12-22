@@ -24,9 +24,14 @@ from pymonty.rt.classes import (
     SandboxInstance,
 )
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
+from pymonty.rt.generators import SandboxGenerator
 
 #: ``type(obj.method)`` reports ``function``, as Monty documents (there is no ``method`` type).
 _FUNCTION_TYPE = NativeClass("function", SandboxFunction)
+
+
+#: A generator is its own type for ``type(g).__name__``, as in CPython.
+_GENERATOR_TYPE = NativeClass("generator", SandboxGenerator)
 
 
 def make_builtins(interp: Any) -> dict[str, Any]:
@@ -78,14 +83,14 @@ def make_builtins(interp: Any) -> dict[str, Any]:
     builtins["repr"] = NativeFunction("repr", interp.repr_value)
     builtins["hash"] = NativeFunction("hash", _hash(interp))
     builtins["id"] = NativeFunction("id", id)
-    builtins["len"] = NativeFunction("len", interp.length)
+    builtins["len"] = NativeFunction("len", _len(interp))
     builtins["iter"] = NativeFunction("iter", _iter(interp))
     builtins["next"] = NativeFunction("next", _next(interp))
     builtins["format"] = NativeFunction("format", _format(interp))
     builtins["var"] = NativeFunction("var", _getattr(interp))
     builtins["vars"] = NativeFunction("vars", _vars(interp))
     builtins["locals"] = NativeFunction("locals", _locals(interp))
-    builtins["ascii"] = NativeFunction("ascii", lambda value: ascii(interp.repr_value(value)))
+    builtins["ascii"] = NativeFunction("ascii", _ascii(interp))
 
     # -- output
     builtins["print"] = NativeFunction("print", _print(interp))
@@ -121,6 +126,8 @@ def _type(interp: Any) -> Any:
                 return value
             if isinstance(value, BoundMethod | SandboxFunction):
                 return _FUNCTION_TYPE
+            if isinstance(value, SandboxGenerator):
+                return _GENERATOR_TYPE
             return interp.native_classes.get(type(value), type(value))
         if not isinstance(value, str):
             raise TypeError("type() argument 1 must be str")
@@ -219,6 +226,28 @@ def _callable(interp: Any) -> Any:
         return callable(value)
 
     return callable_
+
+
+def _ascii(interp: Any) -> Any:
+    """``ascii()``: the repr of the value with non-ASCII characters backslash-escaped."""
+
+    def ascii_(value: Any) -> str:
+        return interp.repr_value(value).encode("ascii", "backslashreplace").decode("ascii")
+
+    return ascii_
+
+
+def _len(interp: Any) -> Any:
+    def len_(*args: Any) -> int:
+        if len(args) != 1:
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"len() takes exactly one argument ({len(args)} given)"
+                )
+            )
+        return interp.length(args[0])
+
+    return len_
 
 
 def _hash(interp: Any) -> Any:

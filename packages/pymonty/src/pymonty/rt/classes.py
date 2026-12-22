@@ -17,6 +17,24 @@ from pymonty.rt.exceptions import EXCEPTION_CLASSES, FrozenInstanceError, MontyE
 _NOT_IMPLEMENTED_SENTINEL = NotImplemented
 
 
+def _native_protocol(method: Any) -> Any:
+    """Let a sandbox exception surface as its native value when host code drives a protocol.
+
+    Host consumers (``list()``, ``len()``, ``sorted()``, ``str.format``) drive these dunders
+    directly, and they can only see Python exceptions: a sandbox ``ValueError`` reaches them as
+    ``ValueError``, exactly as it would from a CPython object.
+    """
+
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return method(self, *args, **kwargs)
+        except MontyExit as exc:
+            raise exc.value from None
+
+    wrapper.__name__ = method.__name__
+    return wrapper
+
+
 class SandboxClass:
     """A class defined by sandbox code."""
 
@@ -99,78 +117,92 @@ class SandboxInstance:
     def __delattr__(self, name: str) -> None:
         self._interp.delattr(self, name)
 
+    @_native_protocol
     def __repr__(self) -> str:
         return self._interp.repr_value(self)
 
+    @_native_protocol
     def __str__(self) -> str:
         return self._interp.str_value(self)
 
+    @_native_protocol
     def __format__(self, spec: str) -> str:
         return self._interp.format_value(self, spec)
 
+    @_native_protocol
     def __bool__(self) -> bool:
         return self._interp.truth(self)
 
+    @_native_protocol
     def __len__(self) -> int:
         return self._interp.length(self)
 
+    @_native_protocol
     def __iter__(self) -> Any:
         return self._interp.host_iterator(self)
 
+    @_native_protocol
     def __next__(self) -> Any:
         found, method = self.cls.lookup("__next__")
         if not found:
-            raise TypeError("not an iterator")
+            raise TypeError(f"'{self.cls.name}' object is not an iterator")
         return self._interp.call(method, (self,), {}, None)
 
+    @_native_protocol
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self._interp.call(self, args, kwargs, None)
 
+    @_native_protocol
     def __getitem__(self, key: Any) -> Any:
         found, method = self.cls.lookup("__getitem__")
         if not found:
             raise TypeError(f"'{self.cls.name}' object is not subscriptable")
         return self._interp.call(method, (self, key), {}, None)
 
+    @_native_protocol
     def __setitem__(self, key: Any, value: Any) -> None:
         found, method = self.cls.lookup("__setitem__")
         if not found:
             raise TypeError(f"'{self.cls.name}' object does not support item assignment")
         self._interp.call(method, (self, key, value), {}, None)
 
+    @_native_protocol
     def __eq__(self, other: object) -> bool:
-        try:
-            return self._interp.rich_eq(self, other)
-        except MontyExit:
-            return NotImplemented
+        return self._interp.rich_eq(self, other)
 
+    @_native_protocol
     def __ne__(self, other: object) -> bool:
-        try:
-            return self._interp.rich_ne(self, other)
-        except MontyExit:
-            return NotImplemented
+        return self._interp.rich_ne(self, other)
 
+    @_native_protocol
     def __lt__(self, other: object) -> bool:
         return self._interp.rich_order(self, other, "__lt__")
 
+    @_native_protocol
     def __le__(self, other: object) -> bool:
         return self._interp.rich_order(self, other, "__le__")
 
+    @_native_protocol
     def __gt__(self, other: object) -> bool:
         return self._interp.rich_order(self, other, "__gt__")
 
+    @_native_protocol
     def __ge__(self, other: object) -> bool:
         return self._interp.rich_order(self, other, "__ge__")
 
+    @_native_protocol
     def __hash__(self) -> int:
         return self._interp.hash_of(self)
 
+    @_native_protocol
     def __int__(self) -> int:
         return self._interp.int_of(self)
 
+    @_native_protocol
     def __float__(self) -> float:
         return self._interp.float_of(self)
 
+    @_native_protocol
     def __index__(self) -> int:
         return self._interp.index_of(self)
 

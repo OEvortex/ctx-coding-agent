@@ -138,12 +138,13 @@ class Interpreter:
         return self._exec_module(body, frame)
 
     def _exec_module(self, body: list[Node], frame: Frame) -> Any:
+        # Monty's REPL feeds return the value of the snippet's last expression statement and
+        # nothing else: a trailing `if`, `try` or `for` yields None, as it does in CPython.
         result = None
         for stmt in body:
             frame.pos = stmt.span
             value = self.exec_stmt(stmt, frame)
-            if value is not _NO_VALUE:
-                result = value
+            result = value if stmt.kind == "Expr" else None
         return result
 
     @property
@@ -773,9 +774,7 @@ class Interpreter:
         elif conversion in (ord("s"), "s"):
             value = str_of(self, value)
         elif conversion in (ord("a"), "a"):
-            value = (
-                ascii(repr_of(self, value)) if isinstance(value, SandboxInstance) else ascii(value)
-            )
+            value = repr_of(self, value).encode("ascii", "backslashreplace").decode("ascii")
         spec_node = node.get("format_spec")
         spec = "" if spec_node is None else self.eval(spec_node, frame)
         return format_of(self, value, spec)
@@ -1274,9 +1273,7 @@ class Interpreter:
                 )
         elif args or kwargs:
             raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"](
-                    f"{cls.name}() takes no arguments ({len(args)} given)"
-                ),
+                EXCEPTION_CLASSES["TypeError"](f"{cls.name}() takes no arguments"),
                 [frame.entry()] if frame is not None else [],
             )
         return instance
