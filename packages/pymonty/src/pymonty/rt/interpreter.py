@@ -900,11 +900,18 @@ class Interpreter:
             qualname=qualname,
         )
         self._class_frames[cls] = class_frame
-        self.exec_block(node["body"], class_frame)
+        try:
+            self.exec_block(node["body"], class_frame)
+        except MontyExit as exc:
+            # A body that raises names the class among the frames, as CPython's traceback does.
+            if not exc.entries or exc.entries[0].function_name != node["name"]:
+                exc.entries.insert(0, class_frame.entry())
+            raise
         self.set_class_hooks(cls, keywords)
         result: Any = cls
-        for decorator in reversed(decorators):
-            result = self.call(decorator, (result,), {}, frame)
+        declared = list(node.get("decorator_list") or ())
+        for decorator, callable_ in zip(reversed(declared), reversed(decorators), strict=True):
+            result = self._call_decorator(callable_, result, decorator, frame)
         frame.store(node["name"], result)
 
     def set_class_hooks(self, cls: SandboxClass, keywords: dict[str, Any]) -> None:
@@ -960,8 +967,21 @@ class Interpreter:
     def _apply_decorators(self, node: Node, value: Any, frame: Frame) -> Any:
         for decorator in reversed(node.get("decorator_list") or ()):
             func = self.eval(decorator, frame)
-            value = self.call(func, (value,), {}, frame)
+            value = self._call_decorator(func, value, decorator, frame)
         return value
+
+    def _call_decorator(self, func: Any, value: Any, decorator: Node, frame: Frame) -> Any:
+        """Apply one decorator with its own expression as the calling position.
+
+        ``decorator__class_traceback`` pins that a stack names the decorator that raised, not the
+        ``def``/``class`` statement the whole application belongs to.
+        """
+        saved = frame.pos
+        frame.pos = decorator.span
+        try:
+            return self.call(func, (value,), {}, frame)
+        finally:
+            frame.pos = saved
 
     def qualified_name(self, name: str, frame: Frame) -> str:
         """``__qualname__`` of a function or class defined directly in ``frame``."""
