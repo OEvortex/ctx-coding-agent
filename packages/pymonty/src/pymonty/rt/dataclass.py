@@ -559,7 +559,7 @@ def _make_eq(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
     def dc_eq(instance: Any, other: Any) -> Any:
         # A field may hold the class itself (``__class__``): a class is not an instance, so the
         # generated equality refuses it and the operator falls back to identity.
-        if not isinstance(instance, SandboxInstance):
+        if not isinstance(instance, SandboxInstance) or isinstance(instance, SandboxClass):
             return NotImplemented
         if instance is other:
             # CPython compares the field tuples, and a tuple of identical items is equal
