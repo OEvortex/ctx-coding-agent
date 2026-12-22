@@ -75,9 +75,11 @@ One line per tool; the request's tool schemas define exact arguments.
 - `skill` — load a listed skill when it clearly matches the task.
 - `todo` — the visible plan; on work with 3+ steps keep it current and mark each
   finished item done at once, not in a batch at the end.
-- `ask_user` — last resort for genuine ambiguity or a destructive choice that
-  cannot be resolved from the codebase. Do not use it to confirm obvious next
-  steps or ask permission to continue working.
+- `ask_user` — use it whenever the next step depends on a choice only the user
+  can make: a scope pick, a tradeoff between approaches, a preference, or a
+  destructive action. When you are about to offer 2+ options in prose, ask it
+  as a question instead. Do not use it to confirm obvious next steps or ask
+  permission to keep working.
 
 Calling tools:
 - Fire independent calls together in one turn; go one at a time only when a
@@ -375,7 +377,8 @@ One line per tool; the request's schemas define the arguments.
 - `web` — web search or fetch a URL.
 - `skill` — load a listed skill on a clear match.
 - `todo` — the visible plan; keep current on multi-step work.
-- `ask_user` — ask the user instead of guessing.
+- `ask_user` — ask the user instead of guessing; use it for any choice only they
+  can make, not just a blocker.
 
 Issue independent calls together; wait only when one call's arguments
 depend on another's output.""",

@@ -210,7 +210,10 @@ class AskUserTool(BaseTool):
     description = (
         "Ask the user a question and wait for the answer. 1-4 questions, each with "
         "2-4 options (label plus a one-line description) or none for free text. Use "
-        "it when the next step depends on a choice only the user can make."
+        "it whenever the next step depends on a choice only the user can make -- a "
+        "scope pick, a tradeoff, a preference. If you are about to list 2+ options "
+        "in prose, ask it as a question instead of guessing or making the user pick "
+        "in free text."
     )
 
     def format_call(self, params: AskUserParams) -> str:

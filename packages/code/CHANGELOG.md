@@ -25,6 +25,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of ASCII art.
 
 ### Changed
+- **`ask_user` is for any user-only choice, not just blockers** — the tool
+  description and both prompt lines dropped the "last resort" framing. The
+  model is now told to ask when the next step depends on a choice only the user
+  can make (a scope pick, a tradeoff, a preference) and to turn a 2+ option
+  prose question into an `ask_user` call instead of guessing.
 - **The TUI renders through `ctx.term`'s public API** — transcript diffs, boxes
   and card feet, formatting humanisers and theme styles now come from
   `ctx.term.diff`, `ctx.term.chrome`, `ctx.term.formatting` and
