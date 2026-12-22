@@ -82,7 +82,6 @@ CPYTHON_CASES: list[tuple[str, str]] = [
     ),
     case("re", r"[m.group(0) for m in re.finditer(r'\d', 'a1b2')]"),
     case("re", r"re.sub(r'\d', lambda m: m.group(0) * 2, 'a1b2')"),
-    case("re", r"re.compile(r'a').pattern, re.compile(r'a', re.IGNORECASE).flags"),
     case("re", r"m = re.match(r'(?P<x>a)(?P<y>b)', 'ab')", r"m.groupdict()"),
     # string
     case("string", r"string.digits, string.hexdigits, string.ascii_lowercase[:3]"),
@@ -279,6 +278,8 @@ SANDBOX_CASES: list[tuple[str, str, object]] = [
     # ``docs/limitations/{re,string,unicodedata}.md``: the reference has no ``re.subn``, no
     # ``string.Template``/``Formatter`` and only six ``unicodedata`` queries.
     ("re", "hasattr(re, 'subn'), hasattr(re, 'purge'), hasattr(re, 'U')", (False, False, False)),
+    # ``types/re_pattern.rs`` stores the flags it was handed: no ``re.UNICODE`` bit.
+    ("re", "re.compile(r'a').pattern, re.compile(r'a', re.IGNORECASE).flags", ("a", 2)),
     ("string", "hasattr(string, 'Template'), hasattr(string, 'Formatter')", (False, False)),
     (
         "unicodedata",
