@@ -248,6 +248,8 @@ ERROR_CASES = [
     ("callable(1, 2)", "TypeError", "callable() takes exactly one argument (2 given)"),
     ("callable(obj=len)", "TypeError", "callable() takes no keyword arguments"),
     ("ascii()", "TypeError", "ascii() takes exactly one argument (0 given)"),
+    ("ascii(1, 2)", "TypeError", "ascii() takes exactly one argument (2 given)"),
+    ("ascii(value=1)", "TypeError", "ascii() takes no keyword arguments"),
     ("getattr()", "TypeError", "getattr expected at least 2 arguments, got 0"),
     ("getattr(1)", "TypeError", "getattr expected at least 2 arguments, got 1"),
     ("getattr(1, 'a', 2, 3)", "TypeError", "getattr expected at most 3 arguments, got 4"),

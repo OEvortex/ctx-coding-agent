@@ -123,8 +123,9 @@ def apply_dataclass(interp: Any, cls: SandboxClass, *, eq: bool, frozen: bool) -
     cls.namespace["__repr__"] = NativeFunction("__repr__", _make_repr(interp, cls, fields))
     if eq:
         cls.namespace["__eq__"] = NativeFunction("__eq__", _make_eq(interp, cls, fields))
-        if not frozen:
-            cls.namespace["__hash__"] = None
+        cls.namespace["__hash__"] = (
+            None if not frozen else NativeFunction("__hash__", _make_hash(interp, cls, fields))
+        )
     cls.namespace["__match_args__"] = tuple(item.name for item in fields)
     return cls
 
@@ -196,6 +197,32 @@ def _make_eq(interp: Any, cls: SandboxClass, fields: list[DataclassField]) -> An
         return True
 
     return __eq__
+
+
+def _make_hash(interp: Any, cls: SandboxClass, fields: list[DataclassField]) -> Any:
+    """CPython's generated ``__hash__``: the hash of the field tuple, so ``eq`` implies it.
+
+    ``@dataclass(frozen=True, eq=True)`` alone generates one; a non-frozen dataclass is unhashable,
+    and one with ``eq=False`` keeps whatever the class body left.
+    """
+
+    def __hash__(self: Any) -> int:
+        if not isinstance(self, SandboxInstance):
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"{cls.name}.__hash__() requires a class instance as self, "
+                    f"not '{interp.type_name(self)}'"
+                )
+            )
+        values = tuple(interp.getattr(self, item.name) for item in fields)
+        try:
+            return hash(values)
+        except MontyExit:
+            raise
+        except TypeError as exc:
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"](str(exc))) from None
+
+    return __hash__
 
 
 def is_frozen(cls: SandboxClass) -> bool:

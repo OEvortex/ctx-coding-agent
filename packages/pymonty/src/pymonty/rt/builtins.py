@@ -561,12 +561,16 @@ def _callable(interp: Any) -> Any:
 def _ascii(interp: Any) -> Any:
     """``ascii()``: the repr of the value with non-ASCII characters backslash-escaped."""
 
-    def ascii_(value: Any = _MISSING) -> str:
-        if value is _MISSING:
+    def ascii_(*args: Any, **kwargs: Any) -> str:
+        if kwargs:
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("ascii() takes no keyword arguments"))
+        if len(args) != 1:
             raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"]("ascii() takes exactly one argument (0 given)")
+                EXCEPTION_CLASSES["TypeError"](
+                    f"ascii() takes exactly one argument ({len(args)} given)"
+                )
             )
-        return interp.repr_value(value).encode("ascii", "backslashreplace").decode("ascii")
+        return interp.repr_value(args[0]).encode("ascii", "backslashreplace").decode("ascii")
 
     return ascii_
 
