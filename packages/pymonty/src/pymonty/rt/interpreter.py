@@ -488,6 +488,14 @@ class Interpreter:
 
     def exec_AugAssign(self, node: Node, frame: Frame) -> None:
         target = node["target"]
+        if target.kind == "Subscript":
+            # The object and index are evaluated once, as CPython's own aug-assign does.
+            obj = self.eval(target["value"], frame)
+            key = self.eval_slice(target["slice"], frame)
+            current = ops.getitem(self, obj, key)
+            value = ops.augassign(self, node["op"], current, self.eval(node["value"], frame))
+            ops.setitem(self, obj, key, value)
+            return
         current = self.eval(target, frame)
         value = ops.augassign(self, node["op"], current, self.eval(node["value"], frame))
         self.assign(target, value, frame)
