@@ -1147,6 +1147,78 @@ except TypeError as exc:
     )
 
 
+def test_functools_partial_binds_as_a_descriptor(monty_run: RunMonty) -> None:
+    run(
+        monty_run,
+        """
+import functools
+
+
+def target(a, b=1, *args, **kwargs):
+    return (a, b, args, kwargs)
+
+
+class Holder:
+    prefixed = functools.partial(target, 'p')
+
+
+holder = Holder()
+assert holder.prefixed() == ('p', holder, (), {})
+assert holder.prefixed(9) == ('p', holder, (9,), {})
+assert getattr(holder, 'prefixed')() == ('p', holder, (), {})
+assert Holder.prefixed() == ('p', 1, (), {})
+assert Holder.prefixed.args == ('p',)
+# a chain of bound partials spends the native re-entry budget instead of the host stack
+def chain(depth):
+    def count(*args):
+        return len(args)
+
+    cur = count
+    for _ in range(depth):
+        class Level:
+            bound = functools.partial(cur)
+
+        cur = Level().bound
+    return cur
+
+
+assert chain(5)() == 5
+try:
+    chain(30)()
+    assert False, 'expected RecursionError'
+except RecursionError as exc:
+    assert str(exc) == 'maximum recursion depth exceeded', str(exc)
+""",
+    )
+
+
+def test_functools_cache_binds_self_into_the_key(monty_run: RunMonty) -> None:
+    run(
+        monty_run,
+        """
+import functools
+
+
+def _describe(self, k):
+    return (self.tag, k)
+
+
+class Tagged:
+    describe = functools.cache(_describe)
+
+    def __init__(self, tag):
+        self.tag = tag
+
+
+first = Tagged('a')
+second = Tagged('b')
+assert first.describe(1) == ('a', 1)
+assert second.describe(1) == ('b', 1)
+assert first.describe(1) == ('a', 1)
+""",
+    )
+
+
 def test_functools_reduce_refusals(monty_run: RunMonty) -> None:
     raises(
         monty_run,

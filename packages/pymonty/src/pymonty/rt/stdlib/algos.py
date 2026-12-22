@@ -15,6 +15,7 @@ from typing import Any
 
 from pymonty.rt.classes import (
     BoundMethod,
+    BoundNativeCall,
     NativeClass,
     NativeFunction,
     SandboxClass,
@@ -1470,6 +1471,13 @@ class _Partial:
         finally:
             guard.depth -= 1
 
+    def __get__(self, obj: Any, owner: Any = None) -> Any:
+        """A partial on a class binds the instance as one more leading argument, as 3.14 does."""
+        del owner
+        if obj is None:
+            return self
+        return BoundNativeCall(self, obj)
+
     def __repr__(self) -> str:
         active = _REPR_ACTIVE
         if id(self) in active:
@@ -1575,6 +1583,13 @@ class _Cached:
         if self._maxsize != 0:
             self._store(key, value)
         return value
+
+    def __get__(self, obj: Any, owner: Any = None) -> Any:
+        """A cached function on a class binds the instance, so ``self`` becomes part of the key."""
+        del owner
+        if obj is None or self._func is None:
+            return self
+        return BoundNativeCall(self, obj)
 
     def _decorate(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         name = "lru_cache.<locals>.decorating_function"
