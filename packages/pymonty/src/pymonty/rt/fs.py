@@ -127,6 +127,7 @@ class Mount:
     """One mount: a virtual path prefix, a write policy, and the in-memory tree behind it."""
 
     __slots__ = (
+        "backing",
         "max_total_file_bytes",
         "memory_usage_limit",
         "memory_used",
@@ -156,6 +157,9 @@ class Mount:
         self.virtual_path = "/" + "/".join(part for part in virtual_path.split("/") if part)
         self.mode = mode
         self.root = tree if tree is not None else _Node(directory=True)
+        # An overlay discards its writes when the feed ends, so it keeps the tree it started
+        # from and every feed copies that again (``VirtualFS.begin_feed``).
+        self.backing = _copy_tree(self.root) if mode == OVERLAY else None
         self.write_bytes_limit = write_bytes_limit
         self.memory_usage_limit = memory_usage_limit
         self.max_total_file_bytes = max_total_file_bytes
@@ -208,6 +212,14 @@ class VirtualFS:
             self.cwd = "/"
 
     # -- configuration
+    def begin_feed(self) -> None:
+        """Give every overlay mount a fresh overlay: writes from earlier feeds are discarded."""
+        for mount in self.mounts:
+            if mount.backing is not None:
+                mount.root = _copy_tree(mount.backing)
+                mount.written = 0
+                mount.memory_used = 0
+
     def add_mount(self, mount: Mount) -> None:
         for existing in self.mounts:
             if existing.virtual_path == mount.virtual_path:
@@ -573,6 +585,13 @@ class VirtualFS:
         return total
 
 
+def _copy_tree(node: _Node) -> _Node:
+    """A deep copy of one in-memory tree, for the overlay a feed starts from."""
+    clone = _Node(directory=node.is_dir, content=node.content, mode=node.mode, mtime=node.mtime)
+    clone.children = {name: _copy_tree(child) for name, child in node.children.items()}
+    return clone
+
+
 # -- the accessor the modules use -------------------------------------------
 
 
@@ -832,8 +851,9 @@ class FileObject:
         start = min(self._pos, len(self._text))
         stop = len(self._text) if size < 0 else min(start + size, len(self._text))
         chunk = self._text[start:stop]
-        self._pos = start + len(chunk)
-        self._byte_pos = len(self._text[: self._pos].encode())
+        if chunk:
+            self._pos = start + len(chunk)
+            self._byte_pos = len(self._text[: self._pos].encode())
         return chunk
 
     def _write_bytes(self, payload: bytes) -> None:
@@ -884,11 +904,13 @@ class FileObject:
             return b"" if self._binary else ""
         if self._binary:
             self._load_binary()
-            start = min(self._pos, len(self._data))
+            start = self._pos
             stop = len(self._data) if limit < 0 else min(start + limit, len(self._data))
             chunk = self._data[start:stop]
-            self._pos = start + len(chunk)
-            self._byte_pos = self._pos
+            if chunk:
+                # A read past the end moves nothing: the position stays where the caller left it.
+                self._pos = start + len(chunk)
+                self._byte_pos = self._pos
             return chunk
         return self._slice(limit)
 
@@ -902,22 +924,31 @@ class FileObject:
         limit = _read_size(size)
         if self._binary:
             self._load_binary()
-            start = min(self._pos, len(self._data))
+            start = self._pos
             stop = len(self._data)
             index = self._data.find(b"\n", start, stop if limit < 0 else min(start + limit, stop))
             end = index + 1 if index >= 0 else (stop if limit < 0 else min(start + limit, stop))
             chunk = self._data[start:end]
-            self._pos = start + len(chunk)
-            self._byte_pos = self._pos
+            if chunk:
+                self._pos = start + len(chunk)
+                self._byte_pos = self._pos
             return chunk
         self._load()
-        start = min(self._pos, len(self._text))
+        start = self._pos
         end = len(self._text) if limit < 0 else min(start + limit, len(self._text))
-        stop = end
+        # The earliest terminator ends the line; at one position the longest marker wins, so a
+        # ``\r\n`` is never split into a line ending in ``\r`` and an empty one after it.
+        first: int | None = None
+        width = 0
         for marker in _markers(self._newline):
-            index = self._text.find(marker, start, stop)
-            if index >= 0 and index + len(marker) <= stop:
-                stop = index + len(marker)
+            index = self._text.find(marker, start, end)
+            if index < 0 or index + len(marker) > end:
+                continue
+            if first is None or index < first:
+                first, width = index, len(marker)
+            elif index == first and len(marker) > width:
+                width = len(marker)
+        stop = end if first is None else first + width
         chunk = self._text[start:stop]
         self._pos = start + len(chunk)
         self._byte_pos = len(self._text[: self._pos].encode())
@@ -996,6 +1027,9 @@ class FileObject:
             return target
         if whence in (1, 2) and pos != 0:
             raise OSError(22, "can't do nonzero cur-relative seeks")
+        if whence == 1:
+            # ``seek(0, 1)`` is CPython's spelling of ``tell()``.
+            return self._pos
         length = self._text_length()
         target = pos if whence == 0 else length
         if target < 0:
@@ -1083,9 +1117,12 @@ def open_file(
     kind_name = f"{action}{'b' if binary else ''}"
     factory: Any = FileObject._spawn
     if classes is not None:
-        chosen = classes["read" if not binary and action == "r" else "binary"]
-        if binary and action != "r":
-            chosen = classes["binary_write"]
+        # A reader is a reader whatever its mode string; a write picks the binary or the text
+        # class, so `open(p, 'w')` is a TextIOWrapper just as `io.open(p, 'w')` is.
+        if action == "r":
+            chosen = classes["binary"] if binary else classes["read"]
+        else:
+            chosen = classes["binary_write"] if binary else classes["read"]
         factory = chosen._spawn
     return factory(
         filesystem,

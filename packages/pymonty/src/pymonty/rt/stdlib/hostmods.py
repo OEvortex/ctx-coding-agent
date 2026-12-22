@@ -1334,7 +1334,9 @@ class _PathBase:
         return self._fs().write_bytes(self.spelling, data)
 
     def open(self, mode: Any = "r", *args: Any, **kwargs: Any) -> Any:
-        return vfs.open_file(self._interp, self.spelling, mode, *args, **kwargs)
+        return vfs.open_file(
+            self._interp, self.spelling, mode, *args, **kwargs, classes=_STREAM_CLASSES
+        )
 
     def iterdir(self) -> list[Any]:
         return [type(self)(self.spelling, name) for name in self._fs().iterdir(self.spelling)]

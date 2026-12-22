@@ -206,12 +206,20 @@ class MontySession:
         )
 
         ensure_idle(self)
-        self._reject_unsupported(mount, cwd, os)
+        if os is not None:
+            raise NotImplementedError("os= (the host clock and sleep handler) arrives in phase P3")
+        filesystem = self._filesystem(mount, cwd)
         provided = import_inputs(inputs)
         externals = import_external_table(external_lookup)
         self._globals.update(provided)
         program = parse(code, self.script_name)
         interp = self._interpreter(make_sink(print_callback), externals)
+        # A mount belongs to the feed it was passed to, so the session's own table comes back
+        # afterwards; a feed with neither mount nor cwd runs on the session's table.
+        mounted = mount is not None or cwd is not None
+        session_fs = getattr(interp, "fs", None)
+        filesystem.begin_feed()
+        interp.fs = filesystem
         interp.program = program
         # ``sys.setrecursionlimit`` lowers the ceiling for the session, not for a single feed.
         interp.max_depth = min(interp.max_depth, self.limits.max_recursion_depth)
@@ -230,6 +238,9 @@ class MontySession:
         except BaseException as exc:
             end_run(self, exc)
             raise _runtime_error(exc) from None
+        finally:
+            if mounted:
+                interp.fs = session_fs
         end_run(self, None)
         return export_value(value)
 
@@ -267,15 +278,18 @@ class MontySession:
         return None
 
     # -- internals
-    def _reject_unsupported(self, mount: Any, cwd: str | None, os_handler: Any) -> None:
-        if mount is not None:
-            raise NotImplementedError(
-                "mount= needs the virtual filesystem, which arrives in phase P2/P3"
-            )
-        if cwd is not None:
-            raise NotImplementedError("cwd= needs mounts, which arrive in phase P2/P3")
-        if os_handler is not None:
-            raise NotImplementedError("os= (the host clock and sleep handler) arrives in phase P3")
+    def _filesystem(self, mount: Any, cwd: str | None) -> Any:
+        """This feed's mount table: the mounts it was handed, else the session's own.
+
+        Mounts are per feed, as the reference's are, so a feed that passes one starts from a
+        fresh table (and, for an overlay mount, a fresh overlay).
+        """
+        from pymonty.rt.fs import VirtualFS
+
+        if mount is None and cwd is None:
+            current = None if self._interp is None else getattr(self._interp, "fs", None)
+            return current if current is not None else VirtualFS()
+        return VirtualFS(mount, cwd)
 
     def _interpreter(self, sink: Any, externals: dict[str, Any]) -> Any:
         from pymonty.rt.interpreter import Interpreter

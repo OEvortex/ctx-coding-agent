@@ -357,15 +357,31 @@ def mounted_read_only() -> Any:
 # -- the reference case files ----------------------------------------------
 
 
-def test_overlay_writes_stay_in_memory(monty_run: RunMonty) -> None:
-    """The overlay mount never touches a host file, so the tree is rebuilt for each session."""
+def test_overlay_writes_last_one_feed(monty_run: RunMonty) -> None:
+    """``filesystem.md``: overlay writes are discarded when the feed ends, not when it starts."""
     with Monty() as pool, pool.checkout() as session:
         _mounted(session)
-        assert session.feed_run("import io\nio.open('/mnt/hello.txt', 'w').write('changed')") == 7
-        assert session.feed_run("import io\nio.open('/mnt/hello.txt').read()") == "changed"
+        changed = "import io\nio.open('/mnt/hello.txt', 'w').write('changed')\n"
+        assert session.feed_run(changed + "io.open('/mnt/hello.txt').read()") == "changed"
+        assert session.feed_run("import io\nio.open('/mnt/hello.txt').read()") == "hello world\n"
     with Monty() as pool, pool.checkout() as session:
         _mounted(session)
         assert session.feed_run("import io\nio.open('/mnt/hello.txt').read()") == "hello world\n"
+
+
+def test_feed_run_takes_the_mount() -> None:
+    """The public route: a feed handed a mount starts from that mount's own fresh overlay."""
+    mount = vfs.Mount("/data", vfs.READ_WRITE, tree=_mnt_tree())
+    code = "import io\nio.open('/data/hello.txt', 'w').write('fresh')\n"
+    with Monty() as pool, pool.checkout() as session:
+        assert session.feed_run(code, mount=mount) == 5
+        assert session.feed_run("import io\nio.open('/data/hello.txt').read()", mount=mount) == (
+            "fresh"
+        )
+        # the mount belongs to the feed it was passed to: without one, every path is denied
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            session.feed_run("open('/data/hello.txt')")
+        assert exc_info.value.exc_type == "PermissionError"
 
 
 #: The reference case files this seam runs whole, with the tree each one needs.

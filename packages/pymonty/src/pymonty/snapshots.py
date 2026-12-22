@@ -655,7 +655,9 @@ def feed_start(session: Any, code: str, **kwargs: Any) -> Any:
 
     inputs = kwargs.get("inputs")
     external_lookup = kwargs.get("external_lookup")
-    session._reject_unsupported(kwargs.get("mount"), kwargs.get("cwd"), kwargs.get("os"))
+    if kwargs.get("os") is not None:
+        raise NotImplementedError("os= (the host clock and sleep handler) arrives in phase P3")
+    filesystem = session._filesystem(kwargs.get("mount"), kwargs.get("cwd"))
     state: SessionState = session._state
     state.ensure_idle()
     state.script_name = session.script_name
@@ -664,6 +666,8 @@ def feed_start(session: Any, code: str, **kwargs: Any) -> Any:
     session._globals.update(provided)
     program = parse(code, session.script_name)
     interp = session._interpreter(make_sink(kwargs.get("print_callback")), externals)
+    filesystem.begin_feed()
+    interp.fs = filesystem
     interp.program = program
     interp.max_depth = min(interp.max_depth, session.limits.max_recursion_depth)
     interp.suspensions_allowed = suspension_limit(session)

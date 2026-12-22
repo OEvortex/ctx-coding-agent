@@ -335,9 +335,9 @@ def test_eval_and_exec_share_the_callers_scope(monty_run: RunMonty) -> None:
     assert monty_run("exec('pass') is None") is True
 
 
-def test_open_needs_mounts(monty_run: RunMonty) -> None:
-    """``open()`` exists but reports the phase that will back it with virtual mounts."""
+def test_open_without_a_mount_is_denied(monty_run: RunMonty) -> None:
+    """The mount table denies every path until a feed hands one over."""
     with pytest.raises(MontyRuntimeError) as exc_info:
         monty_run("open('x.txt')")
-    assert exc_info.value.exc_type == "NotImplementedError"
-    assert "mount" in str(exc_info.value)
+    assert exc_info.value.exc_type == "PermissionError"
+    assert "[Errno 13] Permission denied" in str(exc_info.value)

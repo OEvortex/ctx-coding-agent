@@ -177,14 +177,14 @@ def test_syntax_error_is_monty_syntax_error():
 
 def test_not_implemented_phases_say_which_phase():
     with Monty().checkout() as session:
-        # feed_start and dump() are live with phase P3's pause/resume protocol; the remaining
-        # host boundaries (open, mounts, the os= handler) still name their phase.
+        # feed_start and dump() are live with phase P3's pause/resume protocol; mounts are live
+        # too, so an unmounted path is denied, and only the os= handler still names its phase.
         assert session.feed_start("1 + 1").output == 2
         dumped = session.dump()
         with Monty().checkout() as restored:
             restored.load_session(dumped)
             assert restored.feed_run("2 + 2") == 4
-        with pytest.raises(MontyRuntimeError, match="phase P3"):
+        with pytest.raises(MontyRuntimeError, match="Permission denied"):
             session.feed_run('open("x")')
         assert session.feed_run("import math\nmath.pi > 3.14") is True
         with pytest.raises(MontyRuntimeError, match="No module named 'socket'"):

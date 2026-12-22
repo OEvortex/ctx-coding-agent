@@ -115,7 +115,7 @@ def make_builtins(interp: Any) -> dict[str, Any]:
         builtins[name] = NativeFunction(name, getattr(_host_builtins, name))
     builtins["round"] = NativeFunction("round", _round())
 
-    builtins["open"] = NativeFunction("open", _open())
+    builtins["open"] = NativeFunction("open", _open(interp))
     return builtins
 
 
@@ -752,14 +752,14 @@ def _any(interp: Any) -> Any:
     return any_
 
 
-def _open() -> Any:
+def _open(interp: Any) -> Any:
     def open_(*args: Any, **kwargs: Any) -> Any:
-        del args, kwargs
-        raise MontyExit(
-            EXCEPTION_CLASSES["NotImplementedError"](
-                "open() needs virtual mounts, which arrive in phase P3 (sandbox boundaries)"
-            )
-        )
+        from pymonty.rt.fs import open_file
+        from pymonty.rt.stdlib.hostmods import _STREAM_CLASSES
+
+        # One matrix for both entry points, so ``open()`` and ``io.open()`` agree on the stream
+        # an argument list builds and on the type it reports.
+        return open_file(interp, *args, **kwargs, classes=_STREAM_CLASSES)
 
     return open_
 

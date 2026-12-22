@@ -719,6 +719,19 @@ def _dumps(interp: Any) -> Any:
     return dumps_
 
 
+def _check_writable(interp: Any, fp: Any) -> None:
+    """``json.dump``'s first write lands before a container is encoded; refuse a read-only file."""
+    from pymonty.rt.exceptions import MontyExit
+    from pymonty.rt.fs import UnsupportedOperation
+
+    try:
+        writable = interp.getattr(fp, "writable")
+    except MontyExit:
+        return
+    if not interp.call(writable, (), {}, None):
+        raise UnsupportedOperation("not writable")
+
+
 def _dump(interp: Any) -> Any:
     def dump_(*args: Any, **kwargs: Any) -> None:
         if len(args) > 2:
@@ -730,8 +743,12 @@ def _dump(interp: Any) -> Any:
             bound.append(kwargs.pop(name))
         obj, fp = bound
         options = _encoder_options(interp, obj, kwargs, dump=True)
-        # Monty reaches the file object before a container's contents and last for a scalar.
-        write = interp.getattr(fp, "write") if isinstance(obj, list | tuple | dict) else None
+        # Monty reaches the file object before a container's contents and last for a scalar:
+        # CPython streams a container out, so its first write lands before anything is encoded.
+        write = None
+        if isinstance(obj, list | tuple | dict):
+            write = interp.getattr(fp, "write")
+            _check_writable(interp, fp)
         text = _JsonEncoder(interp, options).document(obj)
         if write is None:
             write = interp.getattr(fp, "write")
@@ -2687,8 +2704,6 @@ def _toml_loads(interp: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> A
 
 def _toml_load(interp: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     source = _toml_argument(interp, "load", "fp", args, kwargs)
-    if isinstance(source, str):
-        raise TypeError("File must be opened in binary mode, e.g. use `open('foo.toml', 'rb')`")
     try:
         read = interp.getattr(source, "read")
     except MontyExit as exc:
