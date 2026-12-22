@@ -44,6 +44,7 @@ from pymonty.rt.frame import Frame
 from pymonty.rt.generators import SandboxGenerator
 from pymonty.rt.modules import SandboxModule
 from pymonty.rt.ops import _NOT_IMPLEMENTED
+from pymonty.rt.resources import LOOP_CHECK_INTERVAL, ResourceError, ResourceTracker
 from pymonty.rt.suspension import Suspension
 
 DeniedAttributeError = AttributeError
@@ -118,7 +119,9 @@ _ALLOWED_PRIVATE = frozenset({"_fields", "_field_defaults", "_make", "_asdict", 
 class Interpreter:
     """One sandboxed session's evaluator."""
 
-    def __init__(self, program: Any, sink: Any, external_lookup: dict[str, Any]) -> None:
+    def __init__(
+        self, program: Any, sink: Any, external_lookup: dict[str, Any], limits: Any = None
+    ) -> None:
         self.program = program
         self.sink = sink
         self.external_lookup = external_lookup
@@ -126,8 +129,13 @@ class Interpreter:
         self.object_class = make_object_class()
         self._modules: dict[str, Any] = {}
         self.depth = 0
-        self.max_depth = 1000
+        self._max_depth = 1000
         self.max_iterations: int | None = None
+        # Budgets: one tracker per session, built from the checkout's ``limits=`` when they are
+        # known and from the reference defaults otherwise.
+        self.resources = _tracker_for(limits)
+        self._resource_ticks = 0
+        self._execution_depth = 0
         self._local = threading.local()
         from pymonty.rt.builtins import make_builtins
 
@@ -143,10 +151,24 @@ class Interpreter:
 
     # -- entry points
     def run_module(self, frame: Frame) -> Any:
-        """Execute the module body, returning the last expression statement's value."""
+        """Execute the module body, returning the last expression statement's value.
+
+        One feed: both execution-time budgets start here, and the clock runs only while the body
+        does — ``eval``/``exec`` re-enter this method, and their time is the feed's only once.
+        """
         self._local.frame = frame
         body = self.program.module["body"]
-        return self._exec_module(body, frame)
+        outer = self._execution_depth == 0
+        if outer:
+            self.resources.on_feed_start()
+            self.resources.on_execution_start()
+        self._execution_depth += 1
+        try:
+            return self._exec_module(body, frame)
+        finally:
+            self._execution_depth -= 1
+            if outer:
+                self.resources.on_execution_stop()
 
     def _exec_module(self, body: list[Node], frame: Frame) -> Any:
         # Monty's REPL feeds return the value of the snippet's last expression statement and
@@ -190,6 +212,80 @@ class Interpreter:
     def current_frame(self) -> Frame | None:
         return getattr(self._local, "frame", None)
 
+    # -- resource budgets
+    @property
+    def max_depth(self) -> int:
+        """The live recursion ceiling: the tracker's ``max_recursion_depth``, never relaxed.
+
+        The checkout also writes this attribute with the session's recursion limit, so taking the
+        lower of the two keeps a ``limits=`` ceiling in force however it reached the interpreter.
+        """
+        ceiling = self.resources.max_recursion_depth
+        return self._max_depth if self._max_depth <= ceiling else ceiling
+
+    @max_depth.setter
+    def max_depth(self, value: int) -> None:
+        self._max_depth = value
+
+    def configure_resources(self, tracker: ResourceTracker) -> ResourceTracker:
+        """Install a session's budgets; the recursion ceiling follows the tracker's own."""
+        self.resources = tracker
+        self._max_depth = tracker.max_recursion_depth
+        self._resource_ticks = 0
+        return tracker
+
+    def resource_exit(self, error: ResourceError) -> MontyExit:
+        """A tripped budget as the sandbox exception it stands for, pinned to the current frame."""
+        exit_ = error.to_exit()
+        frame = self.current_frame
+        if frame is not None:
+            exit_.entries.append(frame.entry())
+        return exit_
+
+    def _resource_checkpoint(self) -> None:
+        """Poll the budgets, one clock read per :data:`LOOP_CHECK_INTERVAL` checkpoints.
+
+        Called from the evaluator's statement, call and iteration points, so a snippet that loops,
+        recurses, or walks item after item is stopped with the documented error instead of running
+        to the host's own limit. Everything else is a counter bump, so the common node stays cheap.
+        """
+        self._resource_ticks += 1
+        if self._resource_ticks < LOOP_CHECK_INTERVAL:
+            return
+        self._resource_ticks = 0
+        try:
+            self.resources.check_memory_time()
+        except ResourceError as error:
+            raise self.resource_exit(error) from None
+
+    def charge_memory(self, size: int) -> None:
+        """Count a value the sandbox just created against ``max_memory`` (see rt.resources)."""
+        try:
+            self.resources.charge(size)
+        except ResourceError as error:
+            raise self.resource_exit(error) from None
+
+    def check_list_growth(self, length: int) -> None:
+        """Preflight the next doubling of a list this call is building (see ``rt.resources``)."""
+        try:
+            self.resources.check_growth(length, length, _LIST_ITEM_BYTES)
+        except ResourceError as error:
+            raise self.resource_exit(error) from None
+
+    def note_binding(self, container: dict[str, Any], name: str, value: Any) -> None:
+        """The bytes one name holds changed: charge the difference to ``max_memory``."""
+        try:
+            self.resources.note_binding(container.get(name), value)
+        except ResourceError as error:
+            raise self.resource_exit(error) from None
+
+    def note_host_interaction(self) -> None:
+        """Count one host round trip against ``max_suspensions``."""
+        try:
+            self.resources.check_suspension()
+        except ResourceError as error:
+            raise self.resource_exit(error) from None
+
     # -- statements
     def exec_block(self, body: list[Node], frame: Frame) -> Any:
         result: Any = _NO_VALUE
@@ -201,6 +297,7 @@ class Interpreter:
         return result
 
     def exec_stmt(self, node: Node, frame: Frame) -> Any:
+        self._resource_checkpoint()
         handler = _STATEMENTS.get(node.kind)
         if handler is None:
             raise MontyExit(
@@ -330,6 +427,8 @@ class Interpreter:
             try:
                 result = self.exec_block(node["body"], frame)
             except MontyExit as exc:
+                if exc.uncatchable:
+                    raise
                 handler = self._matching_handler(handlers, exc, frame)
                 if handler is None:
                     raise
@@ -346,7 +445,14 @@ class Interpreter:
                         frame.locals.pop(name, None)
             else:
                 result = self.exec_block(node["orelse"], frame)
-        finally:
+        except BaseException as exc:
+            # A terminal resource error unwinds without running the ``finally`` block, the way the
+            # reference reaches the host: nothing in the snippet may observe or delay it.
+            if isinstance(exc, MontyExit) and exc.uncatchable:
+                raise
+            self.exec_block(node["finalbody"], frame)
+            raise
+        else:
             self.exec_block(node["finalbody"], frame)
         return result
 
@@ -389,11 +495,15 @@ class Interpreter:
         try:
             self._exec_with(items, index + 1, body, frame)
         except MontyExit as exc:
+            if exc.uncatchable:
+                raise
             # The third argument is always None, matching docs/limitations/with.md.
             suppressed = self.call(exit_, (type(exc.value), exc.value, None), {}, frame)
             if not ops.truth(self, suppressed):
                 raise
-        except BaseException:
+        except BaseException as exc:
+            if isinstance(exc, MontyExit) and exc.uncatchable:
+                raise
             self.call(exit_, (None, None, None), {}, frame)
             raise
         else:
@@ -768,6 +878,7 @@ class Interpreter:
         return self.make_function(node, frame)
 
     def eval_Call(self, node: Node, frame: Frame) -> Any:
+        self._resource_checkpoint()
         func = self.eval(node["func"], frame)
         args: list[Any] = []
         for arg in node["args"]:
@@ -1367,6 +1478,7 @@ class Interpreter:
                 return instance
         else:
             instance = SandboxInstance(cls)
+            self.resources.note_allocation()
         found_init, init = cls.lookup("__init__")
         if found_init and init is not _OBJECT_INIT:
             result = self.call(init, (instance, *args), kwargs, frame)
@@ -1764,6 +1876,7 @@ class Interpreter:
         return _SequenceIterator(self, value)
 
     def next_item(self, iterator: Any) -> tuple[bool, Any]:
+        self._resource_checkpoint()
         try:
             return True, next(iterator)
         except StopIteration:
@@ -1787,6 +1900,8 @@ class Interpreter:
             if not ok:
                 return out
             out.append(item)
+            if len(out) % LOOP_CHECK_INTERVAL == 0:
+                self.check_list_growth(len(out))
 
     def host_iterator(self, value: Any) -> Any:
         """A Python iterator over a sandbox value, for host code that calls ``iter()`` on it."""
@@ -1977,6 +2092,8 @@ class Interpreter:
             host = self.external_lookup.get(name)
             if host is None:
                 return None
+            # Resolving a host name is a host round trip: it spends ``max_suspensions``.
+            self.note_host_interaction()
             if not callable(host):
                 raise MontyExit(
                     EXCEPTION_CLASSES["NotImplementedError"](
@@ -2035,6 +2152,8 @@ class _ExternalCallable:
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         from pymonty.convert import import_external_result
 
+        # Each call is a host round trip, so it spends ``max_suspensions`` before it is made.
+        self.interp.note_host_interaction()
         result = self.fn(*args, **kwargs)
         return import_external_result(result)
 
@@ -2234,6 +2353,25 @@ class _ObjectNew:
 
 _OBJECT_NEW = _ObjectNew()
 _OBJECT_INIT = _ObjectNew()
+
+
+#: Bytes one list slot costs when a growing list is preflighted against ``max_memory``.
+_LIST_ITEM_BYTES = 8
+
+
+def _tracker_for(limits: Any) -> ResourceTracker:
+    """The tracker a session runs under, from its ``limits=`` as the checkout validated them."""
+    if limits is None:
+        return ResourceTracker()
+    if isinstance(limits, ResourceTracker):
+        return limits
+    from pymonty.limits import LimitConfig, ResourceLimits
+
+    if isinstance(limits, LimitConfig):
+        return limits.tracker()
+    if isinstance(limits, ResourceLimits):
+        return ResourceTracker(limits)
+    return ResourceTracker()
 
 
 def _build_tables() -> None:

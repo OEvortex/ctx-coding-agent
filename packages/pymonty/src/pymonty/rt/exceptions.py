@@ -131,21 +131,27 @@ class MontyExit(BaseException):
     """A sandbox exception propagating through the evaluator.
 
     ``entries`` holds traceback frames innermost-first; each function boundary appends the caller's
-    frame, and the public error reverses them.
+    frame, and the public error reverses them. ``uncatchable`` marks a terminal resource error
+    (memory, time, suspensions): ``docs/resource-limits.md`` promises sandbox code cannot
+    intercept one, so ``except`` handlers, ``with`` suppression and ``finally`` blocks are all
+    skipped and the snippet ends with it.
     """
 
-    __slots__ = ("cause", "entries", "value")
+    __slots__ = ("cause", "entries", "uncatchable", "value")
 
     def __init__(
         self,
         value: BaseException,
         entries: list[TracebackEntry] | None = None,
         cause: MontyExit | None = None,
+        *,
+        uncatchable: bool = False,
     ) -> None:
         super().__init__(value)
         self.value = value
         self.entries = entries or []
         self.cause = cause
+        self.uncatchable = uncatchable
 
     @property
     def exc_type(self) -> str:
