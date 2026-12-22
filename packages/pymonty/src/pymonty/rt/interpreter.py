@@ -1962,12 +1962,12 @@ class Interpreter:
                 and getattr(func, "__name__", "") == "index"
                 and isinstance(getattr(func, "__self__", None), list | tuple)
             ):
-                # The reference keeps the older ``list.index(x): x not in list`` wording.
+                # exception_private.rs keeps the older ``T.index(x): x not in T`` wording and names
+                # the type that owns ``index``, so a namedtuple reports ``tuple`` as CPython does.
                 receiver = func.__self__
+                kind = "list" if isinstance(receiver, list) else "tuple"
                 raise MontyExit(
-                    EXCEPTION_CLASSES["ValueError"](
-                        f"{interp_type_name(receiver)}.index(x): x not in list"
-                    ),
+                    EXCEPTION_CLASSES["ValueError"](f"{kind}.index(x): x not in {kind}"),
                     [] if frame is None else [frame.entry()],
                 ) from None
             error = ops.reword_bound_hash_error(func, exc)

@@ -12,10 +12,12 @@ line it departs from.
 
 from __future__ import annotations
 
+import pathlib
 import subprocess
 import sys
 import textwrap
 
+import pymonty
 import pytest
 from conftest import RunMonty
 from pymonty import FunctionSnapshot, MontyComplete, MontyRuntimeError, MontySession
@@ -1587,8 +1589,11 @@ def test_vendored_modules_work_inside_a_mounted_session(session: MontySession):
 
 def test_text_modules_import_nothing_third_party():
     """Importing ``pymonty`` and every module in this seam adds stdlib names only."""
+    # ``-I`` drops PYTHONPATH, so an installed package would decide which tree is imported; the
+    # source this test runs from is spliced in instead, whatever the venv points at.
+    source_root = pathlib.Path(pymonty.__file__).resolve().parents[1]
     # fmt: off
-    script = textwrap.dedent(
+    script = f"import sys\nsys.path.insert(0, {str(source_root)!r})\n" + textwrap.dedent(
         """
         import sys
 

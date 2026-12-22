@@ -11,7 +11,8 @@ from pymonty import Monty, MontyRuntimeError
     ("imports", "expression", "bare", "qualified"),
     [
         ("import collections", "type(collections.deque([1]))", "deque", "collections.deque"),
-        ("import collections", "type(collections.Counter())", "Counter", "collections.Counter"),
+        # The reference registers ``Counter("Counter", Dict)``, so its display name is bare too.
+        ("import collections", "type(collections.Counter())", "Counter", "Counter"),
         ("import datetime", "type(datetime.date(2024, 1, 1))", "date", "datetime.date"),
         ("import datetime", "type(datetime.timedelta())", "timedelta", "datetime.timedelta"),
         ("import io", "type(io.StringIO())", "StringIO", "_io.StringIO"),

@@ -183,7 +183,7 @@ def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
         except MontyExit:
             raise
         except TypeError as exc:
-            if _needs_sandbox_wording(exc):
+            if _host_names_operand_pair(interp, left, right, str(exc)):
                 raise _type_error(interp, op, left, right) from None
             raise interp.fail(exc) from None
         except Exception as exc:
@@ -195,7 +195,7 @@ def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
     except MontyExit:
         raise
     except TypeError as exc:
-        if _needs_sandbox_wording(exc):
+        if _host_names_operand_pair(interp, left, right, str(exc)):
             raise _type_error(interp, op, left, right) from None
         raise interp.fail(exc) from None
     except Exception as exc:
@@ -222,7 +222,7 @@ def binop(interp: Any, op: str, left: Any, right: Any) -> Any:
         except MontyExit:
             raise
         except TypeError as exc:
-            if _needs_sandbox_wording(exc):
+            if _host_names_operand_pair(interp, left, right, str(exc)):
                 raise _type_error(interp, op, left, right) from None
             raise interp.fail(exc) from None
         except Exception as exc:
@@ -338,34 +338,22 @@ _NOT_IMPLEMENTED = _NotImplemented()
 NOT_IMPLEMENTED = _NOT_IMPLEMENTED
 
 
-#: The port's own classes, which a host refusal names as ``NativeFunction`` and the like. A
-#: refusal that names only sandbox types is already worded the way the snippet reads it.
-_PORT_CLASS_NAMES = (
-    "BoundMethod",
-    "NativeClass",
-    "NativeFunction",
-    "SandboxClass",
-    "SandboxFunction",
-    "SandboxGenerator",
-    "SandboxInstance",
-    "SuperProxy",
-)
+def _host_names_operand(interp: Any, value: Any, message: str) -> bool:
+    """Does ``message`` name ``value`` by the host's name for its type?
 
-#: The host refusals that name their operands. A `TypeError` a dunder raises from its own body
-#: (`'int' object is not subscriptable`) is already right and must not be re-worded.
-_OPERAND_REFUSALS = (
-    "unsupported operand type(s) for ",
-    "not supported between instances of ",
-    "bad operand type for unary ",
-)
+    ``len + 1`` reaches the host operator, whose refusal names the port's ``NativeFunction``
+    instead of the sandbox's ``builtin_function_or_method``. A refusal that names no operand at
+    all (``'int' object is not subscriptable`` from an in-place hook) is not rewording bait: it is
+    the answer, and rewriting it would replace the hook's own error with the operator's.
+    """
+    host_name = type(value).__name__
+    return interp.type_name(value) != host_name and host_name in message
 
 
-def _needs_sandbox_wording(exc: BaseException) -> bool:
-    """Is this host refusal worded with a port class the snippet never sees?"""
-    text = str(exc)
-    if not any(marker in text for marker in _OPERAND_REFUSALS):
-        return False
-    return any(f"'{name}'" in text for name in _PORT_CLASS_NAMES)
+def _host_names_operand_pair(interp: Any, left: Any, right: Any, message: str) -> bool:
+    return _host_names_operand(interp, left, message) or _host_names_operand(
+        interp, right, message
+    )
 
 
 def _type_error(interp: Any, op: str, left: Any, right: Any) -> MontyExit:
@@ -407,7 +395,7 @@ def unary(interp: Any, op: str, value: Any) -> Any:
     except MontyExit:
         raise
     except TypeError as exc:
-        if _needs_sandbox_wording(exc):
+        if _host_names_operand(interp, value, str(exc)):
             raise interp.fail(
                 EXCEPTION_CLASSES["TypeError"](
                     f"bad operand type for unary {_SYMBOLS.get(op, op)}: "
@@ -505,7 +493,7 @@ def compare(interp: Any, op: str, left: Any, right: Any, raw: bool = False) -> A
         except MontyExit:
             raise
         except TypeError as exc:
-            if _needs_sandbox_wording(exc):
+            if _host_names_operand_pair(interp, left, right, str(exc)):
                 raise _compare_type_error(interp, op, left, right) from None
             raise interp.fail(exc) from None
         except Exception as exc:
