@@ -129,6 +129,9 @@ class Frame:
         name_error = self.interp.name_missing(name)
         if name_error is not None:
             return name_error
+        if name in globals_:
+            # A lookup value the host bound while resolving is the answer, ``None`` included.
+            return globals_[name]
         raise self._error("NameError", f"name '{name}' is not defined")
 
     def _nonlocal_frame(self, name: str) -> Frame | None:

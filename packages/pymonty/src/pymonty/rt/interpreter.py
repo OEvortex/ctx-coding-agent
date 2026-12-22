@@ -209,6 +209,9 @@ class Interpreter:
         # hooks in ``rt.suspension`` on; ``feed_run`` instead records host calls in
         # ``host_journal`` and charges them against ``max_suspensions``.
         self.park_on_host: Any = None
+        # ``eval``/``exec`` with an explicit namespace binds names only from that namespace,
+        # so host-name resolution is off while its body runs.
+        self._externals_off = 0
         self.host_journal: list[dict[str, Any]] | None = None
         self.suspensions_allowed: int | None = None
         self.suspension_count = 0
@@ -1443,10 +1446,15 @@ class Interpreter:
         )
         saved = self.program
         self.program = program
+        explicit = globals_in is not None
+        if explicit:
+            self._externals_off += 1
         try:
             frame = Frame("<module>", program.scope, locals_dict, globals_dict, None, self)
             return self.run_module(frame)
         finally:
+            if explicit:
+                self._externals_off -= 1
             self.program = saved
 
     def run_generator_body(self, channel: Any) -> Any:
@@ -1769,7 +1777,7 @@ class Interpreter:
             return function.doc
         raise MontyExit(
             EXCEPTION_CLASSES["AttributeError"](
-                f"'builtin_function_or_method' object has no attribute '{name}'"
+                f"'{self.type_name(function)}' object has no attribute '{name}'"
             )
         )
 
@@ -2242,6 +2250,10 @@ class Interpreter:
         if isinstance(value, SandboxGenerator):
             return "generator"
         if isinstance(value, NativeFunction):
+            # A host function handed in through ``external_lookup`` is a plain function to a
+            # snippet; only the port's own builtins answer ``builtin_function_or_method``.
+            if isinstance(value.func, _ExternalCallable):
+                return "function"
             return "builtin_function_or_method"
         if isinstance(value, NativeClass):
             return "type"
@@ -2298,6 +2310,8 @@ class Interpreter:
         return False
 
     def name_missing(self, name: str) -> Any:
+        if self._externals_off:
+            return None
         deferred = unresolved_name(self, name)
         if deferred is not None:
             return deferred
