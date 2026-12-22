@@ -413,6 +413,21 @@ def test_os_fspath_is_pure(monty_run: RunMonty) -> None:
     assert "expected str, bytes or os.PathLike object" in str(exc_info.value)
 
 
+def test_os_fspath_accepts_a_sandbox_path(monty_run: RunMonty) -> None:
+    """``os.fspath(Path('/x/y'))`` answers the spelling (``reff/.../os__functions.py``).
+
+    The path arm is in place now; a path can only be built once phase P3 mounts land, so the
+    assertion is skipped until then rather than weakened.
+    """
+    try:
+        monty_run("import pathlib\npathlib.Path('/x/y')")
+    except MontyRuntimeError as exc:
+        pytest.skip(f"pathlib construction arrives with the P3 mounts: {exc}")
+    assert monty_run("import os\nfrom pathlib import Path\nos.fspath(Path('/x/y'))") == "/x/y"
+    assert monty_run("import os\nfrom pathlib import Path\nos.fspath(Path('x'))") == "x"
+    assert monty_run("import os\nos.fspath('plain'), os.fspath(b'plain')") == ("plain", b"plain")
+
+
 @pytest.mark.parametrize("call", OS_MOUNT_CALLS)
 def test_os_filesystem_calls_are_denied_by_default(monty_run: RunMonty, call: str) -> None:
     """With no mount, every filesystem call is denied and names the path (docs/filesystem.md)."""
