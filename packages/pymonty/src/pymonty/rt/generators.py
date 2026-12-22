@@ -157,4 +157,4 @@ class SandboxGenerator:
         self.close_from_outside()
 
     def __repr__(self) -> str:
-        return f"<generator object {self.func.name}>"
+        return f"<generator object {self.func.qualname} at {hex(id(self))}>"

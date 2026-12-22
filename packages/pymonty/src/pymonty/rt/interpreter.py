@@ -936,7 +936,9 @@ class Interpreter:
 
     def qualified_name(self, name: str, frame: Frame) -> str:
         """``__qualname__`` of a function or class defined directly in ``frame``."""
-        if not frame.qualname:
+        if not frame.qualname or name in frame.scope.globals_decl:
+            # A ``def`` its enclosing scope declares ``global`` lands in the module's globals,
+            # so CPython qualifies it by its bare name.
             return name
         if frame.scope.kind in ("function", "lambda"):
             return f"{frame.qualname}.<locals>.{name}"
@@ -980,12 +982,8 @@ class Interpreter:
         if frame.scope.kind == "class":
             function.owner_class = frame.owner_class
         body = node.get("body")
-        if isinstance(body, list) and body:
-            first = body[0]
-            if first.kind == "Expr" and first["value"].kind == "Constant":
-                constant = first["value"]["value"]
-                if isinstance(constant, str):
-                    function.doc = constant
+        if isinstance(body, list):
+            function.doc = _docstring(body)
         return function
 
     def exec_Import(self, node: Node, frame: Frame) -> None:
@@ -2568,9 +2566,23 @@ class Interpreter:
 
             return typing_rt.function_annotations(self, function)
         if name == "__annotate__":
-            # Monty does not expose the compiler's generated annotation function
-            # (``typing.md``), so the attribute reads ``None`` unless one was supplied.
-            return None
+            # PEP 649's ``__annotate__(format)``: Monty keeps annotations in the compiled spec
+            # rather than a generated code object, so only the two VALUE formats are answered
+            # and the forward-ref ones raise, as CPython's own lazy function does.
+            from pymonty.rt import typing_rt
+
+            spec = function.annotations
+            if not isinstance(spec, typing_rt._AnnotationSpec) or not len(spec):
+                return None
+
+            def annotate(format_: Any = typing_rt.VALUE) -> Any:
+                if format_ in (typing_rt.VALUE, typing_rt.VALUE_WITH_FAKE_GLOBALS):
+                    return spec.evaluate(typing_rt.VALUE, function)
+                raise MontyExit(EXCEPTION_CLASSES["NotImplementedError"](""))
+
+            return NativeFunction(
+                "__annotate__", annotate, qualname=f"{function.qualname}.__annotate__"
+            )
         if name == "__name__":
             return function.name
         if name == "__qualname__":
@@ -2636,6 +2648,8 @@ class Interpreter:
             "__module__",
             "__defaults__",
             "__kwdefaults__",
+            "__annotations__",
+            "__annotate__",
         ):
             if isinstance(method.func, SandboxFunction):
                 return self.getattr_function(method.func, name)
@@ -3551,12 +3565,22 @@ class _HostIterator:
 class _GeneratedExpression:
     """A generator expression: lazy, like CPython's."""
 
-    __slots__ = ("_closed", "_first", "_iterator", "_running", "frame", "interp", "node")
+    __slots__ = (
+        "_closed",
+        "_first",
+        "_iterator",
+        "_running",
+        "frame",
+        "interp",
+        "node",
+        "qualname",
+    )
 
     def __init__(self, interp: Interpreter, node: Node, frame: Frame) -> None:
         self.interp = interp
         self.node = node
         self.frame = frame
+        self.qualname = interp.qualified_name("<genexpr>", frame)
         self._iterator: Any = None
         self._running = False
         self._closed = False
@@ -3593,7 +3617,7 @@ class _GeneratedExpression:
                 self.frame.globals,
                 self.frame,
                 self.interp,
-                qualname=self.interp.qualified_name("<genexpr>", self.frame),
+                qualname=self.qualname,
             )
             self._iterator = self.interp._comp_iter(self.node, comp_frame, first=self._first)
         try:
@@ -3622,7 +3646,7 @@ class _GeneratedExpression:
         raise exc
 
     def __repr__(self) -> str:
-        return "<generator object <genexpr>>"
+        return f"<generator object {self.qualname} at {hex(id(self))}>"
 
 
 class _Sentinel:
@@ -3660,8 +3684,25 @@ def _docstring(body: list[Node]) -> str | None:
     if body and body[0].kind == "Expr":
         value = body[0]["value"]
         if value.kind == "Constant" and isinstance(value["value"], str):
-            return value["value"]
+            return _clean_doc(value["value"])
     return None
+
+
+def _clean_doc(doc: str) -> str:
+    """The docstring the compiler stores: tabs expanded, first line flushed, indent removed."""
+    import sys
+
+    lines = doc.expandtabs().split("\n")
+    lines[0] = lines[0].lstrip()
+    margin = sys.maxsize
+    for line in lines[1:]:
+        content = len(line.lstrip())
+        if content:
+            margin = min(margin, len(line) - content)
+    if margin < sys.maxsize:
+        for index in range(1, len(lines)):
+            lines[index] = lines[index][margin:]
+    return "\n".join(lines)
 
 
 def function_module(function: SandboxFunction) -> str | None:
