@@ -392,7 +392,7 @@ DECIMAL_ERRORS = [
     (
         "decimal.Decimal('1') + 0.5",
         "TypeError",
-        "unsupported operand type(s) for +: 'Decimal' and 'float'",
+        "unsupported operand type(s) for +: 'decimal.Decimal' and 'float'",
     ),
     (
         "decimal.Decimal('1').quantize('x')",
@@ -496,6 +496,25 @@ def test_decimal_as_tuple_exposes_the_three_fields(monty_run: RunMonty) -> None:
     assert monty_run(
         "import decimal\nt = decimal.Decimal('1.23').as_tuple()\nt.sign, t.digits, t.exponent"
     ) == (0, (1, 2, 3), -2)
+
+
+def test_decimal_is_named_qualified_in_messages_but_bare_in_name(monty_run: RunMonty) -> None:
+    """``tp_name`` is ``decimal.Decimal`` (messages, ``repr``); ``__name__`` strips the module."""
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run("import decimal\ndecimal.Decimal('1') + 0.5")
+    assert (
+        str(caught.value.exception())
+        == "unsupported operand type(s) for +: 'decimal.Decimal' and 'float'"
+    )
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run("import decimal\ndecimal.Decimal('1') < 'a'")
+    assert (
+        str(caught.value.exception())
+        == "'<' not supported between instances of 'decimal.Decimal' and 'str'"
+    )
+    assert monty_run("import decimal\ndecimal.Decimal.__name__") == "Decimal"
+    assert monty_run("import decimal\ntype(decimal.Decimal(1)).__name__") == "Decimal"
+    assert monty_run("import decimal\nrepr(decimal.Decimal)") == "<class 'decimal.Decimal'>"
 
 
 def test_decimal_format_rejects_a_non_str_spec(monty_run: RunMonty) -> None:
@@ -863,7 +882,7 @@ def test_statistics_refuses_decimal_and_fraction_data(monty_run: RunMonty) -> No
         )
     error = caught.value.exception()
     assert type(error).__name__ == "TypeError"
-    assert str(error) == "can't convert type 'Decimal' to numerator/denominator"
+    assert str(error) == "can't convert type 'decimal.Decimal' to numerator/denominator"
 
 
 def test_statistics_empty_data_messages(monty_run: RunMonty) -> None:
