@@ -266,11 +266,11 @@ c |= Counter(a=2, b=5)
     assert (
         str(exc_info.value) == "TypeError: '>' not supported between instances of 'str' and 'int'"
     )
-    # A plain dict still keeps the binary answer, so an alias does not see the merge.
+    # A plain dict merges in place, so the alias sees it (reference: dict__update_self).
     plain = """
 data = {'a': 1}
 alias = data
 data |= {'b': 2}
 (data, alias, data is alias)
 """
-    assert monty_run(plain) == ({"a": 1, "b": 2}, {"a": 1}, False)
+    assert monty_run(plain) == ({"a": 1, "b": 2}, {"a": 1, "b": 2}, True)

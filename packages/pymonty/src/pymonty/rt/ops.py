@@ -149,7 +149,7 @@ AUG_OPS = {
 
 
 #: The host containers whose augmented assignment Monty answers with the binary operation.
-_AUGASSIGN_BINARY = (bytearray, bytes, dict, frozenset, set, str, tuple)
+_AUGASSIGN_BINARY = (bytearray, bytes, frozenset, set, str, tuple)
 
 
 def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
