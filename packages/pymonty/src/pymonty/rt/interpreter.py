@@ -1472,13 +1472,17 @@ class Interpreter:
 
     def _yield_from(self, generator: Any, sub: Any) -> Any:
         iterator = self.iterate(sub)
+        sent: Any = None
         while True:
-            ok, value, stop_value = self.next_or_stop(iterator)
-            if not ok:
-                return stop_value
+            if sent is None:
+                ok, value, stop_value = self.next_or_stop(iterator)
+                if not ok:
+                    return stop_value
+            else:
+                # A resumed ``yield from`` forwards the sent value to the sub-iterator itself,
+                # so one send resumes it once; a plain iterator has no ``send`` to resume.
+                value = self.call(self.getattr(sub, "send"), (sent,), {}, None)
             sent = generator.yield_value(value)
-            if sent is not None:
-                self.call(self.getattr(sub, "send"), (sent,), {}, None)
 
     def next_or_stop(self, iterator: Any) -> tuple[bool, Any, Any]:
         """``next()`` returning exhaustion instead of raising, keeping ``StopIteration.value``."""
@@ -3036,7 +3040,8 @@ class Interpreter:
     # -- iteration
     def iterate(self, value: Any) -> Any:
         if isinstance(value, SandboxGenerator):
-            return _GeneratorIterator(self, value)
+            # A generator is its own iterator: ``iter(g) is g``.
+            return value
         if isinstance(value, SandboxInstance):
             found, member = value.cls.lookup("__iter__")
             if found and member is None:
