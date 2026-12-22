@@ -301,6 +301,43 @@ DECIMAL_VALUES = [
     "decimal.Decimal.from_float(0.5)",
     "str(decimal.Decimal((1, (1, 2, 3), -2)))",
     "str(decimal.Decimal('1_000')), str(decimal.Decimal(' -1.5 '))",
+    # the correctly rounded transcendentals, which follow `_decimal`'s kernels
+    "str(decimal.Decimal(1).exp())",
+    "str(decimal.Decimal(2).ln())",
+    "str(decimal.Decimal('1e-5').ln())",
+    "str(decimal.Decimal(2).log10())",
+    "str(decimal.Decimal('0.15').logb())",
+    "str(decimal.Decimal('10').logb())",
+    "str(decimal.Decimal(-1).exp())",
+    # `**` covers an integral exponent, a fractional one and a negative one
+    "str(decimal.Decimal(1.1) ** 3)",
+    "str(decimal.Decimal('1.1') ** decimal.Decimal('2.5'))",
+    "str(decimal.Decimal('2') ** decimal.Decimal('-3'))",
+    "str(decimal.Decimal('2') ** 0)",
+    # the logical, rotate and next-value family
+    "str(decimal.Decimal('1').logical_and(decimal.Decimal('1')))",
+    "str(decimal.Decimal('1').logical_or(decimal.Decimal('0')))",
+    "str(decimal.Decimal('1').logical_invert())",
+    "str(decimal.Decimal('101').rotate(-2))",
+    "str(decimal.Decimal('123456789').rotate(2))",
+    "str(decimal.Decimal(1).next_plus())",
+    "str(decimal.Decimal(1).next_minus())",
+    "str(decimal.Decimal(1).next_toward(decimal.Decimal(10)))",
+    "str(decimal.Decimal('-1.5').copy_negate())",
+    "str(decimal.Decimal('1').max_mag(decimal.Decimal('-2')))",
+    "decimal.Decimal(1).same_quantum(decimal.Decimal('1.0'))",
+    "decimal.Decimal(1).is_canonical()",
+    # format specs: alternate, fill, grouping, `z`, `n` and a long fraction
+    "format(decimal.Decimal('1234.5'), '#.1f')",
+    "format(decimal.Decimal('1'), '#.0f')",
+    "format(decimal.Decimal('-1234.5678'), '_>14,.2f')",
+    "format(decimal.Decimal('0.00001234'), '.3e')",
+    "format(decimal.Decimal('0.125'), '.1%')",
+    "format(decimal.Decimal('1234.5678'), 'n')",
+    "format(decimal.Decimal('-0.5'), 'z.2f')",
+    "format(decimal.Decimal('1'), '.10f')",
+    "format(decimal.Decimal('1E+20'), '.0f')",
+    "repr(decimal.Context(prec=5))",
 ]
 
 DECIMAL_PINNED = [
@@ -314,10 +351,21 @@ DECIMAL_PINNED = [
 ]
 
 DECIMAL_ERRORS = [
-    # `str(exc)` carries the reference's condition name; `type(exc).__name__` is this port's
-    # class for it, which the display maps onto the sandbox exception table
-    ("decimal.Decimal('abc')", "ConversionSyntax", "[<class 'decimal.ConversionSyntax'>]"),
-    ("decimal.Decimal('')", "ConversionSyntax", "[<class 'decimal.ConversionSyntax'>]"),
+    # a modulo power with a negative exponent has no inverse in the ring
+    (
+        "decimal.Decimal.__pow__(decimal.Decimal(3), decimal.Decimal(-5), decimal.Decimal(7))",
+        "InvalidOperation",
+        "[<class 'decimal.InvalidOperation'>]",
+    ),
+    # `logical_xor` needs logical operands, so 2 is refused
+    (
+        "decimal.Decimal('1').logical_xor(decimal.Decimal('2'))",
+        "InvalidOperation",
+        "[<class 'decimal.InvalidOperation'>]",
+    ),
+    # the trapped signal names the class; only the message carries the condition's own name
+    ("decimal.Decimal('abc')", "InvalidOperation", "[<class 'decimal.ConversionSyntax'>]"),
+    ("decimal.Decimal('')", "InvalidOperation", "[<class 'decimal.ConversionSyntax'>]"),
     ("decimal.Decimal(None)", "TypeError", "conversion from NoneType to Decimal is not supported"),
     ("decimal.Decimal([1])", "ValueError", "argument must be a sequence of length 3"),
     (
@@ -332,7 +380,7 @@ DECIMAL_ERRORS = [
     ),
     (
         "decimal.Decimal(0) / decimal.Decimal(0)",
-        "DivisionUndefined",
+        "InvalidOperation",
         "[<class 'decimal.DivisionUndefined'>]",
     ),
     (
@@ -455,13 +503,18 @@ def test_decimal_format_checks_its_override(monty_run: RunMonty) -> None:
     assert monty_run("import decimal\nformat(decimal.Decimal('1.5'), '.2f')") == "1.50"
 
 
-def test_decimal_transcendentals_are_refused_explicitly(monty_run: RunMonty) -> None:
-    """The correctly rounded kernels are the one refused slice; they must say so."""
-    for call in ("decimal.Decimal(1).exp()", "decimal.Decimal(1).ln()"):
-        with pytest.raises(MontyRuntimeError) as caught:
-            monty_run(f"import decimal\n{call}")
-        message = str(caught.value.exception())
-        assert "phase P5" in message
+def test_decimal_transcendentals_match_the_reference(monty_run: RunMonty) -> None:
+    """The correctly rounded kernels answer the reference's own digits."""
+    assert monty_run("import decimal\nstr(decimal.Decimal(1).exp())") == (
+        "2.718281828459045235360287471"
+    )
+    assert monty_run("import decimal\nstr(decimal.Decimal(1).ln())") == "0"
+    assert monty_run("import decimal\nstr(decimal.Decimal(10).log10())") == "1"
+    assert monty_run("import decimal\nstr(decimal.Decimal(8).logb())") == "0"
+    assert (
+        monty_run("import decimal\nstr(decimal.Decimal(2) ** 100)")
+        == "1.267650600228229401496703205E+30"
+    )
 
 
 # ======================================================================================
@@ -502,20 +555,25 @@ def test_random_instance_version_and_hidden_attributes(monty_run: RunMonty) -> N
     assert "gauss_next" in str(caught.value.exception())
 
 
-def test_random_bounds_are_signed_64_bit(monty_run: RunMonty) -> None:
-    with pytest.raises(MontyRuntimeError) as caught:
-        monty_run("import random\nrandom.seed(1)\nrandom.randint(1, 2**63)")
-    assert str(caught.value.exception()) == "Python int too large to convert to C ssize_t"
-    with pytest.raises(MontyRuntimeError) as caught:
-        monty_run("import random\nrandom.seed(1)\nrandom.getrandbits(2**63)")
-    assert str(caught.value.exception()) == "Python int too large for C uint64_t"
-    with pytest.raises(MontyRuntimeError) as caught:
-        monty_run("import random\nrandom.seed(1)\nrandom.randbytes(2**61)")
-    assert str(caught.value.exception()) == "Python int too large for C uint64_t"
+def test_random_bounds_use_cpython_messages(monty_run: RunMonty) -> None:
+    for snippet, exc_type, message in [
+        ("random.getrandbits(-1)", "ValueError", "Cannot convert negative int"),
+        ("random.getrandbits(2**70)", "OverflowError", "Python int too large for C uint64_t"),
+        ("random.randbytes(-1)", "ValueError", "Cannot convert negative int"),
+        ("random.randbytes(2**61)", "OverflowError", "Python int too large for C uint64_t"),
+    ]:
+        with pytest.raises(MontyRuntimeError) as caught:
+            monty_run(f"import random\nrandom.seed(1)\n{snippet}")
+        assert type(caught.value.exception()).__name__ == exc_type
+        assert str(caught.value.exception()) == message
+    assert (
+        monty_run("import random\nrandom.seed(1)\n0 <= random.randint(1, 2**80) <= 2**80") is True
+    )
+    assert monty_run("import random\nrandom.seed(1)\nrandom.randrange(2**200) < 2**200") is True
 
 
 def test_random_seed_types_and_messages(monty_run: RunMonty) -> None:
-    message = "The only supported seed types are: None, int, float, str, bytes, and bytearray."
+    message = "The only supported seed types are:\nNone, int, float, str, bytes, and bytearray."
     with pytest.raises(MontyRuntimeError) as caught:
         monty_run("import random\nrandom.seed(object())")
     assert str(caught.value.exception()) == message
@@ -554,6 +612,136 @@ def test_random_setstate_rejects_unknown_versions(monty_run: RunMonty) -> None:
     with pytest.raises(MontyRuntimeError) as caught:
         monty_run("import random\nrandom.setstate((9, (0,) * 625, None))")
     assert type(caught.value.exception()).__name__ == "ValueError"
+
+
+def test_random_distributions_match_cpython(monty_run: RunMonty) -> None:
+    """Every draw below is CPython 3.14's value for the same seed."""
+    assert monty_run(
+        "import random\n[random.Random(s).binomialvariate(20, 0.3) for s in (1, 2, 3)]"
+    ) == [8, 6, 5]
+    assert monty_run("import random\nrandom.Random(1).binomialvariate(1, 0.5) in (0, 1)") is True
+    assert monty_run("import random\nrandom.Random(1).binomialvariate(5, 0)") == 0
+    assert monty_run("import random\nrandom.Random(1).binomialvariate(5, 1)") == 5
+    assert monty_run("import random\nrandom.Random(4).choices('abc', weights=[1, 2, 3], k=4)") == [
+        "b",
+        "a",
+        "b",
+        "a",
+    ]
+    assert monty_run(
+        "import random\nrandom.Random(0).sample(['red', 'blue'], 2, counts=[2**40, 2**40])"
+    ) == ["blue", "red"]
+
+
+def test_random_reads_a_length_twice_like_cpython(monty_run: RunMonty) -> None:
+    """``choice`` reads ``len()`` twice, so a user class can answer differently each time."""
+    assert (
+        monty_run(
+            "import random\n"
+            "class ChangingLength:\n"
+            "    def __init__(self, next_length):\n"
+            "        self.calls = 0\n"
+            "        self.next_length = next_length\n"
+            "    def __len__(self):\n"
+            "        self.calls += 1\n"
+            "        if self.calls == 1:\n"
+            "            return 1\n"
+            "        if self.next_length is None:\n"
+            "            raise ValueError('second length failed')\n"
+            "        return self.next_length\n"
+            "    def __getitem__(self, index):\n"
+            "        return index\n"
+            "random.Random(0).choice(ChangingLength(2))"
+        )
+        == 1
+    )
+
+
+def test_random_error_messages_name_the_reference(monty_run: RunMonty) -> None:
+    cases = [
+        ("random.randrange(0)", "ValueError", "empty range for randrange()"),
+        ("random.randrange(5, 5)", "ValueError", "empty range in randrange(5, 5)"),
+        ("random.randrange(0, 10, 0)", "ValueError", "zero step for randrange()"),
+        ("random.randrange(10, 0, 2)", "ValueError", "empty range in randrange(10, 0, 2)"),
+        ("random.randrange(10, None, 2)", "TypeError", "Missing a non-None stop argument"),
+        ("random.randint(5, 1)", "ValueError", "empty range in randint(5, 1)"),
+        ("random.choice([])", "IndexError", "Cannot choose from an empty sequence"),
+        ("random.choice(5)", "TypeError", "object of type 'int' has no len()"),
+        (
+            "random.shuffle((1, 2, 3))",
+            "TypeError",
+            "'tuple' object does not support item assignment",
+        ),
+        ("random.sample([1, 2], 3)", "ValueError", "Sample larger than population or is negative"),
+        (
+            "random.sample([1, 2], counts=[1], k=1)",
+            "ValueError",
+            "The number of counts does not match the population",
+        ),
+        ("random.sample([1, 2], counts=[1.5, 2], k=1)", "TypeError", "Counts must be integers"),
+        (
+            "random.choices([1, 2], weights=[1])",
+            "ValueError",
+            "The number of weights does not match the population",
+        ),
+        (
+            "random.choices([1, 2], weights=[0, 0])",
+            "ValueError",
+            "Total of weights must be greater than zero",
+        ),
+        (
+            "random.choices([1, 2], weights=[1, float('inf')])",
+            "ValueError",
+            "Total of weights must be finite",
+        ),
+        (
+            "random.choices([1, 2], weights=[1, 1], cum_weights=[1, 2])",
+            "TypeError",
+            "Cannot specify both weights and cumulative weights",
+        ),
+        (
+            "random.getrandbits(k=1)",
+            "TypeError",
+            "Random.getrandbits() takes no keyword arguments",
+        ),
+        (
+            "random.gauss(unknown=1)",
+            "TypeError",
+            "Random.gauss() got an unexpected keyword argument 'unknown'",
+        ),
+        ("random.setstate(1)", "TypeError", "'int' object is not subscriptable"),
+        (
+            "random.setstate((1, (), None))",
+            "ValueError",
+            "state with version 1 passed to Random.setstate() of version 3",
+        ),
+        ("random.setstate((3,))", "ValueError", "not enough values to unpack (expected 3, got 1)"),
+        ("random.setstate((3, [1] * 625, None))", "TypeError", "state vector must be a tuple"),
+        ("random.setstate((3, (1, 2), None))", "ValueError", "state vector is the wrong size"),
+        (
+            "random.setstate((3, (-1,) * 624 + (0,), None))",
+            "OverflowError",
+            "can't convert negative value to unsigned int",
+        ),
+        ("random.setstate((3, ('a',) * 624 + (0,), None))", "TypeError", "an integer is required"),
+        ("random.setstate((3, (1,) * 624 + (700,), None))", "ValueError", "invalid state"),
+        (
+            "random.setstate((3, (1,) * 624 + ('x',), None))",
+            "TypeError",
+            "'str' object cannot be interpreted as an integer",
+        ),
+        (
+            "random.setstate((3, (2**70,) * 624 + (0,), None))",
+            "OverflowError",
+            "Python int too large to convert to C unsigned long",
+        ),
+    ]
+    for call, exc_type, message in cases:
+        with pytest.raises(MontyRuntimeError) as caught:
+            monty_run(f"import random\nrandom.seed(1)\n{call}")
+        error = caught.value.exception()
+        assert type(error).__name__ == exc_type, call
+        assert str(error) == message, call
 
 
 # ======================================================================================
@@ -606,6 +794,39 @@ STATISTICS_VALUES = [
     ("statistics.quantiles([1])", [1, 1, 1]),
     ("statistics.mean([True, False])", 0.5),
     ("statistics.multimode([])", []),
+    # the exact ratio sum: `mean([0.1, 0.2, 0.3])` is exactly 0.2, not `fsum(...) / 3`
+    ("statistics.mean([0.1, 0.2, 0.3])", 0.2),
+    ("statistics.mean([0.1] * 10)", 0.1),
+    ("statistics.mean([1e100, 1.0, -1e100])", 0.3333333333333333),
+    ("statistics.mean([1e308, 1e308])", 1e308),
+    ("statistics.mean([1.0, float('inf')])", float("inf")),
+    ("statistics.mean([1.0, -float('inf')])", float("-inf")),
+    ("statistics.mean([float('inf'), float('inf')])", float("inf")),
+    ("type(statistics.mean([1, 2, 3])) is int", True),
+    ("type(statistics.mean([1, 2])) is float", True),
+    ("type(statistics.mean([1, 2.0, 3])) is float", True),
+    ("statistics.mean([10**40, 10**40 + 2])", 10**40 + 1),
+    ("statistics.variance([1.0, float('inf'), 2.0])", float("inf")),
+    ("statistics.pvariance([1e8 + 0.1, 1e8 + 0.2, 1e8 + 0.3])", 0.00666666686534883),
+    ("type(statistics.variance([1, 3])) is int, statistics.variance([1, 3])", (True, 2)),
+    ("statistics.stdev([1.5, 2.5, 2.5, 2.75, 3.25, 4.75])", 1.0810874155219827),
+    ("statistics.pstdev([5])", 0.0),
+    ("statistics.stdev([1, 2, 3, 4], xbar=0)", 3.1622776601683795),
+    ("statistics.variance([1, 2, 3, 4], xbar=2)", 2),
+    ("statistics.pvariance([1, 3], 2)", 1),
+    ("statistics.variance(iter([1, 2, 3, 4]), None) == statistics.variance([1, 2, 3, 4])", True),
+    # `fmean` is the one float-only average, and it takes weights
+    ("statistics.fmean([1, 2], weights=[1, 1])", 1.5),
+    ("statistics.fmean([1, 2], weights=[0.5, 2])", 1.8),
+    ("statistics.fmean([1, 2], [1, 1])", 1.5),
+    # `quantiles` interpolates with the data's own operators
+    (
+        "statistics.quantiles([0.1, 0.2, 0.3, 0.4], n=3, method='inclusive')",
+        [0.20000000000000004, 0.3],
+    ),
+    ("statistics.quantiles([7], n=3, method='bad')", [7, 7]),
+    ("statistics.quantiles([1, 2], n=True)", []),
+    ("statistics.quantiles(iter([4, 1, 3, 2]), n=4, method='inclusive')", [1.75, 2.5, 3.25]),
 ]
 
 
@@ -639,15 +860,48 @@ def test_statistics_empty_data_messages(monty_run: RunMonty) -> None:
         ("statistics.mean([])", "mean requires at least one data point"),
         ("statistics.fmean([])", "fmean requires at least one data point"),
         ("statistics.median([])", "no median for empty data"),
+        ("statistics.median_low([])", "no median for empty data"),
         ("statistics.mode([])", "no mode for empty data"),
         ("statistics.pvariance([])", "pvariance requires at least one data point"),
         ("statistics.variance([1])", "variance requires at least two data points"),
+        ("statistics.variance([1], 1)", "variance requires at least two data points"),
+        ("statistics.pstdev([])", "pstdev requires at least one data point"),
+        ("statistics.stdev([1.5])", "stdev requires at least two data points"),
         ("statistics.quantiles([])", "must have at least one data point"),
+        ("statistics.quantiles([1, 2, 3], n=0)", "n must be at least 1"),
+        ("statistics.fmean([1, 2], weights=[1])", "data and weights must be the same length"),
+        ("statistics.fmean([1, 2], weights=[0, 0])", "sum of weights must be non-zero"),
+        ("statistics.fmean([1, 2], weights=[1, -1])", "sum of weights must be non-zero"),
     ]
     for call, message in cases:
         with pytest.raises(MontyRuntimeError) as caught:
             monty_run(f"import statistics\n{call}")
         assert str(caught.value.exception()) == message
+
+
+def test_statistics_non_finite_and_argument_errors(monty_run: RunMonty) -> None:
+    """``stdev`` refuses a non-finite sum of squares; ``pvariance`` propagates it."""
+    nan_pvariance = "statistics.pvariance([float('nan'), 1.0])"
+    assert monty_run(f"import statistics\n{nan_pvariance} != {nan_pvariance}") is True
+    for call in (
+        "statistics.stdev([1.0, float('inf')])",
+        "statistics.pstdev([float('nan'), 1.0])",
+    ):
+        with pytest.raises(MontyRuntimeError) as caught:
+            monty_run(f"import statistics\n{call}")
+        error = caught.value.exception()
+        assert type(error).__name__ == "ValueError"
+        assert str(error) == "inf or nan encountered in data"
+    message = "mean() takes 1 positional argument but 2 were given"
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run("import statistics\nstatistics.mean([1], [2])")
+    assert str(caught.value.exception()) == message
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run("import statistics\nstatistics.mean([1], x=1)")
+    assert str(caught.value.exception()) == "mean() got an unexpected keyword argument 'x'"
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run("import statistics\nstatistics.quantiles([1, 2, 3], method='linear')")
+    assert str(caught.value.exception()) == "Unknown method: 'linear'"
 
 
 # ======================================================================================
