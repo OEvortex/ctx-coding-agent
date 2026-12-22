@@ -127,6 +127,7 @@ _ALLOWED_DUNDERS = frozenset(
         "__enter__",
         "__exit__",
         "__getitem__",
+        "__getnewargs__",
         "__setitem__",
         "__delitem__",
         "__str__",

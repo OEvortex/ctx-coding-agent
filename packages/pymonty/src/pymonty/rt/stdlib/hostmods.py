@@ -74,39 +74,39 @@ def _qualify(cls: type, module_name: str, qualname: str, name: str | None = None
 
 
 class _Struct:
-    """The named-tuple shape the ``sys`` snapshots use: fields, indexing, ``len``, CPython's repr.
+    """A CPython *structseq* such as ``sys.version_info``: fields, indexing, ``len``, its repr.
 
     Laid out with ``__slots__`` and kept free of any host-side type so ``sys.flags`` reaches
-    sandbox code as data (ints, bools and strings) rather than as a live host object.
+    sandbox code as data (ints, bools and strings) rather than as a live host object. A
+    structseq is a tuple subclass, not a ``collections.namedtuple``, so it has none of that
+    class's ``_``-prefixed helpers — ``sys.version_info._fields`` is an ``AttributeError``, as
+    ``docs/limitations/sys.md`` and ``namedtuple__ops`` require.
     """
 
-    __slots__ = ("_fields", "_named", "_values")
+    __slots__ = ("_named", "_names", "_values")
 
     def __init__(self, named: str, fields: tuple[str, ...], values: tuple[Any, ...]) -> None:
         self._named = named
-        self._fields = tuple(fields)
+        self._names = tuple(fields)
         self._values = tuple(values)
 
     def __getattr__(self, name: str) -> Any:
-        for field, value in zip(self._fields, self._values, strict=True):
+        for field, value in zip(self._names, self._values, strict=True):
             if field == name:
                 return value
         raise AttributeError(name)
 
-    def _asdict(self) -> dict[str, Any]:
-        return dict(zip(self._fields, self._values, strict=True))
+    @property
+    def n_fields(self) -> int:
+        return len(self._names)
 
-    def _replace(self, **changes: Any) -> _Struct:
-        unknown = sorted(set(changes) - set(self._fields))
-        if unknown:
-            raise MontyExit(
-                EXCEPTION_CLASSES["ValueError"](f"Got unexpected field names: {unknown!r}")
-            )
-        values = tuple(
-            changes.get(field, value)
-            for field, value in zip(self._fields, self._values, strict=True)
-        )
-        return _Struct(self._named, self._fields, values)
+    @property
+    def n_sequence_fields(self) -> int:
+        return len(self._values)
+
+    @property
+    def n_unnamed_fields(self) -> int:
+        return 0
 
     def __len__(self) -> int:
         return len(self._values)
@@ -127,9 +127,25 @@ class _Struct:
     def __hash__(self) -> int:
         return hash(self._values)
 
+    # A structseq inherits tuple's arithmetic, and the results are plain tuples.
+    def __add__(self, other: Any) -> Any:
+        return self._values + other
+
+    def __radd__(self, other: Any) -> Any:
+        return other + self._values
+
+    def __mul__(self, other: Any) -> Any:
+        return self._values * other
+
+    def __rmul__(self, other: Any) -> Any:
+        return other * self._values
+
+    def __getnewargs__(self) -> tuple[Any, ...]:
+        return (self._values,)
+
     def __repr__(self) -> str:
         pairs = ", ".join(
-            f"{field}={value!r}" for field, value in zip(self._fields, self._values, strict=True)
+            f"{field}={value!r}" for field, value in zip(self._names, self._values, strict=True)
         )
         return f"{self._named}({pairs})"
 
@@ -220,6 +236,15 @@ _qualify(_Stderr, "sys", "Stderr")
 # -- sys --------------------------------------------------------------------
 
 
+def _register_structs(interp: Any, attrs: dict[str, Any]) -> None:
+    """Name each structseq type the way CPython prints it: ``<class 'sys.version_info'>``."""
+    for value in attrs.values():
+        if isinstance(value, _Struct):
+            cls = type(value)
+            wrapper = klass(interp, value._named.rsplit(".", 1)[-1], cls, display=value._named)
+            interp.native_classes[cls] = wrapper
+
+
 def build_sys(interp: Any) -> SandboxModule:
     attrs: dict[str, Any] = {
         # Identity: the sandbox reports itself, never the host OS or interpreter. `platform` is
@@ -267,6 +292,7 @@ def build_sys(interp: Any) -> SandboxModule:
         "setrecursionlimit": fn("setrecursionlimit", _setrecursionlimit(interp)),
     }
     built = module("sys", attrs)
+    _register_structs(interp, attrs)
     # A copy of the session's module cache, taken as this module is built: later imports do not
     # update an earlier copy, and mutating it does not change the cache (docs/limitations/sys.md).
     cached = dict(interp._modules)

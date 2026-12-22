@@ -156,11 +156,36 @@ def test_sys_snapshots_are_inert_data() -> None:
         "flags",
         "float_info",
     )
-    assert _run("sys.float_info._replace(dig=16).dig") == 16
-    assert _run("sys.float_info._fields[0]") == "max"
+    assert _run("sys.float_info.dig, sys.float_info[6]") == (15, 15)
+    assert _run("sys.version_info.n_fields") == 5
     with pytest.raises(MontyRuntimeError) as exc_info:
         _run("sys.flags.no_such_field")
     assert exc_info.value.exc_type == "AttributeError"
+
+
+@pytest.mark.parametrize("helper", ["_fields", "_field_defaults", "_asdict", "_replace", "_make"])
+def test_sys_version_info_is_a_structseq_not_a_namedtuple(helper: str) -> None:
+    """``docs/limitations/sys.md``: the snapshots are structseqs, so the helpers do not exist.
+
+    Transcribed from ``reff/crates/monty/test_cases/namedtuple__ops.py``, which pins both the
+    absent helpers and the tuple surface a structseq does inherit.
+    """
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        _run(f"sys.version_info.{helper}")
+    assert exc_info.value.exc_type == "AttributeError"
+    assert str(exc_info.value) == (
+        f"AttributeError: 'sys.version_info' object has no attribute '{helper}'"
+    )
+
+
+def test_sys_version_info_keeps_the_tuple_surface() -> None:
+    assert _run("sys.version_info[:2]") == (3, 15)
+    assert _run("type(sys.version_info[:2]) is tuple") is True
+    assert _run("sys.version_info == (3, 15, 3, 'final', 0)") is True
+    assert _run("sys.version_info + (1,) == (3, 15, 3, 'final', 0, 1)") is True
+    assert _run("sys.version_info * 0") == ()
+    assert _run("sys.version_info.__getnewargs__() == ((3, 15, 3, 'final', 0),)") is True
+    assert _run("repr(type(sys.version_info))") == "<class 'sys.version_info'>"
 
 
 def test_sys_setrecursionlimit_only_lowers(monty_run: RunMonty) -> None:
