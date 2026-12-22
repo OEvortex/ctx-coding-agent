@@ -1852,7 +1852,8 @@ class Interpreter:
                     "frozenset",
                 )
                 if args and (isinstance(receiver, dict | set | frozenset) or constructor):
-                    raise MontyExit(hashing.hashed(self, args[0], role), [frame.entry()]) from None
+                    entries = [frame.entry()] if frame is not None else []
+                    raise MontyExit(hashing.hashed(self, args[0], role), entries) from None
             if (
                 isinstance(exc, ValueError)
                 and getattr(func, "__name__", "") == "index"
@@ -1864,7 +1865,7 @@ class Interpreter:
                     EXCEPTION_CLASSES["ValueError"](
                         f"{interp_type_name(receiver)}.index(x): x not in list"
                     ),
-                    [frame.entry()],
+                    [frame.entry()] if frame is not None else [],
                 ) from None
             if frame is not None:
                 raise MontyExit(_modernise(exc), [frame.entry()]) from None
