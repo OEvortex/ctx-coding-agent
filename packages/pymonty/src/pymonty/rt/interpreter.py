@@ -109,6 +109,9 @@ _ALLOWED_DUNDERS = frozenset(
     }
 )
 
+#: Namedtuple attributes CPython documents; the private-name rule must not hide them.
+_ALLOWED_PRIVATE = frozenset({"_fields", "_field_defaults", "_make", "_asdict", "_replace"})
+
 
 class Interpreter:
     """One sandboxed session's evaluator."""
@@ -518,8 +521,15 @@ class Interpreter:
         from pymonty.rt.modules import import_module
 
         for alias in node["names"]:
-            module = import_module(self, alias["name"])
-            frame.store(alias.get("asname") or alias["name"].split(".")[0], module)
+            dotted = alias["name"]
+            module = import_module(self, dotted)
+            asname = alias.get("asname")
+            if asname:
+                frame.store(asname, module)
+            elif "." in dotted:
+                frame.store(dotted.split(".")[0], import_module(self, dotted.split(".")[0]))
+            else:
+                frame.store(dotted, module)
 
     def exec_ImportFrom(self, node: Node, frame: Frame) -> None:
         from pymonty.rt.modules import import_from
@@ -1542,7 +1552,7 @@ class Interpreter:
                     f"'{self.type_name(obj)}' object has no attribute '{name}'"
                 )
             )
-        if name.startswith("_") and name not in _ALLOWED_DUNDERS:
+        if name.startswith("_") and name not in _ALLOWED_DUNDERS and name not in _ALLOWED_PRIVATE:
             raise MontyExit(
                 EXCEPTION_CLASSES["AttributeError"](
                     f"'{self.type_name(obj)}' object has no attribute '{name}'"
@@ -1573,7 +1583,14 @@ class Interpreter:
             obj.namespace[name] = value
             return
         if isinstance(obj, SandboxFunction):
-            obj.attrs[name] = value
+            if name == "__name__":
+                obj.name = value
+            elif name == "__qualname__":
+                obj.qualname = value
+            elif name == "__doc__":
+                obj.doc = value
+            else:
+                obj.attrs[name] = value
             return
         if isinstance(obj, NativeClass):
             raise MontyExit(
