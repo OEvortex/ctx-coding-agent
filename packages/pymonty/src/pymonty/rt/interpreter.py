@@ -1221,16 +1221,22 @@ class Interpreter:
         return self._build_sequence(node["elts"], frame, tuple)
 
     def eval_Set(self, node: Node, frame: Frame) -> Any:
-        return self._build_sequence(node["elts"], frame, set)
+        result: set[Any] = set()
+        for element in self._sequence_elements(node["elts"], frame):
+            ops.set_add(self, result, element)
+        return result
 
     def _build_sequence(self, elts: list[Node], frame: Frame, factory: Any) -> Any:
+        return factory(self._sequence_elements(elts, frame))
+
+    def _sequence_elements(self, elts: list[Node], frame: Frame) -> list[Any]:
         items: list[Any] = []
         for elt in elts:
             if elt.kind == "Starred":
                 items.extend(self.to_list(self.eval(elt["value"], frame)))
             else:
                 items.append(self.eval(elt, frame))
-        return factory(items)
+        return items
 
     def eval_Dict(self, node: Node, frame: Frame) -> Any:
         result: dict[Any, Any] = {}
@@ -1241,9 +1247,11 @@ class Interpreter:
                     result.update(mapping)
                 else:
                     for pair_key in self.iterate(mapping):
-                        result[pair_key] = ops.getitem(self, mapping, pair_key)
+                        ops.dict_insert(
+                            self, result, pair_key, ops.getitem(self, mapping, pair_key)
+                        )
                 continue
-            result[self.eval(key, frame)] = self.eval(value, frame)
+            ops.dict_insert(self, result, self.eval(key, frame), self.eval(value, frame))
         return result
 
     def eval_Lambda(self, node: Node, frame: Frame) -> Any:
@@ -1397,7 +1405,7 @@ class Interpreter:
     def eval_SetComp(self, node: Node, frame: Frame) -> set[Any]:
         out: set[Any] = set()
         for value in self._comp_iter(node, frame):
-            out.add(value)
+            ops.set_add(self, out, value)
         return out
 
     def eval_DictComp(self, node: Node, frame: Frame) -> dict[Any, Any]:
@@ -1405,7 +1413,9 @@ class Interpreter:
         scope = node.scope
         comp_frame = Frame("<dictcomp>", scope, {}, frame.globals, frame, self)
         for _ in self._comp_loop(node, 0, comp_frame, frame):
-            out[self.eval(node["key"], comp_frame)] = self.eval(node["value"], comp_frame)
+            ops.dict_insert(
+                self, out, self.eval(node["key"], comp_frame), self.eval(node["value"], comp_frame)
+            )
         return out
 
     def eval_GeneratorExp(self, node: Node, frame: Frame) -> Any:
@@ -1735,9 +1745,10 @@ class Interpreter:
         except BaseException as exc:
             if isinstance(exc, BreakSignal | ContinueSignal | ReturnSignal | GeneratorExitSignal):
                 raise
+            error = ops.reword_bound_hash_error(func, exc)
             if frame is not None:
-                raise MontyExit(_modernise(exc), [frame.entry()]) from None
-            raise MontyExit(_modernise(exc)) from None
+                raise MontyExit(_modernise(error), [frame.entry()]) from None
+            raise MontyExit(_modernise(error)) from None
         finally:
             _CURRENT.interp = previous
 
@@ -2656,9 +2667,15 @@ class Interpreter:
         raise TypeError(dunder)
 
     def hash_of(self, value: Any) -> int:
-        found, _ = value.cls.lookup("__hash__")
+        found, member = value.cls.lookup("__hash__")
         if not found:
+            # CPython sets ``__hash__`` to None on a class that defines ``__eq__`` and no
+            # ``__hash__``, which is what makes such an instance unhashable.
+            if value.cls.lookup("__eq__")[0]:
+                raise MontyExit(self.unhashable(value))
             return id(value)
+        if member is None:
+            raise MontyExit(self.unhashable(value))
         result = self.call_dunder(value, "__hash__", ())
         if result is _NOT_IMPLEMENTED:
             return id(value)
@@ -2667,6 +2684,9 @@ class Interpreter:
                 EXCEPTION_CLASSES["TypeError"]("__hash__ method should return an integer")
             )
         return result
+
+    def unhashable(self, value: Any) -> BaseException:
+        return EXCEPTION_CLASSES["TypeError"](f"unhashable type: '{self.type_name(value)}'")
 
     # -- iteration
     def iterate(self, value: Any) -> Any:

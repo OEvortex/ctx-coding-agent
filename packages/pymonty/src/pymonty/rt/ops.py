@@ -367,6 +367,79 @@ def unary(interp: Any, op: str, value: Any) -> Any:
         raise interp.fail(exc) from None
 
 
+_UNHASHABLE_MARKER = "unhashable type: "
+
+
+def _hash_context(interp: Any, exc: BaseException, value: Any, container: str) -> BaseException:
+    """Monty words a failed hash by the container it kept the value out of.
+
+    ``SandboxInstance.__hash__`` hands its ``MontyExit`` up to host code as the native
+    ``TypeError``, so both forms arrive here.
+    """
+    error = exc.value if isinstance(exc, MontyExit) else exc
+    if not isinstance(error, TypeError) or _UNHASHABLE_MARKER not in str(error):
+        return error
+    name = interp.type_name(value)
+    return EXCEPTION_CLASSES["TypeError"](
+        f"cannot use '{name}' as a {container} (unhashable type: '{name}')"
+    )
+
+
+_DICT_VIEW_TYPES = (type({}.items()), type({}.keys()), type({}.values()))
+
+
+def _container_label(target: Any) -> str | None:
+    """How Monty names the container in a hash failure, for the containers that word one."""
+    if isinstance(target, dict):
+        return "dict key"
+    if isinstance(target, set):
+        return "set element"
+    if isinstance(target, _DICT_VIEW_TYPES):
+        return "dict key"
+    return None
+
+
+def _reword_hash(interp: Any, exc: BaseException, value: Any, target: Any) -> BaseException:
+    label = _container_label(target)
+    if label is None:
+        return exc.value if isinstance(exc, MontyExit) else exc
+    return _hash_context(interp, exc, value, label)
+
+
+def reword_bound_hash_error(func: Any, exc: BaseException) -> BaseException:
+    """Name the container when a bound ``dict``/``set`` method met an unhashable argument.
+
+    ``d.get(key)``, ``d.setdefault(key)`` and the view methods are host bound methods, so their
+    hash failure surfaces as the host's bare ``unhashable type:`` message.
+    """
+    label = _container_label(getattr(func, "__self__", None))
+    if label is None or not isinstance(exc, TypeError):
+        return exc
+    text = str(exc)
+    if _UNHASHABLE_MARKER not in text:
+        return exc
+    name = text.split(_UNHASHABLE_MARKER, 1)[1].strip("'\"")
+    return EXCEPTION_CLASSES["TypeError"](
+        f"cannot use '{name}' as a {label} (unhashable type: '{name}')"
+    )
+
+
+def dict_insert(interp: Any, target: dict[Any, Any], key: Any, value: Any) -> None:
+    """Store one literal/comprehension item, naming the dict when the key cannot be hashed."""
+    try:
+        target[key] = value
+    except (MontyExit, TypeError) as exc:
+        raise interp.fail(_hash_context(interp, exc, key, "dict key")) from None
+
+
+def set_add(interp: Any, target: set[Any], value: Any) -> None:
+    """Store one literal/comprehension element, naming the set when it cannot be hashed."""
+    try:
+        target.add(value)
+    except (MontyExit, TypeError) as exc:
+        raise interp.fail(_hash_context(interp, exc, value, "set element")) from None
+
+
 #: The operator a refused comparison names in CPython's message (never the opcode's own name).
 COMPARE_SYMBOLS = {"Lt": "<", "LtE": "<=", "Gt": ">", "GtE": ">=", "Eq": "==", "NotEq": "!="}
 
@@ -647,7 +720,19 @@ def contains(interp: Any, needle: Any, haystack: Any) -> bool:
         return needle in haystack
     except MontyExit:
         raise
-    except TypeError:
+    except TypeError as exc:
+        if _container_label(haystack) is not None and _UNHASHABLE_MARKER in str(exc):
+            # A hashable container cannot scan instead: Monty names what the value could not
+            # enter, as CPython's dict and set raise here rather than fall back to iteration.
+            from pymonty.rt.exceptions import EXCEPTION_CLASSES
+
+            name = str(exc).split(_UNHASHABLE_MARKER, 1)[1].strip("'\"")
+            raise interp.fail(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"cannot use '{name}' as a {_container_label(haystack)} "
+                    f"(unhashable type: '{name}')"
+                )
+            ) from None
         return _scan_for(interp, needle, haystack)
     except Exception as exc:
         raise interp.fail(exc) from None
@@ -700,7 +785,7 @@ def getitem(interp: Any, obj: Any, key: Any) -> Any:
                     "slice indices must be integers or have an __index__ method"
                 )
             ) from None
-        raise interp.fail(exc) from None
+        raise interp.fail(_reword_hash(interp, exc, key, obj)) from None
     except Exception as exc:
         raise interp.fail(exc) from None
 
@@ -722,7 +807,7 @@ def setitem(interp: Any, obj: Any, key: Any, value: Any) -> None:
     except MontyExit:
         raise
     except Exception as exc:
-        raise interp.fail(exc) from None
+        raise interp.fail(_reword_hash(interp, exc, key, obj)) from None
 
 
 def delitem(interp: Any, obj: Any, key: Any) -> None:
@@ -742,4 +827,4 @@ def delitem(interp: Any, obj: Any, key: Any) -> None:
     except MontyExit:
         raise
     except Exception as exc:
-        raise interp.fail(exc) from None
+        raise interp.fail(_reword_hash(interp, exc, key, obj)) from None
