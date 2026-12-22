@@ -122,6 +122,12 @@ def test_generic_alias_of_a_builtin(monty_run: RunMonty) -> None:
     assert monty_run("l = []\nl.append(l)\nrepr(list[l])") == "list[[[[...]]]]"
 
 
+def test_a_generic_alias_as_a_class_attribute(monty_run: RunMonty) -> None:
+    """The class-body descriptor probe reads no ``__set_name__`` off a typing alias."""
+    code = "class A:\n    Other = list[str]\nA.Other"
+    assert str(monty_run(code)) == "list[str]"
+
+
 # -- annotations and get_type_hints -----------------------------------------
 
 

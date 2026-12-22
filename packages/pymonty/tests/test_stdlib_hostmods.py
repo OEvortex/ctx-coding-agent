@@ -438,6 +438,12 @@ def test_os_fspath_is_pure(monty_run: RunMonty) -> None:
     assert "expected str, bytes or os.PathLike object" in str(exc_info.value)
 
 
+def test_user_fspath_is_callable_directly(monty_run: RunMonty) -> None:
+    """A snippet may call ``obj.__fspath__()`` itself, not only through ``os.fspath``."""
+    code = "class P:\n    def __fspath__(self):\n        return 'x'\nP().__fspath__()"
+    assert monty_run(code) == "x"
+
+
 def test_os_fspath_accepts_a_sandbox_path(monty_run: RunMonty) -> None:
     """``os.fspath(Path('/x/y'))`` answers the spelling (``reff/.../os__functions.py``).
 
