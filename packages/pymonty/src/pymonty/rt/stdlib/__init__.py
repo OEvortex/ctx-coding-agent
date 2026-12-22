@@ -121,8 +121,7 @@ BUILDERS: dict[str, Any] = {
 
 #: Reference modules this port does not implement, each with the reason.
 UNSUPPORTED: dict[str, str] = {
-    "annotationlib": "needs the annotation machinery of real classes this port does not have",
-    "pydantic": "needs pydantic's own validation stack, which the sandbox has no copy of",
+    "pydantic": "needs pydantic's own validation stack, which the sandbox has no copy of"
 }
 
 #: Dotted names that resolve to a top-level module, as CPython's aliasing does.
