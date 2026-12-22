@@ -701,6 +701,17 @@ def _arity_error(name: str, allowed: int, given: int, keyword_only: int) -> Type
     return TypeError(f"{text} but {given} were given")
 
 
+def _missing_arguments(name: str, missing: list[str]) -> TypeError:
+    """CPython's "missing N required positional arguments" wording, singular or listed."""
+    if len(missing) == 1:
+        return TypeError(f"{name}() missing 1 required positional argument: '{missing[0]}'")
+    if len(missing) == 2:
+        listed = f"'{missing[0]}' and '{missing[1]}'"
+    else:
+        listed = ", ".join(f"'{part}'" for part in missing[:-1]) + f", and '{missing[-1]}'"
+    return TypeError(f"{name}() missing {len(missing)} required positional arguments: {listed}")
+
+
 def _dumps(interp: Any) -> Any:
     def dumps_(*args: Any, **kwargs: Any) -> str:
         if len(args) > 1:
@@ -737,9 +748,14 @@ def _dump(interp: Any) -> Any:
         if len(args) > 2:
             raise _arity_error("dump", 2, len(args), len(kwargs))
         bound = list(args)
-        for name in ("obj", "fp")[len(args) :]:
-            if name not in kwargs:
-                raise TypeError(f"dump() missing 1 required positional argument: '{name}'")
+        for name in ("obj", "fp")[: len(args)]:
+            if name in kwargs:
+                raise TypeError(f"dump() got multiple values for argument '{name}'")
+        required = ("obj", "fp")[len(args) :]
+        missing = [name for name in required if name not in kwargs]
+        if missing:
+            raise _missing_arguments("dump", missing)
+        for name in required:
             bound.append(kwargs.pop(name))
         obj, fp = bound
         options = _encoder_options(interp, obj, kwargs, dump=True)

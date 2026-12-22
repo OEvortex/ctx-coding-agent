@@ -112,6 +112,37 @@ def test_json_dump_reaches_a_container_write_before_encoding_it(monty_run: RunMo
     )
 
 
+def test_json_dump_binds_its_arguments_like_cpython(monty_run: RunMonty) -> None:
+    monty_run(
+        "import io\n"
+        "import json\n"
+        "def message(fn):\n"
+        "    try:\n"
+        "        fn()\n"
+        "    except TypeError as exc:\n"
+        "        return str(exc)\n"
+        "    raise AssertionError('expected TypeError')\n"
+        "assert message(lambda: json.dump()) == (\n"
+        "    \"dump() missing 2 required positional arguments: 'obj' and 'fp'\"\n"
+        ")\n"
+        "assert message(lambda: json.dump(1)) == (\n"
+        "    \"dump() missing 1 required positional argument: 'fp'\"\n"
+        ")\n"
+        "assert message(lambda: json.dump(1, 2, 3)) == (\n"
+        "    'dump() takes 2 positional arguments but 3 were given'\n"
+        ")\n"
+        "assert message(lambda: json.dump(1, 2, obj=3)) == (\n"
+        "    \"dump() got multiple values for argument 'obj'\"\n"
+        ")\n"
+        "assert message(lambda: json.dump(1, 2, fp=3)) == (\n"
+        "    \"dump() got multiple values for argument 'fp'\"\n"
+        ")\n"
+        "assert message(lambda: json.dump(1, io.StringIO(), bogus=3)) == (\n"
+        "    \"JSONEncoder.__init__() got an unexpected keyword argument 'bogus'\"\n"
+        ")\n"
+    )
+
+
 def test_json_encoder_class_is_gone(monty_run: RunMonty) -> None:
     with pytest.raises(MontyRuntimeError):
         monty_run("import json\njson.JSONEncoder")
