@@ -125,6 +125,9 @@ _ALLOWED_DUNDERS = frozenset(
     {
         "__class__",
         "__name__",
+        # A native callable names its own place: ``'abc'.maketrans.__qualname__`` is
+        # ``str.maketrans``.
+        "__qualname__",
         "__doc__",
         "__len__",
         "__contains__",
@@ -2284,6 +2287,12 @@ class Interpreter:
         if get is not None and obj is not None:
             # A host descriptor (a bound method kept on a native class) binds to the instance.
             return get(attr, obj, owner)
+        if isinstance(attr, MethodType | BuiltinMethodType | MethodWrapperType) and not hasattr(
+            attr, "__get__"
+        ):
+            # A C function keeps its own identity wherever it is read: ``str.maketrans`` stored
+            # on a class body reads the same object from the class, an instance and ``super``.
+            return attr
         if callable(attr) and obj is not None and not isinstance(attr, SandboxClass | NativeClass):
             # CPython passes the receiver to a class member that is callable but not itself a
             # descriptor, such as a ``functools.partial`` standing in for a hook. A class member

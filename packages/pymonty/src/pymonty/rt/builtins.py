@@ -341,13 +341,11 @@ def _type(interp: Any) -> Any:
                         f"class {name!r}"
                     )
                 )
-        if kwargs:
-            raise MontyExit(
-                EXCEPTION_CLASSES["TypeError"](
-                    f"{name}.__init_subclass__() takes no keyword arguments"
-                )
-            )
-        return SandboxClass(name, name, tuple(bases), dict(namespace), interp)
+        cls = SandboxClass(name, name, tuple(bases), dict(namespace), interp)
+        # ``type(...)`` notifies a new class's descriptors and runs its nearest
+        # ``__init_subclass__``, keywords included, exactly as a class statement does.
+        interp.set_class_hooks(cls, dict(kwargs))
+        return cls
 
     return type_
 
@@ -445,24 +443,48 @@ def _instance_of(interp: Any, obj: Any, cls: Any) -> bool:
 
 def _issubclass(interp: Any) -> Any:
     def issubclass_(sub: Any, cls: Any = _MISSING) -> bool:
-        if not isinstance(sub, SandboxClass | NativeClass | type):
-            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("issubclass() arg 1 must be a class"))
         if cls is _MISSING:
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"]("issubclass expected 2 arguments, got 1")
             )
-        if isinstance(cls, tuple):
-            return any(_subclass_of_any(interp, sub, item) for item in cls)
-        if cls is interp.object_class:
-            return True
-        return interp.issubclass_(sub, cls)
+        if isinstance(cls, tuple) and not cls:
+            # CPython answers the empty tuple False before it looks at the first argument.
+            return False
+        if not _is_class_object(interp, sub):
+            raise MontyExit(EXCEPTION_CLASSES["TypeError"]("issubclass() arg 1 must be a class"))
+        return _subclass_of_any(interp, sub, cls)
 
     return issubclass_
 
 
 def _subclass_of_any(interp: Any, sub: Any, cls: Any) -> bool:
+    """One ``issubclass`` check, over a tuple or union second argument, validated as reached."""
+    from pymonty.rt.typing_rt import _GenericAlias, union_members
+
+    if isinstance(cls, tuple):
+        return any(_subclass_of_any(interp, sub, item) for item in cls)
+    members = union_members(cls)
+    if members is not None:
+        return any(_subclass_of_any(interp, sub, member) for member in members)
+    if isinstance(cls, _GenericAlias):
+        raise MontyExit(
+            EXCEPTION_CLASSES["TypeError"](
+                "issubclass() argument 2 cannot be a parameterized generic"
+            )
+        )
+    if not _is_class_object(interp, cls):
+        raise MontyExit(
+            EXCEPTION_CLASSES["TypeError"](
+                "issubclass() arg 2 must be a class, a tuple of classes, or a union"
+            )
+        )
     if cls is interp.object_class:
         return True
+    type_object = interp.builtins.get("type")
+    if sub is type_object or cls is type_object:
+        # ``type`` is the metaclass of every class object, and a class object is not a
+        # subclass of it: only ``type`` itself is, plus ``object`` above.
+        return sub is type_object and cls is type_object
     return interp.issubclass_(sub, cls)
 
 
