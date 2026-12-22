@@ -1831,7 +1831,19 @@ class Interpreter:
                 return obj.name
             if name == "__doc__":
                 return getattr(obj.cls, "__doc__", None)
-            return self.getattr_host_value(obj.cls, name)
+            try:
+                return self.getattr_host_value(obj.cls, name)
+            except MontyExit as exc:
+                # A type object names the class, never the metaclass that holds it.
+                if isinstance(
+                    exc.value, AttributeError
+                ) and "'type' object has no attribute" in str(exc.value):
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["AttributeError"](
+                            f"type object '{obj.qualified()}' has no attribute '{name}'"
+                        )
+                    ) from None
+                raise
         if isinstance(obj, SandboxModule):
             if name in obj.attrs:
                 return obj.attrs[name]
@@ -2392,14 +2404,12 @@ class Interpreter:
                     )
                 )
             if not isinstance(result, int):
-                raise MontyExit(
-                    EXCEPTION_CLASSES["TypeError"](
-                        f"'{self.type_name(value)}' object cannot be interpreted as an integer"
-                    )
-                )
+                # CPython coerces the hook's result with ``__index__``; a non-indexable one
+                # is refused in the instance's own name.
+                result = self.index_of(result)
             if result < 0:
                 raise MontyExit(EXCEPTION_CLASSES["ValueError"]("__len__() should return >= 0"))
-            return result
+            return int(result)
         try:
             return len(value)
         except MontyExit:
@@ -2435,7 +2445,8 @@ class Interpreter:
             if not isinstance(result, str):
                 raise MontyExit(
                     EXCEPTION_CLASSES["TypeError"](
-                        f"__repr__ returned non-string (type {self.type_name(result)})"
+                        f"{instance.cls.bare_name()}.__repr__() must return a str, "
+                        f"not {self.type_name(result)}"
                     )
                 )
             return result
@@ -2448,7 +2459,8 @@ class Interpreter:
             if not isinstance(result, str):
                 raise MontyExit(
                     EXCEPTION_CLASSES["TypeError"](
-                        f"__str__ returned non-string (type {self.type_name(result)})"
+                        f"{instance.cls.bare_name()}.__str__() must return a str, "
+                        f"not {self.type_name(result)}"
                     )
                 )
             return result
