@@ -498,6 +498,15 @@ def test_decimal_as_tuple_exposes_the_three_fields(monty_run: RunMonty) -> None:
     ) == (0, (1, 2, 3), -2)
 
 
+def test_decimal_format_rejects_a_non_str_spec(monty_run: RunMonty) -> None:
+    """A direct ``__format__`` call validates its spec itself; ``format()`` is core's to check."""
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run("import decimal\ndecimal.Decimal('1.5').__format__(1)")
+    error = caught.value.exception()
+    assert type(error).__name__ == "TypeError"
+    assert str(error) == "__format__() argument 1 must be str, not int"
+
+
 def test_decimal_format_checks_its_override(monty_run: RunMonty) -> None:
     """``__format__(spec, override)`` requires a dict and ignores its keys."""
     assert monty_run("import decimal\nformat(decimal.Decimal('1.5'), '.2f')") == "1.50"
@@ -566,9 +575,11 @@ def test_random_bounds_use_cpython_messages(monty_run: RunMonty) -> None:
             monty_run(f"import random\nrandom.seed(1)\n{snippet}")
         assert type(caught.value.exception()).__name__ == exc_type
         assert str(caught.value.exception()) == message
-    assert (
-        monty_run("import random\nrandom.seed(1)\n0 <= random.randint(1, 2**80) <= 2**80") is True
-    )
+    # `randint` bounds are limited to a signed 64-bit integer, unlike `randrange`
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run("import random\nrandom.seed(1)\nrandom.randint(1, 2**63)")
+    assert type(caught.value.exception()).__name__ == "OverflowError"
+    assert str(caught.value.exception()) == "Python int too large to convert to C ssize_t"
     assert monty_run("import random\nrandom.seed(1)\nrandom.randrange(2**200) < 2**200") is True
 
 
@@ -980,6 +991,38 @@ def test_importing_the_maths_seam_pulls_nothing_third_party() -> None:
     }
     assert third_party == set()
     assert len(exported) == 4
+
+
+def test_decimal_quiet_nans_and_float_operations(monty_run: RunMonty) -> None:
+    """An sNaN quiets through arithmetic and flags `InvalidOperation`."""
+    assert monty_run(
+        "import decimal\n"
+        "with decimal.localcontext() as c:\n"
+        "    c.traps[decimal.InvalidOperation] = False\n"
+        "    c.clear_flags()\n"
+        "    quiet = decimal.Decimal('sNaN') + decimal.Decimal(1)\n"
+        "    quiet_nan = quiet.is_qnan()\n"
+        "    invalid = c.flags[decimal.InvalidOperation]\n"
+        "quiet_nan, invalid"
+    ) == (True, True)
+    assert monty_run(
+        "import decimal\n"
+        "with decimal.localcontext() as c:\n"
+        "    c.clear_flags()\n"
+        "    decimal.Decimal(1.5)\n"
+        "    flagged = c.flags[decimal.FloatOperation]\n"
+        "    equal = decimal.Decimal(1.5) == 1.5\n"
+        "    ordering = c.flags[decimal.FloatOperation]\n"
+        "flagged, equal, ordering"
+    ) == (True, True, True)
+    with pytest.raises(MontyRuntimeError) as caught:
+        monty_run(
+            "import decimal\n"
+            "with decimal.localcontext() as c:\n"
+            "    c.traps[decimal.FloatOperation] = True\n"
+            "    decimal.Decimal(1.5) < 2.5"
+        )
+    assert type(caught.value.exception()).__name__ == "FloatOperation"
 
 
 def test_decimal_and_random_state_is_per_session(pool: Monty) -> None:

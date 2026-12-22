@@ -2954,7 +2954,8 @@ def _m_str(session: _DecimalSession, self_obj: Any) -> str:
 def _m_format(session: _DecimalSession, self_obj: Any, spec: Any = "", *args: Any) -> str:
     if not isinstance(spec, str):
         raise _error(
-            "TypeError", f"format() argument 2 must be str, not {session.interp.type_name(spec)}"
+            "TypeError",
+            f"__format__() argument 1 must be str, not {session.interp.type_name(spec)}",
         )
     if args:
         override = args[0]
@@ -6482,7 +6483,7 @@ class _Random:
         self._ensure_seeded()
         if k < 0:
             raise _error("ValueError", "number of bits must be non-negative")
-        if k >= 2**64:
+        if k >= 2**63:
             raise _error("OverflowError", "Python int too large for C uint64_t")
         bits = 0
         shift = 0
@@ -6547,6 +6548,9 @@ class _Random:
     def randint(self, a: Any, b: Any) -> int:
         start = _random_index(self.interp, a)
         stop = _random_index(self.interp, b)
+        for bound in (start, stop):
+            if not -(2**63) <= bound < 2**63:
+                raise _error("OverflowError", "Python int too large to convert to C ssize_t")
         if stop < start:
             raise _error("ValueError", f"empty range in randint({start}, {stop})")
         return start + self._randbelow(stop - start + 1)
