@@ -1496,6 +1496,91 @@ def test_vendored_modules_expose_no_host_objects(monty_run: RunMonty):
 
 
 # ---------------------------------------------------------------------------
+# the vendored sources under the mount-aware io / os / pathlib (P3)
+# ---------------------------------------------------------------------------
+
+#: What each module of the seam pulls in besides itself, read off a session's ``sys.modules``.
+#: Only ``fnmatch`` reaches a filesystem-aware module at all, and it reaches ``os``/``posixpath``
+#: for ``os.path.normcase`` alone — no vendored source imports ``io`` or ``pathlib``.
+VENDORED_DEPENDENCIES = {
+    "re": {"re"},
+    "string": {"string"},
+    "textwrap": {"re", "textwrap"},
+    "unicodedata": {"unicodedata"},
+    "html": {"_markupbase", "html", "html.entities", "html.parser", "re"},
+    "html.parser": {"_markupbase", "html", "html.entities", "html.parser", "re"},
+    "difflib": {"collections", "difflib", "heapq", "types"},
+    "fnmatch": {"fnmatch", "functools", "itertools", "os", "posixpath", "re"},
+}
+
+
+@pytest.mark.parametrize(("module", "expected"), sorted(VENDORED_DEPENDENCIES.items()))
+def test_vendored_module_imports_match_their_sources(monty_run: RunMonty, module, expected):
+    """A vendored source imports what its own file imports, and nothing more.
+
+    The reference compiles these from ``stdlib/Lib``, so their imports are frozen here: a host
+    module growing a dependency (say ``textwrap`` reaching ``io``) fails this rather than passing
+    unnoticed.
+    """
+    loaded = set(monty_run(script(f"import {module}", "import sys", "sorted(sys.modules)")))
+    loaded -= {"sys", "__main__", "builtins"}
+    assert loaded == expected
+
+
+def _mounted(session: MontySession) -> None:
+    """Install the reference harness's ``/mnt`` mount, as the core hook does for a checkout."""
+    from pymonty.rt import fs as vfs
+
+    session.feed_run("pass")
+    session._interp.fs = vfs.VirtualFS([vfs.Mount("/mnt", vfs.OVERLAY)], cwd="/mnt")
+
+
+def test_fnmatch_takes_paths_from_the_virtual_filesystem(session: MontySession):
+    """``fnmatch__module``'s ``pathlib`` block: names and patterns both go through ``os.fspath``.
+
+    ``fnmatch()`` converts with ``os.path.normcase`` (which accepts a ``Path``), while
+    ``fnmatchcase()`` hands the object straight to the matcher — hence the two wordings.
+    """
+    _mounted(session)
+    code = script(
+        "from pathlib import Path",
+        "import fnmatch",
+        "(",
+        "    str(Path('/mnt') / 'a.py'),",
+        "    fnmatch.fnmatch(Path('/mnt/a.py'), '*.py'),",
+        "    fnmatch.fnmatch('a.py', Path('*.py')),",
+        "    fnmatch.filter(['a.py'], Path('*.py')),",
+        ")",
+    )
+    assert session.feed_run(code) == ("/mnt/a.py", True, True, ["a.py"])
+    fails = script(
+        "from pathlib import Path", "import fnmatch", "fnmatch.fnmatchcase(Path('a'), '*')"
+    )
+    with pytest.raises(MontyRuntimeError) as caught:
+        session.feed_run(fails)
+    assert caught.value.exc_type == "TypeError"
+    assert "expected string or bytes-like object, got 'PosixPath'" in str(caught.value)
+
+
+def test_vendored_modules_work_inside_a_mounted_session(session: MontySession):
+    """A session with a mount installed imports and runs the whole seam unchanged."""
+    _mounted(session)
+    code = script(
+        "import difflib",
+        "import html",
+        "import string",
+        "import textwrap",
+        "from html.parser import HTMLParser",
+        "(",
+        "    string.capwords('a b'), textwrap.wrap('one two three', 7),",
+        "    difflib.SequenceMatcher(None, 'ab', 'b').ratio(), html.unescape('&lt;a&gt;'),",
+        "    HTMLParser().convert_charrefs,",
+        ")",
+    )
+    assert session.feed_run(code) == ("A B", ["one two", "three"], 0.6666666666666666, "<a>", True)
+
+
+# ---------------------------------------------------------------------------
 # the seam pulls in nothing third-party
 # ---------------------------------------------------------------------------
 
