@@ -540,6 +540,10 @@ def _make_eq(interp: Any, cls: SandboxClass, fields: list[Any]) -> Any:
     namespace: dict[str, Any] = {}
 
     def dc_eq(instance: Any, other: Any) -> Any:
+        # A field may hold the class itself (``__class__``): a class is not an instance, so the
+        # generated equality refuses it and the operator falls back to identity.
+        if not isinstance(instance, SandboxInstance):
+            return NotImplemented
         if not isinstance(other, SandboxInstance) or other.cls is not cls:
             return NotImplemented
         for item in fields:
