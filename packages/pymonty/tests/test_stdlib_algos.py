@@ -1045,6 +1045,91 @@ assert R._fields == ('x', '_1', '_2')
     )
 
 
+def test_namedtuple_match_args(monty_run: RunMonty) -> None:
+    run(
+        monty_run,
+        """
+from collections import namedtuple
+
+Coord = namedtuple('Coord', 'lat lon')
+# CPython's namedtuple sets __match_args__ to its field tuple, on the class and through an
+# instance, so a class pattern can destructure positionally.
+assert Coord.__match_args__ == ('lat', 'lon')
+assert Coord(1, 2).__match_args__ == ('lat', 'lon')
+
+match Coord(1.0, 2.0):
+    case Coord(lat, lon):
+        pass
+assert (lat, lon) == (1.0, 2.0)
+
+match Coord(1.0, 2.0):
+    case Coord(lon=lon):
+        pass
+assert lon == 2.0
+
+match Coord(1.0, 2.0):
+    case [lat, lon]:
+        kind = 'namedtuple is a sequence'
+assert kind == 'namedtuple is a sequence'
+assert namedtuple('One', 'a').__match_args__ == ('a',)
+""",
+    )
+
+
+def test_namedtuple_generated_helpers(monty_run: RunMonty) -> None:
+    run(
+        monty_run,
+        """
+from collections import namedtuple
+
+Tri = namedtuple('Tri', 'a b c')
+tri = Tri(1, 2, 3)
+assert tri.__getnewargs__() == (1, 2, 3)
+assert type(tri.__getnewargs__()) is tuple
+assert namedtuple('One', 'a')(7).__getnewargs__() == (7,)
+try:
+    Tri._make([1, 2])
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == 'Expected 3 arguments, got 2', str(exc)
+try:
+    tri._replace(**{'unknown_field': 1})
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "Got unexpected field names: ['unknown_field']", str(exc)
+# `str()` coerces the typename before it is validated
+class Named:
+    def __str__(self):
+        return 'Weird'
+
+
+assert namedtuple(Named(), ['a']).__name__ == 'Weird'
+for typename in ('1bad', 'class'):
+    try:
+        namedtuple(typename, ['a'])
+        assert False, typename
+    except ValueError as exc:
+        assert 'Type names and field names' in str(exc), str(exc)
+try:
+    namedtuple(123, ['a'])
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == "Type names and field names must be valid identifiers: '123'", str(exc)
+try:
+    namedtuple('E', 5)
+    assert False, 'expected TypeError'
+except TypeError:
+    pass
+# a namedtuple unpacks as a sequence, so the size error names both counts
+try:
+    (only,) = tri
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == 'too many values to unpack (expected 1, got 3)', str(exc)
+""",
+    )
+
+
 def test_namedtuple_refusals(monty_run: RunMonty) -> None:
     raises(
         monty_run,

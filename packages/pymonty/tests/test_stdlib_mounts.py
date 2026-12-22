@@ -334,6 +334,477 @@ def test_pathlib_open_matches_open(mounted: Any) -> None:
     assert exc_info.value.exc_type == "ValueError"
 
 
+def test_path_walk_yields_each_directory_once_top_down(mounted: Any) -> None:
+    assert mounted.feed_run("[(str(path), dirs, files) for path, dirs, files in root.walk()]") == [
+        ("/mnt", ["subdir"], ["data.bin", "empty.txt", "hello.txt", "readonly.txt"]),
+        ("/mnt/subdir", ["deep"], ["nested.txt"]),
+        ("/mnt/subdir/deep", [], ["file.txt"]),
+    ]
+
+
+def test_path_walk_is_a_generator_of_paths(mounted: Any) -> None:
+    """The iterator is its own ``__iter__``, is typed ``generator``, and stops once."""
+    assert mounted.feed_run(
+        "walker = root.walk()\n"
+        "first = walker.__next__()\n"
+        "rest = list(walker)\n"
+        "(walker.__iter__() is walker, type(walker).__name__, "
+        "repr(walker).startswith('<generator object Path.walk at 0x'), "
+        "isinstance(first[0], Path), str(first[0]), len(rest), next(walker, None) is None)"
+    ) == (True, "generator", True, True, "/mnt", 2, True)
+
+
+def test_path_walk_bottom_up_yields_children_before_their_parent(mounted: Any) -> None:
+    assert mounted.feed_run("[str(path) for path, _, _ in root.walk(top_down=False)]") == [
+        "/mnt/subdir/deep",
+        "/mnt/subdir",
+        "/mnt",
+    ]
+
+
+def test_path_walk_pruning_reads_dirnames_back(mounted: Any) -> None:
+    """Pruning the yielded ``dirnames`` is what the next step descends into, as in CPython."""
+    assert mounted.feed_run(
+        "seen = []\n"
+        "for path, dirs, files in root.walk():\n"
+        "    seen.append(str(path))\n"
+        "    dirs.remove('subdir')\n"
+        "seen"
+    ) == ["/mnt"]
+    assert mounted.feed_run(
+        "seen = []\n"
+        "for path, dirs, files in root.walk():\n"
+        "    seen.append(str(path))\n"
+        "    if str(path) == '/mnt':\n"
+        "        dirs.clear()\n"
+        "        dirs.append('./subdir')\n"
+        "seen"
+    ) == ["/mnt", "/mnt/subdir", "/mnt/subdir/deep"]
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("for path, dirs, files in root.walk():\n    dirs[:] = [1]")
+    assert exc_info.value.exc_type == "TypeError"
+    assert str(exc_info.value) == 'TypeError: can only concatenate str (not "int") to str'
+
+
+def test_path_walk_reports_listing_errors_to_on_error(mounted: Any) -> None:
+    assert mounted.feed_run(
+        "seen = []\n"
+        "list((root / 'nope').walk(on_error=seen.append))\n"
+        "[(type(e).__name__, str(e)) for e in seen]"
+    ) == [("FileNotFoundError", "[Errno 2] No such file or directory: '/mnt/nope'")]
+    # A name added to `dirnames` is looked up in the scan; one that is not a directory there
+    # is reported with the spelling the walk would have yielded.
+    assert mounted.feed_run(
+        "seen = []\n"
+        "for path, dirs, files in root.walk(on_error=seen.append):\n"
+        "    if str(path) == '/mnt':\n"
+        "        dirs[:] = ['subdir', 'hello.txt', 'nope']\n"
+        "[(type(e).__name__, str(e)) for e in seen]"
+    ) == [
+        ("NotADirectoryError", "[Errno 20] Not a directory: '/mnt/hello.txt'"),
+        ("FileNotFoundError", "[Errno 2] No such file or directory: '/mnt/nope'"),
+    ]
+    # With no `on_error` the reference drops the error and the walk answers nothing
+    # (`ScanEffect::absorbs` in `crates/monty/src/types/dir_scan.rs`).
+    assert mounted.feed_run("list((root / 'nope').walk())") == []
+
+
+def test_path_walk_refuses_reentry_from_on_error(mounted: Any) -> None:
+    """A step is in progress while ``on_error`` runs, as on a running generator."""
+    assert mounted.feed_run(
+        "seen = []\n"
+        "def err(error):\n"
+        "    seen.append(type(error).__name__)\n"
+        "    try:\n"
+        "        next(walker)\n"
+        "    except ValueError as reentry:\n"
+        "        seen.append(str(reentry))\n"
+        "walker = root.walk(on_error=err)\n"
+        "first = next(walker)\n"
+        "first[1][:] = ['nope']\n"
+        "next(walker, None)\n"
+        "seen"
+    ) == ["FileNotFoundError", "generator already executing"]
+
+
+def test_path_walk_names_its_arguments_as_the_reference_does(mounted: Any) -> None:
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("root.walk(foo=1)")
+    assert str(exc_info.value) == "TypeError: Path.walk() got an unexpected keyword argument 'foo'"
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("root.walk(1, 2, 3, 4)")
+    assert (
+        str(exc_info.value)
+        == "TypeError: Path.walk() takes from 1 to 4 positional arguments but 5 were given"
+    )
+
+
+def test_path_glob_matches_wildcards_and_classes(mounted: Any) -> None:
+    """`*`, `?` and `[...]` match one segment; hidden files are not special."""
+    globbed = "sorted(p.name for p in root.glob({}))"
+    assert mounted.feed_run(globbed.format("'*.txt'")) == [
+        "empty.txt",
+        "hello.txt",
+        "readonly.txt",
+    ]
+    assert mounted.feed_run(globbed.format("'[eh]*.txt'")) == ["empty.txt", "hello.txt"]
+    assert mounted.feed_run(globbed.format("'[!eh]*.txt'")) == ["readonly.txt"]
+    assert mounted.feed_run(globbed.format("'?mpty.*'")) == ["empty.txt"]
+    assert mounted.feed_run(globbed.format("'*.TXT'")) == []
+    assert mounted.feed_run(globbed.format("'*.TXT', case_sensitive=False")) == [
+        "empty.txt",
+        "hello.txt",
+        "readonly.txt",
+    ]
+    assert mounted.feed_run(globbed.format("'HELLO.TXT', case_sensitive=False")) == ["hello.txt"]
+
+
+def test_path_glob_nests_and_a_trailing_slash_selects_directories(mounted: Any) -> None:
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('*/'))") == ["/mnt/subdir"]
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('subdir/*'))") == [
+        "/mnt/subdir/deep",
+        "/mnt/subdir/nested.txt",
+    ]
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('*/*/*'))") == [
+        "/mnt/subdir/deep/file.txt"
+    ]
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('*/*/'))") == ["/mnt/subdir/deep"]
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('subdir/deep/file.txt'))") == [
+        "/mnt/subdir/deep/file.txt"
+    ]
+    # A trailing slash asks for a directory, so a file of that name matches nothing.
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('hello.txt/'))") == []
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('subdir/'))") == ["/mnt/subdir"]
+
+
+def test_path_glob_recurses_with_a_double_star(mounted: Any) -> None:
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('**/'))") == [
+        "/mnt",
+        "/mnt/subdir",
+        "/mnt/subdir/deep",
+    ]
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('**/*.txt'))") == [
+        "/mnt/empty.txt",
+        "/mnt/hello.txt",
+        "/mnt/readonly.txt",
+        "/mnt/subdir/deep/file.txt",
+        "/mnt/subdir/nested.txt",
+    ]
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('subdir/**'))") == [
+        "/mnt/subdir",
+        "/mnt/subdir/deep",
+        "/mnt/subdir/deep/file.txt",
+        "/mnt/subdir/nested.txt",
+    ]
+    assert mounted.feed_run("sorted(p.name for p in root.rglob('*.txt'))") == [
+        "empty.txt",
+        "file.txt",
+        "hello.txt",
+        "nested.txt",
+        "readonly.txt",
+    ]
+    assert mounted.feed_run("sorted(str(p) for p in root.rglob('deep'))") == ["/mnt/subdir/deep"]
+
+
+def test_path_glob_keeps_the_receivers_spelling(mounted: Any) -> None:
+    """A leading `..` matches through the filesystem and keeps its spelling in the result."""
+    assert mounted.feed_run("sorted(str(p) for p in root.glob('subdir/../hello.txt'))") == [
+        "/mnt/subdir/../hello.txt"
+    ]
+    assert mounted.feed_run("sorted(str(p) for p in (root / 'subdir').glob('../*.bin'))") == [
+        "/mnt/subdir/../data.bin"
+    ]
+    assert mounted.feed_run("sorted(p.name for p in (root / 'subdir').glob('*'))") == [
+        "deep",
+        "nested.txt",
+    ]
+    assert mounted.feed_run("next(root.glob('hello.*')) == root / 'hello.txt'") is True
+
+
+def test_path_glob_is_a_list_iterator_of_paths(mounted: Any) -> None:
+    """`docs/limitations/pathlib.md`: not lazy, and typed `list_iterator`."""
+    assert mounted.feed_run(
+        "matches = root.glob('*')\n"
+        "(type(matches).__name__, matches.__iter__() is matches, "
+        "all(isinstance(p, Path) for p in matches))"
+    ) == ("list_iterator", True, True)
+
+
+def test_path_glob_refuses_the_patterns_the_reference_refuses(mounted: Any) -> None:
+    for pattern, expected in (
+        ("''", "ValueError: Unacceptable pattern: ''"),
+        ("'./'", "ValueError: Unacceptable pattern: './'"),
+        ("'/abs'", "NotImplementedError: Non-relative patterns are unsupported"),
+        (
+            "1",
+            "TypeError: _path_splitroot_ex: path should be string, bytes or os.PathLike, not int",
+        ),
+        ("b'*'", "TypeError: a bytes-like object is required, not 'str'"),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            mounted.feed_run(f"root.glob({pattern})")
+        assert str(exc_info.value) == expected, pattern
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("root.rglob('/abs')")
+    assert str(exc_info.value) == "NotImplementedError: Non-relative patterns are unsupported"
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("root.glob('*', foo=1)")
+    assert str(exc_info.value) == "TypeError: Path.glob() got an unexpected keyword argument 'foo'"
+
+
+def test_path_glob_never_crosses_out_of_the_mounts() -> None:
+    """A pattern cannot name a path no mount covers, and never descends into a sibling mount."""
+    with Monty() as pool, pool.checkout() as session:
+        session.feed_run("pass")
+        session._interp.fs = vfs.VirtualFS(
+            [
+                vfs.Mount("/mnt", vfs.OVERLAY, tree=_mnt_tree()),
+                vfs.Mount("/data", vfs.OVERLAY, tree=_mnt_tree()),
+            ],
+            cwd="/mnt",
+        )
+        session.feed_run("from pathlib import Path\nroot = Path('/mnt')")
+        assert session.feed_run("sorted(str(p) for p in root.glob('**'))") == [
+            "/mnt",
+            "/mnt/data.bin",
+            "/mnt/empty.txt",
+            "/mnt/hello.txt",
+            "/mnt/readonly.txt",
+            "/mnt/subdir",
+            "/mnt/subdir/deep",
+            "/mnt/subdir/deep/file.txt",
+            "/mnt/subdir/nested.txt",
+        ]
+        # `..` out of the mount reaches the virtual root, which no mount covers.
+        assert session.feed_run("list(root.glob('../*'))") == []
+        assert session.feed_run("list((root / 'subdir').glob('../../*'))") == []
+
+
+def test_path_methods_name_themselves_as_the_reference_does(mounted: Any) -> None:
+    """CPython's binding errors spell the sandbox class, so `mkdir` must not read `_PathBase`."""
+    for call, expected in (
+        (
+            "root.mkdir(0o777, False, False, 'extra')",
+            "TypeError: Path.mkdir() takes from 1 to 4 positional arguments but 5 were given",
+        ),
+        (
+            "root.mkdir(bogus=True)",
+            "TypeError: Path.mkdir() got an unexpected keyword argument 'bogus'",
+        ),
+        (
+            "root.mkdir(0o777, True, parents=False)",
+            "TypeError: Path.mkdir() got multiple values for argument 'parents'",
+        ),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            mounted.feed_run(call)
+        assert str(exc_info.value) == expected, call
+
+
+def test_path_write_and_rename_name_the_argument_or_both_paths(mounted: Any) -> None:
+    """`write_text`'s type check and `rename`'s errors carry CPython's own wordings."""
+    for call, expected in (
+        ("(root / 'hello.txt').write_text(123)", "TypeError: data must be str, not int"),
+        (
+            "(root / 'hello.txt').write_bytes(123)",
+            "TypeError: memoryview: a bytes-like object is required, not 'int'",
+        ),
+        (
+            "(root / 'nope.txt').rename(root / 'new.txt')",
+            "FileNotFoundError: [Errno 2] No such file or directory: "
+            "'/mnt/nope.txt' -> '/mnt/new.txt'",
+        ),
+        (
+            "(root / 'missing' / 'child').mkdir()",
+            "FileNotFoundError: [Errno 2] No such file or directory: '/mnt/missing/child'",
+        ),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            mounted.feed_run(call)
+        assert str(exc_info.value) == expected, call
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run(
+            "(root / 'from_dir').mkdir()\n"
+            "(root / 'from_dir' / 'moved.txt').write_text('x')\n"
+            "(root / 'to_dir').mkdir()\n"
+            "(root / 'to_dir' / 'existing.txt').write_text('x')\n"
+            "(root / 'from_dir').rename(root / 'to_dir')"
+        )
+    assert str(exc_info.value) == (
+        "OSError: [Errno 39] Directory not empty: '/mnt/from_dir' -> '/mnt/to_dir'"
+    )
+
+
+def test_os_scandir_lists_one_directory(mounted: Any) -> None:
+    assert mounted.feed_run(
+        "import os\n[(entry.name, entry.path) for entry in os.scandir(root / 'subdir')]"
+    ) == [("deep", "/mnt/subdir/deep"), ("nested.txt", "/mnt/subdir/nested.txt")]
+    assert mounted.feed_run(
+        "import os\nsorted(entry.path for entry in os.scandir('/mnt/subdir/'))"
+    ) == ["/mnt/subdir/deep", "/mnt/subdir/nested.txt"]
+
+
+def test_os_scandir_is_a_one_pass_closable_iterator(mounted: Any) -> None:
+    assert (
+        mounted.feed_run(
+            "import os\n"
+            "it = os.scandir(root)\n"
+            "first = next(it).name\n"
+            "type(it).__name__\n"
+            "it.__iter__() is it"
+        )
+        is True
+    )
+    assert mounted.feed_run(
+        "import os\n"
+        "it = os.scandir(root)\n"
+        "next(it)\n"
+        "it.close()\n"
+        "(list(it), os.scandir('/mnt/subdir').__iter__() is not None)"
+    ) == ([], True)
+    # The listing was read when the call ran, so a file made while iterating is not seen.
+    assert mounted.feed_run(
+        "import os\n"
+        "it = os.scandir(root)\n"
+        "(root / 'during.txt').write_text('x')\n"
+        "sorted(entry.name for entry in it)"
+    ) == ["data.bin", "empty.txt", "hello.txt", "readonly.txt", "subdir"]
+    assert mounted.feed_run(
+        "import os\n"
+        "with os.scandir('/mnt/subdir') as it:\n"
+        "    inside = sorted(entry.name for entry in it)\n"
+        "(inside, list(it))"
+    ) == (["deep", "nested.txt"], [])
+
+
+def test_dir_entry_answers_from_the_scan(mounted: Any) -> None:
+    assert mounted.feed_run(
+        "import os\n"
+        "entries = {entry.name: entry for entry in os.scandir(root)}\n"
+        "hello = entries['hello.txt']\n"
+        "(type(hello).__name__, repr(hello), hello.path, hello.is_file(), hello.is_dir(), "
+        "hello.is_symlink(), hello.is_junction(), hello.is_file(follow_symlinks=False), "
+        "entries['subdir'].is_dir(), entries['subdir'].is_file())"
+    ) == (
+        "DirEntry",
+        "<DirEntry 'hello.txt'>",
+        "/mnt/hello.txt",
+        True,
+        False,
+        False,
+        False,
+        True,
+        True,
+        False,
+    )
+    assert mounted.feed_run(
+        "import os\n"
+        "entries = {entry.name: entry for entry in os.scandir(root)}\n"
+        "hello = entries['hello.txt']\n"
+        "(hello.stat().st_size, {hello: 1}[hello], len({hello, entries['subdir'], hello}))"
+    ) == (12, 1, 2)
+
+
+def test_dir_entry_is_read_only_and_path_like(mounted: Any) -> None:
+    assert mounted.feed_run(
+        "import os\n"
+        "hello = next(entry for entry in os.scandir(root) if entry.name == 'hello.txt')\n"
+        "(os.fspath(hello), Path(hello) == root / 'hello.txt', "
+        "str((root / 'subdir' / 'nested.txt').relative_to("
+        "[entry for entry in os.scandir(root) if entry.name == 'subdir'][0])))"
+    ) == ("/mnt/hello.txt", True, "nested.txt")
+    for call, expected in (
+        ("hello.name = 'x'", "AttributeError: readonly attribute"),
+        ("hello.foo", "AttributeError: 'posix.DirEntry' object has no attribute 'foo'"),
+        ("hello.inode()", "AttributeError: 'posix.DirEntry' object has no attribute 'inode'"),
+        ("(root / 'new.txt').write_text(hello)", "TypeError: data must be str, not DirEntry"),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            mounted.feed_run(
+                "import os\n"
+                "hello = next(entry for entry in os.scandir(root) if entry.name == 'hello.txt')\n"
+                f"{call}"
+            )
+        assert str(exc_info.value) == expected, call
+
+
+def test_os_scandir_argument_and_listing_errors(mounted: Any) -> None:
+    for call, expected in (
+        (
+            "os.scandir(1.5)",
+            "TypeError: scandir: path should be string, bytes, os.PathLike, integer or None, "
+            "not float",
+        ),
+        ("os.scandir('a', 'b')", "TypeError: scandir() takes at most 1 argument (2 given)"),
+        ("hello.is_dir(True)", "TypeError: is_dir() takes no positional arguments"),
+        ("hello.is_dir(x=1)", "TypeError: is_dir() got an unexpected keyword argument 'x'"),
+        (
+            "os.scandir(root / 'hello.txt')",
+            "NotADirectoryError: [Errno 20] Not a directory: '/mnt/hello.txt'",
+        ),
+        (
+            "os.scandir(root / 'nope')",
+            "FileNotFoundError: [Errno 2] No such file or directory: '/mnt/nope'",
+        ),
+        ("os.scandir('')", "FileNotFoundError: [Errno 2] No such file or directory: ''"),
+    ):
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            mounted.feed_run(
+                "import os\n"
+                "hello = next(entry for entry in os.scandir(root) if entry.name == 'hello.txt')\n"
+                f"{call}"
+            )
+        assert str(exc_info.value) == expected, call
+
+
+def test_os_scandir_stops_at_the_mount_it_lists() -> None:
+    """A scan lists only the directory it was given, and only through the mounts."""
+    with Monty() as pool, pool.checkout() as session:
+        session.feed_run("pass")
+        session._interp.fs = vfs.VirtualFS(
+            [
+                vfs.Mount("/mnt", vfs.OVERLAY, tree=_mnt_tree()),
+                vfs.Mount("/data", vfs.OVERLAY, tree=_virtual_tree()),
+            ],
+            cwd="/mnt",
+        )
+        session.feed_run("import os\nfrom pathlib import Path\nroot = Path('/mnt')")
+        assert session.feed_run("sorted(entry.name for entry in os.scandir('/mnt'))") == [
+            "data.bin",
+            "empty.txt",
+            "hello.txt",
+            "readonly.txt",
+            "subdir",
+        ]
+        # The second mount lists its own tree, never the first's.
+        assert session.feed_run("sorted(entry.name for entry in os.scandir('/data'))") == [
+            "data.bin",
+            "empty.txt",
+            "file.txt",
+            "readonly.txt",
+            "subdir",
+        ]
+        with pytest.raises(MontyRuntimeError) as exc_info:
+            session.feed_run("list(os.scandir('/nope'))")
+        assert exc_info.value.exc_type == "PermissionError"
+
+
+def test_os_walk_yields_the_callers_spelling(mounted: Any) -> None:
+    """``os.walk`` keeps ``os.path.join`` spellings and yields strings, not ``Path`` objects."""
+    assert mounted.feed_run("import os\n[(top, dirs) for top, dirs, _ in os.walk('.')]") == [
+        (".", ["subdir"]),
+        ("./subdir", ["deep"]),
+        ("./subdir/deep", []),
+    ]
+    assert mounted.feed_run(
+        "import os\nwalker = os.walk('/mnt')\n"
+        "(walker.__iter__() is walker, repr(walker).startswith('<generator object walk at 0x'))"
+    ) == (True, True)
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        mounted.feed_run("import os\nos.walk('/mnt', foo=1)")
+    assert str(exc_info.value) == "TypeError: walk() got an unexpected keyword argument 'foo'"
+
+
 def test_read_only_mounts_refuse_writes_through_the_modules(mounted_read_only: Any) -> None:
     for call in (
         "import io\nio.open('/ro/x.txt', 'w')",

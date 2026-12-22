@@ -116,15 +116,53 @@ def _children(source: Any) -> list[tuple[int, Any]]:
     return [(_ITEM, child) for child in source]
 
 
+def _leaf_conversion(store: Any) -> Any:
+    """The import walk's leaf hook: a nested wrapper becomes a sandbox instance."""
+    from pymonty.rt.hostobjects import ClassInstance, ClassType
+
+    if store is None:
+        return None
+
+    def convert(value: Any) -> Any:
+        if isinstance(value, ClassInstance):
+            return store.import_instance(value)
+        if isinstance(value, ClassType):
+            return store.class_state(value.cls, value).native
+        return value
+
+    return convert
+
+
+def _export_leaf(store: Any) -> Any:
+    """The export walk's leaf hook: a sandbox host instance leaves as the host's own object."""
+    from pymonty.rt.hostobjects import HostInstance
+
+    if store is None:
+        return None
+
+    def convert(value: Any) -> Any:
+        if isinstance(value, HostInstance):
+            original = store.original(value)
+            return value if original is None else original
+        return value
+
+    return convert
+
+
 def _collect(
-    root: Any, refuse: Any = None, max_depth: int | None = None, placeholder: Any = None
+    root: Any,
+    refuse: Any = None,
+    max_depth: int | None = None,
+    placeholder: Any = None,
+    convert: Any = None,
 ) -> list[_Node]:
     """Walk ``root``'s container tree into nodes ordered children-first.
 
     ``refuse`` rejects a leaf for the sandbox (``None`` accepts anything). ``placeholder`` is
     looked up per container on a back edge: when it yields a string the cycle is cut to that
     placeholder, and when it is ``None`` the edge raises ``ValueError('Circular reference
-    detected')``. A container past ``max_depth`` becomes ``'<deeply nested>'``.
+    detected')``. A container past ``max_depth`` becomes ``'<deeply nested>'``. ``convert`` maps
+    a child before it is classified, which is what carries host-object wrappers both ways.
     """
     nodes: dict[int, _Node] = {}
     order: list[_Node] = []
@@ -144,6 +182,8 @@ def _collect(
             continue
         stack.append((source, node, children, index + 1))
         kind, child = children[index]
+        if convert is not None:
+            child = convert(child)
         if not isinstance(child, _CONTAINERS):
             if refuse is not None:
                 refuse(child)
@@ -235,23 +275,38 @@ def _refuse_leaf(value: object) -> None:
         return
     if isinstance(value, _SCALARS):
         return
+    from pymonty.rt.hostobjects import ClassInstance, ClassType, HostInstance
+
+    if isinstance(value, ClassInstance | ClassType | HostInstance):
+        return
     raise _unconvertible(value)
 
 
-def import_result(value: object) -> Any:
+def import_result(value: object, store: Any = None) -> Any:
     """The sandbox copy of one host-function result.
 
     Raises ``TypeError`` for a value Monty cannot represent and ``ValueError`` for a cycle; the
-    caller turns either into an exception the snippet can catch.
+    caller turns either into an exception the snippet can catch. ``store`` is the session's
+    host-object table, which turns a ``ClassInstance``/``ClassType`` wrapper into a sandbox value.
     """
-    if not isinstance(value, _CONTAINERS):
+    from pymonty.rt.hostobjects import ClassInstance, ClassType, HostInstance
+
+    if isinstance(value, ClassInstance):
+        if store is None:
+            raise _unconvertible(value.value)
+        return store.import_instance(value)
+    if isinstance(value, ClassType):
+        if store is None:
+            raise _unconvertible(value.cls)
+        return store.class_state(value.cls, value).native
+    if isinstance(value, HostInstance) or not isinstance(value, _CONTAINERS):
         _refuse_leaf(value)
         return value
-    order = _collect(value, refuse=_refuse_leaf)
+    order = _collect(value, refuse=_refuse_leaf, convert=_leaf_conversion(store))
     return _materialise(order)
 
 
-def import_lookup_value(value: object) -> Any:
+def import_lookup_value(value: object, store: Any = None) -> Any:
     """The sandbox binding of a non-callable ``external_lookup`` entry.
 
     A lookup value the sandbox cannot model fails host-side (``MontyConversionError``), because
@@ -260,7 +315,7 @@ def import_lookup_value(value: object) -> Any:
     from pymonty.errors import MontyConversionError
 
     try:
-        return import_result(value)
+        return import_result(value, store)
     except TypeError as exc:
         raise MontyConversionError(str(exc)) from None
 
@@ -269,7 +324,7 @@ def import_lookup_value(value: object) -> Any:
 
 
 def export_arguments(
-    args: tuple[Any, ...], kwargs: dict[str, Any]
+    args: tuple[Any, ...], kwargs: dict[str, Any], store: Any = None
 ) -> tuple[tuple[Any, ...], dict[str, Any]]:
     """Copy one call's arguments out for the host, sharing objects the snippet shared.
 
@@ -278,7 +333,9 @@ def export_arguments(
     does.
     """
     message = [list(args), [dict(kwargs)]]
-    order = _collect(message, max_depth=MAX_EXPORT_DEPTH, placeholder=_placeholder)
+    order = _collect(
+        message, max_depth=MAX_EXPORT_DEPTH, placeholder=_placeholder, convert=_export_leaf(store)
+    )
     built = _materialise(order)
     if not isinstance(built, list):
         return tuple(args), dict(kwargs)

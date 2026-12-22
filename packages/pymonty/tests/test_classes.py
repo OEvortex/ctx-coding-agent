@@ -335,7 +335,7 @@ def test_super_argument_errors(monty_run: RunMonty):
     """CPython's messages for a bad class, a mismatched receiver and the zero-arg form."""
     cases = [
         ("super(1, 2)", "TypeError: super() argument 1 must be a type, not int"),
-        ("super(1, (), ())", "TypeError: super() takes at most 2 arguments (3 given)"),
+        ("super(1, (), ())", "TypeError: super() expected at most 2 arguments, got 3"),
         ("super(object, x=1)", "TypeError: super() takes no keyword arguments"),
         ("super()", "RuntimeError: super(): no arguments"),
         (
@@ -676,6 +676,57 @@ def probe(raw):
     )
 
 
+def test_type_object_introspection(monty_run: RunMonty):
+    """``mro``/``__mro__``/``__bases__`` read the same on sandbox and native type objects."""
+    code = """
+from collections import defaultdict
+from datetime import date, datetime
+
+
+class A:
+    pass
+
+
+class B(A):
+    pass
+
+
+try:
+    B.mro(1)
+except TypeError as exc:
+    refusal = str(exc)
+
+(
+    type.mro(type) == [type, object],
+    type.mro(B) == [B, A, object],
+    B.__mro__ == (B, A, object),
+    A.__bases__ == (object,),
+    int.__bases__ == (object,),
+    int.mro() == [int, object],
+    object.__bases__ == (),
+    object.__mro__ == (object,),
+    defaultdict.__bases__ == (dict,),
+    [klass.__name__ for klass in defaultdict.__mro__],
+    datetime.__bases__ == (date,),
+    refusal,
+)
+"""
+    assert monty_run(code) == (
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
+        True,
+        ["defaultdict", "dict", "object"],
+        True,
+        "B.mro() takes no arguments (1 given)",
+    )
+
+
 def test_truth_hooks_bind_like_cpython(monty_run: RunMonty):
     """truthiness.rs binds a hook before calling it and reads a binding's refusal as absent."""
     code = """
@@ -808,3 +859,69 @@ table = {plain: 'found'}
 (hash(plain) == hash(plain), table[plain], len({plain}), hash(Hashed()))
 """
     assert monty_run(code) == (True, "found", 1, 7)
+
+
+def test_special_method_descriptor_attribute_error_reaches_the_snippet(monty_run: RunMonty):
+    """A ``__get__`` that raises ``AttributeError`` reaches the snippet's own handler."""
+    code = """
+class MissingMethod:
+    def __get__(self, obj, owner):
+        raise AttributeError('lookup failed')
+
+
+class MissingLength:
+    __len__ = MissingMethod()
+
+
+class MissingBoth(MissingLength):
+    __bool__ = MissingMethod()
+
+
+def message(operation, value):
+    try:
+        operation(value)
+    except AttributeError as exc:
+        return str(exc)
+    return None
+
+
+(bool(MissingBoth()), message(bool, MissingLength()), message(len, MissingBoth()))
+"""
+    assert monty_run(code) == (True, "lookup failed", "lookup failed")
+
+
+def test_dataclass_repr_elides_cycles_and_keeps_a_declared_hash(monty_run: RunMonty):
+    """A cycle reprs with ``...``, and a body-declared ``__hash__`` survives the decorator."""
+    code = """
+from dataclasses import dataclass
+
+
+@dataclass
+class Node:
+    child: object = None
+
+
+direct = Node()
+direct.child = direct
+through_list = Node()
+through_list.child = [through_list]
+nested = Node()
+nested.child = Node()
+nested.child.child = nested
+
+
+@dataclass(frozen=True)
+class Unhashable:
+    x: int = 1
+
+    __hash__ = None
+
+
+(repr(direct), repr(through_list), repr(nested), Unhashable.__hash__ is None)
+"""
+    assert monty_run(code) == (
+        "Node(child=...)",
+        "Node(child=[...])",
+        "Node(child=Node(child=...))",
+        True,
+    )

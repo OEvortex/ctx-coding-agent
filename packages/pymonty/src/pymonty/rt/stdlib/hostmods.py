@@ -354,6 +354,12 @@ def _type_name(value: Any) -> str:
     return type(value).__name__
 
 
+def _sandbox_type_name(interp: Any, value: Any) -> str:
+    """The bare class name CPython's own messages use, never the module-qualified one."""
+    native = interp.native_classes.get(type(value))
+    return native.name if native is not None else interp.type_name(value)
+
+
 class _Stream:
     """The part of ``io.IOBase`` the two in-memory streams share."""
 
@@ -876,8 +882,172 @@ _OS_MOUNT_CALLS = (
 )
 
 
+# -- scandir ----------------------------------------------------------------
+
+
+def _dir_entry_option(name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+    """``DirEntry``'s ``follow_symlinks``: keyword-only, as the reference's clinic parses it."""
+    if args:
+        raise EXCEPTION_CLASSES["TypeError"](f"{name}() takes no positional arguments")
+    for key in kwargs:
+        if key != "follow_symlinks":
+            raise EXCEPTION_CLASSES["TypeError"](
+                f"{name}() got an unexpected keyword argument {key!r}"
+            )
+    return bool(kwargs.get("follow_symlinks", True))
+
+
+class _DirEntry:
+    """``os.DirEntry``: one entry of a scan, answering from it (``docs/limitations/os.md``).
+
+    ``is_dir``, ``is_file`` and ``is_symlink`` never reach the filesystem again; ``stat`` does.
+    ``inode()`` is not implemented, so the name is absent rather than answering a made-up number.
+    """
+
+    __slots__ = ("_fs", "_is_dir", "_is_file", "_is_symlink", "_name", "_path")
+
+    def __init__(
+        self, filesystem: Any, path: str, name: str, kind: tuple[bool, bool, bool]
+    ) -> None:
+        self._fs = filesystem
+        self._path = path
+        self._name = name
+        self._is_dir, self._is_file, self._is_symlink = kind
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def path(self) -> str:
+        return self._path
+
+    @property
+    def spelling(self) -> str:
+        """The path text, for this port's own path algebra (``Path(entry)``, ``os.fspath``)."""
+        return self._path
+
+    def is_dir(self, *args: Any, **kwargs: Any) -> bool:
+        follow = _dir_entry_option("is_dir", args, kwargs)
+        return self._is_dir and (follow or not self._is_symlink)
+
+    def is_file(self, *args: Any, **kwargs: Any) -> bool:
+        follow = _dir_entry_option("is_file", args, kwargs)
+        return self._is_file and (follow or not self._is_symlink)
+
+    def is_symlink(self) -> bool:
+        return self._is_symlink
+
+    def is_junction(self) -> bool:
+        return False
+
+    def stat(self, *args: Any, **kwargs: Any) -> Any:
+        follow = _dir_entry_option("stat", args, kwargs)
+        if not follow and self._is_symlink:
+            raise EXCEPTION_CLASSES["NotImplementedError"](
+                "stat: follow_symlinks unavailable on this platform"
+            )
+        return _stat_result(self._fs.stat(self._path))
+
+    def __fspath__(self) -> str:
+        return self._path
+
+    def __repr__(self) -> str:
+        return f"<DirEntry {self._name!r}>"
+
+
+class _ScandirIterator:
+    """``os.scandir``'s iterator: the listing read at the call, walked once, closable."""
+
+    __slots__ = ("_entries", "_position")
+
+    def __init__(self, entries: list[Any]) -> None:
+        self._entries = entries
+        self._position = 0
+
+    def __iter__(self) -> Any:
+        return self
+
+    def __next__(self) -> Any:
+        if self._position >= len(self._entries):
+            raise StopIteration
+        entry = self._entries[self._position]
+        self._position += 1
+        return entry
+
+    def close(self) -> None:
+        self._position = len(self._entries)
+
+    def __enter__(self) -> Any:
+        return self
+
+    def __exit__(self, *_exc_info: Any) -> bool:
+        self.close()
+        return False
+
+    def __repr__(self) -> str:
+        return f"<posix.ScandirIterator object at {hex(id(self))}>"
+
+
+def _scandir_argument(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    """``os.scandir``'s one argument, with CPython's own two argument errors."""
+    for key in kwargs:
+        if key != "path":
+            raise EXCEPTION_CLASSES["TypeError"](
+                f"scandir() got an unexpected keyword argument {key!r}"
+            )
+    given = len(args) + len(kwargs)
+    if given > 1:
+        raise EXCEPTION_CLASSES["TypeError"](f"scandir() takes at most 1 argument ({given} given)")
+    if args:
+        return args[0]
+    return kwargs.get("path")
+
+
+def _scandir_path(value: Any) -> str:
+    """``os.scandir``'s path: CPython's accepted types, minus ``bytes``, plus an fd refusal."""
+    if value is None:
+        return "."
+    if isinstance(value, bool | int):
+        raise EXCEPTION_CLASSES["OSError"](9, "Bad file descriptor")
+    if isinstance(value, bytes):
+        raise EXCEPTION_CLASSES["TypeError"](
+            "scandir: path should be string, os.PathLike, integer or None, not bytes"
+        )
+    try:
+        return _fspath(value)
+    except MontyExit:
+        raise EXCEPTION_CLASSES["TypeError"](
+            "scandir: path should be string, bytes, os.PathLike, integer or None, not "
+            f"{_type_name(value)}"
+        ) from None
+
+
+def _scandir(interp: Any, filesystem: Any, spelled: str) -> Any:
+    """One depth-one scan, answered by an iterator of ``DirEntry``s that need no further calls."""
+    if not spelled:
+        raise EXCEPTION_CLASSES["FileNotFoundError"](2, "No such file or directory: ''")
+    entries: list[Any] = []
+    for relative, is_dir, is_file, is_symlink in filesystem.scan(spelled, max_depth=1):
+        if not relative:
+            continue
+        entries.append(
+            _DirEntry(
+                filesystem,
+                _walk_join(spelled, relative, False),
+                relative,
+                (is_dir, is_file, is_symlink),
+            )
+        )
+    return _ScandirIterator(entries)
+
+
 def build_os(interp: Any) -> SandboxModule:
     """:func:`os` over the session's virtual filesystem; nothing here can reach the host disk."""
+
+    klass(interp, "DirEntry", _DirEntry, display="posix.DirEntry")
+    interp.mark_readonly(_DirEntry)
+    klass(interp, "ScandirIterator", _ScandirIterator, display="posix.ScandirIterator")
 
     def filesystem() -> Any:
         return vfs.session_fs(interp)
@@ -918,11 +1088,21 @@ def build_os(interp: Any) -> SandboxModule:
     def chdir(path: Any) -> None:
         filesystem().chdir(path)
 
-    def walk(
-        top: Any = ".", topdown: Any = True, onerror: Any = None, followlinks: Any = False
-    ) -> Any:
-        del onerror, followlinks
-        return _walk(filesystem(), top, bool(topdown))
+    def scandir(*args: Any, **kwargs: Any) -> Any:
+        return _scandir(interp, filesystem(), _scandir_path(_scandir_argument(args, kwargs)))
+
+    def walk(top: Any, topdown: Any = True, onerror: Any = None, followlinks: Any = False) -> Any:
+        return _start_walk(
+            interp,
+            filesystem(),
+            _walk_top(top),
+            topdown=bool(topdown),
+            onerror=onerror,
+            followlinks=bool(followlinks),
+        )
+
+    # CPython's binding error text spells the function this way, not as this closure.
+    walk.__qualname__ = "walk"
 
     attrs: dict[str, Any] = {
         "path": _path_alias(interp),
@@ -943,6 +1123,7 @@ def build_os(interp: Any) -> SandboxModule:
         "getcwd": fn("getcwd", lambda: filesystem().getcwd()),
         "getcwdb": fn("getcwdb", lambda: filesystem().getcwd().encode()),
         "listdir": fn("listdir", listdir),
+        "scandir": fn("scandir", scandir),
         "stat": fn("stat", stat),
         "mkdir": fn("mkdir", mkdir),
         "makedirs": fn("makedirs", makedirs),
@@ -964,31 +1145,609 @@ def _stat_result(report: Any) -> _Struct:
     return _struct_type("StatResult")("StatResult", vfs.STAT_FIELDS, report.values())
 
 
-def _walk(filesystem: Any, top: Any, topdown: bool) -> list[tuple[str, list[str], list[str]]]:
-    """``os.walk``: every directory under ``top`` with its file and directory names."""
-    root = filesystem.normalize(top)
-    entries = filesystem.scan(root)
-    directories = [path for path, is_dir, _file, _link in entries if is_dir]
-    result: list[tuple[str, list[str], list[str]]] = []
-    for directory in directories:
-        prefix = f"{root.rstrip('/')}/{directory}" if directory else root
-        files = sorted(
-            path[len(directory) + 1 :]
-            for path, is_dir, _file, _link in entries
-            if not is_dir
-            and (directory == "" or path.startswith(directory + "/"))
-            and "/" not in path[len(directory) + 1 :]
+def _walk_top(top: Any) -> str:
+    """``os.walk``'s ``top``: a ``str`` or the sandbox's path type, never ``bytes``."""
+    if isinstance(top, bytes):
+        raise EXCEPTION_CLASSES["TypeError"]("expected str or os.PathLike object, not bytes")
+    return _fspath(top)
+
+
+def _start_walk(
+    interp: Any,
+    filesystem: Any,
+    top: str,
+    *,
+    topdown: bool,
+    onerror: Any,
+    followlinks: bool,
+    path_type: Any = None,
+) -> Any:
+    """``os.walk()`` / ``Path.walk()``: one full scan of ``top``, answered by an iterator.
+
+    The scan happens here, so a bad ``top`` type raises at the call as the reference's does, and a
+    scan the host refused is held for the first step, where ``onerror`` can absorb it.
+    """
+    entries: Any = []
+    error: BaseException | None = None
+    if top:
+        try:
+            entries = filesystem.scan(top)
+        except Exception as failure:  # the reference defers every scan failure
+            error = failure
+    else:
+        error = EXCEPTION_CLASSES["FileNotFoundError"](2, "No such file or directory: ''")
+    return _WalkIterator(
+        interp,
+        entries,
+        top=top,
+        topdown=topdown,
+        onerror=onerror,
+        followlinks=followlinks,
+        path_type=path_type,
+        error=error,
+    )
+
+
+def _walk_entries(entries: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """One scan as a parent -> children map and a path -> kind map, both keyed by tree path."""
+    children: dict[str, Any] = {}
+    kinds: dict[str, Any] = {}
+    for relative, is_dir, is_file, is_symlink in entries:
+        kinds[relative] = (is_dir, is_file, is_symlink)
+        if relative:
+            head, _sep, name = relative.rpartition("/")
+            children.setdefault(head, []).append((name, is_dir, is_file, is_symlink))
+    return children, kinds
+
+
+def _walk_child(relative: str, name: str) -> str | None:
+    """A ``dirnames`` entry below ``relative``, normalized lexically; ``None`` leaves the tree."""
+    if name.startswith("/"):
+        return None
+    pieces = relative.split("/") if relative else []
+    for piece in name.split("/"):
+        if piece in ("", "."):
+            continue
+        if piece == "..":
+            if not pieces:
+                return None
+            pieces.pop()
+            continue
+        pieces.append(piece)
+    return "/".join(pieces)
+
+
+def _walk_join(spelled: str, name: str, path_flavor: bool) -> str:
+    """A subdirectory as the walk spells it: ``Path`` joining, or ``os.path.join``.
+
+    ``pathlib`` drops ``.`` parts, so a ``dirnames`` entry spelled ``./sub`` is yielded as
+    ``sub``, while ``..`` survives in the spelling and is only normalized for the lookup.
+    """
+    if path_flavor:
+        return _path_join(
+            [spelled, *(piece for piece in name.split("/") if piece not in ("", "."))]
         )
-        children = sorted(
-            path[len(directory) + 1 :]
-            for path, is_dir, _file, _link in entries
-            if is_dir
-            and path
-            and (directory == "" or path.startswith(directory + "/"))
-            and "/" not in path[len(directory) + 1 :]
-        )
-        result.append((prefix, children, files))
-    return result if topdown else result[::-1]
+    return f"{spelled.rstrip('/')}/{name}" if spelled else name
+
+
+def _unlistable_error(kind: Any, spelled: str) -> BaseException:
+    """The error listing an entry that is not a directory raises, as ``os.scandir`` words it."""
+    is_dir, is_file, is_symlink = kind
+    if is_symlink and not is_dir and not is_file:
+        return EXCEPTION_CLASSES["FileNotFoundError"](2, f"No such file or directory: {spelled!r}")
+    return EXCEPTION_CLASSES["NotADirectoryError"](20, f"Not a directory: {spelled!r}")
+
+
+#: What :meth:`_WalkIterator._step` answers once the walk is over.
+_WALK_DONE = object()
+
+
+class _WalkIterator:
+    """``os.walk()`` / ``Path.walk()``: CPython's walk loop run over one prefetched scan.
+
+    Every directory under ``top`` was read when the walk started, so iteration only walks that
+    snapshot: files created or removed while iterating are not seen. A top-down walk keeps the
+    ``dirnames`` list it yielded and reads it back on the next step, so pruning it
+    (``dirnames.remove(...)``, ``dirnames.clear()``) skips subdirectories, and a name added to it
+    is looked up in the snapshot normalized.
+    """
+
+    __slots__ = (
+        "_children",
+        "_error",
+        "_followlinks",
+        "_interp",
+        "_kinds",
+        "_onerror",
+        "_path_type",
+        "_pending",
+        "_running",
+        "_stack",
+        "_topdown",
+    )
+
+    def __init__(
+        self,
+        interp: Any,
+        entries: Any,
+        *,
+        top: str,
+        topdown: bool,
+        onerror: Any,
+        followlinks: bool,
+        path_type: Any,
+        error: BaseException | None,
+    ) -> None:
+        self._interp = interp
+        self._topdown = topdown
+        self._onerror = onerror
+        self._followlinks = followlinks
+        self._path_type = path_type
+        self._error = error
+        self._pending: tuple[str, str, list[str]] | None = None
+        self._running = False
+        self._children, self._kinds = _walk_entries(entries)
+        self._stack: list[tuple[Any, ...]] = [] if error is not None else [("visit", "", top)]
+
+    def __iter__(self) -> Any:
+        return self
+
+    def __repr__(self) -> str:
+        qualname = "walk" if self._path_type is None else "Path.walk"
+        return f"<generator object {qualname} at {hex(id(self))}>"
+
+    def __next__(self) -> Any:
+        if self._running:
+            raise EXCEPTION_CLASSES["ValueError"]("generator already executing")
+        self._running = True
+        try:
+            result = self._step()
+        except BaseException:
+            # An exception escaping a generator ends it, so a caught one must not leave
+            # directories for a later `next()`.
+            self._stack.clear()
+            self._pending = None
+            raise
+        finally:
+            self._running = False
+        if result is _WALK_DONE:
+            raise StopIteration
+        return result
+
+    def _step(self) -> Any:
+        while True:
+            if self._pending is not None:
+                pending, self._pending = self._pending, None
+                self._descend(pending)
+            if self._error is not None:
+                error, self._error = self._error, None
+                self._report(error)
+                continue
+            if not self._stack:
+                return _WALK_DONE
+            step = self._stack.pop()
+            if step[0] == "yield":
+                return self._yielded(step[1], step[2], step[3])
+            _kind, relative, spelled = step
+            if relative is None or relative not in self._kinds:
+                self._report(
+                    EXCEPTION_CLASSES["FileNotFoundError"](
+                        2, f"No such file or directory: {spelled!r}"
+                    )
+                )
+                continue
+            kind = self._kinds[relative]
+            if not kind[0]:
+                self._report(_unlistable_error(kind, spelled))
+                continue
+            dirnames: list[str] = []
+            filenames: list[str] = []
+            descend: list[str] = []
+            for name, is_dir, _is_file, is_symlink in self._children.get(relative, ()):
+                # `Path.walk` without `follow_symlinks` lists links to directories as files.
+                as_directory = is_dir and not (
+                    self._path_type is not None and not self._followlinks and is_symlink
+                )
+                if as_directory:
+                    dirnames.append(name)
+                    if not self._topdown and (self._followlinks or not is_symlink):
+                        descend.append(name)
+                else:
+                    filenames.append(name)
+            if self._topdown:
+                self._pending = (relative, spelled, dirnames)
+                return self._yielded(spelled, dirnames, filenames)
+            # Bottom-up: yield this directory once its subdirectories are done.
+            self._stack.append(("yield", spelled, dirnames, filenames))
+            for name in reversed(descend):
+                self._stack.append(
+                    (
+                        "visit",
+                        _walk_child(relative, name),
+                        _walk_join(spelled, name, self._path_type is not None),
+                    )
+                )
+
+    def _descend(self, pending: tuple[str, str, list[str]]) -> None:
+        """Queues the subdirectories still named in the ``dirnames`` a top-down step yielded."""
+        relative, spelled, dirnames = pending
+        names: list[str] = []
+        for item in dirnames:
+            if not isinstance(item, str):
+                raise EXCEPTION_CLASSES["TypeError"](
+                    "can only concatenate str (not "
+                    f'"{_sandbox_type_name(self._interp, item)}") to str'
+                )
+            names.append(item)
+        for name in reversed(names):
+            child = _walk_child(relative, name)
+            kind = self._kinds.get(child) if child is not None else None
+            if kind is not None and kind[2] and not self._followlinks:
+                continue
+            self._stack.append(
+                ("visit", child, _walk_join(spelled, name, self._path_type is not None))
+            )
+
+    def _yielded(self, spelled: str, dirnames: list[str], filenames: list[str]) -> Any:
+        directory = spelled if self._path_type is None else self._path_type(spelled)
+        return (directory, dirnames, filenames)
+
+    def _report(self, error: BaseException) -> None:
+        """Hands one listing error to ``onerror``, or drops it when the walk has none."""
+        if self._onerror is not None:
+            self._interp.call(self._onerror, (error,), {}, None)
+
+
+_qualify(_WalkIterator, "builtins", "generator")
+
+
+# -- glob -------------------------------------------------------------------
+
+
+def _glob_magic(part: str) -> bool:
+    """Whether a pattern part has a wildcard, as ``glob.magic_check`` asks."""
+    return any(char in part for char in "*?[")
+
+
+def _glob_special(part: str) -> bool:
+    """The parts never matched against names: a trailing slash's ``''``, and ``.``/``..``."""
+    return part in ("", ".", "..")
+
+
+def _glob_fold(char: str) -> str:
+    """Single-character lowercase, as ``re.IGNORECASE`` compares."""
+    lowered = char.lower()
+    return lowered[:1] or char
+
+
+def _glob_class(pattern: str, start: int) -> tuple[Any, int] | None:
+    """Parses a ``[...]`` class whose body starts at ``start``: ``(token, index after)``."""
+    end = start
+    if pattern[end : end + 1] == "!":
+        end += 1
+    if pattern[end : end + 1] == "]":
+        end += 1
+    while end < len(pattern) and pattern[end] != "]":
+        end += 1
+    if end >= len(pattern):
+        return None
+    body = pattern[start:end]
+    negated = body.startswith("!")
+    if negated:
+        body = body[1:]
+    items: list[tuple[str, str]] = []
+    index = 0
+    while index < len(body):
+        if body[index + 1 : index + 2] == "-" and index + 2 < len(body):
+            items.append((body[index], body[index + 2]))
+            index += 3
+        else:
+            items.append((body[index], body[index]))
+            index += 1
+    return ("class", negated, items), end + 1
+
+
+class _SegmentPattern:
+    """One path segment's ``fnmatch`` pattern: ``*``, ``?`` and ``[...]`` classes.
+
+    ``*`` backtracks, so matching costs at most pattern length x name length. A leading dot is
+    matched like any other character, as ``pathlib``'s default scheme does.
+    """
+
+    __slots__ = ("case_sensitive", "tokens")
+
+    def __init__(self, pattern: str, case_sensitive: bool) -> None:
+        self.case_sensitive = case_sensitive
+        self.tokens: list[Any] = []
+        index = 0
+        while index < len(pattern):
+            char = pattern[index]
+            index += 1
+            if char == "*":
+                if not self.tokens or self.tokens[-1][0] != "star":
+                    self.tokens.append(("star",))
+            elif char == "?":
+                self.tokens.append(("any",))
+            elif char == "[":
+                parsed = _glob_class(pattern, index)
+                if parsed is None:
+                    self.tokens.append(("char", "["))
+                else:
+                    token, index = parsed
+                    self.tokens.append(token)
+            else:
+                self.tokens.append(("char", char))
+
+    def matches(self, name: str) -> bool:
+        position = 0
+        text = 0
+        star: tuple[int, int] | None = None
+        while text < len(name):
+            char = name[text]
+            token = self.tokens[position] if position < len(self.tokens) else None
+            if token is not None and token[0] == "star":
+                star = (position, text)
+                position += 1
+            elif token is not None and self._accepts(token, char):
+                position += 1
+                text += 1
+            elif star is not None:
+                star_position, star_text = star
+                position = star_position + 1
+                text = star_text + 1
+                star = (star_position, text)
+            else:
+                return False
+        return all(token[0] == "star" for token in self.tokens[position:])
+
+    def _accepts(self, token: Any, char: str) -> bool:
+        kind = token[0]
+        if kind == "any":
+            return True
+        if kind == "char":
+            expected = token[1]
+            if expected == char:
+                return True
+            return not self.case_sensitive and _glob_fold(expected) == _glob_fold(char)
+        _tag, negated, items = token
+        folded = char if self.case_sensitive else _glob_fold(char)
+        hit = False
+        for low, high in items:
+            if not self.case_sensitive:
+                low, high = _glob_fold(low), _glob_fold(high)
+            if low <= folded <= high:
+                hit = True
+                break
+        return hit != negated
+
+
+def _glob_pattern(pattern: Any) -> str:
+    """``Path.glob``'s pattern text, with CPython's own two refusal wordings."""
+    if isinstance(pattern, _PathBase):
+        return pattern.spelling
+    if isinstance(pattern, str):
+        return pattern
+    if isinstance(pattern, bytes):
+        raise EXCEPTION_CLASSES["TypeError"]("a bytes-like object is required, not 'str'")
+    raise EXCEPTION_CLASSES["TypeError"](
+        "_path_splitroot_ex: path should be string, bytes or os.PathLike, not "
+        f"{_type_name(pattern)}"
+    )
+
+
+def _glob_parts(pattern: str) -> list[str]:
+    """The pattern's parts: empty and ``.`` parts dropped, a trailing ``/`` kept as ``''``."""
+    if pattern.startswith("/"):
+        raise EXCEPTION_CLASSES["NotImplementedError"]("Non-relative patterns are unsupported")
+    parts = [part for part in pattern.split("/") if part and part != "."]
+    if not parts:
+        raise EXCEPTION_CLASSES["ValueError"](f"Unacceptable pattern: {pattern!r}")
+    if pattern.endswith("/"):
+        parts.append("")
+    return parts
+
+
+def _glob_prefix(parts: list[str], case_sensitive: bool | None) -> tuple[str, list[str]]:
+    """The leading literal parts, joined, and the parts after them (the scan root's tail)."""
+    prefix = ""
+    index = 0
+    while index < len(parts):
+        part = parts[index]
+        if part == "**" or not (
+            _glob_special(part) or (case_sensitive is None and not _glob_magic(part))
+        ):
+            break
+        prefix += ("/" if prefix or not part else "") + part
+        index += 1
+    return prefix, parts[index:]
+
+
+def _glob_compile(parts: list[str], case_sensitive: bool | None) -> list[Any]:
+    """What each pattern part does, as CPython's ``_GlobberBase`` selector does it."""
+    # An explicit `case_sensitive` makes CPython list even literal parts.
+    pedantic = case_sensitive is not None
+    sensitive = True if case_sensitive is None else case_sensitive
+    steps: list[Any] = [None] * (len(parts) + 1)
+    index = 0
+    while True:
+        if index >= len(parts):
+            steps[index] = ("exists",)
+            break
+        part = parts[index]
+        if part == "**":
+            following = index + 1
+            while following < len(parts) and parts[following] == "**":
+                following += 1
+            steps[index] = ("recursive", following)
+        elif _glob_special(part):
+            steps[index] = ("special", index, index + 1)
+        elif not pedantic and not _glob_magic(part):
+            joined = part
+            following = index + 1
+            while following < len(parts) and not _glob_magic(parts[following]):
+                joined += "/" + parts[following]
+                following += 1
+            if following < len(parts):
+                joined += "/"
+            steps[index] = ("literal", joined, following)
+        else:
+            matcher = None if part == "*" else _SegmentPattern(part, bool(sensitive))
+            steps[index] = ("wildcard", matcher, index + 1)
+        index = steps[index][-1]
+    return steps
+
+
+def _glob_normalize(path: str) -> str | None:
+    """A selector path lexically normalized; ``None`` when a ``..`` climbs above the root."""
+    if path and not any(part in ("", ".", "..") for part in path.split("/")):
+        return path
+    pieces: list[str] = []
+    for part in path.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not pieces:
+                return None
+            pieces.pop()
+            continue
+        pieces.append(part)
+    return "/".join(pieces)
+
+
+def _glob_join(directory: str, name: str) -> str:
+    return (
+        f"{directory}{name}" if not directory or directory.endswith("/") else f"{directory}/{name}"
+    )
+
+
+def _glob_exists(kinds: dict[str, Any], path: str) -> bool:
+    """``os.path.lexists`` on a selector path; a trailing ``/`` requires a directory."""
+    kind = kinds.get(path.rstrip("/"))
+    if kind is None:
+        return False
+    return bool(kind[0]) if not path or path.endswith("/") else True
+
+
+def _glob_select(
+    parts: list[str], case_sensitive: bool | None, children: dict[str, Any], kinds: dict[str, Any]
+) -> list[str]:
+    """Every match of ``parts`` below the scanned root, as normalized relative paths.
+
+    A ``..`` after a wildcard is collapsed and its target matched once, so a pattern cannot
+    multiply its states per entry; one that climbs above the scanned root matches nothing.
+    """
+    steps = _glob_compile(parts, case_sensitive)
+    pending: list[tuple[int, str, bool]] = []
+    seen: set[tuple[int, str, bool]] = set()
+    matches: list[str] = []
+
+    def push(index: int, path: str, exists: bool) -> None:
+        trimmed = path.rstrip("/")
+        as_directory = bool(trimmed) and trimmed != path
+        normalized = _glob_normalize(trimmed)
+        if normalized is None:
+            return
+        if as_directory and normalized:
+            normalized += "/"
+        state = (index, normalized, exists)
+        if state not in seen:
+            seen.add(state)
+            pending.append(state)
+
+    push(0, "", False)
+    while pending:
+        index, path, exists = pending.pop()
+        step = steps[index]
+        kind = step[0]
+        if kind == "exists":
+            if exists or _glob_exists(kinds, path):
+                matches.append(path)
+        elif kind == "special":
+            joined = path + parts[step[1]]
+            if index + 1 < len(parts):
+                joined += "/"
+            push(index + 1, joined, exists)
+        elif kind == "literal":
+            push(step[2], path + step[1], False)
+        elif kind == "wildcard":
+            matcher, following = step[1], step[2]
+            directory_only = following < len(parts)
+            for name, is_dir, _is_file, _is_symlink in children.get(path.rstrip("/"), ()):
+                if matcher is not None and not matcher.matches(name):
+                    continue
+                entry = _glob_join(path, name)
+                if not directory_only:
+                    matches.append(entry)
+                elif is_dir:
+                    push(following, entry + "/", True)
+        else:
+            following = step[1]
+            directory_only = following < len(parts)
+            push(following, path, exists)
+            directories = [path]
+            while directories:
+                directory = directories.pop()
+                for name, is_dir, _is_file, _is_symlink in children.get(directory.rstrip("/"), ()):
+                    is_directory = is_dir
+                    if not is_directory and directory_only:
+                        continue
+                    entry = _glob_join(directory, name)
+                    if is_directory:
+                        if directory_only:
+                            push(following, entry + "/", True)
+                        else:
+                            matches.append(entry)
+                        directories.append(entry)
+                    else:
+                        matches.append(entry)
+    return matches
+
+
+def _glob_paths(
+    filesystem: Any,
+    base: str,
+    pattern: Any,
+    *,
+    case_sensitive: Any,
+    path_type: Any,
+    recursive: bool,
+) -> Any:
+    """``Path.glob``/``Path.rglob``: one scan, then the selector run over that snapshot.
+
+    ``recurse_symlinks`` is accepted and changes nothing: mounts do not model symlinks, so no
+    ``**`` has a link to descend into.
+    """
+    text = _glob_pattern(pattern)
+    if recursive and not text.startswith("/"):
+        text = f"**/{text}"
+    parts = _glob_parts(text)
+    sensitive = None if case_sensitive is None else bool(case_sensitive)
+    prefix, rest = _glob_prefix(parts, sensitive)
+    require_dir = prefix.endswith("/")
+    root = _path_join([base, prefix.rstrip("/")]) if prefix.strip("/") else base
+    if not rest:
+        # An all-literal pattern names one path: it exists, and a trailing `/` wants a directory.
+        try:
+            found = filesystem.is_dir(root) if require_dir else filesystem.exists(root)
+        except OSError:
+            return iter(())
+        return iter([path_type(root)] if found else [])
+    try:
+        entries = filesystem.scan(root)
+    except OSError:
+        # `Path.glob` swallows the scan's `OSError` and answers nothing, as CPython does for an
+        # unreadable directory (`docs/limitations/pathlib.md`).
+        return iter(())
+    children, kinds = _walk_entries(entries)
+    relative = _glob_select(rest, sensitive, children, kinds)
+    last_part = parts[-1]
+    strip = last_part in ("", "**")
+    matches = []
+    for found in relative:
+        if strip and found.endswith("/"):
+            found = found[:-1]
+        matches.append(path_type(root if not found else _path_join([root, found])))
+    return iter(matches)
 
 
 def _fspath(path: Any) -> Any:
@@ -1000,7 +1759,7 @@ def _fspath(path: Any) -> Any:
     if isinstance(path, str | bytes):
         return path
     base = globals().get("_PathBase")
-    if base is not None and isinstance(path, base):
+    if base is not None and isinstance(path, base | _DirEntry):
         return path.spelling
     raise MontyExit(
         EXCEPTION_CLASSES["TypeError"](
@@ -1355,16 +2114,25 @@ class _PathBase:
         return self._fs().read_bytes(self.spelling)
 
     def write_text(
-        self, data: str, encoding: Any = None, errors: Any = None, newline: Any = None
+        self, data: Any, encoding: Any = None, errors: Any = None, newline: Any = None
     ) -> int:
         del encoding, errors
+        if not isinstance(data, str):
+            raise EXCEPTION_CLASSES["TypeError"](
+                f"data must be str, not {_sandbox_type_name(self._interp, data)}"
+            )
         handle = self.open("w", newline=newline)
         written = handle.write(data)
         handle.close()
         return written
 
     def write_bytes(self, data: Any) -> int:
-        return self._fs().write_bytes(self.spelling, data)
+        if not isinstance(data, bytes | bytearray | memoryview):
+            raise EXCEPTION_CLASSES["TypeError"](
+                "memoryview: a bytes-like object is required, not "
+                f"{_sandbox_type_name(self._interp, data)!r}"
+            )
+        return self._fs().write_bytes(self.spelling, bytes(data))
 
     def open(self, mode: Any = "r", *args: Any, **kwargs: Any) -> Any:
         return vfs.open_file(
@@ -1373,6 +2141,43 @@ class _PathBase:
 
     def iterdir(self) -> list[Any]:
         return [type(self)(self.spelling, name) for name in self._fs().iterdir(self.spelling)]
+
+    def glob(
+        self, pattern: Any, *, case_sensitive: Any = None, recurse_symlinks: Any = False
+    ) -> Any:
+        return _glob_paths(
+            self._fs(),
+            self.spelling,
+            pattern,
+            case_sensitive=case_sensitive,
+            path_type=type(self),
+            recursive=False,
+        )
+
+    def rglob(
+        self, pattern: Any, *, case_sensitive: Any = None, recurse_symlinks: Any = False
+    ) -> Any:
+        return _glob_paths(
+            self._fs(),
+            self.spelling,
+            pattern,
+            case_sensitive=case_sensitive,
+            path_type=type(self),
+            recursive=True,
+        )
+
+    def walk(
+        self, top_down: Any = True, on_error: Any = None, follow_symlinks: Any = False
+    ) -> Any:
+        return _start_walk(
+            self._interp,
+            self._fs(),
+            self.spelling,
+            topdown=bool(top_down),
+            onerror=on_error,
+            followlinks=bool(follow_symlinks),
+            path_type=type(self),
+        )
 
     def mkdir(self, mode: Any = 0o777, parents: Any = False, exist_ok: Any = False) -> None:
         del mode
@@ -1413,11 +2218,19 @@ class _PathBase:
         self._fs().create(self.spelling, truncate=False)
 
 
+#: CPython's binding errors name the sandbox's class, so they must not read `_PathBase`.
+for _path_member, _path_member_value in vars(_PathBase).items():
+    if not _path_member.startswith("__") and callable(_path_member_value):
+        _path_member_value.__qualname__ = f"Path.{_path_member}"
+
+
 def _path_join(parts: Any) -> str:
     """CPython's ``Path(*parts)`` spelling: backslashes are separators, ``''`` is ``'.'``."""
     text = ""
     for part in parts:
-        piece = str(part.spelling if isinstance(part, _PathBase) else part).replace("\\", "/")
+        piece = str(part.spelling if isinstance(part, _PathBase | _DirEntry) else part).replace(
+            "\\", "/"
+        )
         if not piece or piece == ".":
             continue
         text = piece if not text or piece.startswith("/") else text.rstrip("/") + "/" + piece
