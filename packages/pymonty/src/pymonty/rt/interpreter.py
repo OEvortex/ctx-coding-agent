@@ -22,6 +22,7 @@ from pymonty.parser.ir import Node
 from pymonty.rt import ops
 from pymonty.rt.classes import (
     BoundMethod,
+    BoundNativeCall,
     NativeClass,
     NativeFunction,
     SandboxClass,
@@ -1450,6 +1451,8 @@ class Interpreter:
     def bind_descriptor(self, attr: Any, obj: Any, owner: SandboxClass) -> Any:
         if isinstance(attr, SandboxFunction):
             return BoundMethod(attr, obj, self)
+        if isinstance(attr, NativeFunction):
+            return NativeFunction(attr.name, BoundNativeCall(attr.func, obj), attr.doc)
         if isinstance(attr, classmethod):
             return BoundMethod(attr.__func__, owner, self)
         if isinstance(attr, staticmethod):

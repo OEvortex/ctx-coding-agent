@@ -322,6 +322,19 @@ class NativeFunction:
         return self.display_repr()
 
 
+class BoundNativeCall:
+    """A module function taken off an instance, so ``self`` is passed as the first argument."""
+
+    __slots__ = ("func", "self_obj")
+
+    def __init__(self, func: Any, self_obj: Any) -> None:
+        self.func = func
+        self.self_obj = self_obj
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self.func(self.self_obj, *args, **kwargs)
+
+
 class ModuleFunction(NativeFunction):
     """A reimplemented module's function; CPython's pure-Python modules repr these as functions."""
 

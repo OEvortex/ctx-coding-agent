@@ -98,9 +98,22 @@ for _name, _cls in EXCEPTION_CLASSES.items():
         _BY_CLASS.setdefault(_cls, _name)
 
 
+#: Host exceptions a module exposes under a sandbox name of their own. ``ValueError`` subclasses
+#: like ``StatisticsError`` and the ``decimal`` signals must keep their names, not their base's.
+_NAMED_CLASSES: dict[type[BaseException], str] = {}
+
+
+def register_exception_class(name: str, cls: type[BaseException]) -> None:
+    """Teach ``name_of`` the sandbox name of a module's exception class."""
+    _NAMED_CLASSES.setdefault(cls, name)
+
+
 def name_of(exc: BaseException) -> str:
     """The sandbox name of a native exception instance."""
     cls = type(exc)
+    named = _NAMED_CLASSES.get(cls)
+    if named is not None:
+        return named
     direct = _BY_CLASS.get(cls)
     if direct is not None:
         return direct
