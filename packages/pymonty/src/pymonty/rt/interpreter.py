@@ -891,6 +891,10 @@ class Interpreter:
             hook = self._descriptor_hook(value, "__set_name__")
             if hook is not None:
                 self.call(hook, (cls, name), {}, None)
+        if "__eq__" in cls.namespace and "__hash__" not in cls.namespace:
+            # ``type`` gives a class that defines equality the identity-hash opt-out, so its
+            # instances are unhashable until the body writes ``__hash__`` too.
+            cls.namespace["__hash__"] = None
         for name in _IMPLICIT_CLASSMETHODS:
             member = cls.namespace.get(name)
             if isinstance(member, SandboxFunction):

@@ -278,40 +278,47 @@ def apply_dataclass(interp: Any, cls: Any, *, eq: bool, frozen: bool) -> Any:
         _Spec(name, item.default, item.default_factory)
         for name, item in zip(names, fields, strict=True)
     ]
-    # The hook is decided now: CPython bakes the call into the generated ``__init__``.
+    # Whether the hook exists is decided now, but the generated ``__init__`` reads
+    # ``self.__post_init__`` per call, so a later reassignment on the class wins.
     found_post_init, post_init = cls.lookup("__post_init__")
     if found_post_init:
         try:
             # A descriptor the class namespace holds is read with no instance; one whose
             # ``__get__`` refuses means there is no hook at all.
-            post_init = interp.unbind_descriptor(post_init, cls)
+            interp.unbind_descriptor(post_init, cls)
         except MontyExit as exc:
             if not isinstance(exc.value, AttributeError):
                 raise
-            post_init = None
+            found_post_init = False
     # A dunder the class body wrote itself stays: the decorator only fills in the missing ones.
     written = cls.namespace
     if not callable(written.get("__init__")):
-        cls.namespace["__init__"] = _make_init(
-            interp, cls, specs, post_init if found_post_init else None
-        )
+        cls.namespace["__init__"] = _make_init(interp, cls, specs, found_post_init, frozen=frozen)
     if not callable(written.get("__repr__")):
         cls.namespace["__repr__"] = _make_repr(interp, cls, specs)
     body_eq = callable(written.get("__eq__"))
-    body_hash = "__hash__" in written
+    class_hash = written.get("__hash__", MISSING)
+    # CPython's ``has_explicit_hash``: the ``None`` class creation inserts beside a body
+    # ``__eq__`` is the implicit opt-out, not an author's answer.
+    has_explicit_hash = not (class_hash is MISSING or (class_hash is None and body_eq))
     if eq and not body_eq:
         cls.namespace["__eq__"] = _make_eq(interp, cls, specs)
     if eq:
-        if body_hash and not body_eq:
-            # A ``__hash__`` written without an ``__eq__`` beside it is the author's own.
+        if has_explicit_hash:
+            # A ``__hash__`` the body wrote is the author's own, keyed on or left out.
             pass
         elif frozen:
-            # The decorator writes the hash after the body ran, so a ``None`` sitting beside a
-            # body ``__eq__`` is the opt-out ``type`` inserted and does not survive.
             cls.namespace["__hash__"] = _make_hash(interp, cls, specs)
-        elif not body_eq:
+        else:
             cls.namespace["__hash__"] = None
     if frozen:
+        if "__setattr__" in cls.namespace:
+            # CPython's ``_set_new_attribute`` refuses to replace one it finds there.
+            raise MontyExit(
+                EXCEPTION_CLASSES["TypeError"](
+                    f"Cannot overwrite attribute __setattr__ in class {cls.bare_name()}"
+                )
+            )
         setattr_fn, delattr_fn = _frozen_setattr(interp, cls, specs)
         cls.namespace["__setattr__"] = setattr_fn
         cls.namespace["__delattr__"] = delattr_fn
@@ -498,12 +505,17 @@ def _sandbox_def(
     return function
 
 
-def _store_field(interp: Any, instance: Any, name: str, value: Any) -> None:
-    """CPython's generated ``__init__`` stores through ``object.__setattr__``, not ``self``."""
-    interp.object_setattr(instance, name, value)
+def _store_field(interp: Any, instance: Any, name: str, value: Any, *, frozen: bool) -> None:
+    """CPython's generated ``__init__``: ``object.__setattr__`` when frozen, else ``self.x``."""
+    if frozen:
+        interp.object_setattr(instance, name, value)
+    else:
+        interp.setattr(instance, name, value)
 
 
-def _make_init(interp: Any, cls: SandboxClass, fields: list[Any], post_init: Any) -> Any:
+def _make_init(
+    interp: Any, cls: SandboxClass, fields: list[Any], post_init: bool, *, frozen: bool
+) -> Any:
     receiver = "__dataclass_self__" if any(item.name == "self" for item in fields) else "self"
     namespace: dict[str, Any] = {}
     parameters = [receiver]
@@ -521,9 +533,9 @@ def _make_init(interp: Any, cls: SandboxClass, fields: list[Any], post_init: Any
         for item, value in zip(fields, values, strict=False):
             if value is _FACTORY_SENTINEL:
                 value = interp.call(item.default_factory, (), {}, None)
-            _store_field(interp, instance, item.name, value)
-        if post_init is not None:
-            interp.call(post_init, (instance,), {}, None)
+            _store_field(interp, instance, item.name, value, frozen=frozen)
+        if post_init:
+            interp.call(interp.getattr(instance, "__post_init__"), (), {}, None)
 
     namespace["_DC_FACTORY"] = _FACTORY_SENTINEL
     namespace["_dc_init"] = NativeFunction("_dc_init", dc_init)
