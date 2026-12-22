@@ -170,6 +170,7 @@ def _iterator_type(interp: Any, name: str, binding: Any) -> SandboxClass:
         name,
         (interp.object_class,),
         {
+            "__module__": "builtins",
             "__new__": NativeFunction("__new__", new),
             # The iterator members read off the type itself: ``map.__iter__(instance)``.
             "__iter__": NativeFunction("__iter__", iterate),

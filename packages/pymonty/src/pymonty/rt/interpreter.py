@@ -293,6 +293,8 @@ class Interpreter:
         self.native_classes: dict[type, NativeClass] = {
             value.cls: value for value in self.builtins.values() if isinstance(value, NativeClass)
         }
+        #: The module a native class reports as ``__module__``, filled in as modules are built.
+        self.native_modules: dict[Any, str] = {}
         # ``typing``'s value types exist before the module is imported: ``list[int]`` builds a
         # ``types.GenericAlias`` and ``int | None`` a ``typing.Union`` either way.
         from pymonty.rt.typing_rt import register_types
@@ -2301,6 +2303,16 @@ class Interpreter:
                 return obj.name
             if name == "__doc__":
                 return getattr(obj.cls, "__doc__", None)
+            if name == "__module__":
+                # A native class names the module a snippet imports it from, not the port's
+                # own implementation module: ``datetime.date`` and ``_io.StringIO``.
+                declared = self.native_modules.get(obj.cls)
+                if declared is not None:
+                    return declared
+                display = obj.display
+                if isinstance(display, str) and "." in display:
+                    return display.rsplit(".", 1)[0]
+                return getattr(obj.cls, "__module__", None)
             try:
                 return self.getattr_host_value(obj.cls, name)
             except MontyExit as exc:
@@ -2482,6 +2494,9 @@ class Interpreter:
         if name == "__qualname__":
             return cls.namespace.get("__qualname__", cls.bare_name())
         if name == "__module__":
+            declared = cls.namespace.get("__sandbox_module__")
+            if isinstance(declared, str):
+                return declared
             return cls.namespace.get("__module__", "__main__")
         if name == "__doc__":
             return cls.namespace.get("__doc__")
@@ -2645,6 +2660,8 @@ class Interpreter:
     def getattr_type_object(self, obj: TypeObject, name: str) -> Any:
         if name in ("__name__", "__qualname__"):
             return obj.name
+        if name == "__module__":
+            return self.native_modules.get(obj, "builtins")
         if name == "__doc__":
             return obj.doc
         found, value = type_object_member(self, obj, name)
@@ -2732,6 +2749,10 @@ class Interpreter:
             # ``type(list.append).__get__(list.append, items)`` is the bound method again.
             return getattr(obj, name)
         if isinstance(obj, type):
+            if name == "__module__":
+                declared = self.native_modules.get(obj)
+                if declared is not None:
+                    return declared
             # classes.md lets a class decorator read these; the type object carries them, and
             # the bases and MRO map to the sandbox values that name them.
             found, value = type_object_member(self, obj, name)
@@ -2783,6 +2804,9 @@ class Interpreter:
                 return self.native_classes.get(value, value)
             return value
         if name == "__module__":
+            declared = self.native_modules.get(obj if isinstance(obj, type) else type(obj))
+            if declared is not None:
+                return declared
             # An instance has none of its own: it reports the class's, as CPython does.
             return getattr(type(obj), "__module__", None)
         if name in _DUMPER:

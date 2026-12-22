@@ -952,6 +952,7 @@ class ObjectClass(SandboxClass):
     def __init__(self) -> None:
         super().__init__("object", "object", (), {}, None)
         self.mro = (self,)
+        self.namespace["__module__"] = "builtins"
 
 
 def make_object_class() -> ObjectClass:
