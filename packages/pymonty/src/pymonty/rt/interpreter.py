@@ -172,6 +172,7 @@ class Interpreter:
         self._generators: weakref.WeakSet[Any] = weakref.WeakSet()
         # Phase P3 captures: when on, every park records a Suspension on this list.
         self.capture_suspensions = False
+        self.readonly_types: set[type] = set()
         self.suspensions: list[Suspension] = []
         # Phase P3 host boundaries: a parking feed installs its driver here, which turns the host
         # hooks in ``rt.suspension`` on; ``feed_run`` instead records host calls in
@@ -1732,6 +1733,10 @@ class Interpreter:
                     f"'{self.type_name(obj)}' object has no attribute '{name}'"
                 )
             )
+        if name == "hex" and isinstance(obj, bytes | bytearray):
+            # CPython's ``bytes.hex`` takes a C ``ssize_t`` count, so a snippet's enormous
+            # ``bytes_per_sep`` overflows where the reference clamps it (binascii.hexlify too).
+            return _clamped_hex(obj)
         try:
             return getattr(obj, name)
         except MontyExit:
@@ -1772,11 +1777,20 @@ class Interpreter:
                     f"cannot set attribute '{name}' of immutable type '{obj.name}'"
                 )
             )
+        cls = type(obj)
+        if cls in self.readonly_types or (
+            getattr(cls, "__slots__", None) is not None and not hasattr(obj, "__dict__")
+        ):
+            raise MontyExit(EXCEPTION_CLASSES["AttributeError"]("readonly attribute"))
         raise MontyExit(
             EXCEPTION_CLASSES["AttributeError"](
                 f"'{self.type_name(obj)}' object has no attribute '{name}'"
             )
         )
+
+    def mark_readonly(self, cls: type) -> None:
+        """Record a module type whose attributes CPython refuses to let a snippet write."""
+        self.readonly_types.add(cls)
 
     def setattr_instance(self, instance: SandboxInstance, name: str, value: Any) -> None:
         from pymonty.rt.dataclass import frozen_error, is_frozen
@@ -1897,6 +1911,11 @@ class Interpreter:
             found, _ = value.cls.lookup("__iter__")
             if found:
                 result = self.call_dunder(value, "__iter__", ())
+                if result is value:
+                    # ``__iter__`` returning ``self`` makes the instance its own iterator, as
+                    # CPython's iterators do, so ``iter(x) is x`` holds and iterating it again
+                    # would recurse for ever.
+                    return value
                 if isinstance(result, SandboxInstance):
                     return self.iterate(result)
                 if isinstance(result, SandboxGenerator):
@@ -1924,6 +1943,20 @@ class Interpreter:
 
     def next_item(self, iterator: Any) -> tuple[bool, Any]:
         self._resource_checkpoint()
+        if isinstance(iterator, SandboxInstance):
+            try:
+                result = self.call_dunder(iterator, "__next__", ())
+            except MontyExit as exc:
+                if isinstance(exc.value, StopIteration):
+                    return False, None
+                raise
+            if result is _NOT_IMPLEMENTED:
+                raise MontyExit(
+                    EXCEPTION_CLASSES["TypeError"](
+                        f"'{self.type_name(iterator)}' object is not an iterator"
+                    )
+                )
+            return True, result
         try:
             return True, next(iterator)
         except StopIteration:
@@ -2233,6 +2266,25 @@ class _GeneratorIterator:
             if isinstance(exc.value, StopIteration):
                 raise StopIteration(exc.value.value) from None
             raise
+
+
+#: ``bytes.hex`` reads ``bytes_per_sep`` as a C ``int``, so anything wider overflows the host.
+_C_INT_MIN = -(2**31)
+_C_INT_MAX = 2**31 - 1
+
+
+def _clamped_hex(value: Any) -> NativeFunction:
+    """``bytes.hex`` with ``bytes_per_sep`` saturated to the C ``int`` the host reads."""
+
+    def clamped(sep: Any = None, bytes_per_sep: Any = 1) -> Any:
+        count = bytes_per_sep
+        if isinstance(count, int) and not isinstance(count, bool):
+            count = max(_C_INT_MIN, min(_C_INT_MAX, count))
+        if sep is None:
+            return value.hex()
+        return value.hex(sep, count)
+
+    return NativeFunction("hex", clamped)
 
 
 class _SequenceIterator:

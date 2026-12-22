@@ -107,3 +107,48 @@ def test_module_functions_keep_self_when_bound(monty_run: RunMonty) -> None:
         monty_run("import decimal\ntype(decimal.Decimal('1').as_tuple).__name__")
         == "builtin_function_or_method"
     )
+
+
+def test_self_returning_iter_is_its_own_iterator(monty_run: RunMonty) -> None:
+    """A ``__iter__`` that returns ``self`` makes the instance its iterator, as CPython's do."""
+    code = """
+class Rows:
+    def __init__(self, rows):
+        self.rows = rows
+        self.index = 0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.index >= len(self.rows):
+            raise StopIteration
+        value = self.rows[self.index]
+        self.index += 1
+        return value
+
+r = Rows([1, 2])
+(iter(r) is r, list(r), list(r))
+"""
+    assert monty_run(code) == (True, [1, 2], [])
+    # CPython refuses to treat it as an iterator when there is no ``__next__``.
+    with pytest.raises(MontyRuntimeError) as exc_info:
+        monty_run("class C:\n    def __iter__(self):\n        return self\n\nnext(iter(C()))")
+    assert str(exc_info.value) == "TypeError: 'C' object is not an iterator"
+
+
+def test_bytes_hex_clamps_the_group_width(monty_run: RunMonty) -> None:
+    """binascii.md: ``bytes_per_sep`` saturates where CPython's C ``int`` would overflow."""
+    assert monty_run("b'abcd'.hex('-', 2)") == "6162-6364"
+    assert monty_run("b'abcd'.hex('-', 2**31)") == "61626364"
+    assert monty_run("b'abcd'.hex('-', -(2**63))") == "61626364"
+    assert monty_run("b'abcde'.hex('-', -2)") == "6162-6364-65"
+
+
+def test_module_type_names_are_bare_but_qualified_in_repr(monty_run: RunMonty) -> None:
+    """csv.md: a module type answers to its bare name while its class repr stays qualified."""
+    assert monty_run("import csv\ncsv.Dialect.__name__") == "Dialect"
+    assert monty_run("import asyncio\nasyncio.Task.__name__, repr(asyncio.Task)") == (
+        "Task",
+        "<class '_asyncio.Task'>",
+    )

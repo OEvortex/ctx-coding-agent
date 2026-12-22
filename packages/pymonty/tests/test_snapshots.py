@@ -10,6 +10,7 @@ through the replay cost, so the protocol tests below are the reference's.
 from __future__ import annotations
 
 import json
+from typing import Any, cast
 
 import pytest
 from conftest import RunMonty
@@ -109,7 +110,7 @@ def test_resume_with_unknown_exc_type_is_rejected_without_consuming(session: Mon
 def test_resume_argument_shapes_are_validated(session: MontySession, result: object):
     snap = snapshot_of(session, "f()")
     with pytest.raises(TypeError):
-        snap.resume(result)  # type: ignore[arg-type]
+        snap.resume(cast(dict[str, Any], result))
     assert snap.resume({"return_value": 1}).output == 1
 
 
