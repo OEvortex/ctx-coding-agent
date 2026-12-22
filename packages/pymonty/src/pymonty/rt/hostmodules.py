@@ -29,7 +29,9 @@ again.
 
 from __future__ import annotations
 
+import keyword
 import types
+import uuid
 from collections.abc import Mapping
 from typing import Any
 
@@ -44,44 +46,72 @@ _MODULE_TYPES = (types.ModuleType,)
 class ExternalModule:
     """One ``external_modules`` entry: the attributes a host module hands over.
 
-    ``attrs`` is a mapping of identifier to value, or a module object whose ``vars()`` stand in
-    for it. A value that is itself an :class:`ExternalModule` (or a module object) is a submodule
-    and is imported by its key, so a nested module needs a module name there.
+    The module is frozen once made, as the reference's is: ``attrs`` is a dict copied at
+    construction and copied again when read, every key must be an identifier that is not a
+    keyword, a value that is itself an :class:`ExternalModule` (or a module object) is a submodule
+    imported by its key, and a submodule may not be named after a module the sandbox already
+    provides. ``stubs`` is the ``.pyi`` source a type-checking session checks against, and ``id``
+    is the module's identity, which is what a module crossing back to the host carries.
     """
 
-    __slots__ = ("attrs",)
+    __slots__ = ("_attrs", "_stubs", "id")
 
-    def __init__(self, attrs: Any = None) -> None:
+    def __init__(self, attrs: Any = None, *, stubs: Any = None, id: Any = None) -> None:
         if attrs is None:
             attrs = {}
-        if isinstance(attrs, _MODULE_TYPES):
-            attrs = dict(vars(attrs))
-        if not isinstance(attrs, Mapping):
-            raise TypeError(f"ExternalModule attrs must be a mapping, not {type(attrs).__name__}")
-        self.attrs: dict[str, Any] = {}
+        if not isinstance(attrs, dict):
+            raise TypeError(f"ExternalModule attrs must be a dict, not {type(attrs).__name__}")
+        if stubs is not None and not isinstance(stubs, str):
+            raise TypeError(f"{type(stubs).__name__!r} object is not an instance of 'str'")
+        if id is not None and not isinstance(id, uuid.UUID):
+            raise TypeError("ExternalModule id must be a uuid.UUID")
+        self._attrs: dict[str, Any] = {}
         for key, value in attrs.items():
             if not isinstance(key, str):
                 raise TypeError(
                     f"ExternalModule attrs must have str keys, not {type(key).__name__}"
                 )
-            if not key.isidentifier():
+            if not key.isidentifier() or keyword.iskeyword(key):
                 raise ValueError(f"ExternalModule attrs must have identifier keys, not {key!r}")
-            if _is_module_value(value) and not _module_name_ok(key):
-                raise ValueError(f"ExternalModule attrs[{key!r}] is not a module name")
-            self.attrs[key] = value
+            if key in self._attrs:
+                raise ValueError(f"ExternalModule attrs has the key {key!r} twice")
+            if _is_module_value(value):
+                _check_submodule_name(key)
+            self._attrs[key] = value
+        self._stubs = stubs
+        self.id = uuid.uuid4() if id is None else id
+
+    @property
+    def attrs(self) -> dict[str, Any]:
+        """A copy of the attributes: editing it does not reach the sandbox."""
+        return dict(self._attrs)
+
+    @property
+    def stubs(self) -> Any:
+        """The ``.pyi`` source a type-checking session checks this module against."""
+        return self._stubs
 
     def public(self) -> list[tuple[str, Any]]:
         """The attributes an import binds, in the order the host declared them."""
-        return [(name, value) for name, value in self.attrs.items() if not name.startswith("_")]
+        return [(name, value) for name, value in self._attrs.items() if not name.startswith("_")]
 
     def attr(self, name: str) -> Any:
         """One public attribute; ``KeyError`` when the host has no such name."""
         if name.startswith("_"):
             raise KeyError(name)
-        return self.attrs[name]
+        return self._attrs[name]
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ExternalModule):
+            return NotImplemented
+        return (self._attrs, self._stubs, self.id) == (other._attrs, other._stubs, other.id)
+
+    def __hash__(self) -> int:
+        return hash(self.id)
 
     def __repr__(self) -> str:
-        return f"ExternalModule({sorted(self.attrs)!r})"
+        extra = "" if self._stubs is None else f", stubs={self._stubs!r}"
+        return f"ExternalModule({self._attrs!r}{extra}, id={self.id!r})"
 
 
 class HostModule(SandboxModule):
@@ -194,30 +224,34 @@ class ModuleStore:
         return entry.attr(name)
 
     def entry(self, name: str) -> ExternalModule | None:
-        """The host module the top-level ``name`` names, running (and caching) its factory."""
+        """The host module the top-level ``name`` names, running its factory at most once.
+
+        Only a factory's result is cached: `external_modules` is read live, so a host may discover
+        a module mid-session and may replace one, and the next import sees the change.
+        """
+        if name not in self.entries:
+            return None
+        raw = self.entries[name]
+        if isinstance(raw, ExternalModule):
+            return raw
+        # A class constructs instances rather than returning a module, so it is refused by shape
+        # before it is called.
+        if not callable(raw) or isinstance(raw, type):
+            raise TypeError(
+                f"external_modules[{name!r}] must be an ExternalModule or a callable "
+                f"returning one, not {_entry_shape(raw)}"
+            )
         found = self.resolved.get(name)
         if found is not None:
             return found
-        raw = self.entries.get(name)
-        if raw is None:
-            return None
-        if _is_module_value(raw) or isinstance(raw, Mapping):
-            entry = _as_external(raw)
-        elif callable(raw):
-            result = raw()
-            if not _is_module_value(result):
-                raise TypeError(
-                    f"external_modules[{name!r}]() returned {type(result).__name__}, "
-                    "not an ExternalModule"
-                )
-            entry = _as_external(result)
-        else:
+        result = raw()
+        if not isinstance(result, ExternalModule):
             raise TypeError(
-                f"external_modules[{name!r}] must be an ExternalModule or a callable "
-                f"returning one, not {type(raw).__name__}"
+                f"external_modules[{name!r}]() returned {type(result).__name__}, "
+                "not an ExternalModule"
             )
-        self.resolved[name] = entry
-        return entry
+        self.resolved[name] = result
+        return result
 
     # -- module values -----------------------------------------------------------------
     def module_value(self, path: str, entry: ExternalModule) -> HostModule:
@@ -358,7 +392,8 @@ def run_module_source(interp: Any, dotted: str, path: str, source: str) -> HostM
     return HostModule(dotted, namespace)
 
 
-def _check_entries(entries: Any) -> dict[str, Any]:
+def _check_entries(entries: Any) -> Mapping[str, Any]:
+    """The host's own mapping, read live so a module discovered mid-session is importable."""
     if entries is None:
         return {}
     if not isinstance(entries, Mapping):
@@ -366,12 +401,25 @@ def _check_entries(entries: Any) -> dict[str, Any]:
             f"external_modules must be a mapping of module name to ExternalModule, "
             f"not {type(entries).__name__}"
         )
-    checked: dict[str, Any] = {}
-    for name, value in entries.items():
-        if not isinstance(name, str):
-            raise TypeError(f"external_modules keys must be str, not {type(name).__name__}")
-        checked[name] = value
-    return checked
+    return entries
+
+
+def _entry_shape(value: Any) -> str:
+    """How the reference names an entry that is neither a module nor a factory."""
+    if isinstance(value, type):
+        return f"the class {value.__name__}"
+    return type(value).__name__
+
+
+def _check_submodule_name(name: str) -> None:
+    """A submodule is imported by its key, so the key may not shadow a module of the sandbox."""
+    from pymonty.rt.modules import available
+
+    if name in available():
+        raise ValueError(
+            f'ExternalModule attrs[{name!r}]: module "{name}" is provided by the sandbox or '
+            "its type checker and cannot be replaced"
+        )
 
 
 def _is_module_value(value: Any) -> bool:

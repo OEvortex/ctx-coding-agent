@@ -11,6 +11,7 @@ host or file — raises ``ModuleNotFoundError``.
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
@@ -52,7 +53,7 @@ def modules(**extra: Any) -> dict[str, Any]:
 
 
 @contextlib.contextmanager
-def opened(entries: dict[str, Any] | None = None) -> Any:
+def opened(entries: Mapping[str, Any] | None = None) -> Any:
     """A session checked out with host modules, as ``checkout(external_modules=...)`` does."""
     with (
         Monty() as pool,
@@ -61,12 +62,12 @@ def opened(entries: dict[str, Any] | None = None) -> Any:
         yield session
 
 
-def run(code: str, entries: dict[str, Any] | None = None) -> Any:
+def run(code: str, entries: Mapping[str, Any] | None = None) -> Any:
     with opened(entries) as session:
         return session.feed_run(code)
 
 
-def run_parked(code: str, entries: dict[str, Any] | None = None) -> Any:
+def run_parked(code: str, entries: Mapping[str, Any] | None = None) -> Any:
     with opened(entries) as session:
         return finish(session.feed_start(code))
 
@@ -80,11 +81,11 @@ def finish(snapshot: Any) -> Any:
 ALL_MODES = pytest.mark.parametrize("mode", ["sync", "parked"])
 
 
-def both(code: str, mode: str, entries: dict[str, Any] | None = None) -> Any:
+def both(code: str, mode: str, entries: Mapping[str, Any] | None = None) -> Any:
     return run(code, entries) if mode == "sync" else run_parked(code, entries)
 
 
-def raises(code: str, kind: str, entries: dict[str, Any] | None = None) -> MontyRuntimeError:
+def raises(code: str, kind: str, entries: Mapping[str, Any] | None = None) -> MontyRuntimeError:
     """The runtime error ``code`` raises, from the sandbox's side."""
     with pytest.raises(MontyRuntimeError) as exc_info:
         run(code, entries)
@@ -292,24 +293,20 @@ def test_a_function_reprs_as_a_function_of_its_dotted_path(mode: str) -> None:
 
 
 @ALL_MODES
-def test_a_call_runs_the_hosts_current_attribute(mode: str) -> None:
-    """Rebinding the entry host-side changes what a retained function value calls."""
-    seen: list[int] = []
+def test_a_call_runs_the_hosts_current_entry(mode: str) -> None:
+    """``external_modules`` is read live, so a retained function value follows a replaced entry."""
 
     def first() -> int:
-        seen.append(1)
         return 1
 
     def second() -> int:
         return 2
 
-    entry = ExternalModule({"pick": first})
-    entries = {"tools": entry}
+    entries: dict[str, Any] = {"tools": ExternalModule({"pick": first})}
     with opened(entries) as session:
-        session.feed_run("import tools\nf = tools.pick")
-        entry.attrs["pick"] = second
+        assert session.feed_run("import tools\nf = tools.pick\nf()") == 1
+        entries["tools"] = ExternalModule({"pick": second})
         assert session.feed_run("f()") == 2
-    assert seen == []
 
 
 def test_a_factory_entry_runs_once_for_the_session() -> None:
@@ -325,31 +322,53 @@ def test_a_factory_entry_runs_once_for_the_session() -> None:
     assert calls == [1]
 
 
-def test_a_module_object_and_a_plain_mapping_are_entries_too() -> None:
-    import types
+def test_an_entry_must_be_a_module_or_a_factory() -> None:
+    """A bare mapping, a class and ``None`` are refused at the import that reaches them."""
+    error = raises("import tools\n", "TypeError", {"tools": {"VALUE": 5}})
+    assert str(error).endswith(
+        "external_modules['tools'] must be an ExternalModule or a callable returning one, not dict"
+    )
 
-    host: Any = types.ModuleType("host")
-    host.VALUE = 4
-    assert run("import host\nhost.VALUE", {"host": host}) == 4
-    assert run("import host\nhost.VALUE", {"host": {"VALUE": 5}}) == 5
+    class Tools:
+        pass
 
-
-def test_an_entry_that_is_neither_a_module_nor_a_factory_is_refused() -> None:
-    error = raises("import tools\n", "TypeError", {"tools": 3})
-    assert "external_modules['tools'] must be an ExternalModule" in str(error)
+    error = raises("import tools\n", "TypeError", {"tools": Tools})
+    assert str(error).endswith(
+        "external_modules['tools'] must be an ExternalModule or a callable returning one, "
+        "not the class Tools"
+    )
+    error = raises("import tools\n", "TypeError", {"tools": None})
+    assert str(error).endswith(
+        "external_modules['tools'] must be an ExternalModule or a callable returning one, "
+        "not NoneType"
+    )
 
 
 def test_a_factory_returning_something_else_is_refused() -> None:
     error = raises("import tools\n", "TypeError", {"tools": lambda: 3})
-    assert "external_modules['tools']() returned int, not an ExternalModule" in str(error)
+    assert str(error).endswith("external_modules['tools']() returned int, not an ExternalModule")
 
 
-def test_external_modules_must_be_a_mapping() -> None:
+def test_external_modules_is_any_mapping() -> None:
+    import types
+
+    entries = types.MappingProxyType({"tools": tools_module()})
+    assert run("import tools\ntools.add_ints(1, 2)", entries) == 3
     with pytest.raises(TypeError) as exc_info, Monty() as pool:
-        pool.checkout(external_modules=["tools"])
-    assert "external_modules must be a mapping of module name to ExternalModule" in str(
-        exc_info.value
+        pool.checkout(external_modules=[("tools", tools_module())])
+    assert str(exc_info.value) == (
+        "external_modules must be a mapping of module name to ExternalModule, not list"
     )
+
+
+def test_a_module_discovered_mid_session_is_importable() -> None:
+    """The mapping is read live, and only a factory's result is cached."""
+    entries: dict[str, Any] = {"tools": tools_module()}
+    with opened(entries) as session:
+        with pytest.raises(MontyRuntimeError):
+            session.feed_run("import other")
+        entries["other"] = ExternalModule({"VERSION": 1})
+        assert session.feed_run("import other\nother.VERSION") == 1
 
 
 def test_a_host_exception_at_the_import_is_the_imports_error() -> None:
@@ -363,15 +382,50 @@ def test_a_host_exception_at_the_import_is_the_imports_error() -> None:
 
 
 def test_external_module_attrs_are_validated() -> None:
+    """``attrs`` is a dict of identifier keys; a submodule may not shadow the sandbox."""
+    import types
+
     with pytest.raises(TypeError) as exc_info:
-        ExternalModule(object())
-    assert "attrs must be a mapping" in str(exc_info.value)
+        ExternalModule(types.ModuleType("host"))
+    assert str(exc_info.value) == "ExternalModule attrs must be a dict, not module"
     with pytest.raises(ValueError) as exc_info:
-        ExternalModule({"not a name": 1})
-    assert "identifier keys" in str(exc_info.value)
+        ExternalModule({"a.b": 1})
+    assert str(exc_info.value) == "ExternalModule attrs must have identifier keys, not 'a.b'"
+    with pytest.raises(ValueError) as exc_info:
+        ExternalModule({"for": 1})
+    assert str(exc_info.value) == "ExternalModule attrs must have identifier keys, not 'for'"
     with pytest.raises(TypeError) as exc_info:
         ExternalModule({1: "x"})
-    assert "str keys" in str(exc_info.value)
+    assert str(exc_info.value) == "ExternalModule attrs must have str keys, not int"
+    with pytest.raises(ValueError) as exc_info:
+        ExternalModule({"json": ExternalModule({"VALUE": 1})})
+    assert str(exc_info.value) == (
+        "ExternalModule attrs['json']: module \"json\" is provided by the sandbox or its type "
+        "checker and cannot be replaced"
+    )
+    with pytest.raises(TypeError) as exc_info:
+        ExternalModule({}, stubs=1)
+    assert str(exc_info.value) == "'int' object is not an instance of 'str'"
+    with pytest.raises(TypeError) as exc_info:
+        ExternalModule({}, id="not-a-uuid")
+    assert str(exc_info.value) == "ExternalModule id must be a uuid.UUID"
+
+
+def test_a_module_is_frozen_once_made() -> None:
+    """``attrs`` is copied both ways, so an edit never reaches the sandbox or a reader."""
+    import uuid
+
+    given: dict[str, Any] = {"VERSION": 1}
+    module = ExternalModule(given, stubs="VERSION: int\n", id=uuid.uuid4())
+    given["VERSION"] = 2
+    given["sub"] = ExternalModule({"VERSION": 3})
+    assert module.attrs == {"VERSION": 1}
+    assert module.stubs == "VERSION: int\n"
+    module.attrs["VERSION"] = 9
+    assert module.attrs == {"VERSION": 1}
+    assert module == ExternalModule({"VERSION": 1}, stubs="VERSION: int\n", id=module.id)
+    assert module != ExternalModule({"VERSION": 1}, stubs="VERSION: int\n")
+    assert ExternalModule({}).id != ExternalModule({}).id
 
 
 # -- what an import refuses -----------------------------------------------------------------
