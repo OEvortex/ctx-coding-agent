@@ -446,6 +446,20 @@ def _reword_hash(interp: Any, exc: BaseException, value: Any, target: Any) -> Ba
     return _hash_context(interp, exc, value, label)
 
 
+#: The port's own classes, which a host refusal names as ``NativeFunction`` and the like. A
+#: refusal that names only sandbox types is already worded the way the snippet reads it.
+_PORT_CLASS_NAMES = (
+    "BoundMethod",
+    "NativeClass",
+    "NativeFunction",
+    "SandboxClass",
+    "SandboxFunction",
+    "SandboxGenerator",
+    "SandboxInstance",
+    "SuperProxy",
+)
+
+
 def reword_argument_type_error(
     interp: Any, exc: BaseException, args: tuple[Any, ...]
 ) -> BaseException:
