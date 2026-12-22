@@ -97,6 +97,10 @@ def apply_dataclass(interp: Any, cls: SandboxClass, *, eq: bool, frozen: bool) -
         if isinstance(base, SandboxClass) and base.is_dataclass:
             fields.extend(base.dataclass_fields)
     annotations = cls.namespace.get("__annotations__") or {}
+    if not isinstance(annotations, dict):
+        # A compiled class body keeps its annotations as a spec; the fields are its names, in
+        # declaration order. Evaluating them is ``get_type_hints``' job, not the decorator's.
+        annotations = {name: None for name in annotations.entries}
     for name in annotations:
         default = MISSING
         factory = None

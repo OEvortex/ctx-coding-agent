@@ -68,6 +68,7 @@ def build_gc(interp: Any) -> SandboxModule:
 BUILDERS: dict[str, Any] = {
     "_io": hostmods.build_under_io,
     "_markupbase": texts.build_markupbase,
+    "annotationlib": hostmods.build_annotationlib,
     "ast": times.build_ast,
     "asyncio": hostmods.build_asyncio,
     "base64": data.build_base64,
@@ -132,6 +133,7 @@ BLOCKED = frozenset(
     {
         "ctypes",
         "ctypes.util",
+        "__future__",
         "importlib",
         "multiprocessing",
         "socket",

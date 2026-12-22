@@ -229,9 +229,12 @@ def test_recursion_limit_is_honoured():
     assert exc_info.value.exc_type == "RecursionError"
 
 
-def test_type_check_reports_its_phase():
+def test_type_check_checks_each_snippet():
+    """P4 lands the checker: a clean snippet runs, a broken one raises before it does."""
+    session = Monty().checkout(type_check=True)
+    assert session.feed_run("x: int = 1\nx + 1") == 2
     with pytest.raises(MontyTypingError):
-        Monty().checkout(type_check=True)
+        session.feed_run("y: int = 'text'")
 
 
 def test_unexpected_pool_kwargs_are_rejected():

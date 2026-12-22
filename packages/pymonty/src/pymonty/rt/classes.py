@@ -95,6 +95,16 @@ class SandboxClass:
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.interp.instantiate(self, args, kwargs)
 
+    def __or__(self, other: Any) -> Any:
+        from pymonty.rt.typing_rt import union_or
+
+        return union_or(self, other)
+
+    def __ror__(self, other: Any) -> Any:
+        from pymonty.rt.typing_rt import union_or
+
+        return union_or(self, other, reflected=True)
+
 
 class SandboxInstance:
     """An instance of a sandbox class; holds ``__dict__``-style attributes."""
@@ -234,6 +244,7 @@ class SandboxFunction:
         "doc",
         "globals",
         "interp",
+        "is_async",
         "is_generator",
         "is_lambda",
         "kwdefaults",
@@ -265,12 +276,13 @@ class SandboxFunction:
         self.interp = interp
         self.defaults: tuple[Any, ...] = ()
         self.kwdefaults: dict[str, Any] = {}
-        self.annotations: dict[str, Any] = {}
+        self.annotations: Any = {}
         self.owner_class: Any = None
         self.attrs: dict[str, Any] = {}
         self.doc: str | None = None
         self.is_lambda = is_lambda
         self.is_generator = is_generator
+        self.is_async = False
 
     @property
     def __name__(self) -> str:
@@ -360,12 +372,15 @@ class NativeClass:
     type-naming error messages use. A module's builder fills ``display`` in.
     """
 
-    __slots__ = ("__weakref__", "cls", "display", "name")
+    __slots__ = ("__weakref__", "cls", "display", "interp", "name")
 
-    def __init__(self, name: str, cls: type, display: str | None = None) -> None:
+    def __init__(
+        self, name: str, cls: type, display: str | None = None, interp: Any = None
+    ) -> None:
         self.name = name
         self.cls = cls
         self.display = display
+        self.interp = interp
 
     def qualified(self) -> str:
         return self.display or self.name
@@ -376,6 +391,23 @@ class NativeClass:
     @property
     def __name__(self) -> str:
         return self.name
+
+    def __getitem__(self, key: Any, /) -> Any:
+        # ``list[int]`` and friends build a ``types.GenericAlias``; the reference parameterizes
+        # only the types ``typing.md`` lists and refuses the rest with CPython's message.
+        from pymonty.rt.typing_rt import subscript_type
+
+        return subscript_type(self.interp, self, key)
+
+    def __or__(self, other: Any) -> Any:
+        from pymonty.rt.typing_rt import union_or
+
+        return union_or(self, other)
+
+    def __ror__(self, other: Any) -> Any:
+        from pymonty.rt.typing_rt import union_or
+
+        return union_or(self, other, reflected=True)
 
 
 class SuperProxy:

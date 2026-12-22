@@ -184,6 +184,12 @@ def augassign(interp: Any, op: str, left: Any, right: Any) -> Any:
 
 def binop(interp: Any, op: str, left: Any, right: Any) -> Any:
     """``left <op> right``."""
+    if op == "BitOr" and (isinstance(left, type) or isinstance(right, type)):
+        # A type object's ``|`` builds a typing union. The host would build a
+        # ``types.UnionType`` for a pair of classes, which the sandbox does not have.
+        from pymonty.rt import typing_rt
+
+        return typing_rt.union_or(left, right)
     host, forward, reflected = BINARY_OPS[op]
     if not _is_instance(interp, left) and not _is_instance(interp, right):
         preflight(interp, op, left, right)

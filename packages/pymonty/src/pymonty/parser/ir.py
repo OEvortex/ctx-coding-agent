@@ -18,6 +18,9 @@ _OPERATOR_NAMES = (ast.operator, ast.unaryop, ast.cmpop, ast.boolop)
 # formatting-only fields we do not need.
 _SKIPPED_FIELDS = frozenset({"ctx", "type_comment", "kind", "type_ignores"})
 
+# Fields whose translation also keeps its source text (annotations, reported as written).
+_SOURCED_FIELDS = frozenset({"annotation", "returns"})
+
 
 class Node:
     """One IR node: a grammar production name, its translated fields and its source span."""
@@ -78,7 +81,12 @@ def build(tree: object) -> Any:
     for name, value in ast.iter_fields(tree):
         if name in _SKIPPED_FIELDS:
             continue
-        fields[name] = build(value)
+        translated = build(value)
+        if name in _SOURCED_FIELDS and isinstance(translated, Node):
+            # An annotation keeps its source text: ``__annotations__``, ``get_type_hints`` and
+            # ``annotationlib``'s STRING format all report the expression as written.
+            translated.fields["__text__"] = ast.unparse(value)
+        fields[name] = translated
     lineno, col, end_lineno, end_col = _pos(tree)
     return Node(type(tree).__name__, fields, lineno, col, end_lineno, end_col)
 
