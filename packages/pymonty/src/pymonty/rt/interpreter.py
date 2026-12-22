@@ -2064,15 +2064,7 @@ class Interpreter:
     # -- attributes
     def getattr(self, obj: Any, name: str) -> Any:
         if isinstance(obj, SuperProxy):
-            # `super` is a sandbox type, so its proxy reads its own members through the instance
-            # path first; everything else falls to the receiver's MRO, which is what the type's
-            # `__getattr__` does for `proxy.read` and `proxy.__init__`.
-            try:
-                return self.getattr_instance(obj, name)
-            except MontyExit as exc:
-                if not isinstance(exc.value, AttributeError):
-                    raise
-                return self.getattr_super(obj, name)
+            return self.getattr_super_proxy(obj, name)
         if isinstance(obj, SandboxInstance):
             return self.getattr_instance(obj, name)
         if isinstance(obj, SandboxClass):
@@ -2195,6 +2187,14 @@ class Interpreter:
         namespace["__annotations__"] = evaluated
         return evaluated
 
+    def unbind_descriptor(self, attr: Any, owner: Any) -> Any:
+        """The member a ``super(cls, Klass)`` read answers, with no instance to bind to."""
+        if isinstance(attr, classmethod):
+            return BoundMethod(attr.__func__, owner, self)
+        if isinstance(attr, staticmethod):
+            return attr.__func__
+        return attr
+
     def bind_descriptor(self, attr: Any, obj: Any, owner: Any) -> Any:
         if isinstance(attr, SandboxFunction):
             return BoundMethod(attr, obj, self)
@@ -2264,6 +2264,20 @@ class Interpreter:
             )
         )
 
+    def getattr_super_proxy(self, proxy: SuperProxy, name: str) -> Any:
+        # CPython's ``super.__getattribute__`` searches the receiver's MRO first and only then
+        # the proxy's own type, so ``super().__init__`` is the receiver's and ``__thisclass__``
+        # still comes from ``super``.
+        try:
+            return self.getattr_super(proxy, name)
+        except MontyExit as exc:
+            if not isinstance(exc.value, AttributeError):
+                raise
+            try:
+                return self.getattr_instance(proxy, name)
+            except MontyExit:
+                raise exc from None
+
     def getattr_super(self, proxy: SuperProxy, name: str) -> Any:
         mro = proxy.objtype.mro
         try:
@@ -2273,6 +2287,9 @@ class Interpreter:
         for klass in mro[start:]:
             namespace = klass.namespace
             if name in namespace:
+                if isinstance(proxy.obj, SandboxClass):
+                    # CPython hands a class receiver the member unbound.
+                    return self.unbind_descriptor(namespace[name], proxy.objtype)
                 return self.bind_descriptor(namespace[name], proxy.obj, proxy.objtype)
         fallback = _OBJECT_METHODS.get(name)
         if fallback is not None:
