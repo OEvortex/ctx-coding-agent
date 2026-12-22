@@ -86,7 +86,13 @@ implementations over this package's own object model (`rt/classes.py`), typed wi
 refresh rules, and reduced to the surface the reference sandbox documents. The algorithms and
 their results, including `Decimal` arithmetic and a seeded `random` stream, are unchanged.
 
-The `re`, `string`, `textwrap`, `unicodedata`, `html`, `keyword`, `difflib`, `fnmatch`,
-`shlex`, `quopri`, `colorsys`, `this`, `json`, `csv`, `tomllib`, `base64`, `binascii` and
-`hashlib` modules in `rt/stdlib/` are not copies: they are facades over the CPython standard
-library the interpreter runs on, which is itself PSF licensed.
+The `string`, `textwrap`, `difflib`, `fnmatch`, `html`, `html.parser` and `_markupbase` modules
+of `pymonty` are CPython 3.15's own standard-library source, the copies the reference vendors
+under `crates/monty/stdlib/Lib` (with the patches in its `stdlib/patches`). They are embedded in
+`rt/stdlib/texts.py` and compiled and run by the sandbox on first import, so they carry the PSF
+licence above. Changes from CPython's versions: only the ones the reference's patches make
+(`difflib` never colours its output, since there is no `_colorize` module in the sandbox).
+
+The `re`, `unicodedata`, `keyword`, `shlex`, `quopri`, `colorsys`, `this`, `json`, `csv`,
+`tomllib`, `base64`, `binascii` and `hashlib` modules in `rt/stdlib/` are not copies: they are
+facades over the CPython standard library the interpreter runs on, which is itself PSF licensed.
