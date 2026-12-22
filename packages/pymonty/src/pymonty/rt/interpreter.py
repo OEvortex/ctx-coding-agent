@@ -1251,7 +1251,12 @@ class Interpreter:
 
     def eval_Compare(self, node: Node, frame: Frame) -> Any:
         left = self.eval(node["left"], frame)
-        for operator_name, comparator in zip(node["ops"], node["comparators"], strict=True):
+        operator_names = node["ops"]
+        comparators = node["comparators"]
+        if len(operator_names) == 1:
+            # A single comparison is the operator's own result, not a coerced truth value.
+            return ops.compare_op(self, operator_names[0], left, self.eval(comparators[0], frame))
+        for operator_name, comparator in zip(operator_names, comparators, strict=True):
             right = self.eval(comparator, frame)
             if not ops.compare_op(self, operator_name, left, right):
                 return False
@@ -1298,7 +1303,25 @@ class Interpreter:
                 items.extend(self.star_items(value, set_display=factory is set))
             else:
                 items.append(self.eval(elt, frame))
+        if factory is set:
+            return self._build_set(items)
         return factory(items)
+
+    def _build_set(self, items: list[Any]) -> set[Any]:
+        """A set display or comprehension, wording an unhashable element CPython's way."""
+        result: set[Any] = set()
+        for item in items:
+            try:
+                result.add(item)
+            except MontyExit as exc:
+                if isinstance(exc.value, TypeError) and "unhashable" in str(exc.value):
+                    raise MontyExit(self.set_element_error(item, exc.value), exc.entries) from None
+                raise
+            except TypeError as exc:
+                if "unhashable" in str(exc):
+                    raise MontyExit(self.set_element_error(item, exc), []) from None
+                raise MontyExit(_modernise(exc), []) from None
+        return result
 
     def eval_Dict(self, node: Node, frame: Frame) -> Any:
         result: dict[Any, Any] = {}
@@ -1307,11 +1330,36 @@ class Interpreter:
                 mapping = self.eval(value, frame)
                 if isinstance(mapping, dict):
                     result.update(mapping)
-                else:
+                elif isinstance(mapping, SandboxInstance) and mapping.cls.lookup("keys")[0]:
                     for pair_key in self.iterate(mapping):
                         result[pair_key] = ops.getitem(self, mapping, pair_key)
+                elif hasattr(mapping, "keys") and not isinstance(mapping, SandboxInstance):
+                    # A host mapping other than ``dict`` (a ``Mapping``-shaped type).
+                    for pair_key in list(mapping.keys()):
+                        result[pair_key] = mapping[pair_key]
+                else:
+                    # ``{**value}`` needs a mapping, and CPython names the operand it refused.
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["TypeError"](
+                            f"'{self.type_name(mapping)}' object is not a mapping"
+                        ),
+                        [frame.entry()],
+                    )
                 continue
-            result[self.eval(key, frame)] = self.eval(value, frame)
+            item_key = self.eval(key, frame)
+            try:
+                result[item_key] = self.eval(value, frame)
+            except MontyExit as exc:
+                # A sandbox key whose ``__hash__`` refuses reports as a dict key here.
+                if isinstance(exc.value, TypeError) and "unhashable" in str(exc.value):
+                    raise MontyExit(
+                        self.dict_key_error(item_key, exc.value), exc.entries or [frame.entry()]
+                    ) from None
+                raise
+            except TypeError as exc:
+                if "unhashable" in str(exc):
+                    raise MontyExit(self.dict_key_error(item_key, exc), [frame.entry()]) from None
+                raise MontyExit(_modernise(exc), [frame.entry()]) from None
         return result
 
     def eval_Lambda(self, node: Node, frame: Frame) -> Any:
@@ -1625,6 +1673,28 @@ class Interpreter:
             EXCEPTION_CLASSES["NotImplementedError"](f"pattern {kind} is not supported")
         )
 
+    def set_element_error(self, item: Any, exc: BaseException | None = None) -> BaseException:
+        """CPython's wording for an element a set cannot hash."""
+        inner = self.type_name(item)
+        text = str(exc) if exc is not None else ""
+        marker = "unhashable type: "
+        if marker in text:
+            inner = text.split(marker, 1)[1].strip("'\"")
+        return EXCEPTION_CLASSES["TypeError"](
+            f"cannot use '{self.type_name(item)}' as a set element (unhashable type: '{inner}')"
+        )
+
+    def dict_key_error(self, key: Any, exc: BaseException | None = None) -> BaseException:
+        """CPython's wording for a key a dict cannot hash."""
+        inner = self.type_name(key)
+        text = str(exc) if exc is not None else ""
+        marker = "unhashable type: "
+        if marker in text:
+            inner = text.split(marker, 1)[1].strip("'\"")
+        return EXCEPTION_CLASSES["TypeError"](
+            f"cannot use '{self.type_name(key)}' as a dict key (unhashable type: '{inner}')"
+        )
+
     def _unhashable_key_error(self, key: Any, exc: TypeError) -> BaseException:
         """Monty's set-element wording for a mapping-pattern key it cannot hash."""
         text = str(exc)
@@ -1821,6 +1891,23 @@ class Interpreter:
         except BaseException as exc:
             if isinstance(exc, BreakSignal | ContinueSignal | ReturnSignal | GeneratorExitSignal):
                 raise
+            if isinstance(exc, TypeError) and "unhashable" in str(exc):
+                receiver = getattr(func, "__self__", None)
+                if isinstance(receiver, dict) and args:
+                    raise MontyExit(self.dict_key_error(args[0], exc), [frame.entry()]) from None
+            if (
+                isinstance(exc, ValueError)
+                and getattr(func, "__name__", "") == "index"
+                and isinstance(getattr(func, "__self__", None), list | tuple)
+            ):
+                # The reference keeps the older ``list.index(x): x not in list`` wording.
+                receiver = func.__self__
+                raise MontyExit(
+                    EXCEPTION_CLASSES["ValueError"](
+                        f"{interp_type_name(receiver)}.index(x): x not in list"
+                    ),
+                    [frame.entry()],
+                ) from None
             if frame is not None:
                 raise MontyExit(_modernise(exc), [frame.entry()]) from None
             raise MontyExit(_modernise(exc)) from None
@@ -3160,6 +3247,14 @@ class Interpreter:
         if isinstance(value, SandboxInstance):
             result = self.call_dunder(value, "__index__", ())
             if result is not _NOT_IMPLEMENTED:
+                if not isinstance(result, int):
+                    # CPython names the hook that broke the contract.
+                    raise MontyExit(
+                        EXCEPTION_CLASSES["TypeError"](
+                            f"{value.cls.bare_name()}.__index__() must return an int, "
+                            f"not {self.type_name(result)}"
+                        )
+                    )
                 return int(result)
             raise MontyExit(
                 EXCEPTION_CLASSES["TypeError"](
@@ -3657,6 +3752,11 @@ class _ObjectNew:
 
 _OBJECT_NEW = _ObjectNew()
 _OBJECT_INIT = _ObjectNew()
+
+
+def interp_type_name(value: Any) -> str:
+    """The bare type name a reference message quotes."""
+    return "tuple" if isinstance(value, tuple) else "list"
 
 
 #: CPython's ``PY_SSIZE_T_MAX``: the widest value ``__len__`` may return.

@@ -207,7 +207,8 @@ def test_mapping_errors(monty_run: RunMonty):
         "ValueError",
         "* cannot be used with a parenthesised mapping key at position 0",
     )
-    assert error_of(monty_run, "'%(a)s' % {'b': 1}") == ("KeyError", "'a'")
+    # reference: a key error's message is the key itself (dict__method_pop_missing_error).
+    assert error_of(monty_run, "'%(a)s' % {'b': 1}") == ("KeyError", "a")
     assert error_of(monty_run, "'%(a)s' % [1]") == (
         "TypeError",
         "list indices must be integers or slices, not str",
