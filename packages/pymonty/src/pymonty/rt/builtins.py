@@ -23,6 +23,7 @@ from pymonty.rt.classes import (
     SandboxFunction,
     SandboxInstance,
     SuperProxy,
+    TypeObject,
     make_super_type,
 )
 from pymonty.rt.exceptions import EXCEPTION_CLASSES, MontyExit
@@ -77,8 +78,7 @@ def make_builtins(interp: Any) -> dict[str, Any]:
     builtins["__debug__"] = True
 
     # -- introspection and class machinery
-    builtins["type"] = _Metaclass("type", _type(interp))
-    builtins["type"].interp = interp
+    builtins["type"] = TypeObject("type", _type(interp), type, interp)
     builtins["super"] = make_super_type(interp)
     builtins["isinstance"] = NativeFunction("isinstance", _isinstance(interp))
     builtins["issubclass"] = NativeFunction("issubclass", _issubclass(interp))
@@ -273,28 +273,6 @@ def _repr(interp: Any) -> Any:
         return interp.repr_value(value)
 
     return repr_
-
-
-class _Metaclass(NativeFunction):
-    """``type``: a class object to the sandbox, callable with one or three arguments.
-
-    CPython's ``type`` is the metaclass, so it prints as a class and takes part in unions
-    (``type | int``); the port keeps the one-or-three argument call behind a function.
-    """
-
-    __slots__ = ("interp",)
-
-    def __init__(self, name: str, func: Any) -> None:
-        super().__init__(name, func)
-        self.interp = getattr(func, "__self__", None)
-
-    def display_repr(self) -> str:
-        return "<class 'type'>"
-
-    def __getitem__(self, key: Any) -> Any:
-        from pymonty.rt.typing_rt import subscript_type
-
-        return subscript_type(self.interp, self, key)
 
 
 def _type(interp: Any) -> Any:
