@@ -74,7 +74,14 @@ def str_of(interp: Any, value: Any) -> str:
         raise MontyExit(exc) from None
 
 
-def format_of(interp: Any, value: Any, spec: str) -> str:
+def format_of(interp: Any, value: Any, spec: Any) -> str:
+    if not isinstance(spec, str):
+        # CPython checks the spec's type before the value's own ``__format__`` can object.
+        raise MontyExit(
+            EXCEPTION_CLASSES["TypeError"](
+                f"format() argument 2 must be str, not {interp.type_name(spec)}"
+            )
+        )
     if isinstance(value, SandboxInstance):
         found, method = value.cls.lookup("__format__")
         if found:
@@ -103,12 +110,90 @@ def format_of(interp: Any, value: Any, spec: str) -> str:
                 )
             )
         return repr_of(interp, value)
+    check_float_precision(value, spec)
+    host_spec, separator = _host_spec(spec)
     try:
-        return format(value, spec)
+        text = format(value, host_spec)
     except MontyExit:
         raise
     except Exception as exc:
         raise MontyExit(exc) from None
+    return text if separator is None else _group_fraction(text, separator)
+
+
+#: The type codes 3.14's fractional grouping applies to: the digits after the point are grouped.
+_FRACTIONAL_TYPES = ("f", "F", "%", "e", "E")
+
+
+def _host_spec(spec: str) -> tuple[str, str | None]:
+    """The spec this host's parser accepts, and the fractional separator it cannot express.
+
+    3.14 puts a grouping character *after* the precision (``'.6_f'`` groups the fraction, and
+    ``'._f'`` with no precision groups the default six) and reads an empty precision before a
+    grouping character as no precision at all. 3.13 rejects both, so the separator is removed
+    here and the rendered fraction grouped by :func:`_group_fraction`. A width is left alone:
+    padding a grouped fraction is not a rewrite this shim can make faithfully.
+    """
+    dot = spec.find(".")
+    if dot < 0:
+        return spec, None
+    end = dot + 1
+    while end < len(spec) and spec[end].isdigit():
+        end += 1
+    if end == len(spec) or spec[end] not in ",_":
+        return spec, None
+    rest = spec[end + 1 :]
+    if not any(char.isdigit() for char in spec[:dot]):
+        prefix = spec[:dot] if end == dot + 1 else spec[:end]
+        if rest in _FRACTIONAL_TYPES:
+            return prefix + rest, spec[end]
+        if end == dot + 1:
+            return prefix + rest, None
+    return spec, None
+
+
+def _group_fraction(text: str, separator: str) -> str:
+    """Insert ``separator`` every three digits of the rendered fraction."""
+    dot = text.find(".")
+    if dot < 0:
+        return text
+    end = dot + 1
+    while end < len(text) and text[end].isdigit():
+        end += 1
+    digits = text[dot + 1 : end]
+    if len(digits) <= 3:
+        return text
+    grouped = separator.join(digits[index : index + 3] for index in range(0, len(digits), 3))
+    return f"{text[: dot + 1]}{grouped}{text[end:]}"
+
+
+def check_float_precision(value: Any, spec: Any) -> None:
+    """Refuse a float precision past ``INT_MAX - 1024``, which 3.13's formatter still accepts.
+
+    The reference checks it before looking at the value, so ``inf``/``nan``, ints formatted as
+    floats and complex values all hit it, while a ``str`` precision is a plain truncation.
+    """
+    if not isinstance(spec, str) or isinstance(value, str | bytes | bytearray):
+        return
+    dot = spec.find(".")
+    if dot < 0:
+        return
+    end = dot + 1
+    while end < len(spec) and spec[end].isdigit():
+        end += 1
+    if end == dot + 1:
+        return
+    cursor = end
+    while cursor < len(spec) and spec[cursor] in ",_":
+        cursor += 1
+    type_char = spec[cursor : cursor + 1]
+    if type_char and type_char not in "eEfFgGn%":
+        return
+    if not type_char and isinstance(value, int):
+        return
+    if int(spec[dot + 1 : end]) > _MAX_FLOAT_PRECISION:
+        raise MontyExit(EXCEPTION_CLASSES["ValueError"]("precision too big"))
+
 
 # -- printf-style ``%`` formatting -------------------------------------------------------
 #
