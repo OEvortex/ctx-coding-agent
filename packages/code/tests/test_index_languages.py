@@ -9,8 +9,8 @@ from __future__ import annotations
 import textwrap
 
 import pytest
-from ctxindex import index_source
-from ctxindex.skeleton import TREE_SITTER
+from ctx.code.tools.index import index_source
+from ctx.code.tools.index.skeleton import TREE_SITTER
 
 pytestmark = pytest.mark.skipif(not TREE_SITTER, reason="tree-sitter not installed")
 

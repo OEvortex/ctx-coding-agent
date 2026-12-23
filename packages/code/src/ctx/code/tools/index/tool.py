@@ -7,13 +7,14 @@ import os
 from pathlib import Path
 from typing import Any
 
-from ctxindex import estimate_tokens, index_source
-from ctxindex.cli import iter_files
-from ctxindex.retrieve import at_view, budget_view, focus_view
 from pydantic import BaseModel, Field, model_validator
 
 from ctx.agent.tools.base import BaseTool, ToolResult
 from ctx.code.tools._tool_utils import shorten_path
+
+from .retrieve import at_view, budget_view, focus_view
+from .scan import iter_files
+from .skeleton import estimate_tokens, index_source
 
 #: Files one directory call may walk before the budget runs out.
 MAX_FILES = 200

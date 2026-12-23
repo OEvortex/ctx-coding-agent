@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import textwrap
 
-import pytest
-from ctxindex import estimate_tokens, index_source
-from ctxindex.cli import main
-from ctxindex.retrieve import (
+from ctx.code.tools.index import estimate_tokens, index_source
+from ctx.code.tools.index.retrieve import (
     at_view,
     budget_view,
     focus_view,
@@ -185,78 +183,3 @@ def test_window_view_numbers_lines_to_the_right_width():
     assert lines[0] == "server.py · 36 lines"
     assert lines[1] == "   4  class Server:"
     assert lines[2] == '   5      """A server."""'
-
-
-def test_cli_budget_never_exceeds(tmp_path, capsys):
-    target = tmp_path / "mod.py"
-    target.write_text(SOURCE)
-    for budget in (1, 5, 20, 60, 200):
-        assert main([str(target), "--budget", str(budget)]) == 0
-        out = capsys.readouterr().out
-        assert estimate_tokens(out) <= budget, budget
-
-
-def test_cli_focus_prints_only_matches(tmp_path, capsys):
-    target = tmp_path / "mod.py"
-    target.write_text(SOURCE)
-    assert main([str(target), "--focus", "handle"]) == 0
-    out = capsys.readouterr().out
-    assert "10-13 handle" in out and "inner" not in out
-
-
-def test_cli_at_and_window(tmp_path, capsys):
-    target = tmp_path / "mod.py"
-    target.write_text(SOURCE)
-    assert main([str(target), "--at", "16"]) == 0
-    assert "def inner @ L16-17" in capsys.readouterr().out
-    assert main([str(target), "--window", "18-19"]) == 0
-    assert "  19          return inner" in capsys.readouterr().out
-    assert main([str(target), "--window", "4"]) == 0
-    assert "   4  class Server:" in capsys.readouterr().out
-
-
-def test_cli_focus_with_window_is_one_call(tmp_path, capsys):
-    target = tmp_path / "mod.py"
-    target.write_text(SOURCE)
-    assert main([str(target), "--focus", "handle", "--window", "10-12"]) == 0
-    out = capsys.readouterr().out
-    assert "focus 'handle': 1 of 10 items" in out
-    assert "  10      async def handle(self, request):" in out
-
-
-def test_cli_reports_a_line_no_item_contains(tmp_path, capsys):
-    target = tmp_path / "mod.py"
-    target.write_text(SOURCE)
-    assert main([str(target), "--at", "1"]) == 1
-    assert "no item contains line 1" in capsys.readouterr().err
-
-
-def test_cli_rejects_bad_ranges(tmp_path, capsys):
-    target = tmp_path / "mod.py"
-    target.write_text(SOURCE)
-    assert main([str(target), "--window", "nope"]) == 2
-    assert "--window wants START-END" in capsys.readouterr().err
-    assert main([str(target), "--window", "20-10"]) == 2
-    assert main([str(target), "--window", "1-2", "--at", "3"]) == 2
-    assert main([str(target), "--budget", "0"]) == 2
-    assert target.exists()
-
-
-def test_cli_without_new_flags_is_byte_identical(tmp_path, capsys):
-    target = tmp_path / "mod.py"
-    target.write_text(SOURCE)
-    assert main([str(target)]) == 0
-    printed = capsys.readouterr().out
-    plain = index_source(SOURCE, str(target)).render()
-    assert printed == plain + "\n\n"
-
-
-@pytest.mark.parametrize("flag", ["--budget", "--focus"])
-def test_cli_views_fill_json_rows(tmp_path, capsys, flag):
-    target = tmp_path / "mod.py"
-    target.write_text(SOURCE)
-    extra = ["200"] if flag == "--budget" else ["handle"]
-    assert main([str(target), "--json", flag, *extra]) == 0
-    row = __import__("json").loads(capsys.readouterr().out)[0]
-    assert row["skeleton_tokens"] > 0
-    assert "server.py" not in row["skeleton"]

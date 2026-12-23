@@ -25,6 +25,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of ASCII art.
 
 ### Changed
+- **The `index` tool's skeleton engine now ships inside `ctx-agent`** — the item
+  tree, per-language specs and budget/focus/at/window views moved out of the
+  standalone `ctx-index` package into `ctx.code.tools.index`, and
+  `packages/index` is gone with its `ctxindex` console script and benchmark
+  harness. `tree-sitter` and `tree-sitter-language-pack` became direct
+  dependencies of `ctx-agent`. The tool's name, parameters, output format and
+  17-language coverage are unchanged.
 - **`ask_user` is for any user-only choice, not just blockers** — the tool
   description and both prompt lines dropped the "last resort" framing. The
   model is now told to ask when the next step depends on a choice only the user

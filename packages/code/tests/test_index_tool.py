@@ -6,8 +6,7 @@ import asyncio
 import textwrap
 
 from ctx.code.tools import DEFAULT_TOOLS, get_tools
-from ctx.code.tools.index import IndexParams, IndexTool
-from ctxindex import estimate_tokens
+from ctx.code.tools.index import IndexParams, IndexTool, estimate_tokens
 
 SOURCE = textwrap.dedent(
     """\

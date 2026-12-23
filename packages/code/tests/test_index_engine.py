@@ -1,15 +1,13 @@
-"""Skeleton indexing: shapes, line spans, fallbacks, and the CLI."""
+"""Skeleton indexing: shapes, line spans and the fallbacks."""
 
 from __future__ import annotations
 
-import json
 import textwrap
 
 import pytest
-from ctxindex import estimate_tokens, index_source, parse_terse
-from ctxindex.cli import main
-from ctxindex.skeleton import TREE_SITTER, _outline, _python_ast
-from ctxindex.specs import spec_for
+from ctx.code.tools.index import estimate_tokens, index_source, parse_terse
+from ctx.code.tools.index.skeleton import TREE_SITTER, _outline, _python_ast
+from ctx.code.tools.index.specs import spec_for
 
 PY_SOURCE = textwrap.dedent(
     """\
@@ -220,7 +218,7 @@ def test_lean_drops_parameter_types_but_keeps_the_return_type():
 
 
 def test_kind_tags_are_unique_so_every_line_reads_back():
-    from ctxindex.skeleton import KIND_TAGS, TAG_KINDS
+    from ctx.code.tools.index.skeleton import KIND_TAGS, TAG_KINDS
 
     assert len(TAG_KINDS) == len(KIND_TAGS)
 
@@ -322,41 +320,3 @@ def long_source() -> str:
 def test_estimate_tokens_is_bytes_over_four():
     assert estimate_tokens("abcd") == 1
     assert estimate_tokens("a" * 400) == 100
-
-
-def test_cli_metrics_and_json(tmp_path, capsys):
-    target = tmp_path / "mod.py"
-    target.write_text(PY_SOURCE)
-    assert main([str(target), "--metrics"]) == 0
-    out = capsys.readouterr().out
-    assert "tokens" in out and ".py" in out
-
-    assert main([str(target), "--json"]) == 0
-    rows = json.loads(capsys.readouterr().out)
-    assert rows[0]["path"].endswith("mod.py")
-    assert rows[0]["items"] >= 3
-    assert rows[0]["skeleton_tokens"] > 0
-
-
-def test_cli_prints_skeleton_by_default(tmp_path, capsys):
-    target = tmp_path / "mod.py"
-    target.write_text(PY_SOURCE)
-    assert main([str(target)]) == 0
-    out = capsys.readouterr().out
-    assert "c 4-19 Server" in out
-    assert main([str(target), "--format", "verbose"]) == 0
-    assert "class Server @ L4-19" in capsys.readouterr().out
-
-
-def test_cli_skips_long_files(tmp_path, capsys):
-    target = tmp_path / "big.py"
-    target.write_text(PY_SOURCE)
-    assert main([str(target), "--metrics", "--max-lines", "5"]) == 0
-    assert "class" not in capsys.readouterr().out
-
-
-def test_cli_reports_nothing_to_index(tmp_path, capsys):
-    empty = tmp_path / "empty"
-    empty.mkdir()
-    assert main([str(empty)]) == 1
-    assert "nothing to index" in capsys.readouterr().err
