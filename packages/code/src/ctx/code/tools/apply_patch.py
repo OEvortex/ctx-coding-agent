@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from ctx.agent.tools.base import BaseTool, ToolResult
 from ctx.code.tools._tool_utils import shorten_path
+from ctx.code.tools.grammars import constrained
 from ctx.protocol.types import FileChanges
 
 MAX_PATCH_BYTES = 200 * 1024
@@ -228,6 +229,7 @@ class ApplyPatchParams(BaseModel):
 
 class ApplyPatchTool(BaseTool):
     name = "apply_patch"
+    constrained_sampling = constrained("apply_patch")
     tool_icon = "✏"
     params = ApplyPatchParams
     mutating = True

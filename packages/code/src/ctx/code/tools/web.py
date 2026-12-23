@@ -18,6 +18,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ctx.agent.tools.base import BaseTool
+from ctx.code.tools.grammars import constrained
 from ctx.protocol.types import ToolResult
 
 #: Ceiling on the text a fetch returns, so one page cannot flood the context.
@@ -45,6 +46,7 @@ class WebParams(BaseModel):
 
 class WebTool(BaseTool):
     name = "web"
+    constrained_sampling = constrained("web")
     tool_icon = "🌐"
     params = WebParams
     mutating = False

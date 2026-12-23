@@ -32,6 +32,7 @@ from sandbox.errors import SandboxLimitError, SandboxRuntimeError, SandboxSyntax
 from ctx.agent.tools import get_all_tools, get_parent_only_tools
 from ctx.agent.tools.base import BaseTool, ToolResult
 from ctx.code.live import RunTrace
+from ctx.code.tools.grammars import constrained
 from ctx.core.permissions import PermissionDecision, check_permission
 
 #: Result text the model reads back.
@@ -75,6 +76,7 @@ class RunPythonParams(BaseModel):
 
 class RunPythonTool(BaseTool):
     name = "run_python"
+    constrained_sampling = constrained("run_python")
     tool_icon = "λ"
     params = RunPythonParams
     #: A program can call a mutating tool, so the gate has to run for the program.

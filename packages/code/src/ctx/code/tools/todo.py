@@ -11,6 +11,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ctx.agent.tools.base import BaseTool
+from ctx.code.tools.grammars import constrained
 from ctx.protocol.types import ToolResult
 
 #: A plan longer than this is not a plan, it is a transcript in a column.
@@ -113,6 +114,7 @@ class TodoParams(BaseModel):
 
 class TodoTool(BaseTool[TodoParams]):
     name = "todo"
+    constrained_sampling = constrained("todo")
     params = TodoParams
     description = (
         "Keep the plan the user can see. Send the whole list on every call, "

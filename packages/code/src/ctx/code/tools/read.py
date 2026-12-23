@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, model_validator
 from ctx.agent.tools.base import BaseTool, ToolResult
 from ctx.agent.tools_manager import ensure_tool
 from ctx.code.tools._tool_utils import ToolCancelledError, communicate_or_cancel, shorten_path
+from ctx.code.tools.grammars import constrained
 from ctx.core.image import is_image_file, read_and_process_image
 from ctx.protocol.types import ImageContent
 
@@ -70,6 +71,7 @@ class ReadParams(BaseModel):
 
 class ReadTool(BaseTool):
     name = "read"
+    constrained_sampling = constrained("read")
     tool_icon = "→"
     params = ReadParams
     mutating = False

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ctx.agent.tools.base import BaseTool
+from ctx.code.tools.grammars import constrained
 from ctx.protocol.types import ToolResult
 
 from .ast import _ast_ladder
@@ -162,6 +163,7 @@ def _failed(params: SearchParams, message: str) -> ToolResult:
 
 class SearchTool(BaseTool[SearchParams]):
     name = "search"
+    constrained_sampling = constrained("search")
     params = SearchParams
     description = (
         "Search files three ways: mode='content' (default) for a regex over text, "

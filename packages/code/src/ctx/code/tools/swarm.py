@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from ctx.agent.tools.base import BaseTool
 from ctx.code.swarm import mentions as mn
 from ctx.code.swarm.engine import SwarmError
+from ctx.code.tools.grammars import constrained
 from ctx.protocol.types import ToolResult
 
 Action = Literal["add", "status", "models", "model", "kill", "title", "channel"]
@@ -126,6 +127,7 @@ class _SwarmTool(BaseTool):
 
 class SwarmTool(_SwarmTool):
     name = "swarm"
+    constrained_sampling = constrained("swarm")
     params = SwarmParams
     description = (
         "Run a swarm: several real agents working in parallel, each in its own "
@@ -238,6 +240,7 @@ class BoardTool(_SwarmTool):
     """
 
     name = "board"
+    constrained_sampling = constrained("board")
     params = BoardParams
     tool_icon = "☰"
     description = (

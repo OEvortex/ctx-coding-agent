@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from ctx.agent.tools.base import BaseTool, ToolResult
 from ctx.code.tools._tool_utils import shorten_path
+from ctx.code.tools.grammars import constrained
 
 from .retrieve import at_view, budget_view, focus_view
 from .scan import iter_files
@@ -81,6 +82,7 @@ class IndexParams(BaseModel):
 
 class IndexTool(BaseTool[IndexParams]):
     name = "index"
+    constrained_sampling = constrained("index")
     tool_icon = "≡"
     params = IndexParams
     mutating = False

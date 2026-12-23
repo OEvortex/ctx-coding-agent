@@ -16,6 +16,7 @@ import asyncio
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ctx.agent.tools.base import BaseTool, ToolResult
+from ctx.code.tools.grammars import constrained
 
 MIN_OPTIONS = 1
 MAX_OPTIONS = 9
@@ -204,6 +205,7 @@ class AskUserParams(BaseModel):
 
 class AskUserTool(BaseTool):
     name = "ask_user"
+    constrained_sampling = constrained("ask_user")
     tool_icon = "?"
     params = AskUserParams
     mutating = False

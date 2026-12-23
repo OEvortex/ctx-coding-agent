@@ -26,6 +26,7 @@ from ctx.agent.context.skills import (
     strip_frontmatter,
 )
 from ctx.agent.tools.base import BaseTool, ToolResult
+from ctx.code.tools.grammars import constrained
 
 #: Files beside SKILL.md worth naming back to the model, and no more.
 MAX_SIBLINGS = 10
@@ -118,6 +119,7 @@ def _one_line(description: str, limit: int = LIST_DESCRIPTION_CHARS) -> str:
 
 class SkillTool(BaseTool):
     name = "skill"
+    constrained_sampling = constrained("skill")
     tool_icon = "⚙"
     params = SkillParams
     #: Reading a skill mutates nothing; saying otherwise costs it the parallel

@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 from ctx.agent.shell_session import ShellSession, find_shell
 from ctx.agent.tools.base import BaseTool
 from ctx.code.notifications import FINISHED, NOTICES, drain_text
+from ctx.code.tools.grammars import constrained
 from ctx.code.tools.reduce import note, recall_needed, reduce_detail
 from ctx.protocol.types import ToolResult
 
@@ -323,6 +324,7 @@ class BashParams(BaseModel):
 
 class BashTool(BaseTool):
     name = "bash"
+    constrained_sampling = constrained("bash")
     tool_icon = "$"
     params = BashParams
     mutating = True

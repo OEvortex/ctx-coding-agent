@@ -22,7 +22,12 @@
       ],
       "type": "object"
     },
-    "constrained_sampling": null
+    "constrained_sampling": {
+      "type": "grammar",
+      "variants": {
+        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" \"\\\"path\\\":\" str read_opt* \"}\"\nread_opt: \",\" \"\\\"start_line\\\":\" uint | \",\" \"\\\"end_line\\\":\" uint\n"
+      }
+    }
   },
   {
     "name": "apply_patch",
@@ -129,7 +134,12 @@
       ],
       "type": "object"
     },
-    "constrained_sampling": null
+    "constrained_sampling": {
+      "type": "grammar",
+      "variants": {
+        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" \"\\\"ops\\\":\" \"[\" patch_op (\",\" patch_op)* \"]\" \"}\"\npatch_op: replace_op | insert_op | create_op\nreplace_op: \"{\" \"\\\"op\\\":\" \"\\\"replace\\\"\" \",\" \"\\\"path\\\":\" str \",\" \"\\\"old_str\\\":\" str \",\" \"\\\"new_str\\\":\" str \"}\"\ninsert_op: \"{\" \"\\\"op\\\":\" \"\\\"insert\\\"\" \",\" \"\\\"path\\\":\" str \",\" \"\\\"insert_line\\\":\" uint \",\" \"\\\"new_str\\\":\" str \"}\"\ncreate_op: \"{\" \"\\\"op\\\":\" \"\\\"create\\\"\" \",\" \"\\\"path\\\":\" str \",\" \"\\\"new_file_content\\\":\" str \"}\"\n"
+      }
+    }
   },
   {
     "name": "bash",
@@ -159,7 +169,12 @@
       },
       "type": "object"
     },
-    "constrained_sampling": null
+    "constrained_sampling": {
+      "type": "grammar",
+      "variants": {
+        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" bash_body \"}\"\nbash_body: bash_bare | bash_run | bash_idle | bash_list | bash_input\nbash_bare: \"\\\"command\\\":\" str bash_opt*\nbash_run: \"\\\"action\\\":\" \"\\\"run\\\"\" \",\" \"\\\"command\\\":\" str bash_opt*\nbash_idle: \"\\\"action\\\":\" bash_idle_action bash_opt*\nbash_idle_action: \"\\\"status\\\"\" | \"\\\"kill\\\"\"\nbash_list: \"\\\"action\\\":\" \"\\\"list\\\"\"\nbash_input: \"\\\"action\\\":\" \"\\\"send_input\\\"\" \",\" \"\\\"command\\\":\" str bash_opt*\nbash_opt: \",\" bash_field\nbash_field: \"\\\"commentary\\\":\" str | \"\\\"wait_ms\\\":\" uint | \"\\\"task_id\\\":\" str\n"
+      }
+    }
   },
   {
     "name": "run_python",
@@ -188,7 +203,12 @@
       ],
       "type": "object"
     },
-    "constrained_sampling": null
+    "constrained_sampling": {
+      "type": "grammar",
+      "variants": {
+        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" \"\\\"code\\\":\" str rp_opt* \"}\"\nrp_opt: \",\" \"\\\"commentary\\\":\" str | \",\" \"\\\"timeout_s\\\":\" num | \",\" \"\\\"reset\\\":\" bool\n"
+      }
+    }
   },
   {
     "name": "web",
@@ -213,7 +233,12 @@
       ],
       "type": "object"
     },
-    "constrained_sampling": null
+    "constrained_sampling": {
+      "type": "grammar",
+      "variants": {
+        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" \"\\\"query\\\":\" str web_mode? \"}\"\nweb_mode: \",\" \"\\\"mode\\\":\" web_kind\nweb_kind: \"\\\"search\\\"\" | \"\\\"fetch\\\"\"\n"
+      }
+    }
   },
   {
     "name": "skill",
@@ -239,7 +264,12 @@
       },
       "type": "object"
     },
-    "constrained_sampling": null
+    "constrained_sampling": {
+      "type": "grammar",
+      "variants": {
+        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" skill_body \"}\"\nskill_body: skill_list | skill_load\nskill_list: \"\\\"action\\\":\" \"\\\"list\\\"\"\nskill_load: \"\\\"action\\\":\" \"\\\"load\\\"\" \",\" \"\\\"name\\\":\" str skill_file? | \"\\\"name\\\":\" str skill_file?\nskill_file: \",\" \"\\\"file\\\":\" str\n"
+      }
+    }
   },
   {
     "name": "ask_user",
@@ -297,7 +327,12 @@
       ],
       "type": "object"
     },
-    "constrained_sampling": null
+    "constrained_sampling": {
+      "type": "grammar",
+      "variants": {
+        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" \"\\\"questions\\\":\" \"[\" question (\",\" question)* \"]\" \"}\"\nquestion: \"{\" question_text question_rest \"}\"\nquestion_text: \"\\\"question\\\":\" nonempty_str\nquestion_rest: question_header? question_options? question_multi?\nquestion_header: \",\" \"\\\"header\\\":\" str\nquestion_options: \",\" \"\\\"options\\\":\" \"[\" option (\",\" option)* \"]\"\nquestion_multi: \",\" \"\\\"multi_select\\\":\" bool\noption: \"{\" \"\\\"label\\\":\" nonempty_str option_description? option_preview? \"}\" | nonempty_str\noption_description: \",\" \"\\\"description\\\":\" str\noption_preview: \",\" \"\\\"preview\\\":\" str\n"
+      }
+    }
   },
   {
     "name": "todo",
@@ -334,7 +369,12 @@
       ],
       "type": "object"
     },
-    "constrained_sampling": null
+    "constrained_sampling": {
+      "type": "grammar",
+      "variants": {
+        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" \"\\\"todos\\\":\" \"[\" todo (\",\" todo)* \"]\" \"}\"\ntodo: \"{\" \"\\\"text\\\":\" nonempty_str todo_status? \"}\" | nonempty_str\ntodo_status: \",\" \"\\\"status\\\":\" todo_state\ntodo_state: \"\\\"pending\\\"\" | \"\\\"active\\\"\" | \"\\\"done\\\"\" | \"\\\"blocked\\\"\"\n"
+      }
+    }
   },
   {
     "name": "search",
@@ -380,7 +420,12 @@
       },
       "type": "object"
     },
-    "constrained_sampling": null
+    "constrained_sampling": {
+      "type": "grammar",
+      "variants": {
+        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" search_mode? pattern search_opt* \"}\"\nsearch_mode: \"\\\"mode\\\":\" search_kind \",\"\nsearch_kind: \"\\\"content\\\"\" | \"\\\"files\\\"\" | \"\\\"ast\\\"\"\npattern: \"\\\"pattern\\\":\" pattern_value\npattern_value: str | pattern_list\npattern_list: \"[\" str (\",\" str)* \"]\"\nsearch_opt: \",\" \"\\\"path\\\":\" str | \",\" \"\\\"glob\\\":\" str | \",\" \"\\\"literal\\\":\" bool\n"
+      }
+    }
   },
   {
     "name": "index",
@@ -417,7 +462,12 @@
       ],
       "type": "object"
     },
-    "constrained_sampling": null
+    "constrained_sampling": {
+      "type": "grammar",
+      "variants": {
+        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" \"\\\"path\\\":\" str index_opt* \"}\"\nindex_opt: \",\" \"\\\"focus\\\":\" str | \",\" \"\\\"at\\\":\" uint | \",\" \"\\\"budget\\\":\" uint | \",\" \"\\\"depth\\\":\" uint\n"
+      }
+    }
   },
   {
     "name": "swarm",
@@ -513,7 +563,12 @@
       ],
       "type": "object"
     },
-    "constrained_sampling": null
+    "constrained_sampling": {
+      "type": "grammar",
+      "variants": {
+        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" \"\\\"action\\\":\" swarm_action swarm_opt* \"}\"\nswarm_action: \"\\\"add\\\"\" | \"\\\"status\\\"\" | \"\\\"models\\\"\" | \"\\\"model\\\"\" | \"\\\"kill\\\"\" | \"\\\"title\\\"\" | \"\\\"channel\\\"\"\nswarm_opt: \",\" swarm_field\nswarm_field: \"\\\"name\\\":\" str | \"\\\"brief\\\":\" str | \"\\\"model\\\":\" swarm_model | \"\\\"tasks\\\":\" swarm_list | \"\\\"n\\\":\" swarm_uint | \"\\\"title\\\":\" str | \"\\\"role\\\":\" swarm_role | \"\\\"channels\\\":\" swarm_list | \"\\\"workspace\\\":\" swarm_workspace | \"\\\"fork\\\":\" str | \"\\\"all\\\":\" bool | \"\\\"channel\\\":\" str | \"\\\"op\\\":\" swarm_op | \"\\\"topic\\\":\" str\nswarm_model: str | null\nswarm_list: str_list | null\nswarm_uint: uint | null\nnull: \"null\"\nstr_list: \"[\" str (\",\" str)* \"]\"\nswarm_role: \"\\\"worker\\\"\" | \"\\\"verifier\\\"\" | \"\\\"narrator\\\"\"\nswarm_workspace: \"\\\"inherit\\\"\" | \"\\\"share\\\"\" | \"\\\"branch\\\"\"\nswarm_op: \"\\\"create\\\"\" | \"\\\"list\\\"\" | \"\\\"subscribe\\\"\" | \"\\\"unsubscribe\\\"\" | \"\\\"archive\\\"\"\n"
+      }
+    }
   },
   {
     "name": "board",
@@ -560,6 +615,11 @@
       ],
       "type": "object"
     },
-    "constrained_sampling": null
+    "constrained_sampling": {
+      "type": "grammar",
+      "variants": {
+        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" \"\\\"action\\\":\" board_action board_opt* \"}\"\nboard_action: \"\\\"post\\\"\" | \"\\\"read\\\"\" | \"\\\"wait\\\"\"\nboard_opt: \",\" board_field\nboard_field: \"\\\"text\\\":\" str | \"\\\"since\\\":\" uint | \"\\\"channel\\\":\" str | \"\\\"limit\\\":\" uint | \"\\\"mentions_only\\\":\" bool | \"\\\"timeout\\\":\" uint\n"
+      }
+    }
   }
 ]
