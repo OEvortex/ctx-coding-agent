@@ -194,6 +194,8 @@ def _freepi_headers() -> dict[str, str]:
 
 
 def _get_builtin_oauth_providers() -> dict[str, ProviderInfo]:
+    from ctx.ai.oauth.agentastic import agentastic_user_agent
+
     copilot_headers = {
         "User-Agent": "GitHubCopilotChat/0.35.0",
         "Editor-Version": "vscode/1.107.0",
@@ -303,6 +305,22 @@ def _get_builtin_oauth_providers() -> dict[str, ProviderInfo]:
             fetch_models=True,
             models_endpoint="/models",
         ),
+        "agentastic": ProviderInfo(
+            slug="agentastic",
+            display_name="Agentastic",
+            description=("Agentastic free provider (Particle 1 free, Agentastic Free)."),
+            family="openai_compat",
+            api="openai-responses",
+            base_url="https://api.agentastic.ai/v1",
+            api_key_env="AGENTASTIC_API_KEY",
+            known_models=("agentastic:particle", "agentastic:free"),
+            supports_tools=True,
+            supports_vision=True,
+            supports_thinking=True,
+            fetch_models=True,
+            models_endpoint="/models",
+            headers={"User-Agent": agentastic_user_agent()},
+        ),
     }
 
 
@@ -405,6 +423,14 @@ def detect_provider_from_env() -> ProviderInfo:
                     return p
             except Exception:  # noqa: BLE001
                 logger.debug("devin login probe failed", exc_info=True)
+        elif slug == "agentastic":
+            try:
+                from ctx.ai.oauth.agentastic import is_agentastic_logged_in
+
+                if is_agentastic_logged_in():
+                    return p
+            except Exception:  # noqa: BLE001
+                logger.debug("agentastic login probe failed", exc_info=True)
 
     for slug in order:
         p = providers[slug]
@@ -445,6 +471,13 @@ def is_provider_configured(p: ProviderInfo) -> bool:
             from ctx.ai.oauth.devin import is_devin_logged_in
 
             return is_devin_logged_in()
+        except Exception:  # noqa: BLE001
+            return False
+    if p.slug == "agentastic":
+        try:
+            from ctx.ai.oauth.agentastic import is_agentastic_logged_in
+
+            return is_agentastic_logged_in()
         except Exception:  # noqa: BLE001
             return False
     from ctx.ai.oauth.dynamic import has_api_key

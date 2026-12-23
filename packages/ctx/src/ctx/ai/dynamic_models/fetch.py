@@ -358,6 +358,13 @@ async def _async_fetch_catalog(
     # standard shape _parse_models expects.
     if config.name == "deepai":
         raw_models = _normalize_deepai_models(raw_models)
+    elif config.name == "agentastic":
+        try:
+            from ctx.ai.oauth.agentastic import normalize_agentastic_models
+
+            raw_models = normalize_agentastic_models(raw_models)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Error normalizing agentastic models: %s", exc)
 
     if models_dev is None:
         models_dev = await _fetch_models_dev(client)

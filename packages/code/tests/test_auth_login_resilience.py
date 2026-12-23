@@ -20,6 +20,7 @@ class TestLoginResilience:
     def test_oauth_providers_survives_raising_check(self, monkeypatch):
         monkeypatch.setattr(auth, "is_deepai_logged_in", _boom)
         monkeypatch.setattr(auth, "is_codex_logged_in", lambda: True)
+        monkeypatch.setattr(auth, "is_agentastic_logged_in", lambda: False)
 
         providers = dict()
         for oauth_id, _label, saved in auth._oauth_providers():
@@ -27,7 +28,14 @@ class TestLoginResilience:
 
         assert providers["deepai"] is False  # broken check reads as signed out
         assert providers["codex"] is True  # other providers unaffected
-        assert set(providers) == {"github-copilot", "codex", "cline", "devin", "deepai"}
+        assert set(providers) == {
+            "github-copilot",
+            "codex",
+            "cline",
+            "devin",
+            "deepai",
+            "agentastic",
+        }
 
     def test_status_label_survives_raising_status(self, monkeypatch):
         def boom(provider: str):

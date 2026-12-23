@@ -12,6 +12,8 @@ import logging
 from collections.abc import Callable
 
 from ctx.ai import (
+    agentastic_login,
+    clear_agentastic_credentials,
     clear_api_key,
     clear_cline_credentials,
     clear_codex_credentials,
@@ -24,6 +26,7 @@ from ctx.ai import (
     get_dynamic_api_key,
     get_provider_info,
     get_provider_status,
+    is_agentastic_logged_in,
     is_cline_logged_in,
     is_codex_logged_in,
     is_copilot_logged_in,
@@ -77,6 +80,7 @@ def _oauth_providers() -> list[tuple[str, str, bool]]:
         ("cline", "Cline (WorkOS)", _logged_in("cline", is_cline_logged_in)),
         ("devin", "Devin", _logged_in("devin", is_devin_logged_in)),
         ("deepai", "DeepAI", _logged_in("deepai", is_deepai_logged_in)),
+        ("agentastic", "Agentastic (free)", _logged_in("agentastic", is_agentastic_logged_in)),
     ]
 
 
@@ -257,6 +261,7 @@ class AuthCommands(CommandSupport):
             "codex": codex_login,
             "cline": cline_login,
             "deepai": deepai_login,
+            "agentastic": agentastic_login,
         }
         flow = flows.get(provider_id)
         if flow is None:
@@ -326,6 +331,8 @@ class AuthCommands(CommandSupport):
             items.append(footer.MenuItem(label="Devin", value="devin"))
         if _logged_in("deepai", is_deepai_logged_in):
             items.append(footer.MenuItem(label="DeepAI", value="deepai"))
+        if _logged_in("agentastic", is_agentastic_logged_in):
+            items.append(footer.MenuItem(label="Agentastic", value="agentastic"))
         for provider in list_providers():
             status = get_provider_status(provider.slug)
             if status and status.has_stored_key:
@@ -353,6 +360,7 @@ class AuthCommands(CommandSupport):
             "codex": (clear_codex_credentials, "OpenAI Codex"),
             "cline": (clear_cline_credentials, "Cline"),
             "deepai": (clear_deepai_credentials, "DeepAI"),
+            "agentastic": (clear_agentastic_credentials, "Agentastic"),
         }
         clearer = clearers.get(provider_id)
         if clearer is not None:

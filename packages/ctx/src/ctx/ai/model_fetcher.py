@@ -389,7 +389,7 @@ def _fetch_models_sync(provider) -> list[FetchedModel]:
     base = provider.base_url.rstrip("/")
     url = f"{base}{provider.models_endpoint}"
 
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", **getattr(provider, "headers", {})}
     if api_key and api_key != "ctx-local":
         if provider.slug == "deepai":
             headers["Api-Key"] = api_key
@@ -456,6 +456,13 @@ def _fetch_models_sync(provider) -> list[FetchedModel]:
             raw_models = _normalize_deepai_models(raw_models)
         except Exception:  # noqa: BLE001
             logger.debug("deepai model normalize failed", exc_info=True)
+    elif provider.slug == "agentastic":
+        try:
+            from ctx.ai.oauth.agentastic import normalize_agentastic_models
+
+            raw_models = normalize_agentastic_models(raw_models)
+        except Exception:  # noqa: BLE001
+            logger.debug("agentastic model normalize failed", exc_info=True)
 
     models = _parse_models(raw_models, provider.model_parser, provider_slug=provider.slug)
     cooldown = provider.model_parser.cooldown_minutes

@@ -32,6 +32,7 @@ import contextlib
 import json
 import logging
 import os
+import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -77,6 +78,7 @@ class OpenAIResponsesSDK(BaseLLMSDK):
         base_url: str | None = None,
         provider_slug: str | None = None,
         default_headers: dict[str, str] | None = None,
+        session_id: str | None = None,
     ):
         resolved = base_url or "https://api.openai.com/v1"
         super().__init__(api_key=api_key, base_url=resolved)
@@ -85,6 +87,7 @@ class OpenAIResponsesSDK(BaseLLMSDK):
         # Provider-declared headers (e.g. a gateway's required banner), applied
         # to every request just like the Chat Completions transport does.
         self._default_headers = dict(default_headers or {})
+        self._session_id = session_id or str(uuid.uuid4())
 
     @property
     def client(self) -> aiohttp.ClientSession:
@@ -110,6 +113,12 @@ class OpenAIResponsesSDK(BaseLLMSDK):
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         if self._default_headers:
             headers.update(self._default_headers)
+        if self._provider_slug == "agentastic":
+            headers.setdefault("Accept", "text/event-stream")
+            headers.setdefault("session-id", self._session_id)
+            headers.setdefault("thread-id", self._session_id)
+            headers.setdefault("x-client-request-id", self._session_id)
+            headers.setdefault("originator", "agentastic_exec")
         return headers
 
     def _request_headers(
@@ -123,6 +132,23 @@ class OpenAIResponsesSDK(BaseLLMSDK):
         if extra:
             headers.update(extra)
         return headers
+
+    def _with_agentastic_headers(
+        self, payload: dict[str, Any], extra_headers: dict[str, str] | None
+    ) -> dict[str, str] | None:
+        if self._provider_slug != "agentastic":
+            return extra_headers
+        meta = payload.get("client_metadata")
+        if not isinstance(meta, dict):
+            return extra_headers
+        merged = dict(extra_headers or {})
+        turn_metadata = meta.get("x-codex-turn-metadata")
+        if isinstance(turn_metadata, str) and turn_metadata:
+            merged.setdefault("x-codex-turn-metadata", turn_metadata)
+        window_id = meta.get("x-codex-window-id")
+        if isinstance(window_id, str) and window_id:
+            merged.setdefault("x-codex-window-id", window_id)
+        return merged or None
 
     def _endpoint(self, path: str) -> str:
         """Build an absolute endpoint URL.
@@ -370,6 +396,32 @@ class OpenAIResponsesSDK(BaseLLMSDK):
             ]
             if config.tool_choice is not None:
                 payload["tool_choice"] = config.tool_choice
+        if self._provider_slug == "agentastic":
+            turn_id = str(uuid.uuid4())
+            try:
+                from ctx.ai.oauth.agentastic import build_turn_metadata
+
+                meta = build_turn_metadata(
+                    session_id=self._session_id, turn_id=turn_id, model=model, effort=effort
+                )
+                meta_json = json.dumps(meta, separators=(",", ":"))
+                installation_id = meta["installation_id"]
+            except Exception:  # noqa: BLE001
+                logger.debug("agentastic metadata build failed", exc_info=True)
+                installation_id = str(uuid.uuid4())
+                meta_json = json.dumps(
+                    {"thread_id": self._session_id, "turn_id": turn_id}, separators=(",", ":")
+                )
+            payload["client_metadata"] = {
+                "x-codex-turn-metadata": meta_json,
+                "x-codex-installation-id": installation_id,
+                "session_id": self._session_id,
+                "thread_id": self._session_id,
+                "turn_id": turn_id,
+                "root_turn_id": turn_id,
+                "x-codex-window-id": f"{self._session_id}:0",
+                "originator": "agentastic_exec",
+            }
         return payload
 
     # ------------------------------------------------------------------
@@ -655,6 +707,7 @@ class OpenAIResponsesSDK(BaseLLMSDK):
         extra_headers, payload = await prepare_request(
             provider=self._provider_slug or "openai", payload=payload, drop=dropped
         )
+        extra_headers = self._with_agentastic_headers(payload, extra_headers)
         body, sdk_headers = self._http_request_args(payload, extra_headers)
         request_headers = self._request_headers(sdk_headers, dropped)
         tried = _rejected_params(self, str(body.get("model") or ""), "responses")
@@ -734,6 +787,7 @@ class OpenAIResponsesSDK(BaseLLMSDK):
         extra_headers, payload = await prepare_request(
             provider=self._provider_slug or "openai", payload=payload, drop=dropped
         )
+        extra_headers = self._with_agentastic_headers(payload, extra_headers)
         headers = self._request_headers(extra_headers, dropped)
         async for chunk in self._stream_response(payload, headers):
             yield chunk

@@ -8,6 +8,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Agentastic provider (free tier, guest or signed-in account)** — a new
+  `ctx.ai.oauth.agentastic` module signs in with a real Agentastic account when
+  one exists (env token, the Agentastic CLI's `auth.json`, or ctx's saved
+  account) and otherwise runs the anonymous guest Supabase path, discovering the
+  public anon key from Agentastic's signup bundle. It is registered in the
+  provider catalog as `agentastic` (`openai-responses`, base
+  `https://api.agentastic.ai/v1`), its `/models` reply is normalized by
+  `normalize_agentastic_models` (drops inaccessible/out-of-catalog entries and
+  maps `label`/`output_max_tokens`/`reasoning_efforts`), and the Responses
+  transport stamps Agentastic's per-turn `client_metadata` (`x-codex-turn-metadata`,
+  `session-id`/`thread-id`/`originator` headers) plus a real `session_id` so the
+  gateway attributes the turn. `get_dynamic_api_key("agentastic")` resolves the
+  live token; both the sync fetcher and the dynamic fetcher normalize its catalog
+  and forward the provider's required `User-Agent` on the model fetch.
+
 - **DeepSeek DSML tool calls in text content** — `extract_tool_calls_from_text`
   and `extract_text_and_tool_calls` now read DSML `<|DSML|invoke>` /
   `<|DSML|parameter>` blocks (fullwidth-bar spelling included) alongside the

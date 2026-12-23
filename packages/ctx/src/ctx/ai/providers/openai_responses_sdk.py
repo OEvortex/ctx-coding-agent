@@ -34,4 +34,5 @@ class OpenAIResponsesSDKProvider(OpenAISDKProvider):
             base_url=self.config.base_url,
             provider_slug=self.config.provider,
             default_headers=self.config.default_headers,
+            session_id=self.config.session_id,
         )

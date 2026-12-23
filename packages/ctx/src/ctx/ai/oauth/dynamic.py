@@ -224,6 +224,16 @@ def get_dynamic_api_key(provider: str) -> str | None:
     if stored:
         return stored
 
+    if provider == "agentastic":
+        try:
+            from ctx.ai.oauth.agentastic import get_valid_agentastic_token_sync
+
+            token = get_valid_agentastic_token_sync()
+            if token:
+                return token
+        except Exception:  # noqa: BLE001
+            logger.debug("agentastic token lookup failed", exc_info=True)
+
     if provider in ("github-copilot", "copilot"):
         try:
             from ctx.ai.oauth.copilot import get_valid_copilot_token_sync, load_credentials
@@ -313,6 +323,13 @@ def _check_oauth_stored(provider: str) -> bool:
             from ctx.ai.oauth.deepai import is_deepai_logged_in
 
             return is_deepai_logged_in()
+        except Exception:  # noqa: BLE001
+            return False
+    if provider == "agentastic":
+        try:
+            from ctx.ai.oauth.agentastic import is_agentastic_logged_in
+
+            return is_agentastic_logged_in()
         except Exception:  # noqa: BLE001
             return False
     return False
