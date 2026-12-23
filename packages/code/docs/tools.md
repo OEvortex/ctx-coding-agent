@@ -13,7 +13,7 @@ The built-in tools vx gives the model, from `DEFAULT_TOOLS` in `packages/code/sr
 | `skill` | `action="load"` reads a skill's `SKILL.md` into context by name; `action="list"` names every loadable skill |
 | `ask_user` | Stop mid-turn and ask the user 1-4 questions with options |
 | `todo` | Publish the plan the sidebar draws |
-| `run_python` | Run one program in the sandbox where the other tools are async functions, and return only its value |
+| `run_python` | Run programs in one persistent sandbox namespace where the other tools are async functions; only the value returns |
 | `swarm` | Create and steer a swarm of parallel workers (see [swarm.md](swarm.md)) |
 | `board` | Post to, read, or wait on the swarm's shared board |
 

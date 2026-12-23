@@ -1,0 +1,233 @@
+{
+  "filters": {
+    "curl": {
+      "description": "Compact curl: strip the progress meter",
+      "match_command": "^curl\\b",
+      "strip_lines_matching": ["^\\s*\\d+\\s+\\d+M?\\s+\\d+", "^%\\s+Total", "^Dload", "^\\s*$"],
+      "truncate_lines_at": 200
+    },
+    "df": {
+      "description": "Compact df: wide rows cut, table capped",
+      "match_command": "^df(\\s|$)",
+      "strip_ansi": true,
+      "truncate_lines_at": 90,
+      "max_lines": 20
+    },
+    "docker-build": {
+      "description": "Compact docker build: step lines out, result kept",
+      "match_command": "^docker\\s+(build|buildx|compose\\s+build)\\b",
+      "strip_ansi": true,
+      "strip_lines_matching": ["^#\\d+ \\[", "^\\s*=> CACHED", "^\\s*$"],
+      "truncate_lines_at": 160,
+      "tail_lines": 30
+    },
+    "docker-ps": {
+      "description": "Compact docker ps: essential columns",
+      "match_command": "^docker\\s+(ps|container\\s+ls)\\b",
+      "strip_ansi": true,
+      "truncate_lines_at": 140,
+      "max_lines": 25,
+      "on_empty": "no containers"
+    },
+    "du": {
+      "description": "Compact du: drop the recursive tail, keep the biggest entries",
+      "match_command": "^du(\\s|$)",
+      "strip_lines_matching": ["^\\s*$"],
+      "tail_lines": 25,
+      "on_empty": "du: no entries"
+    },
+    "gcc": {
+      "description": "Compact gcc/clang diagnostics: keep errors and warnings only",
+      "match_command": "^(gcc|g\\+\\+|clang|clang\\+\\+|cc)\\b",
+      "strip_lines_matching": ["^\\s*$", "^In file included from", "^\\s+from "],
+      "max_lines": 40,
+      "truncate_lines_at": 160
+    },
+    "git-clone": {
+      "description": "Compact git clone",
+      "match_command": "^git\\s+clone\\b",
+      "strip_ansi": true,
+      "strip_lines_matching": ["^Cloning into", "^remote: (Enumerating|Counting|Compressing)", "^\\s*$"],
+      "tail_lines": 10,
+      "on_empty": "git clone: ok"
+    },
+    "git-push": {
+      "description": "Compact git push: one line of progress noise",
+      "match_command": "^git\\s+push\\b",
+      "strip_ansi": true,
+      "strip_lines_matching": [
+        "^Enumerating objects",
+        "^Counting objects",
+        "^Compressing objects",
+        "^Writing objects",
+        "^Total \\d+ \\(delta",
+        "^remote: Resolving deltas",
+        "^To \\S+"
+      ],
+      "tail_lines": 10,
+      "on_empty": "git push: ok"
+    },
+    "hadolint": {
+      "description": "Compact hadolint findings",
+      "match_command": "^hadolint\\b",
+      "strip_lines_matching": ["^\\s*$"],
+      "truncate_lines_at": 160,
+      "max_lines": 40,
+      "on_empty": "hadolint: clean"
+    },
+    "kubectl-get": {
+      "description": "Compact kubectl get",
+      "match_command": "^(kubectl|oc)\\s+get\\b",
+      "strip_ansi": true,
+      "truncate_lines_at": 140,
+      "max_lines": 30,
+      "on_empty": "no resources"
+    },
+    "make": {
+      "description": "Compact make: drop enter/leave chatter, keep the tail",
+      "match_command": "^make(\\s|$)",
+      "strip_lines_matching": ["^make\\[\\d+\\]:", "^Entering directory", "^Leaving directory", "^Nothing to be done"],
+      "tail_lines": 50,
+      "on_empty": "make: ok"
+    },
+    "npm-install": {
+      "description": "Compact npm/pnpm install: progress bars and tree chatter out",
+      "match_command": "^(npm|pnpm|yarn|bun)\\s+(install|i|add|ci)\\b",
+      "strip_ansi": true,
+      "strip_lines_matching": [
+        "^\\s*(added|removed|changed) \\d+ packages in",
+        "^\\s*⸨",
+        "^\\s*[|/\\\\-]\\s*$",
+        "^\\s*$"
+      ],
+      "tail_lines": 30,
+      "truncate_lines_at": 160,
+      "on_empty": "install: ok"
+    },
+    "pip-install": {
+      "description": "Compact pip install: keep the result and the errors",
+      "match_command": "^(pip|pip3)\\s+install\\b",
+      "strip_ansi": true,
+      "strip_lines_matching": [
+        "^\\s*Collecting ",
+        "^\\s*Downloading ",
+        "^\\s*Using cached ",
+        "^\\s*$",
+        "^\\s*━",
+        "^\\s*Requirement already satisfied"
+      ],
+      "truncate_lines_at": 160,
+      "tail_lines": 25,
+      "on_empty": "pip install: ok"
+    },
+    "ps": {
+      "description": "Compact ps: header plus the first rows",
+      "match_command": "^ps(\\s|$)",
+      "strip_lines_matching": ["^\\s*$"],
+      "truncate_lines_at": 140,
+      "max_lines": 25
+    },
+    "rsync": {
+      "description": "Compact rsync: keep the file list and summary, drop the meter",
+      "match_command": "^rsync\\b",
+      "strip_lines_matching": ["^\\s*\\d+,\\d+", "^sent .+ received .+ bytes", "^\\s*$"],
+      "max_lines": 40,
+      "on_empty": "rsync: no changes"
+    },
+    "shellcheck": {
+      "description": "Compact shellcheck findings",
+      "match_command": "^shellcheck\\b",
+      "strip_ansi": true,
+      "strip_lines_matching": ["^For more information", "^Did you mean", "^\\s*\\^--", "^\\s*$"],
+      "truncate_lines_at": 160,
+      "max_lines": 40,
+      "on_empty": "shellcheck: clean"
+    },
+    "systemctl-status": {
+      "description": "Compact systemctl status: the state lines only",
+      "match_command": "^systemctl\\s+status\\b",
+      "strip_ansi": true,
+      "keep_lines_matching": ["^\\s*(Active|Loaded|Main PID|Memory|CPU|Tasks|●)", "^\\s*$"],
+      "max_lines": 20,
+      "on_empty": "systemctl status: no state lines"
+    },
+    "terraform-plan": {
+      "description": "Compact terraform/tofu plan: drop refreshes and blank noise, keep the plan",
+      "match_command": "^(terraform|tofu)\\s+(plan|apply)\\b",
+      "strip_ansi": true,
+      "strip_lines_matching": ["^Refreshing state", "^Reading\\.\\.\\.", "^Read complete", "^data\\.", "^\\s*$"],
+      "truncate_lines_at": 160,
+      "tail_lines": 60,
+      "on_empty": "plan: no changes"
+    },
+    "uv-sync": {
+      "description": "Compact uv sync/add/lock",
+      "match_command": "^uv\\s+(sync|add|lock|remove)\\b",
+      "strip_ansi": true,
+      "strip_lines_matching": ["^\\s*(Prepared|Resolved|Uninstalled|Installed|Audited) \\d+ packages? in", "^\\s*$"],
+      "tail_lines": 20,
+      "on_empty": "uv: ok"
+    }
+  },
+  "tests": {
+    "df": [
+      {
+        "name": "short output passes through",
+        "input": "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/sda1 4096000 123456 3972544 4% /",
+        "expected": "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/sda1 4096000 123456 3972544 4% /"
+      },
+      {
+        "name": "caps rows",
+        "input": "a\nb\nc\nd\ne\n",
+        "expected": "a\nb\nc\nd\ne"
+      }
+    ],
+    "du": [
+      {
+        "name": "drops blank lines and keeps the tail",
+        "input": "1.2G\tsrc\n4.0K\tdocs\n\n800M\tbuild\n",
+        "expected": "1.2G\tsrc\n4.0K\tdocs\n800M\tbuild"
+      }
+    ],
+    "git-push": [
+      {
+        "name": "keeps the ref update",
+        "input": "Enumerating objects: 5, done.\nWriting objects: 100% (3/3), done.\nTo github.com:a/b.git\n   abc123..def456  main -> main",
+        "expected": "   abc123..def456  main -> main"
+      }
+    ],
+    "make": [
+      {
+        "name": "strips entering and leaving lines",
+        "input": "make[1]: Entering directory '/home/u'\ngcc -O2 foo.c\nmake[1]: Leaving directory '/home/u'",
+        "expected": "gcc -O2 foo.c"
+      },
+      {
+        "name": "on_empty when everything is chatter",
+        "input": "make[1]: Entering directory '/home/u'\nmake[1]: Leaving directory '/home/u'",
+        "expected": "make: ok"
+      }
+    ],
+    "pip-install": [
+      {
+        "name": "keeps success line",
+        "input": "Collecting requests\n  Downloading requests-2.32.0-py3-none-any.whl (131 kB)\nSuccessfully installed requests-2.32.0",
+        "expected": "Successfully installed requests-2.32.0"
+      }
+    ],
+    "ps": [
+      {
+        "name": "keeps the header and short rows",
+        "input": "  PID TTY          TIME CMD\n 1234 pts/0    00:00:01 bash\n",
+        "expected": "  PID TTY          TIME CMD\n 1234 pts/0    00:00:01 bash"
+      }
+    ],
+    "terraform-plan": [
+      {
+        "name": "drops refresh noise",
+        "input": "Refreshing state... [id=abc]\n\nTerraform will perform the following actions:\n\n  + resource \"x\" {\n    }\n\nPlan: 1 to add, 0 to change, 0 to destroy.",
+        "expected": "Terraform will perform the following actions:\n  + resource \"x\" {\n    }\nPlan: 1 to add, 0 to change, 0 to destroy."
+      }
+    ]
+  }
+}

@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 from ctx.agent.shell_session import ShellSession, find_shell
 from ctx.agent.tools.base import BaseTool
 from ctx.code.notifications import FINISHED, NOTICES, drain_text
+from ctx.code.tools.reduce import note, recall_needed, reduce_detail
 from ctx.protocol.types import ToolResult
 
 DEFAULT_WAIT_MS = 30_000
@@ -626,9 +627,18 @@ class BashTool(BaseTool):
         stdout = _sanitize_output(result.stdout)
         stderr = _sanitize_output(result.stderr)
         full_output = _merge_streams(stdout, stderr)
-        body, cut = _agy_body(full_output)
-        if cut:
+        reduced, kind = reduce_detail(params.command, full_output)
+        body, cut = _agy_body(reduced)
+        if cut or recall_needed(full_output, reduced):
             body += f"\n\nFull output: {_write_full_output_to_temp(full_output)}"
+        note(
+            params.command,
+            kind,
+            len(full_output),
+            len(reduced),
+            result.exit_code or 0,
+            result.duration_ms,
+        )
         result_text = _exit_block(result.exit_code, body)
         return ToolResult(
             success=result.exit_code == 0,
@@ -761,9 +771,11 @@ class BashTool(BaseTool):
 
             full_output = _merge_streams(stdout, stderr)
 
-            body, cut = _agy_body(full_output)
-            if cut:
+            reduced, kind = reduce_detail(params.command, full_output)
+            body, cut = _agy_body(reduced)
+            if cut or recall_needed(full_output, reduced):
                 body += f"\n\nFull output: {_write_full_output_to_temp(full_output)}"
+            note(params.command, kind, len(full_output), len(reduced), proc.returncode or 0, 0.0)
 
             result_text = _exit_block(proc.returncode, body)
 

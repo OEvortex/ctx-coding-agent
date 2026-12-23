@@ -97,9 +97,12 @@ _TOOL_LINES: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "run_python",
-        "- `run_python` — one program whose tools are async functions, for an answer\n"
-        "  that needs several calls joined; only its return value enters the chat.",
-        "- `run_python` — one program that joins several tool calls into one value.",
+        "- `run_python` — a program whose tools are async functions, in a namespace that\n"
+        "  **persists**: names, imports and helpers from earlier calls are still there, and\n"
+        "  each result ends with a `state:` line saying what is live. Only the return value\n"
+        "  enters the chat, so load data once and reuse it instead of re-running reads.",
+        "- `run_python` — programs that join several tool calls into one value and keep\n"
+        "  their names between calls.",
     ),
     (
         "ask_user",

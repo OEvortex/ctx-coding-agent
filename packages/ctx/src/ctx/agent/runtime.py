@@ -17,7 +17,13 @@ from ctx.agent.loop import Agent
 from ctx.agent.prompts import build_system_prompt
 from ctx.agent.runtime_model import _ModelSelection
 from ctx.agent.session import CompactionEntry, MessageEntry, Session
-from ctx.agent.tools import CODEMODE_TOOL_NAME, TOOL_SEARCH_TOOL_NAME, BaseTool, get_tool
+from ctx.agent.tools import (
+    CODEMODE_TOOL_NAME,
+    TOOL_SEARCH_TOOL_NAME,
+    BaseTool,
+    get_all_tools,
+    get_tool,
+)
 from ctx.agent.tools.base import CodemodeWiredTool, ToolSearchWiredTool
 from ctx.ai import (
     ApiType,
@@ -136,7 +142,7 @@ class HandoffResult:
 
 
 def _harness_codemode() -> Any:
-    """The harness's own ``codemode`` tool, or ``None``.
+    """The harness's own code tool, or ``None``.
 
     Narrowed by wiring surface rather than by name lookup. The registry is
     global, so an extension can register something also called ``codemode``;
@@ -144,9 +150,17 @@ def _harness_codemode() -> Any:
     unrelated tool into the agent's governance. The surface is declared in
     :mod:`ctx.agent.tools.base` because the tool itself ships in the product
     package, which the harness must not import.
+
+    The name is only a fast path: a product is free to call its code tool
+    something else (``run_python``), and the surface is what identifies it.
     """
     tool = get_tool(CODEMODE_TOOL_NAME)
-    return tool if isinstance(tool, CodemodeWiredTool) else None
+    if isinstance(tool, CodemodeWiredTool):
+        return tool
+    for candidate in get_all_tools().values():
+        if isinstance(candidate, CodemodeWiredTool):
+            return candidate
+    return None
 
 
 def _harness_tool_search() -> Any:
@@ -752,6 +766,11 @@ class ConversationRuntime(_ModelSelection):
         tool.tool_source = self._codemode_tool_source
         tool.extensions = self.extensions
         tool.permission = self._codemode_permission
+        # The code tool keeps its namespace alive across calls, so it has to know when
+        # the conversation it belongs to changes: the registry is a singleton, and a
+        # second runtime in this process would otherwise inherit the first one's names.
+        if hasattr(tool, "session_key"):
+            setattr(tool, "session_key", self.session.id if self.session else None)
         self._codemode_wired = True
         refresh = getattr(tool, "refresh", None)
         if callable(refresh):
@@ -838,6 +857,11 @@ class ConversationRuntime(_ModelSelection):
         tool.tool_source = None
         tool.extensions = None
         tool.permission = None
+        close = getattr(tool, "close_session", None)
+        if callable(close):
+            close()
+        if hasattr(tool, "session_key"):
+            setattr(tool, "session_key", None)
         self._codemode_wired = False
         search = _harness_tool_search()
         if search is not None:

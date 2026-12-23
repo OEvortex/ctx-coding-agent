@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **Bash output is reduced to the lines that matter** — a new
+  `ctx.code.tools.reduce` package (ported from the `.lab/rtklite` prototype)
+  reduces captured command output before it reaches the model. Structured
+  reducers cover pytest, cargo, npm/go test, git status/diff/log, ruff, mypy,
+  rg/grep, ls/tree and table output; 19 declarative line-dropping filters ship
+  in one `filter.json` (project overrides live at `.ctx/reduce-filters.json`).
+  It is mounted as the built-in `reduce` plugin (`ctx.reduce` service) in the
+  `base` bundle, so headless runs get it too, and is configured with `enabled`,
+  `ledger` and `user_filters`.
 - **The `web` tool fetches through Parallel instead of Jina Reader** —
   `mode="fetch"` now calls Parallel's keyless MCP `web_fetch` tool over one
   reused MCP session and returns only content: title, URL and excerpts per page
@@ -25,6 +34,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of ASCII art.
 
 ### Changed
+- **`bash` reduces output before truncating it** — after a command exits its
+  output passes through a structured reducer, else a matching filter, else a
+  light fold of repeated lines, and only then the existing 2000-line / 50 KB
+  cap. A reducer that raises, or a reduction that is not smaller, returns the
+  raw output; when a meaningful amount was cut (≥512 bytes and ≥200 saved) the
+  result ends with a `Full output:` pointer to a temp file, so nothing is
+  hidden. Compound commands (pipes, `&&`, redirects, substitutions) skip the
+  structured reducers.
 - **The `index` tool's skeleton engine now ships inside `ctx-agent`** — the item
   tree, per-language specs and budget/focus/at/window views moved out of the
   standalone `ctx-index` package into `ctx.code.tools.index`, and
