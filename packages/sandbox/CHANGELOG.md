@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   comprehensions, and `aiter`/`anext` builtins. `async for` also consumes host
   async iterables. Generator methods defined in class bodies are now recognised
   as generators.
+- **A running program can be stopped, and no longer freezes the host** — the
+  interpreter now breathes (`BREATH`) every few thousand statements, yielding to
+  the event loop so a pure-compute program no longer blocks repaints, keystrokes
+  or a stop request. `Sandbox.abort` is checked with the step budget, and
+  `Session.stop()` sets it, so `run_python` can be aborted cooperatively from
+  another thread instead of waiting out its clock. Synchronous drives
+  (`eval_now`/`drive_once`) mark themselves inline and never carry a breath.
 
 ## [0.2.0]
 

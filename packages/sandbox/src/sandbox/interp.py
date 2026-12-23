@@ -39,6 +39,14 @@ class ReturnSignal(Exception):
         self.value = value
 
 
+#: A request that asks the driver to let the host's event loop run one turn. The
+#: interpreter is single-threaded, so a program that only computes would hold the loop
+#: until it finished: no keystroke, no repaint, no stop. Breathing every few thousand
+#: statements costs a context switch and keeps the host alive.
+BREATH_STEPS = 4096
+BREATH = object()
+
+
 class Env:
     __slots__ = ("comp", "globals", "nonlocals", "parent", "vars")
 
@@ -437,6 +445,10 @@ class Interpreter:
         self.builtins = sandbox.builtin_table(self)
         self.method_stack: list[tuple[Class, object]] = []
         self.last_value: object = None
+        #: Steps at which to breathe again, and the depth of a synchronous drive
+        #: (``eval_now``/``drive_once``) that cannot carry a breath to the driver.
+        self.next_breath = BREATH_STEPS
+        self.inline = 0
 
     # -- driver -----------------------------------------------------------
     def run(self, body: list[tuple], env: Env) -> Generator[object, None, Any]:
@@ -446,6 +458,8 @@ class Interpreter:
     def tick(self) -> None:
         self.steps += 1
         if self.steps & 1023 == 0:
+            if self.sandbox.abort:
+                raise SandboxRuntimeError("KeyboardInterrupt", "stopped by the host")
             if self.steps > self.sandbox.limits.max_steps:
                 raise SandboxLimitError(
                     "RuntimeError", f"step budget exhausted ({self.sandbox.limits.max_steps})"
@@ -458,11 +472,13 @@ class Interpreter:
     def eval_now(self, node: tuple, env: Env) -> object:
         """Evaluate a definition-time expression (a default, a decorator argument)."""
         gen = self.eval(node, env)
+        self.inline += 1
         try:
             return next(gen)
         except StopIteration as stop:
             return stop.value
         finally:
+            self.inline -= 1
             gen.close()
 
     def translate(self, exc: BaseException) -> Raised:
@@ -476,6 +492,9 @@ class Interpreter:
     # -- statements -------------------------------------------------------
     def exec_block(self, body: list[tuple], env: Env):
         for statement in body:
+            if not self.inline and self.steps >= self.next_breath:
+                self.next_breath = self.steps + BREATH_STEPS
+                yield BREATH
             yield from self.exec_statement(statement, env)
 
     def exec_statement(self, node: tuple, env: Env):
@@ -1891,10 +1910,13 @@ class Interpreter:
         return repr(value)
 
     def drive_once(self, gen) -> object:
+        self.inline += 1
         try:
             next(gen)
         except StopIteration as stop:
             return stop.value
+        finally:
+            self.inline -= 1
         raise SandboxRuntimeError(
             "RuntimeError", "await inside __str__/__repr__/__bool__ is not supported"
         )

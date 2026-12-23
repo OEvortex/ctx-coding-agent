@@ -32,12 +32,13 @@ from sandbox.errors import (
     SandboxTimeout,
     SyntaxIssue,
 )
-from sandbox.interp import Env, Interpreter, Module, Tool
+from sandbox.interp import BREATH, Env, Interpreter, Module, Tool
 from sandbox.interp import Raised as _Raised
 
 __version__ = "0.2.0"
 
 __all__ = [
+    "Cell",
     "Limits",
     "Sandbox",
     "SandboxError",
@@ -45,6 +46,7 @@ __all__ = [
     "SandboxRuntimeError",
     "SandboxSyntaxError",
     "SandboxTimeout",
+    "Session",
     "run",
     "run_sync",
 ]
@@ -74,6 +76,10 @@ class Sandbox:
         modules: dict[str, Module] | None = None,
     ) -> None:
         self.limits = limits or Limits()
+        #: Set by the host to stop a run between steps (a page's stop key). The
+        #: interpreter checks it with the deadline, so it costs one attribute read
+        #: per 1024 statements.
+        self.abort = False
         self.write = write
         self.readonly = frozenset()
         self._modules: dict[str, Module] | None = None
@@ -161,18 +167,24 @@ async def _drive(interp: Interpreter, gen) -> Any:
     except StopIteration as stop:
         return stop.value
     while True:
-        try:
-            answer = await request
-        except Raised:
-            raise
-        except BaseException as exc:
+        if request is BREATH:
+            # A pure-compute program would otherwise hold the event loop for its whole
+            # budget: no repaint, no keystroke, no stop request.
+            await asyncio.sleep(0)
+            answer = None
+        else:
             try:
-                request = gen.throw(Raised(type(exc).__name__, str(exc)))
-            except StopIteration as stop:
-                return stop.value
-            except Raised as raised:
-                raise _annotate(interp, raised) from None
-            continue
+                answer = await request
+            except Raised:
+                raise
+            except BaseException as exc:
+                try:
+                    request = gen.throw(Raised(type(exc).__name__, str(exc)))
+                except StopIteration as stop:
+                    return stop.value
+                except Raised as raised:
+                    raise _annotate(interp, raised) from None
+                continue
         try:
             request = gen.send(answer)
         except StopIteration as stop:
@@ -211,3 +223,8 @@ def run_sync(
     """Blocking variant of :func:`run`, for scripts and synchronous hosts."""
 
     return Sandbox(tools=tools, limits=limits, write=write).run_sync(code, inputs=inputs)
+
+
+# Imported last: ``sandbox.session`` imports the private helpers above, so a top-level
+# import here would be circular. A name lookup on the package is all a caller needs.
+from sandbox.session import Cell, Session  # noqa: E402  (see the note above)

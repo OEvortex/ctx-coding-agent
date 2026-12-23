@@ -22,7 +22,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sized
 from dataclasses import dataclass
 from itertools import islice
-from typing import cast
+from typing import Any, cast
 
 from sandbox.interp import BoundMethod, Class, Function, Instance, TypeOf
 from sandbox.interp import Module as GuestModule
@@ -83,7 +83,7 @@ def describe_all(namespace: Mapping[str, object], *, skip: Iterable[str] = ()) -
     for name, value in _items(namespace):
         if name in hidden:
             continue
-        infos.append(describe(name, value))
+        infos.append(describe(_name(name), value))
     return infos
 
 
@@ -169,7 +169,7 @@ def _type_name(value: object) -> str:
     if isinstance(value, TypeOf):
         return "type"
     if _safe(lambda: issubclass(type(value), type), False):
-        return _safe(lambda: value.__name__, "") or "type"
+        return _safe(lambda: getattr(value, "__name__", ""), "") or "type"
     name = _safe(lambda: type(value).__name__, "")
     return name if isinstance(name, str) and name else "object"
 
@@ -394,8 +394,8 @@ def _hidden(skip: Iterable[str]) -> frozenset[str]:
     return frozenset(name for name in names if isinstance(name, str))
 
 
-def _items(namespace: Mapping[str, object]) -> list[tuple[object, object]]:
-    pairs = _safe(lambda: list(namespace.items()), None)
+def _items(namespace: Mapping[str, object]) -> list[tuple[Any, Any]]:
+    pairs = _safe(lambda: [(name, value) for name, value in namespace.items()], [])
     return pairs if isinstance(pairs, list) else []
 
 

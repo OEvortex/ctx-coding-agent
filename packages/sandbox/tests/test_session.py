@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import functools
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
+from typing import Any
 
 import pytest
 from sandbox import Limits, Sandbox, SandboxLimitError, SandboxRuntimeError, SandboxSyntaxError
 from sandbox.session import Cell, Session
 
 
-def scenario(fn: Callable[[], Awaitable[None]]) -> Callable[[], None]:
+def scenario(fn: Callable[[], Coroutine[Any, Any, None]]) -> Callable[[], None]:
     """Run an async test body through ``asyncio.run`` so pytest collects a plain function."""
 
     @functools.wraps(fn)
@@ -360,3 +361,41 @@ async def test_rebind_replaces_a_changed_binding() -> None:
     assert await session.run("n()") == 1
     session.rebind({"n": lambda: 2})
     assert await session.run("n()") == 2
+
+
+def test_a_spinning_program_can_be_stopped_from_the_host():
+    """The interpreter breathes, so the loop can hand in a stop while a program runs."""
+
+    async def body() -> None:
+        session = Session(Sandbox(tools={}, limits=Limits(seconds=30)))
+        ticks = 0
+
+        async def heartbeat() -> None:
+            nonlocal ticks
+            while True:
+                ticks += 1
+                await asyncio.sleep(0.01)
+
+        beat = asyncio.ensure_future(heartbeat())
+        run = asyncio.ensure_future(
+            session.run("total = 0\nfor i in range(100000000):\n    total += i")
+        )
+        await asyncio.sleep(0.05)
+        session.stop()
+        with pytest.raises(SandboxRuntimeError):
+            await run
+        beat.cancel()
+        assert ticks > 0, "the event loop never got control while the program ran"
+        # The namespace is as it was before the stopped run, not half-written.
+        assert session.names() == []
+
+    scenario(body)
+
+
+def test_a_finished_run_clears_the_stop_flag():
+    async def body() -> None:
+        session = Session(Sandbox(tools={}, limits=Limits(seconds=5)))
+        session.stop()
+        assert await session.run("1 + 1") == 2
+
+    scenario(body)

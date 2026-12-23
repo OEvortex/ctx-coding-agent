@@ -21,8 +21,9 @@ import contextlib
 import inspect
 import sys
 import time
+from collections.abc import Sized
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from sandbox import _drive, _parser
 from sandbox.errors import (
@@ -92,6 +93,7 @@ class Session:
         interp.output = []
         interp.output_bytes = 0
         interp.last_value = None
+        self.sandbox.abort = False
         self._last_error = ""
         before = dict(self.env.vars)
         started = time.perf_counter()
@@ -113,6 +115,15 @@ class Session:
         value = interp.last_value
         self._record(code, "ok", "", value, before, started)
         return value
+
+    def stop(self) -> None:
+        """Ask the running program to stop at its next step.
+
+        Cooperative and safe from another thread: the interpreter reads the flag with
+        its deadline, so a program that is spinning in a loop stops instead of holding
+        the session until its clock runs out.
+        """
+        self.sandbox.abort = True
 
     def rebind(self, tools: dict[str, Any]) -> list[str]:
         """Replace the host tools the namespace exposes, keeping every user name.
@@ -305,7 +316,7 @@ def _container_len(value: object) -> int | None:
     if type(value) not in _CONTAINERS:
         return None
     try:
-        return len(value)  # type: ignore[arg-type]
+        return len(cast(Sized, value))
     except Exception:
         return None
 

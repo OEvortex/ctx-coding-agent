@@ -104,6 +104,10 @@ from sandbox import Limits, Sandbox
 sandbox = Sandbox(limits=Limits(seconds=5.0, max_steps=200_000, max_output=64_000, max_tool_calls=20))
 ```
 
+The interpreter hands the event loop one turn every 4,096 statements, so a program that
+only computes cannot freeze the host that is running it: keys still arrive, the UI still
+paints, and `session.stop()` lands at the next step instead of at the end of the budget.
+
 `Limits` bounds interpreter steps (the default counts comparisons, calls and loop
 iterations, so cost is roughly linear in work done), wall-clock time, captured
 output, loop iterations, recursion depth and tool calls. Exceeding one raises
@@ -126,6 +130,42 @@ Tool results come back as ordinary guest values; host objects are converted on
 the way in and out. Failures inside a tool surface as catchable guest
 exceptions.
 
+## Persistent sessions
+
+A `Sandbox` starts every `run` with a fresh namespace. A `Session` keeps one
+interpreter and one environment alive instead, so names survive between calls —
+the model that wrote `rows = await read(...)` in one call still has `rows` in the
+next:
+
+```python
+from sandbox import Limits, Sandbox, Session
+
+session = Session(Sandbox(tools={"search": search}))
+await session.run("rows = [1, 2, 3]")
+await session.run("len(rows)")            # 3
+session.names()                           # ['rows']
+await session.run("undefined")            # raises; `rows` is still there
+session.reset()                           # ['rows']
+```
+
+Per-run budgets keep their meaning: steps, tool calls, the deadline, printed
+output and the last value all reset at the start of each call, exactly as
+`Sandbox.run` starts a fresh interpreter. The namespace itself is the thing that
+persists, and it is pruned rather than allowed to grow without bound: past
+`max_namespace_bytes` (24 MB), the largest plain values are dropped and reported
+in `session.evicted`; modules and callables are never dropped.
+
+`session.cells()` records one `Cell` per call (code, status, the names it added
+and changed, a value preview), and `session.history()` renders them as one line
+each.
+
+`sandbox.state` turns a namespace into something a model can read:
+`describe(name, value)` for one name, `describe_all` for the lot, `footer` for the
+one-line `state: rows=1200 items · 5 names, 194 KB` summary a tool can append to
+every result, and `table` for an aligned listing. Both never raise — hostile
+`__repr__`, `__len__` and attribute access are contained, and no object is ever
+iterated or materialised beyond a short sample.
+
 ## Errors
 
 `sandbox.errors` exposes `SandboxSyntaxError`, `SandboxRuntimeError` and
@@ -141,8 +181,10 @@ text.
 | `builtins.py` | ~16 KB | guest builtins |
 | `parsing.py` | ~13 KB | `ast` to IR mapping and refusal checks |
 | `modules.py` | ~6 KB | module allowlist |
-| `__init__.py` | ~6.5 KB | `Sandbox`, `Limits`, driver, `run`/`run_sync` |
+| `__init__.py` | ~7 KB | `Sandbox`, `Limits`, driver, `run`/`run_sync` |
+| `session.py` | ~13 KB | `Session`: one namespace across calls, cells, budget |
+| `state.py` | ~17 KB | `describe`/`footer`/`table`: a namespace a model can read |
 | `errors.py` | ~2.5 KB | error types |
 
-Around 94 KB of source in total. Tests live in `tests/` and run with
+Around 124 KB of source in total. Tests live in `tests/` and run with
 `python -m pytest` from this directory.
