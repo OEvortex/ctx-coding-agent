@@ -30,6 +30,15 @@ FenceRenderer = Callable[[list[str], int], "list[str] | None"]
 #: Language name -> renderer; ``mermaid`` ships registered.
 _FENCE_RENDERERS: dict[str, FenceRenderer] = {}
 
+#: Which multi-line block a line left open, so the next line knows to continue
+#: it. Lines are highlighted one at a time and independently cached, so the
+#: state travels in the call rather than in a global: ``_block_state`` returns
+#: the state this line *ends* in and the caller passes it to the next line.
+_BLOCK_NONE = 0
+#: The triple quote being tracked, one value per quote character.
+_BLOCK_TRIPLE = {'"""': 1, "'''": 2}
+_BLOCK_COMMENT = 3
+
 
 @dataclass(frozen=True)
 class Grammar:
@@ -354,12 +363,14 @@ _LineRows = tuple[tuple[str, ...], int]
 #: Per-line layout memos, one per (language, theme, box width, grammar
 #: version). A streamed fence hands back the same lines plus a new tail every
 #: frame, so the memo turns a frame into lookups plus the new lines' work.
-_PANEL_LINES: dict[tuple[str, Any, int, int], dict[str, _LineRows]] = {}
+_PANEL_LINES: dict[tuple[str, Any, int, int], dict[tuple[str, int], _LineRows]] = {}
 _PANEL_LINES_MAX = 4096
 _PANEL_LANGUAGES_MAX = 8
 
 
-def _panel_memo(language: str, theme: Any, cols: int, version: int) -> dict[str, _LineRows]:
+def _panel_memo(
+    language: str, theme: Any, cols: int, version: int
+) -> dict[tuple[str, int], _LineRows]:
     """The line memo for one panel shape, made on first use."""
     key = (language, theme, cols, version)
     memo = _PANEL_LINES.get(key)
@@ -370,15 +381,29 @@ def _panel_memo(language: str, theme: Any, cols: int, version: int) -> dict[str,
     return memo
 
 
-def _panel_line(line: str, language: str, theme: Any, cols: int, memo) -> _LineRows:
-    """One source line as panel rows, memoized on the line itself."""
-    laid = memo.get(line)
+def _panel_line(
+    line: str, language: str, theme: Any, cols: int, memo, state: int = _BLOCK_NONE
+) -> _LineRows:
+    """One source line as panel rows, memoized on the line and its block state."""
+    # Keyed on ``(line, state)``: the same text is a string body inside a
+    # docstring and plain code outside one, and a fence can repeat a line.
+    key = (line, state)
+    laid = memo.get(key)
     if laid is None:
         wrapped = ansi.hard_wrap_cached(line.expandtabs(4), max(1, cols - 2)) if line else ("",)
-        laid = (tuple(_highlight(chunk, theme, language) for chunk in wrapped), ansi.width(line))
+        painted = []
+        chunk_state = state
+        grammar = _GRAMMARS.get(language.strip().lower()) if language else None
+        for chunk in wrapped:
+            if chunk_state:
+                painted.append(_highlight(chunk, theme, language, state=chunk_state))
+            else:
+                painted.append(_highlight(chunk, theme, language))
+            chunk_state = _block_state(chunk, grammar, chunk_state)
+        laid = (tuple(painted), ansi.width(line))
         if len(memo) >= _PANEL_LINES_MAX:
             memo.clear()
-        memo[line] = laid
+        memo[key] = laid
     return laid
 
 
@@ -394,11 +419,14 @@ def code_panel(body: list[str], language: str, cols: int) -> list[str]:
     memo = _panel_memo(language, theme, cols, _version)
     rows: list[str] = []
     max_code = 0
+    grammar = _GRAMMARS.get(language.strip().lower()) if language else None
+    state = _BLOCK_NONE
     for line in code or [""]:
-        line_rows, width = _panel_line(line, language, theme, cols, memo)
+        line_rows, width = _panel_line(line, language, theme, cols, memo, state)
         if width > max_code:
             max_code = width
         rows.extend(line_rows)
+        state = _block_state(line, grammar, state)
     label_width = min(ansi.width(language), max(0, cols - 4)) if language else 0
     panel = min(cols, max(6, max_code, label_width + 4))
     if panel <= 0:
@@ -509,22 +537,32 @@ _KEYWORDS = {
 _COMMENT_PREFIXES = ("#", "//", "/*", "*", "--", ";;")
 
 
-def highlight_line(line: str, theme: Any | None = None, *, language: str = "") -> str:
-    """One code line, painted. A search hit reads like a line out of a file."""
-    return _highlight(line, theme if theme is not None else _theme.current(), language)
+def highlight_line(
+    line: str, theme: Any | None = None, *, language: str = "", state: int | None = None
+) -> str:
+    """One code line, painted. A search hit reads like a line out of a file.
+
+    ``state`` is the block state the previous line ended in (see
+    :func:`_block_state`); ``None`` starts outside any block. A caller that
+    paints a whole fence passes the returned state on, which is what lets a
+    docstring or a ``/* ... */`` span lines.
+    """
+    return _highlight(
+        line, theme if theme is not None else _theme.current(), language, state=state
+    )
 
 
-def _highlight(line: str, theme, language: str = "") -> str:
+def _highlight(line: str, theme, language: str = "", *, state: int | None = None) -> str:
     """A quiet vx-style highlight: comments dim, strings and numbers lighter."""
-    return _highlight_cached(line, theme, language, _version)
+    return _highlight_cached(line, theme, language, state, _version)
 
 
 @lru_cache(maxsize=16384)
-def _highlight_cached(line: str, theme, language: str, version: int) -> str:
-    return _highlight_impl(line, theme, language)
+def _highlight_cached(line: str, theme, language: str, state: int | None, version: int) -> str:
+    return _highlight_impl(line, theme, language, state)
 
 
-def _highlight_impl(line: str, theme, language: str) -> str:
+def _highlight_impl(line: str, theme, language: str, state: int | None = None) -> str:
     line = ansi.strip_ansi(line).replace("\x1b", "")
     if _hook is not None:
         styled = _hook(line, language)
@@ -532,8 +570,8 @@ def _highlight_impl(line: str, theme, language: str) -> str:
             return styled
     grammar = _GRAMMARS.get(language.strip().lower()) if language else None
     if grammar is not None:
-        return _grammar_highlight(line, theme, grammar)
-    return _plain_highlight(line, theme)
+        return _grammar_highlight(line, theme, grammar, state)
+    return _plain_highlight(line, theme, state)
 
 
 #: Characters painted with ``operator_style`` as one run.
@@ -551,13 +589,65 @@ _PLAIN_GRAMMAR = Grammar(
 )
 
 
-def _grammar_highlight(line: str, theme, grammar: Grammar) -> str:
+def _block_state(line: str, grammar: Grammar | None, state: int = _BLOCK_NONE) -> int:
+    """The block state ``line`` ends in, given the one it started in.
+
+    Only two things carry across lines: a ``/* ... */`` comment and a
+    triple-quoted string. Both are scanned quote- and comment-aware so a
+    ``/*`` inside a string, or a triple quote inside a comment, does not open
+    a block that never closes.
+    """
+    comments = grammar.line_comments if grammar is not None else _COMMENT_PREFIXES
+    source = line
+    i = 0
+    n = len(source)
+    while i < n:
+        if state == _BLOCK_COMMENT:
+            end = source.find("*/", i)
+            if end == -1:
+                return _BLOCK_COMMENT
+            i, state = end + 2, _BLOCK_NONE
+            continue
+        if state in (_BLOCK_TRIPLE['"""'], _BLOCK_TRIPLE["'''"]):
+            close = '"""' if state == _BLOCK_TRIPLE['"""'] else "'''"
+            end = source.find(close, i)
+            if end == -1:
+                return state
+            i, state = end + 3, _BLOCK_NONE
+            continue
+        if source.startswith("/*", i) and "/*" in comments:
+            # Checked before the line-comment scan: ``/*`` is listed alongside
+            # ``//`` in some grammars, and it opens a block, not a line.
+            state = _BLOCK_COMMENT
+            i += 2
+            continue
+        if any(source.startswith(prefix, i) for prefix in comments if prefix not in ("*", "/*")):
+            # A line comment swallows the rest of the line, blocks included.
+            return _BLOCK_NONE
+        for triple, code in _BLOCK_TRIPLE.items():
+            if source.startswith(triple, i):
+                end = source.find(triple, i + 3)
+                if end == -1:
+                    return code
+                i = end + 3
+                break
+        else:
+            i += 1
+    return state
+
+
+def _grammar_highlight(line: str, theme, grammar: Grammar, state: int | None = _BLOCK_NONE) -> str:
     """One line painted by a grammar: comments, strings, numbers, words, operators."""
     syntax = theme.syntax
     reset = ansi.RESET
     stripped = line.lstrip()
     indent = line[: len(line) - len(stripped)]
     comments = grammar.line_comments
+    started = _BLOCK_NONE if state is None else state
+    if started == _BLOCK_COMMENT:
+        return _paint_block_comment(line, theme, started)
+    if started in _BLOCK_TRIPLE.values():
+        return _paint_block_string(line, theme, started)
     for prefix in comments:
         if stripped.startswith(prefix):
             return f"{indent}{syntax.comment_style}{stripped}{reset}"
@@ -572,12 +662,43 @@ def _grammar_highlight(line: str, theme, grammar: Grammar) -> str:
     n = len(line)
     while i < n:
         ch = line[i]
+        if line.startswith("/*", i) and "/*" in comments:
+            end = line.find("*/", i + 2)
+            if end == -1:
+                # Opens here and runs past this line: dim the rest of it.
+                out.append(f"{syntax.comment_style}{line[i:]}{reset}")
+                break
+            out.append(f"{syntax.comment_style}{line[i : end + 2]}{reset}")
+            i = end + 2
+            continue
+        for triple in _BLOCK_TRIPLE:
+            if line.startswith(triple, i):
+                end = line.find(triple, i + 3)
+                if end == -1:
+                    out.append(f"{syntax.string_style}{line[i:]}{reset}")
+                    i = n
+                else:
+                    out.append(f"{syntax.string_style}{line[i : end + 3]}{reset}")
+                    i = end + 3
+                break
+        else:
+            triple = ""
+        if triple:
+            continue
         if ch in quotes:
             j = i + 1
             while j < n and line[j] != ch:
                 j += 2 if line[j] == "\\" else 1
             j = min(j + 1, n)
             out.append(f"{syntax.string_style}{line[i:j]}{reset}")
+            i = j
+            continue
+        if ch == "@" and i + 1 < n and (line[i + 1].isalpha() or line[i + 1] == "_"):
+            # A decorator is a name the language colours apart from a call.
+            j = i + 1
+            while j < n and (line[j].isalnum() or line[j] in "_."):
+                j += 1
+            out.append(f"{syntax.function_style}{line[i:j]}{reset}")
             i = j
             continue
         if ch.isalpha() or ch == "_":
@@ -599,8 +720,26 @@ def _grammar_highlight(line: str, theme, grammar: Grammar) -> str:
             continue
         if numbers and ch.isdigit():
             j = i
-            while j < n and (line[j].isdigit() or line[j] in "._"):
-                j += 1
+            # Hex, binary and octal literals keep their letters; everything
+            # else is digits with optional underscores, a fraction, an
+            # exponent and a unit suffix (``1.5e3f``, ``0xFF``, ``1_000``).
+            if ch == "0" and i + 1 < n and line[i + 1] in "xXbBoO":
+                j = i + 2
+                while j < n and (line[j].isalnum() or line[j] == "_"):
+                    j += 1
+            else:
+                while j < n and (line[j].isdigit() or line[j] in "._"):
+                    j += 1
+                if j < n and line[j] in "eE" and j + 1 < n:
+                    k = j + 1
+                    if line[k] in "+-":
+                        k += 1
+                    if k < n and line[k].isdigit():
+                        j = k
+                        while j < n and line[j].isdigit():
+                            j += 1
+                while j < n and line[j].isalpha():
+                    j += 1
             out.append(f"{syntax.number_style}{line[i:j]}{reset}")
             i = j
             continue
@@ -626,12 +765,40 @@ def _grammar_highlight(line: str, theme, grammar: Grammar) -> str:
     return "".join(out)
 
 
-def _plain_highlight(line: str, theme) -> str:
+def _paint_block_comment(line: str, theme, state: int) -> str:
+    """A line inside ``/* ... */``, or opening the triple-quote that closed it."""
+    style = theme.syntax.comment_style
+    reset = ansi.RESET
+    end = line.find("*/")
+    if end == -1:
+        return f"{style}{line}{reset}" if line else line
+    head, tail = line[: end + 2], line[end + 2 :]
+    if not tail.strip():
+        return f"{style}{head}{reset}"
+    # The block ends mid-line and real code follows: paint it as code.
+    return f"{style}{head}{reset}{_grammar_highlight(tail, theme, _PLAIN_GRAMMAR)}"
+
+
+def _paint_block_string(line: str, theme, state: int) -> str:
+    """A line inside a triple-quoted string, strings coloured to the close."""
+    style = theme.syntax.string_style
+    reset = ansi.RESET
+    close = '"""' if state == _BLOCK_TRIPLE['"""'] else "'''"
+    end = line.find(close)
+    if end == -1:
+        return f"{style}{line}{reset}" if line else line
+    head, tail = line[: end + 3], line[end + 3 :]
+    if not tail.strip():
+        return f"{style}{head}{reset}"
+    return f"{style}{head}{reset}{_grammar_highlight(tail, theme, _PLAIN_GRAMMAR)}"
+
+
+def _plain_highlight(line: str, theme, state: int | None = _BLOCK_NONE) -> str:
     stripped = line.lstrip()
     indent = line[: len(line) - len(stripped)]
-    if stripped.startswith(_COMMENT_PREFIXES):
+    if state in (None, _BLOCK_NONE) and stripped.startswith(_COMMENT_PREFIXES):
         return f"{indent}{theme.syntax.comment_style}{stripped}{ansi.RESET}"
-    return _grammar_highlight(line, theme, _PLAIN_GRAMMAR)
+    return _grammar_highlight(line, theme, _PLAIN_GRAMMAR, state)
 
 
 _FENCE_RENDERERS["mermaid"] = _mermaid_fence

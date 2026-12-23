@@ -634,6 +634,55 @@ class TestHighlighting:
     def _keyword(self) -> str:
         return _theme.current().syntax.keyword_style
 
+    def _string(self) -> str:
+        return _theme.current().syntax.string_style
+
+    def _comment(self) -> str:
+        return _theme.current().syntax.comment_style
+
+    def _number(self) -> str:
+        return _theme.current().syntax.number_style
+
+    def _function(self) -> str:
+        return _theme.current().syntax.function_style
+
+    def test_a_docstring_spans_lines(self):
+        rows = markdown.code_panel(
+            ["def f():", '    """First line.', '    Second line."""', "    return 1"], "python", 40
+        )
+        string = self._string()
+        assert f'{string}"""First line.\x1b[0m' in rows[2]
+        assert f'{string}    Second line."""\x1b[0m' in rows[3]
+        # The line after the close is code again, not string.
+        assert f"{self._keyword()}return\x1b[0m" in rows[4]
+
+    def test_a_single_quoted_triple_string_spans_lines_too(self):
+        rows = markdown.code_panel(["'''a", "b'''"], "python", 30)
+        string = self._string()
+        assert f"{string}b'''\x1b[0m" in rows[2]
+
+    def test_a_block_comment_spans_lines_and_returns_to_code(self):
+        rows = markdown.code_panel(["/* note", "   more */ call()"], "c", 40)
+        comment = self._comment()
+        assert f"{comment}/* note\x1b[0m" in rows[1]
+        assert f"{comment}   more */\x1b[0m" in rows[2]
+        # Real code after the close is highlighted again.
+        assert f"{self._function()}call\x1b[0m" in rows[2]
+
+    def test_a_line_comment_closes_no_open_block(self):
+        # ``/*`` inside a string or after ``#`` must not open a block.
+        rows = markdown.code_panel(['s = "/* not a comment"', "x = 1"], "python", 40)
+        assert f"{self._number()}1\x1b[0m" in rows[2]
+
+    def test_a_decorator_is_painted_apart_from_a_call(self):
+        rows = markdown.code_panel(["@dataclass", "def f():"], "python", 40)
+        assert f"{self._function()}@dataclass\x1b[0m" in rows[1]
+
+    def test_numeric_literal_forms(self):
+        for literal in ("0xFF", "1_000", "1.5e3", "0b1010"):
+            rows = markdown.code_panel([f"x = {literal}"], "python", 40)
+            assert f"{self._number()}{literal}\x1b[0m" in rows[1], literal
+
     def test_a_registered_language_highlights_its_keywords(self):
         markdown.register_language("ziggy", keywords={"fn", "const"}, line_comments=("//",))
         rows = markdown.code_panel(["fn main() void", "const x = 1"], "ziggy", 40)

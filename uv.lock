@@ -512,21 +512,21 @@ provides-extras = ["term"]
 name = "ctx-term"
 version = "2.0.1"
 source = { editable = "packages/term" }
-dependencies = [
-    { name = "pygments" },
-]
 
 [package.optional-dependencies]
 graphics = [
     { name = "pillow" },
 ]
+highlight = [
+    { name = "pygments" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "pillow", marker = "extra == 'graphics'", specifier = ">=12.1.1" },
-    { name = "pygments", specifier = ">=2.17" },
+    { name = "pygments", marker = "extra == 'highlight'", specifier = ">=2.17" },
 ]
-provides-extras = ["graphics"]
+provides-extras = ["graphics", "highlight"]
 
 [[package]]
 name = "docutils"

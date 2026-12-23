@@ -18,13 +18,12 @@ homepage = "https://github.com/OEvortex/ctx-coding-agent"
 repository = "https://github.com/OEvortex/ctx-coding-agent"
 requires-python = ">=3.12"
 keywords = ["terminal", "tui", "ansi", "renderer", "markdown"]
-# pygments backs the optional syntax highlighter (ctx.term.markdown.code);
-# the renderers work without it, so it is installed but imported lazily.
-dependencies = [
-    "pygments>=2.17",
-]
+dependencies = []
 
 [project.optional-dependencies]
 # Image codecs/resizing for ctx.term.graphics; the rest of the toolkit
 # (canvas, keys, themes, renderers) needs nothing beyond the stdlib.
 graphics = ["pillow>=12.1.1"]
+# A grammar-per-language highlighter for hosts that want more than the
+# built-in one: ``markdown.set_highlighter(markdown.pygments_highlighter())``.
+highlight = ["pygments>=2.17"]

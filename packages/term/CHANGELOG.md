@@ -6,14 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Fixed
-
-- **`pygments` is a declared dependency** — `ctx.term.markdown.code`'s
-  highlighter imports it lazily, so a plain `pip install ctx-term` used to
-  fail only when a caller reached for syntax highlighting. It is now listed
-  rather than assumed.
-
 ### Added
+
+- **The built-in highlighter reads multi-line constructs** — a docstring or
+  any triple-quoted string, a `/* ... */` block comment, a `@decorator`, and
+  hex/binary/underscored/exponent numeric literals are now painted correctly.
+  Block state travels from line to line (`_block_state`), so a fence can carry
+  a docstring across several lines and pick up code again after the close;
+  the per-line memo is keyed on `(line, state)`, so repeated lines with
+  different block state cannot collide. Still no dependency: Pygments stays an
+  optional `highlight` extra for hosts that want a grammar per language.
 
 - **GenUI fetching** — `@Fetch(source, $target)` asks the *host* for data by
   name and writes the answer into a `$variable`; the renderer still never
