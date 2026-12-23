@@ -294,6 +294,7 @@ class _ChunkHandlers:
                 for tc in parsed_calls:
                     import uuid
 
+                    self._tool_call_count += 1
                     tc_id = f"call_{uuid.uuid4().hex[:12]}"
                     tc_data = {
                         "id": tc_id,

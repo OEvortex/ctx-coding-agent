@@ -8,6 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **DeepSeek DSML tool calls in text content** — `extract_tool_calls_from_text`
+  and `extract_text_and_tool_calls` now read DSML `<|DSML|invoke>` /
+  `<|DSML|parameter>` blocks (fullwidth-bar spelling included) alongside the
+  legacy `<function=...>` tags: several calls keep their source order,
+  attributes may be quoted or bare, a parameter value is JSON when it parses
+  and its raw text when `string="true"`, and only closed invocations are lifted
+  out of the visible text, so an unterminated DSML block stays as ordinary
+  response text. `has_text_tool_calls` sees DSML too, and the turn runner
+  counts the text-embedded calls it queues.
+
 - **More Responses request fields are wired through** — `GenerationConfig`
   now carries `response_schema`, `prompt_cache_key`, `parallel_tool_calls` and
   `service_tier`, and the Responses transport sends them as `text.format`
