@@ -75,6 +75,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Removed
 
+- **The `gh-app` extra is gone** — `cryptography` is a core dependency of
+  `ctx-sdk`, so the extra only restated it. `pip install 'ctx-sdk[gh-app]'`
+  still works as a plain install; the clear failure message now names
+  `cryptography` itself.
+
+- **Unused dev tooling is no longer installed** — `cito` (never referenced)
+  and `pyright` (the typecheck is `ty`) left the root dev group, and a stale
+  `# pyright: ignore` comment went with them.
+
 - **`top_p`, `frequency_penalty` and `presence_penalty` are no longer sent by the Chat Completions transport** — gateways that reject them made every call pay a 400 round trip, and the defaults are what the models expect anyway. `GenerationConfig` still carries the fields for providers that do use them (Anthropic, Devin).
 
 - **The Junie (JetBrains) OAuth provider** — it never worked end to end, so

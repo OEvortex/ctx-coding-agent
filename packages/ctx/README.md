@@ -60,10 +60,10 @@ print(result.final_output)
 ```bash
 # Terminal UI building blocks
 pip install ctx-sdk[term]
-
-# GitHub App authentication
-pip install ctx-sdk[gh-app]
 ```
+
+GitHub App authentication needs `cryptography`, which is already a core
+dependency of `ctx-sdk`.
 
 ## Documentation
 

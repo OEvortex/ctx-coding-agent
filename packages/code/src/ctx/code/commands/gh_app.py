@@ -97,7 +97,7 @@ def _setup(args: argparse.Namespace) -> int:
     try:
         gh_app.make_jwt(cfg)
     except ImportError:
-        print("signing needs the 'gh-app' extra: pip install 'ctx-sdk[gh-app]'", file=sys.stderr)
+        print("signing needs 'cryptography': pip install 'cryptography>=41.0'", file=sys.stderr)
         return 2
     except Exception as exc:  # noqa: BLE001
         print(f"the PEM is not a usable RSA private key: {exc}", file=sys.stderr)

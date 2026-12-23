@@ -46,7 +46,3 @@ term = [
     "ctx-term>=2.0.1",
 ]
 
-gh-app = [
-    "cryptography>=41.0",
-]
-

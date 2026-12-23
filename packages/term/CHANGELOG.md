@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`pygments` is a declared dependency** — `ctx.term.markdown.code`'s
+  highlighter imports it lazily, so a plain `pip install ctx-term` used to
+  fail only when a caller reached for syntax highlighting. It is now listed
+  rather than assumed.
+
 ### Added
 
 - **GenUI fetching** — `@Fetch(source, $target)` asks the *host* for data by

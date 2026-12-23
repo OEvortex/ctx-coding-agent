@@ -394,7 +394,7 @@ class AnthropicSDK(BaseLLMSDK):
         self._default_headers = default_headers
 
     @property
-    def client(self) -> aiohttp.ClientSession:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def client(self) -> aiohttp.ClientSession:
         if self._client is None:
             assert self.base_url is not None
             self._client = aiohttp.ClientSession(
