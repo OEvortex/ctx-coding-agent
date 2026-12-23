@@ -93,13 +93,15 @@ Syntax: `name = Expression` per statement; an expression may span several lines 
 - Image(src: string, alt?: string)
 - YouTube(videoId: string, title?: string)
 - Query(query: string, loading?: Node, fallback?: Node)
+- Steps(value: $binding<number>, steps: Step[])
+- Step(title: string, children?: Node[], description?: string)
 - Icon(name: string, size?: "sm" | "md" | "lg", color?: Color)
 
 ## Functions
 Use only @-functions: @Count @First @Last @Sum @Avg @Min @Max @Abs @Floor @Ceil @Round @Pow @Sqrt @Median @Log @Exp @Clamp @Percent @Lerp @Format @Plural @Pad @Upper @Lower @Trim @Capitalize @Truncate @StartsWith @EndsWith @Join @Split @Replace @Duration @Default @Each @Range @Append @Prepend @Concat @Remove @RemoveAt @Update @Toggle @Includes @Find @IndexOf @Take @Slice @Unique @Reverse @Shuffle @Pick @Flatten @Chunk @Random @Allocate @Payment @Convert @MixColor @Now @Today @FormatDate @AddDays @AddMonths @DaysBetween @MonthsBetween @StartOf @RelativeDate @Weekday @GroupBy @Pivot @Top @Between @Bucket @Cumulative @MovingAvg @Change @Histogram @Stats @Sort @SortBy @Filter @SumBy @AvgBy @CountBy @MinBy @MaxBy. @Format styles: number, percent, currency, compact, bytes, ordinal. A bad argument makes a call evaluate to null.
 
 ## Actions
-Button actions: @Set($var, value), @Reset($vars...), @ToAssistant(message, context?), @CopyToClipboard(text), @OpenUrl(url), @Reveal(path), @Export(text, filename), @Prefill(text), @Ask(text); several steps go in Action([@Set(...), @Set(...)]). A Button with no action sends its label to the assistant.
+Button actions: @Set($var, value), @Reset($vars...), @ToAssistant(message, context?), @CopyToClipboard(text), @OpenUrl(url), @Reveal(path), @Export(text, filename), @Prefill(text), @Ask(text), @Fetch(source, $target); several steps go in Action([@Set(...), @Set(...)]). A Button with no action sends its label to the assistant. @Fetch asks the host for data by name and writes the answer into `$target`; the host answers with ``GenUI.resolve_fetch(source, value)`` or ``GenUI.fail_fetch(source, message)``, and a ``Query(source, loading, fallback)`` shows the wait and the error.
 
 ## Rules
 - Answer with a working tool whenever the request involves numbers, choices, lists or steps: keep inputs and lists in $variables, compute everything shown from them with expressions and @functions, and change them with @Set. The page must work on its own, without another message.
@@ -109,6 +111,8 @@ Button actions: @Set($var, value), @Reset($vars...), @ToAssistant(message, conte
 - Use @ToAssistant only for what the page cannot compute, with a short first-person message. Never use @Each's loop variable outside its template expression.
 - Format money, percentages and big numbers with @Format, counts with @Plural; read numeric inputs through @Default and @Clamp so empty or zero cannot divide by zero.
 - A plain knowledge question gets a plain Markdown/Text answer; add a Chart, Table or tool only where it beats prose.
+- For a multi-step flow, keep `$step` as a number and render `Steps($step, [Step(...), ...])`, with Previous/Next Buttons using @Set($step, $step - 1) and @Set($step, $step + 1); the current step shows its own children.
+- Never invent fetched data. Ask for it with a Button and @Fetch(source, $rows), show progress with Query(source, loading, fallback), and let the page read $rows once the host answers.
 
 ## Example
 root = Card([title, stepper, list, copy])

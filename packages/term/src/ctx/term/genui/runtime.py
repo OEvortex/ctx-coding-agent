@@ -80,6 +80,12 @@ class GenUI:
     _buffers: dict = field(default_factory=dict, repr=False)
     _history: list = field(default_factory=list, repr=False)
     _drag_recorded: bool = field(default=False, repr=False)
+    #: Per-source fetch status: ``"pending"`` while the host is answering, the
+    #: error text after a failure, absent once a value has landed. Keyed by the
+    #: source name a program passes to ``@Fetch`` / ``Query``.
+    _fetches: dict = field(default_factory=dict, repr=False)
+    #: Bindings that each in-flight source will write its value into.
+    _fetch_targets: dict = field(default_factory=dict, repr=False)
     #: A short status message from the last action ("Copied to clipboard"),
     #: painted as the last row until the host clears it or an action replaces it.
     notice: str = ""
@@ -102,6 +108,8 @@ class GenUI:
         self._choice_indices.clear()
         self._buffers.clear()
         self._history.clear()
+        self._fetches.clear()
+        self._fetch_targets.clear()
         self._parsed_source = ""
         self._program = None
         self._line_cache.clear()
@@ -257,6 +265,7 @@ class GenUI:
             tuple(sorted(self._cursors.items())),
             tuple(sorted(self._choice_indices.items())),
             tuple(sorted(self._buffers.items())),
+            tuple(sorted(self._fetches.items())),
             self.notice,
             _theme.current().name,
             _cache.generation(),
@@ -274,6 +283,7 @@ class GenUI:
             cursors=self._cursors,
             indices=self._choice_indices,
             buffers=self._buffers,
+            fetches=self._fetches,
         )
         renderer = _Renderer(ctx)
         rows = renderer.render(root_value, width)
@@ -400,6 +410,68 @@ class GenUI:
             text = _str(evaluator.eval(args[0], local, cache)) if args else ""
             self._pending.append({"kind": "ask", "text": text, "context": None})
             self.notice = "\u2192 Sent"
+        elif step.name == "Fetch":
+            self._request_fetch(step, evaluator, local, cache)
+
+    # -- fetching ------------------------------------------------------------
+
+    def _request_fetch(
+        self, step: _ActionStep, evaluator: _Evaluator, local: dict, cache: dict
+    ) -> None:
+        """Queue a ``@Fetch`` for the host, and mark its source as loading.
+
+        The page never touches the network itself: like every other action, a
+        fetch leaves through :meth:`drain_actions` and the host answers with
+        :meth:`resolve_fetch`. A second fetch of a source still in flight is
+        dropped -- the first answer is the one the page is waiting on.
+        """
+        args = step.args
+        source = _str(evaluator.eval(args[0], local, cache)) if args else ""
+        # Action arguments arrive as AST nodes, not evaluated values: a bare
+        # ``$rows`` is the ``("var", "rows")`` node, and that is the binding
+        # the answer should be written into.
+        target = ""
+        if len(args) > 1 and isinstance(args[1], tuple) and args[1] and args[1][0] == "var":
+            target = str(args[1][1])
+        if not source:
+            return
+        if self._fetches.get(source) == "pending":
+            return
+        self._fetches[source] = "pending"
+        if target:
+            self._fetch_targets[source] = target
+        self._pending.append(
+            {"kind": "fetch", "text": source, "context": {"into": target or None}}
+        )
+        self.notice = f"\u21bb Fetching {source}"
+
+    @property
+    def fetch_pending(self) -> dict:
+        """Source -> binding for every fetch the host has not answered yet."""
+        return {
+            source: self._fetch_targets.get(source)
+            for source, status in self._fetches.items()
+            if status == "pending"
+        }
+
+    def fetch_status(self, source: str) -> str:
+        """``"pending"``, an error message, or empty once a value has landed."""
+        return self._fetches.get(source, "")
+
+    def resolve_fetch(self, source: str, value: object) -> None:
+        """Hand a source's answer back to the page, writing it into its binding."""
+        target = self._fetch_targets.pop(source, "")
+        self._fetches.pop(source, None)
+        if target:
+            self._push_undo()
+            self.state[target] = value
+            self._buffers.pop(target, None)
+        self.notice = ""
+
+    def fail_fetch(self, source: str, message: str) -> None:
+        """Make a source's failure visible on the page instead of leaving it loading."""
+        self._fetches[source] = message or "fetch failed"
+        self.notice = f"\u26a0 {source}: {message or 'fetch failed'}"
 
     def activate(self) -> bool:
         """Run the focused widget's action; True when it was consumed."""

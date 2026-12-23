@@ -433,12 +433,9 @@ class _Renderer(_Widgets):
                 )
             ]
         if name == "Query":
-            fallback = _arg(args, 2)
-            return (
-                self.render(fallback, width)
-                if fallback is not None
-                else [f"{theme.dim_style}[query: {_plain(_arg(args, 0))}]{ansi.RESET}"]
-            )
+            return self._query(args, width)
+        if name == "Steps":
+            return self._steps(args, width)
         if name == "Action":
             return []
         if name == "ProgressBar":
@@ -841,6 +838,86 @@ class _Renderer(_Widgets):
             if isinstance(candidate, str) and candidate:
                 return _wrap_styled(candidate, width)
         return []
+
+    def _query(self, args: list, width: int) -> list[str]:
+        """A data-bound block: loading, the value once it lands, else the fallback.
+
+        ``Query(query, loading?, fallback?)`` reads its state from the runtime
+        fetch table. A source still in flight paints the loading node (a spinner
+        row when none was given), a failed one paints the fallback with the
+        error as a caption, and anything else renders the fallback (the
+        program's own view of the data it fetched).
+        """
+        theme = _theme.current()
+        source = _plain(_arg(args, 0))
+        loading = _arg(args, 1)
+        fallback = _arg(args, 2)
+        status = self.ctx.fetches.get(source, "") if self.ctx.fetches is not None else ""
+        if status == "pending":
+            if loading is not None:
+                return self.render(loading, width)
+            return [f"{theme.dim_style}\u21bb {source}…{ansi.RESET}"]
+        rows = (
+            self.render(fallback, width)
+            if fallback is not None
+            else [f"{theme.dim_style}[query: {source}]{ansi.RESET}"]
+        )
+        if status:
+            rows.append(f"{theme.red_style}\u26a0 {_plain(status)}{ansi.RESET}")
+        return rows
+
+    def _steps(self, args: list, width: int) -> list[str]:
+        """The wizard header plus the current step, a row per step with its state.
+
+        ``Steps($current, [Step(...), ...])``: the tracked value is 1-based (
+        ``0`` and ``null`` both mean the first step). A step is shown as
+        ``\u25cf`` (done), ``\u25b8`` (current) or ``\u25cb`` (upcoming), its
+        title, and its description as a dim line under it, so a long form reads
+        as a checklist instead of a mystery panel.
+        """
+        theme = _theme.current()
+        current = _num(_arg(args, 0))
+        index = max(1, int(current)) if current is not None else 1
+        raw = _kids_of(_arg(args, 1))
+        items = [item for item in raw if _is_comp(item, "Step") or isinstance(item, dict)]
+        if not items:
+            return []
+        index = min(index, len(items))
+        rows: list[str] = [
+            ansi.clip(f"{theme.dim_style}Step {index} of {len(items)}{ansi.RESET}", width)
+        ]
+        base_row, base_col = self.ctx.org_row, self.ctx.org_col
+        for position, item in enumerate(items, start=1):
+            if _is_comp(item, "Step"):
+                step_args = item[2]
+                title = _plain(_arg(step_args, 0))
+                description = _plain(_arg(step_args, 2))
+            elif isinstance(item, dict):
+                # A step written as a record instead of ``Step(...)``; the
+                # filter above already excluded everything else.
+                title = _plain(item.get("title", ""))
+                step_args = item.get("children")
+                description = _plain(item.get("description", ""))
+            else:
+                continue
+            if position < index:
+                glyph, style = "\u25cf", theme.green_style
+            elif position == index:
+                glyph, style = "\u25b8", theme.selected_completion_style
+            else:
+                glyph, style = "\u25cb", theme.dim_style
+            rows.append(ansi.clip(f"{style}{glyph} {position}. {title}{ansi.RESET}", width))
+            if description:
+                rows.append(ansi.clip(f"{theme.dim_style}   {description}{ansi.RESET}", width))
+            if position == index and _is_comp(item, "Step") and step_args is not None:
+                kids = _kids_of(_arg(step_args, 1))
+                if kids:
+                    self.ctx.org_row = base_row + len(rows)
+                    self.ctx.org_col = base_col + 3
+                    inner = self.render(kids, max(1, width - 3))
+                    rows.extend("   " + r if r else r for r in inner)
+                    self.ctx.org_row, self.ctx.org_col = base_row, base_col
+        return rows
 
     def _frame(self, body: list[str], width: int) -> list[str]:
         theme = _theme.current()

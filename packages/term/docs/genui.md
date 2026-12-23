@@ -394,6 +394,84 @@ ui.errors                         # ['line 1: unexpected end of statement']
 
 None of this raises. An unfinished answer must always paint something.
 
+## Fetching data
+
+The renderer never touches the network. `@Fetch(source, $target)` asks the
+*host* for data by name, and the host answers through `GenUI`:
+
+```text
+root = Col([q, load])
+$rows = []
+$loaded = false
+q = Query("commits", Text("loading..."),
+  $loaded ? Table(["sha"], @Each($rows, "c", [c.sha])) : Text("idle"))
+load = Button("Load", Action([@Set($loaded, true), @Fetch("commits", $rows)]))
+```
+
+```text
+idle
+
+ Load 
+```
+
+Before anything is answered the page shows the fallback; pressing **Load**
+queues the fetch, and `Query` paints `loading...` until the host replies.
+
+```python
+for action in ui.drain_actions():
+    if action["kind"] == "fetch":
+        source = action["text"]
+        try:
+            ui.resolve_fetch(source, lookup(source))   # writes into the $target
+        except Exception as exc:
+            ui.fail_fetch(source, str(exc))            # Query paints the reason
+```
+
+- `@Fetch(source, $target)` — source is a name the host understands; the
+  answer is written into `$target` (omit it to just ask). A second fetch of a
+  source still in flight is dropped.
+- `Query(source, loading?, fallback?)` — while pending it paints `loading`
+  (or `↻ source…`), otherwise `fallback`, with the failure as a `⚠` caption.
+- `fetch_pending` — what the host still owes; `fetch_status(source)` —
+  `"pending"`, an error message, or empty once a value landed.
+
+## Multi-step wizards
+
+`Steps($current, [Step(title, children?, description?), ...])` turns a
+long form into a checklist: `●` for done, `▸` for the current step, `○` for
+upcoming, and only the current step paints its `children`. `$current` is
+1-based (`0` and `null` mean the first step).
+
+```text
+root = Col([wizard, nav])
+$step = 1
+wizard = Steps($step, [
+  Step("Name", [Input($name, "Your name")], "Shown on the workspace"),
+  Step("Plan", [SegmentedControl($plan, ["Solo", "Team"])], "Who joins")
+])
+nav = Row([
+  Button("Back", @Set($step, @Clamp($step - 1, 1, 2)), "ghost"),
+  Button("Next", @Set($step, @Clamp($step + 1, 1, 2)), "solid", "primary")
+], 2, "center", "between")
+$name = ""
+$plan = "Solo"
+```
+
+```text
+Step 1 of 2
+▸ 1. Name
+   Shown on the workspace
+   Your name
+   …
+○ 2. Plan
+   Who joins
+
+ Back                                                                  Next 
+```
+
+Back, Next and a step dot are ordinary widgets and `@Set` actions, so a
+wizard needs no runtime support beyond `Steps` itself.
+
 ## API
 
 | Symbol | Purpose |
@@ -437,7 +515,9 @@ while ui.handle_key(key):          # Tab/shift+tab cycle focus
   option, buttons/pressable/checkbox activate, inputs focus), `move`
   hovers (and drags a held slider), wheel steps the widget under the
   pointer. Returns whether the widget consumed it.
-- `drain_actions()` — `[{"kind", "text", "context"}]` in order. Kinds: `assistant`, `copy`, `open_url`, `reveal`, `export` (context is the filename), `prefill`, `ask`. `copy` is also written to the terminal clipboard immediately; the rest are the host's to act on.
+- `drain_actions()` — `[{"kind", "text", "context"}]` in order. Kinds: `assistant`, `copy`, `open_url`, `reveal`, `export` (context is the filename), `prefill`, `ask`, `fetch` (context is `{"into": binding}` — see [Fetching data](#fetching-data)). `copy` is also written to the terminal clipboard immediately; the rest are the host's to act on.
+- `fetch_pending` — `{source: binding}` for every `@Fetch` the host has not answered yet.
+- `resolve_fetch(source, value)` / `fail_fetch(source, message)` — hand a source's answer back, or make its failure visible on the page.
 - `notice` / `clear_notice()` — a short status message set by the last action (`✓ Copied to clipboard`, `↓ Exported out.csv`, …), painted as the last row while set.
 - `undo()` — restore state from before the last change (kept for the last 50 changes).
 - `save_state()` / `load_state(state)` — deep-copy the `$state` snapshot for persistence and restore it later.
@@ -455,6 +535,8 @@ while ui.handle_key(key):          # Tab/shift+tab cycle focus
 | `ProgressBar` / `Gauge` / `Stat` / `Heatmap` | Block progress bar, marker dial, label+value+delta, shaded intensity grid |
 | `Diff` / `Log` / `Tree` / `Callout` | Unified diff colors, level-colored log lines, box-drawing tree, colored side-bar callout |
 | `Tabs` / `Accordion` / `Toggle` / `NumberStepper` / `Rating` / `MultiSelect` / `CopyButton` / `Form` | Interactive widgets driven by `$bindings` and actions, with keyboard and mouse |
+| `Steps` / `Step` | Multi-step wizard: one tracked number, a checklist row per step, the current step's children inline |
+| `Query` (web: `fetch` + suspense) | A host-answered block: loading row, the fetched value, or the error |
 | `Svg` / `HtmlView` / `YouTube` | Caption / text stub — contents the terminal cannot honestly run are labelled, not executed |
 | `Carousel` / `Popover` / `Flashcard` | Flattened to their content (no scroll-snap, hover or flip) |
 | Empty coloured `Box` (progress bar) | One row of `█` at the requested width |

@@ -134,6 +134,8 @@ _SIGNATURES = [
     "Image(src: string, alt?: string)",
     "YouTube(videoId: string, title?: string)",
     "Query(query: string, loading?: Node, fallback?: Node)",
+    "Steps(value: $binding<number>, steps: Step[])",
+    "Step(title: string, children?: Node[], description?: string)",
     'Icon(name: string, size?: "sm" | "md" | "lg", color?: Color)',
 ]
 
@@ -192,6 +194,16 @@ _RULES = [
         "A plain knowledge question gets a plain Markdown/Text answer; add a Chart, Table "
         "or tool only where it beats prose."
     ),
+    (
+        "For a multi-step flow, keep `$step` as a number and render `Steps($step, "
+        "[Step(...), ...])`, with Previous/Next Buttons using @Set($step, $step - 1) and "
+        "@Set($step, $step + 1); the current step shows its own children."
+    ),
+    (
+        "Never invent fetched data. Ask for it with a Button and @Fetch(source, "
+        "$rows), show progress with Query(source, loading, fallback), and let the page "
+        "read $rows once the host answers."
+    ),
 ]
 
 
@@ -246,9 +258,13 @@ _ACTIONS_TEXT = (
     "## Actions\n"
     "Button actions: @Set($var, value), @Reset($vars...), "
     "@ToAssistant(message, context?), @CopyToClipboard(text), @OpenUrl(url), "
-    "@Reveal(path), @Export(text, filename), @Prefill(text), @Ask(text); "
-    "several steps go in Action([@Set(...), @Set(...)]). A Button with no "
-    "action sends its label to the assistant.\n\n"
+    "@Reveal(path), @Export(text, filename), @Prefill(text), @Ask(text), "
+    "@Fetch(source, $target); several steps go in Action([@Set(...), @Set(...)]). "
+    "A Button with no action sends its label to the assistant. @Fetch asks the "
+    "host for data by name and writes the answer into `$target`; the host "
+    "answers with ``GenUI.resolve_fetch(source, value)`` or "
+    "``GenUI.fail_fetch(source, message)``, and a ``Query(source, loading, "
+    "fallback)`` shows the wait and the error.\n\n"
 )
 
 

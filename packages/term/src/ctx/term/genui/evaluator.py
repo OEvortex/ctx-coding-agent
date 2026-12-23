@@ -34,6 +34,7 @@ _ACTION_FUNCS = (
     "Export",
     "Prefill",
     "Ask",
+    "Fetch",
 )
 
 

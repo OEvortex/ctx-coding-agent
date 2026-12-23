@@ -99,6 +99,9 @@ _COMPONENT_PARAMS: dict[str, tuple[str, ...]] = {
     "Chart": ("type", "data", "x", "series", "format", "stacked", "height"),
     "Icon": ("name", "size", "color"),
     "Query": ("query", "loading", "fallback"),
+    "Action": ("steps",),
+    "Steps": ("value", "steps"),
+    "Step": ("title", "children", "description"),
 }
 
 #: Function name -> argument names, for the functions models most often call
@@ -172,6 +175,7 @@ _FUNCTION_PARAMS: dict[str, tuple[str, ...]] = {
     "Export": ("text", "filename"),
     "Prefill": ("text",),
     "Ask": ("text",),
+    "Fetch": ("source", "into"),
 }
 
 

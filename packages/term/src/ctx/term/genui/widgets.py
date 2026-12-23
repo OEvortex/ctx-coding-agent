@@ -51,6 +51,8 @@ class _Ctx:
     cursors: dict = field(default_factory=dict)
     indices: dict = field(default_factory=dict)
     buffers: dict = field(default_factory=dict)
+    #: Source -> ``"pending"``/error for in-flight fetches, read by ``Query``.
+    fetches: dict = field(default_factory=dict)
 
     def register(self, item: _Focusable) -> int:
         item.rect_row = self.org_row

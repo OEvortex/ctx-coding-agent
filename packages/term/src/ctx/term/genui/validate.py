@@ -13,7 +13,11 @@ from .functions import _FUNCTIONS
 from .params import _COMPONENT_PARAMS, _FUNCTION_PARAMS
 from .parser import _ASSIGN_RE, _parse_program
 
-_COMPONENT_NAMES = set(_COMPONENT_PARAMS)
+#: ``Action([...])`` groups several steps for one button; it is handled by the
+#: renderer and the runtime but takes no catalog slots, so it is not in
+#: ``_COMPONENT_PARAMS`` and has to be named here or every multi-step action
+#: would be reported as an unknown component.
+_COMPONENT_NAMES = set(_COMPONENT_PARAMS) | {"Action"}
 _ACTION_NAMES = {
     "Set",
     "Reset",
@@ -24,6 +28,7 @@ _ACTION_NAMES = {
     "Export",
     "Prefill",
     "Ask",
+    "Fetch",
 }
 _FUNCTION_NAMES = set(_FUNCTIONS) | _ACTION_NAMES | {"Each"}
 _BINDING_COMPONENTS = {
@@ -40,6 +45,7 @@ _BINDING_COMPONENTS = {
     "RadioGroup",
     "DatePicker",
     "Tabs",
+    "Steps",
 }
 
 _PARSE_HINTS = (

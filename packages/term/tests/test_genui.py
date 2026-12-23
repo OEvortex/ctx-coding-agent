@@ -1216,6 +1216,135 @@ def foreign_escapes(rows):
     return bad
 
 
+class TestStepsWizard:
+    """``Steps`` is the multi-step flow: one tracked number, one visible step."""
+
+    WIZARD = """root = Col([head, wizard])
+$step = 1
+head = Text("Step " + $step, "sm")
+wizard = Steps($step, [
+  Step("One", [Text("first body")], "first hint"),
+  Step("Two", [Text("second body")], "second hint"),
+  Step("Three", [Text("third body")] , "third hint")
+])"""
+
+    def test_only_the_current_step_paints_its_children(self):
+        text = plain(genui.render(self.WIZARD, 60))
+        assert "Step 1 of 3" in text
+        assert "first body" in text
+        assert "second body" not in text and "third body" not in text
+        # Every title and hint is listed, so the flow reads as a checklist.
+        for title in ("One", "Two", "Three"):
+            assert title in text
+        assert "second hint" in text
+
+    def test_marks_done_current_and_upcoming(self):
+        source = self.WIZARD.replace("$step = 1", "$step = 2")
+        text = plain(genui.render(source, 60))
+        assert "Step 2 of 3" in text
+        assert "\u25cf 1. One" in text  # done
+        assert "\u25b8 2. Two" in text  # current
+        assert "\u25cb 3. Three" in text  # upcoming
+        assert "second body" in text and "first body" not in text
+
+    def test_a_step_binding_drives_the_wizard(self):
+        src = """root = Col([wizard, next])
+$step = 1
+wizard = Steps($step, [Step("A", [Text("a")]), Step("B", [Text("b")])])
+next = Button("Next", @Set($step, @Clamp($step + 1, 1, 2)))"""
+        ui = genui.GenUI(source=src)
+        ui.render(50, interactive=True)
+        ui.activate()
+        text = plain(ui.render(50, interactive=True))
+        assert "Step 2 of 2" in text and "b" in text
+
+    def test_step_children_can_hold_widgets(self):
+        src = 'root = Steps($step, [Step("A", [Input($name, "Name")])])\n'
+        src += '$step = 1\n$name = ""'
+        ui = genui.GenUI(source=src)
+        rows = ui.render(40, interactive=True)
+        assert any(f.binding == "name" for f in ui.focusables)
+        assert "Name" in plain(rows)
+
+    def test_validate_rejects_a_non_binding(self):
+        problems = genui.validate('root = Steps(1, [Step("A")])')
+        assert any("Steps" in p["message"] and "$variable" in p["message"] for p in problems)
+
+    def test_action_with_named_steps_validates(self):
+        # ``Action([...])`` is renderer-supported but not in the catalog, so a
+        # multi-step button must not be reported as an unknown component.
+        src = 'root = Button("Go", Action([@Set($a, 1), @Fetch("x", $a)]))\n$a = 0'
+        assert genui.validate(src) == []
+
+
+class TestFetch:
+    """``@Fetch`` asks the host; ``Query`` shows loading, data and failure."""
+
+    PROGRAM = (
+        "root = Col([q, load])\n$rows = []\n$loaded = false\n"
+        'q = Query("commits", Text("loading\u2026"), '
+        '$loaded ? Table(["n"], @Each($rows, "r", [r.n])) : Text("idle"))\n'
+        'load = Button("Load", Action([@Set($loaded, true), @Fetch("commits", $rows)]))'
+    )
+
+    def _ui(self):
+        ui = genui.GenUI(source=self.PROGRAM)
+        ui.render(50, interactive=True)
+        return ui
+
+    def test_query_shows_the_fallback_before_any_fetch(self):
+        text = plain(self._ui().render(50))
+        assert "idle" in text
+
+    def test_activate_queues_a_fetch_and_paints_loading(self):
+        ui = self._ui()
+        ui.activate()
+        actions = ui.drain_actions()
+        fetch = next(a for a in actions if a["kind"] == "fetch")
+        assert fetch["text"] == "commits"
+        assert fetch["context"] == {"into": "rows"}
+        assert ui.fetch_pending == {"commits": "rows"}
+        assert "loading\u2026" in plain(ui.render(50))
+
+    def test_resolve_writes_the_value_into_the_binding(self):
+        ui = self._ui()
+        ui.activate()
+        ui.drain_actions()
+        ui.resolve_fetch("commits", [{"n": 7}, {"n": 8}])
+        text = plain(ui.render(50))
+        assert "7" in text and "8" in text and "loading\u2026" not in text
+        assert ui.fetch_pending == {}
+
+    def test_failure_is_visible_on_the_query(self):
+        ui = self._ui()
+        ui.activate()
+        ui.drain_actions()
+        ui.fail_fetch("commits", "network down")
+        text = plain(ui.render(50))
+        assert "network down" in text
+        assert ui.fetch_pending == {}
+
+    def test_a_second_fetch_while_pending_is_dropped(self):
+        ui = self._ui()
+        ui.activate()
+        ui.drain_actions()
+        ui.activate()
+        assert [a for a in ui.drain_actions() if a["kind"] == "fetch"] == []
+
+    def test_no_action_is_drained_without_a_press(self):
+        assert self._ui().drain_actions() == []
+
+    def test_fetch_with_no_target_just_requests(self):
+        src = 'root = Button("Ping", @Fetch("health"))'
+        ui = genui.GenUI(source=src)
+        ui.render(40, interactive=True)
+        ui.activate()
+        fetch = next(a for a in ui.drain_actions() if a["kind"] == "fetch")
+        assert fetch["context"] == {"into": None}
+        ui.resolve_fetch("health", "ok")
+        assert ui.fetch_pending == {}
+
+
 class TestEscapeSafety:
     """Widget text is model output: it must not carry terminal control."""
 

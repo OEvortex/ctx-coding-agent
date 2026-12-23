@@ -8,6 +8,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **GenUI fetching** — `@Fetch(source, $target)` asks the *host* for data by
+  name and writes the answer into a `$variable`; the renderer still never
+  touches the network. The runtime drains it as a `fetch` action carrying
+  `{"into": binding}`, and the host answers with `GenUI.resolve_fetch(source,
+  value)` or `GenUI.fail_fetch(source, message)`. `fetch_pending` and
+  `fetch_status(source)` report what is still owed, and a duplicate fetch of a
+  source already in flight is dropped. `Query(source, loading?, fallback?)`
+  now paints the loading node while pending, the fallback once settled, and the
+  failure as a `⚠` caption instead of always rendering its fallback.
+- **GenUI multi-step wizards** — `Steps($current, [Step(title, children?,
+  description?), ...])` renders a `Step N of M` header and a checklist row per
+  step (`●` done, `▸` current, `○` upcoming), with a description line under
+  each and only the current step's children painted inline. Back/Next are
+  ordinary `Button` + `@Set` actions. `Steps` is a binding component, so
+  `validate()` catches a non-`$variable` first argument.
 - **GenUI components** — `ProgressBar`, `Gauge`, `Stat`, `Heatmap`, `Diff`,
   `Log`, `Tree`/`TreeItem`, `Callout`, `Tabs`, `Accordion`, `Toggle`,
   `NumberStepper`, `Rating`, `MultiSelect`, `CopyButton`, `Form` submit
@@ -26,6 +41,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `label` per bucket and accepts a `"percent"` format.
 - **GenUI actions** — `@Reveal(path)`, `@Export(text, filename)`,
   `@Prefill(text)`, `@Ask(text)`; `GenUI.notice` surfaces action feedback.
+  `Action([...])` is now part of the validator's catalog, so a button that
+  groups several steps is no longer reported as an unknown component.
 - **GenUI runtime** — real text cursor editing in `Input`/`TextArea`
   (`left`/`right`/`home`/`end`/`delete`/`ctrl+u`, `paste:`), textarea
   newlines and line movement, `undo()`/`ctrl+z`, `save_state()`/`load_state()`.

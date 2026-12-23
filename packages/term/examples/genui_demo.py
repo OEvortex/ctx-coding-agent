@@ -33,6 +33,14 @@ STREAM_SECONDS = 6.0
 SCROLL_STEP = 3
 QUIT_KEYS = frozenset({"esc", "ctrl+c", "q"})
 
+#: What the demo host answers a ``@Fetch("commits", ...)`` with. A real host
+#: would call git or an API here; the point is the round trip, not the source.
+SAMPLE_COMMITS = [
+    {"sha": "4f2a1c9", "author": "ada", "subject": "Add the wizard step model"},
+    {"sha": "9be03d5", "author": "linus", "subject": "Fix the fetch loading row"},
+    {"sha": "c71e884", "author": "grace", "subject": "Teach the prompt about @Fetch"},
+]
+
 REPLY = """\
 Here is a savings plan you can drive: drag the sliders, pick a risk band, and
 every number below recomputes from your inputs. Nothing here calls a model --
@@ -116,6 +124,67 @@ actions = Row([
 
 The plan is yours to change: every figure above is computed from the
 controls, and nothing here needed a model or a network round trip.
+
+Two more pages show what a program can do beyond arithmetic: a wizard that
+walks you through a few steps, and a panel that asks the *host* for data.
+
+```genui
+root = Card([wizard_head, wizard, wizard_buttons], "outline", 1, 2)
+$step = 1
+$name = ""
+$plan = "team"
+$seats = 3
+$notes = ""
+wizard_head = Row([
+  Title("Set up a workspace", "md"),
+  Badge(@Concat(["step ", $step, " of 3"]), "info")
+], 2, "center", "between")
+wizard = Steps($step, [
+  Step("Who is it for", [Input($name, "Your name", "text", "e.g. Ada")],
+    "The name shown on the shared workspace"),
+  Step("Pick a plan", [SegmentedControl($plan, [
+    {value: "solo", label: "Solo"},
+    {value: "team", label: "Team"},
+    {value: "scale", label: "Scale"}
+  ]), Slider($seats, 1, 50, 1, "Seats", " seats")],
+    "A plan and how many people join"),
+  Step("Anything else", [TextArea($notes, "Notes", "Optional context…", 3)],
+    "Notes the team sees on day one")
+])
+back = Button("Back", @Set($step, @Clamp($step - 1, 1, 3)),
+  "ghost", null, "sm", "arrow-left", $step == 1)
+next = Button("Next", @Set($step, @Clamp($step + 1, 1, 3)),
+  "solid", "primary", "sm", "arrow-right", $step == 3)
+wizard_buttons = Row([back, next], 2, "center", "between")
+```
+
+The wizard keeps `$step` in the namespace: Back and Next are ordinary
+`@Set` actions, and only the current step paints its own children.
+
+```genui
+root = Card([repo_head, commits_query, reload_row, summary], "outline", 1, 2)
+$commits = []
+$loaded = false
+repo_head = Row([Title("Recent commits", "md"),
+  Badge("needs the host", "warning")], 2, "center", "between")
+commits_query = Query("commits", Text("Asking the host for commits…", "sm"),
+  $loaded ? committed_table : Text("No data yet - press Load.", "sm"))
+committed_table = Table(["sha", "author", "subject"],
+  @Each($commits, "c", [c.sha, c.author, c.subject]))
+reload_row = Row([
+  Button("Load commits", Action([
+    @Set($loaded, true),
+    @Fetch("commits", $commits)
+  ]), "solid", "primary", "sm", "refresh"),
+  Button("Clear", @Reset($commits, $loaded), "outline", null, "sm", "trash")
+], 2)
+loaded_note = @Plural(@Count($commits), "commit") + " loaded"
+summary = Text($loaded ? loaded_note : "Nothing fetched yet", "sm")
+```
+
+The commits table is not computed by the page: `@Fetch` asks the host by name,
+and the demo answers with sample data so the loading row, the table and the
+error path are all observable without a network.
 """
 
 
@@ -258,10 +327,29 @@ def _stream(
         time.sleep(0.016)
 
 
+def _answer_fetches(ui: GenUI) -> None:
+    """Be the host for this demo: answer each ``@Fetch`` with sample data.
+
+    The runtime never touches the network. It drains a ``{"kind": "fetch"}``
+    action naming a source, and the host answers through ``resolve_fetch`` (or
+    ``fail_fetch``). The demo knows one source, ``commits``, and refuses the
+    rest loudly so a typo in a program is visible instead of hanging.
+    """
+    for action in ui.drain_actions():
+        if action.get("kind") != "fetch":
+            continue
+        source = action.get("text", "")
+        if source == "commits":
+            ui.resolve_fetch(source, SAMPLE_COMMITS)
+        else:
+            ui.fail_fetch(source, f"no source named {source!r} in this demo")
+
+
 def _route_key(event: str, spans: list[Span]) -> None:
     """Give a key to the first program that consumes it."""
     for span in spans:
         if span.stream.ui.handle_key(event):
+            _answer_fetches(span.stream.ui)
             return
 
 
@@ -290,6 +378,7 @@ def _dispatch(event: str, rows: int, height: int, spans: list[Span], scroll: int
     for span in spans:
         if span.start <= index < span.end:
             if span.stream.ui.handle_mouse(action, index - span.start, col):
+                _answer_fetches(span.stream.ui)
                 return scroll
             break
     if action == "wheelup":
