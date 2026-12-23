@@ -174,9 +174,16 @@ class TestToolRouting:
             assert f"`{tool}`" in prompts.VX_BASE, tool
 
     def test_the_shell_is_scoped_to_commands(self):
+        # "piping command output" used to hand bash the data work too, which is exactly
+        # run_python's niche: the shell is for commands, not for combining results.
         text = " ".join(prompts.VX_BASE.split())
         assert "builds, tests, git, package managers" in text
-        assert "piping command output" in text
+        assert "shell commands whose output is short enough to read" in text
+        assert "piping" not in text
+
+    def test_combining_results_routes_to_run_python(self):
+        text = " ".join(prompts.VX_BASE.split())
+        assert "write one `run_python` program instead" in text
 
     def test_long_background_task_waits_for_completion_instead_of_polling(self):
         text = prompts.VX_BASE.lower()

@@ -23,6 +23,7 @@ import contextlib
 import tempfile
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -117,6 +118,13 @@ class Job:
     #: and let the model decide whether to read the payload at all.
     stdout_lines: int = 0
     stderr_lines: int = 0
+    #: How a job with no process of its own is stopped -- a ``run_python`` trace running
+    #: on this event loop takes a cooperative abort, never a signal.
+    stop_hook: Callable[[], None] | None = field(default=None, repr=False)
+    #: The same stream as ``lines``, but typed (``meta``/``code``/``out``/``call``/``ret``/
+    #: ``result``/``status``), so a view can compose it instead of printing a grey tail.
+    #: Empty for a real command: its output has no structure beyond stdout and stderr.
+    trace: list[tuple[str, str]] = field(default_factory=list, repr=False)
 
     # -- what every view asks ------------------------------------------------
 
@@ -467,6 +475,10 @@ class JobRegistry:
         # command already wrote reaches the buffer before anyone can read the
         # job as stopped.
         job._stopping = True
+        # A job with no process of its own (a ``run_python`` trace) stops through its
+        # hook: the page's `k` has to reach the interpreter, not a signal.
+        if job.stop_hook is not None:
+            job.stop_hook()
         job.note("[vx] sent SIGTERM to the process group")
         with contextlib.suppress(Exception):
             # Best effort, like the helper itself: a process handle that is

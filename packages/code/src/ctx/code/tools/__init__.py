@@ -24,6 +24,7 @@ _TOOL_CLASSES: tuple[tuple[str, str], ...] = (
     (".read", "ReadTool"),
     (".apply_patch", "ApplyPatchTool"),
     (".bash", "BashTool"),
+    (".run_python", "RunPythonTool"),
     (".web", "WebTool"),
     (".skill", "SkillTool"),
     (".ask_user", "AskUserTool"),
@@ -32,7 +33,6 @@ _TOOL_CLASSES: tuple[tuple[str, str], ...] = (
     (".index", "IndexTool"),
     (".swarm", "SwarmTool"),
     (".swarm", "BoardTool"),
-    (".run_python", "RunPythonTool"),
 )
 
 #: Tools only the top-level agent gets: the board belongs to a conversation's

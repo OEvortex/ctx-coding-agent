@@ -249,6 +249,10 @@ class ConversationRuntime(_ModelSelection):
         self._output_schema: dict[str, Any] | None = None
         #: Whether this runtime currently owns the `codemode` singleton's wiring.
         self._codemode_wired = False
+        # Session state must exist before ``_refresh_tool_wiring``: wiring the
+        # codemode tool reads ``self.session`` to key its namespace.
+        self.session: Session | None = None
+        self.context: Context | None = None
 
         self._refresh_tool_wiring()
 
@@ -260,8 +264,6 @@ class ConversationRuntime(_ModelSelection):
         self._retired_providers: list[BaseProvider] = []
         #: Scheduled ``aclose()`` tasks for retired providers (kept referenced).
         self._provider_close_tasks: list[asyncio.Task] = []
-        self.session: Session | None = None
-        self.context: Context | None = None
         #: Frozen git/env sections for the active session's system prompt.
         #: Captured on the first build and replayed verbatim on rebuilds so
         #: a tool/model change does not churn the prompt prefix; cleared at
@@ -770,7 +772,7 @@ class ConversationRuntime(_ModelSelection):
         # the conversation it belongs to changes: the registry is a singleton, and a
         # second runtime in this process would otherwise inherit the first one's names.
         if hasattr(tool, "session_key"):
-            setattr(tool, "session_key", self.session.id if self.session else None)
+            tool.session_key = self.session.id if self.session else None
         self._codemode_wired = True
         refresh = getattr(tool, "refresh", None)
         if callable(refresh):
@@ -861,7 +863,7 @@ class ConversationRuntime(_ModelSelection):
         if callable(close):
             close()
         if hasattr(tool, "session_key"):
-            setattr(tool, "session_key", None)
+            tool.session_key = None
         self._codemode_wired = False
         search = _harness_tool_search()
         if search is not None:

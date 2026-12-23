@@ -959,6 +959,10 @@ class VxApp(_CommandBase):
 
     # -- the terminal drawer ---------------------------------------------
 
+    def open_terminal(self, job_id: str) -> None:
+        """Open ``job_id`` in the drawer — the gesture a sidebar row and a page row share."""
+        self._open_terminal(job_id)
+
     def _open_terminal(self, job_id: str) -> None:
         """Open ``job_id`` in the drawer, or close it if it is already there."""
         self.terminal_page.toggle(job_id)
@@ -2551,6 +2555,12 @@ class VxApp(_CommandBase):
                 if isinstance(block, blocks.RunPythonToolStatus):
                     # The row says what the program was for; the panel shows what ran.
                     block.chars = len(result.result or "") if result is not None else 0
+                    data = getattr(result, "ui_data", None) if result is not None else None
+                    if isinstance(data, dict):
+                        # The session is still live: say which cell this was and how much
+                        # it now holds, so consecutive calls read as one running notebook.
+                        block.cell = int(data.get("cell") or 0)
+                        block.names = int(data.get("names") or 0)
                     if result is not None and not result.success:
                         # A failed run must say why: the row's phrase alone names the call.
                         first = (result.result or "").strip().splitlines()

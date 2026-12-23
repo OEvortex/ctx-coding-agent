@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **A `run_python` call is now a live job you can watch and stop** — each run is
+  published into the job registry as a `RunTrace` (`ctx.code.live`), so it gets a
+  row in the sidebar, a line in the shell page and a drawer fed as it happens: the
+  program, the output it prints, every tool call it makes and the exact text the
+  model reads back. The shell page composes this trace (`ctx.code.tui.shell.trace`)
+  instead of printing a grey tail, and its roster row now reads like the sidebar's
+  Terminals list (`● python · … 1.2s ›`). Pressing `k` on the page stops the run
+  cooperatively through `Job.stop_hook` → `Session.stop()`, not a signal. A second
+  `run_python` while one is still executing is refused with a clear message rather
+  than racing the namespace. Finished rows carry the cell number and how many
+  names are live, so consecutive calls read as one running notebook.
 - **Bash output is reduced to the lines that matter** — a new
   `ctx.code.tools.reduce` package (ported from the `.lab/rtklite` prototype)
   reduces captured command output before it reaches the model. Structured
@@ -34,6 +45,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of ASCII art.
 
 ### Changed
+- **The tool guidance steers toward `run_python` for combined work** — the
+  system prompt (`# Tools`, both tiers) and the `run_python` tool description now
+  frame it as the way to do a whole step: whenever two or more tool results must
+  be combined (filtered, counted, joined, read in a loop), write one program
+  instead of chaining calls. `bash` is narrowed to commands whose output is short
+  enough to read. A truncated run result keeps its head and tail (`… N chars
+  omitted …`) instead of dropping the end, where a log's verdict lives.
 - **`bash` reduces output before truncating it** — after a command exits its
   output passes through a structured reducer, else a matching filter, else a
   light fold of repeated lines, and only then the existing 2000-line / 50 KB

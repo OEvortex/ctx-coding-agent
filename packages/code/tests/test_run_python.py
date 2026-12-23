@@ -69,6 +69,12 @@ def run(tool: RunPythonTool, code: str, **kwargs) -> ToolResult:
     return asyncio.run(tool.execute(RunPythonParams(code=code, **kwargs)))
 
 
+def body(result: ToolResult) -> str:
+    """The rendered text of a successful result, non-optional for the type checker."""
+    assert result.result is not None
+    return result.result
+
+
 def test_program_calls_tools_and_returns_one_value():
     read, bash = ReadStub(), BashStub()
     tool = build(read, bash)
@@ -81,18 +87,19 @@ def test_program_calls_tools_and_returns_one_value():
         commentary="combine two reads",
     )
     assert result.success
-    assert result.result == (
+    assert body(result).splitlines()[0] == (
         '{"files": ["<contents of a.py>", "<contents of b.py>"], "passing": true}'
     )
+    assert body(result).splitlines()[1].startswith("state: ")
     assert [call.path for call in read.calls] == ["a.py", "b.py"]
-    assert (result.ui_summary or "").startswith("4 lines")
+    assert (result.ui_summary or "").startswith("c1 · 4 lines")
 
 
 def test_structured_results_reach_the_guest_not_the_rendered_text():
     tool = build(StructuredStub())
     result = run(tool, "page = await search(text='needle')\nlen(page['rows'])")
     assert result.success
-    assert result.result == "2"
+    assert body(result).splitlines()[0] == "2"
 
 
 def test_prompted_tool_is_refused_inside_a_script():
@@ -113,7 +120,7 @@ def test_a_refusal_is_catchable_so_the_program_can_degrade():
         "    out = 'skipped'\nout",
     )
     assert result.success
-    assert result.result == "skipped"
+    assert body(result).splitlines()[0] == "skipped"
 
 
 def test_tool_failure_surfaces_as_a_catchable_exception():
@@ -179,7 +186,7 @@ def test_itself_and_interactive_tools_are_never_callable():
             raise AssertionError("ask_user must never run inside a script")
 
     tool = build(ReadStub(), AskStub(), RunPythonTool())
-    assert set(tool._bindings(None)) == {"read"}
+    assert set(tool._bindings()) == {"read"}
     assert {"run_python", "ask_user", "swarm", "board"} <= NOT_CALLABLE
 
 
@@ -196,7 +203,7 @@ def test_broken_tool_source_leaves_the_program_without_tools():
     tool.tool_source = lambda: (_ for _ in ()).throw(RuntimeError("registry down"))
     result = run(tool, "'still runs'")
     assert result.success
-    assert result.result == "still runs"
+    assert body(result).splitlines()[0] == "still runs"
 
 
 @pytest.mark.parametrize("code", ["x = [1, 2]\nx[0]", "'a' + 'b'"])

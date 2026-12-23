@@ -38,8 +38,7 @@ def test_row_reads_as_a_sentence_not_a_tool_name():
 
     block.status, block.elapsed, block.chars = "ok", 0.42, 136
     line = rows(block)[0]
-    lines = len([row for row in PROGRAM.splitlines() if row.strip()])
-    assert line.startswith(f"● Ran code count defs per file · {lines} lines → 136 chars")
+    assert line.startswith("● Ran code count defs per file · 136 chars")
     assert line.endswith("0.4s ✓")
 
 
@@ -82,3 +81,19 @@ def test_the_panel_sits_under_its_row_inside_a_group():
 
 def test_an_empty_program_draws_no_panel():
     assert rows(blocks.CodeOutput(code="  \n\n")) == []
+
+
+def test_the_row_carries_the_session_cell_and_live_name_count():
+    block = blocks.RunPythonToolStatus(
+        status="ok", commentary="count defs", code=PROGRAM, chars=73, cell=3, names=4, elapsed=1.2
+    )
+    line = rows(block)[0]
+    assert "· c3" in line
+    assert "4 names" in line
+    assert line.endswith("1.2s ✓")
+
+
+def test_a_single_live_name_is_not_pluralised():
+    block = blocks.RunPythonToolStatus(status="ok", commentary="one", chars=4, cell=1, names=1)
+    assert "1 name" in rows(block)[0]
+    assert "1 names" not in rows(block)[0]

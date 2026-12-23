@@ -74,6 +74,13 @@ class ShellPage:
         if action == "close":
             self.close()
             return True
+        if action.startswith("open:"):
+            opener = getattr(self._host, "open_terminal", None)
+            if callable(opener):
+                opener(action.split(":", 1)[1])
+            self.refresh()
+            self._host._draw()
+            return True
         if action not in ("redraw", "ignore"):
             # The page returned a job id: stop that job off the event loop.
             from ctx.code.jobs import REGISTRY

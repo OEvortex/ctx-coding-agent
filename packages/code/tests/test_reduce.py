@@ -177,6 +177,7 @@ def test_builtin_filters_load_and_match():
 
 def test_filter_stage_order_and_on_empty():
     filtered = Registry(load_filters(FILTER_FILE)).find("make all")
+    assert filtered is not None
     assert (
         filtered.apply(
             "make[1]: Entering directory '/x'\ngcc -c a.c\nmake[1]: Leaving directory '/x'"

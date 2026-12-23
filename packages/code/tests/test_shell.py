@@ -1,6 +1,7 @@
 """The shell page: jobs, live output, keys, and the way in and out."""
 
 from ctx.code.tui.shell import JobView, ShellBoard, ShellView
+from ctx.term import ansi
 
 
 def _view(*jobs: JobView, cwd: str = "/tmp") -> ShellView:
@@ -51,14 +52,26 @@ def test_the_output_column_follows_the_tail_and_holds_when_asked():
     assert "line 0" in held
 
 
-def test_enter_pins_a_job_open_and_esc_unpins_then_closes():
+def test_enter_opens_the_drawer_the_sidebar_opens():
     board = ShellBoard(view=_view(_running("j1"), _running("j2")), now=1.0)
-    assert board.key("enter") == "redraw"
+    # The page hands the host the same job a click on the sidebar row would open.
+    assert board.key("enter") == "open:j1"
     # Both running and started at the same second: the id breaks the tie.
     assert board.open_job == "j1"
     assert board.key("esc") == "redraw"
     assert board.open_job == ""
     assert board.key("esc") == "close"
+
+
+def test_the_roster_draws_one_sidebar_shaped_row_per_job():
+    running = _running("j1")
+    done = JobView(id="j2", command="pytest -q", status="done", started=1.0, ended=2.5)
+    board = ShellBoard(view=_view(running, done), now=2.0)
+    roster = [ansi.strip_ansi(row).rstrip() for row in board._roster(40, 10)]
+    rows = [row for row in roster if "npm run dev" in row or "pytest" in row]
+    # One line each, the elapsed time and a chevron on the right, like the panel.
+    assert any(row.startswith("▌ ") and "npm run dev" in row for row in rows)
+    assert all(row.endswith("›") for row in rows)
 
 
 def test_k_returns_the_selected_running_job_to_kill():

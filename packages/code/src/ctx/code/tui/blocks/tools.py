@@ -536,6 +536,10 @@ class RunPythonToolStatus(ToolRow):
     status: str = "running"
     chars: int = 0
     reason: str = ""
+    #: The session's cell number and how many names are live after this call, so the
+    #: user can see that the namespace is carrying state between the calls.
+    cell: int = 0
+    names: int = 0
     kind: str = "tool"
 
     def _label(self) -> str:
@@ -564,11 +568,16 @@ class RunPythonToolStatus(ToolRow):
         if target:
             out += f" {t.tool_stdout_style}{_short(target, 60)}{ansi.RESET}"
         if self.status == "ok":
-            lines = len([line for line in self.code.splitlines() if line.strip()])
-            if lines:
-                out += f"{t.dim_style} · {lines} lines{ansi.RESET}"
+            # One finished row carries three facts and no more: what the program cost to
+            # read back, which cell it was, and how much the namespace now holds. The line
+            # count is on the panel below the row, so repeating it here is noise.
             if self.chars:
-                out += f"{t.dim_style} → {self.chars} chars{ansi.RESET}"
+                out += f"{t.dim_style} · {self.chars} chars{ansi.RESET}"
+            if self.cell:
+                out += f"{t.dim_style} · c{self.cell}{ansi.RESET}"
+            if self.names:
+                noun = "name" if self.names == 1 else "names"
+                out += f"{t.dim_style} · {self.names} {noun}{ansi.RESET}"
         if self.reason:
             out += f"{t.dim_style} · {self.reason}{ansi.RESET}"
         return out + self.duration()

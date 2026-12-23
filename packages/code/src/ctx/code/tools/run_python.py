@@ -31,6 +31,7 @@ from sandbox.errors import SandboxLimitError, SandboxRuntimeError, SandboxSyntax
 
 from ctx.agent.tools import get_all_tools, get_parent_only_tools
 from ctx.agent.tools.base import BaseTool, ToolResult
+from ctx.code.live import RunTrace
 from ctx.core.permissions import PermissionDecision, check_permission
 
 #: Result text the model reads back.
@@ -80,17 +81,20 @@ class RunPythonTool(BaseTool):
     mutating = True
     parallel_safe = False
     description = (
-        "Run Python in a persistent namespace where every other tool is an async function: "
-        "`files = await read(path='a.py')`, `out = await bash(command='pytest -q')`. Names, "
-        "imports and functions persist between calls, and each result ends with a `state:` "
-        "line listing what is live, so later calls reuse earlier work. Use it when one answer "
-        "needs several tool results combined (search then read across files, summarising a "
-        "build log): the value of the last expression is returned and the raw output stays "
-        "inside the program instead of entering the conversation. No imports outside a fixed "
-        "stdlib allowlist (`json`, `re`, `math`, `datetime`, `collections`, `itertools`, "
-        "`statistics`…), and no files or network except through tools. Match statements, "
-        "generators and `except*` work. Bounds: `timeout_s` (60 s), 64 KB of printed output, "
-        "40 tool calls, and the namespace is pruned of oversized values to stay small."
+        "Run one Python program that does a whole step, instead of a chain of tool calls: "
+        "every other tool is an async function inside it (`text = await read(path='a.py')`, "
+        "`hits = await search(pattern='def ')`, `out = await bash(command='pytest -q')`), and "
+        "only the last expression's value enters the chat. Reach for it as soon as a step "
+        "needs two or more results combined — read the files a search found, count what tests "
+        "failed, parse a log, walk a directory — because the intermediate output stays inside "
+        "the program. The namespace persists across calls: names, imports and helpers are "
+        "still there next time, and each result ends with a `state:` line listing what is "
+        "live. Example: `hits = await search(pattern='TODO', path='src')` then "
+        "`len(hits.splitlines())`. No imports outside a fixed stdlib allowlist "
+        "(`json`, `re`, `math`, `datetime`, "
+        "`collections`, `itertools`, `statistics`…), and no files or network except through "
+        "tools. Match statements, generators and `except*` work. Bounds: `timeout_s` (60 s), "
+        "64 KB of printed output, 40 tool calls; the namespace is pruned of oversized values."
     )
 
     #: Wiring surface the runtime fills in when this tool is the session's code tool
@@ -107,6 +111,8 @@ class RunPythonTool(BaseTool):
         self._session_key: str | None = None
         self._bound_names: frozenset[str] = frozenset()
         self._cancel: asyncio.Event | None = None
+        self._trace: RunTrace | None = None
+        self._live_trace: RunTrace | None = None
         self._busy = False
 
     def refresh(self) -> None:
@@ -134,16 +140,47 @@ class RunPythonTool(BaseTool):
     async def execute(
         self, params: RunPythonParams, cancel_event: asyncio.Event | None = None
     ) -> ToolResult:
+        if self._busy:
+            return self._failure(
+                "This program did not run: another program in this session is still "
+                "executing. A run returns only when its program finishes, so call them "
+                "one at a time instead of in parallel."
+            )
+        self._busy = True
+        try:
+            return await self._execute(params, cancel_event)
+        finally:
+            self._busy = False
+            live = self._live_trace
+            self._live_trace = None
+            if live is not None and live.job.status == "running":
+                # Every way out of a run closes its row: a trace left running would sit in
+                # the sidebar forever, claiming work that is over.
+                live.finish("failed", 0, "ended without a result")
+
+    async def _execute(
+        self, params: RunPythonParams, cancel_event: asyncio.Event | None
+    ) -> ToolResult:
         self._cancel = cancel_event
         session = self._ensure_session()
         reset_names: list[str] = []
         if params.reset:
             reset_names = session.reset()
         session.sandbox.limits.seconds = min(MAX_TIMEOUT_S, max(0.1, params.timeout_s))
+        # The live view: the run gets a row in the session's shell page, fed as it happens.
+        trace = RunTrace(
+            label=self.format_call(params), code=params.code, cell=self._next_cell(session)
+        )
+        trace.on_stop(session.stop)
+        session.sandbox.write = trace.printed
+        self._trace = trace
+        self._live_trace = trace
         started = time.monotonic()
         try:
             value = await session.run(params.code)
         except SandboxSyntaxError as exc:
+            trace.result(f"{exc}")
+            trace.finish("failed", 0, "syntax")
             return self._failure(
                 f"{exc}. Supported: assignments, if/while/for, match, functions, classes, "
                 "generators, async generators, comprehensions, f-strings, "
@@ -152,17 +189,27 @@ class RunPythonTool(BaseTool):
                 "parameters."
             )
         except SandboxLimitError as exc:
-            return self._failure(self._partial(str(exc), params, session, reset_names))
+            failure = self._partial(str(exc), params, session, reset_names)
+            trace.result(failure)
+            trace.finish("failed", len(failure), "stopped")
+            return self._failure(failure)
         except SandboxRuntimeError as exc:
-            return self._failure(self._partial(str(exc), params, session, reset_names))
+            failure = self._partial(str(exc), params, session, reset_names)
+            trace.result(failure)
+            trace.finish("failed", len(failure), "error")
+            return self._failure(failure)
         except asyncio.CancelledError:
             raise
+        finally:
+            self._trace = None
         elapsed_ms = int((time.monotonic() - started) * 1000)
         body = self._render(value, session.output)
         footer = self._footer(session, reset_names)
         if footer:
             body = f"{body}\n{footer}" if body else footer
         cells = len(session.cells())
+        trace.result(body)
+        trace.finish("done", len(body), f"{elapsed_ms} ms · {len(session.names())} names")
         return ToolResult(
             success=True,
             result=body,
@@ -172,6 +219,7 @@ class RunPythonTool(BaseTool):
                 f"{len(body)} chars · {len(session.names())} names"
             ),
             ui_details=body if len(body) <= 2_000 else body[:2_000] + "…",
+            ui_data={"cell": cells, "names": len(session.names())},
         )
 
     def _failure(self, message: str) -> ToolResult:
@@ -181,6 +229,11 @@ class RunPythonTool(BaseTool):
         self, message: str, params: RunPythonParams, session: Any, reset_names: list[str]
     ) -> str:
         """A failed run keeps its namespace: say so, and keep what it printed."""
+        if "stopped by the host" in message:
+            message = (
+                "KeyboardInterrupt: the user stopped this run from the shell page. "
+                "Everything defined before it is intact."
+            )
         parts = [message]
         printed = session.output.rstrip()
         if printed:
@@ -188,8 +241,9 @@ class RunPythonTool(BaseTool):
             parts.append(printed[:MAX_RESULT_CHARS])
         if isinstance(message, str) and "exceeded" in message:
             parts.append(
-                "Nothing was lost: the names defined so far are still live. Split the work, "
-                "or hand the heavy part to `await bash(...)` which has its own budget."
+                "The namespace is unchanged, so everything earlier calls defined is still "
+                "live. Split the work, or hand the heavy part to `await bash(...)`, which "
+                "has its own budget."
             )
         footer = self._footer(session, reset_names)
         if footer:
@@ -224,11 +278,13 @@ class RunPythonTool(BaseTool):
             parts.append(value if isinstance(value, str) else _dump(value))
         text = "\n".join(parts)
         if len(text) > MAX_RESULT_CHARS:
-            kept = text[:MAX_RESULT_CHARS]
-            text = (
-                f"{kept}\n… truncated {len(text) - MAX_RESULT_CHARS} chars; return less next time"
-            )
+            text = _cut(text)
         return text
+
+    @staticmethod
+    def _next_cell(session: Any) -> int:
+        """The id this run will have: cells so far, plus the one it is becoming."""
+        return len(session.cells()) + 1
 
     # -- the session ------------------------------------------------------------
 
@@ -289,7 +345,12 @@ class RunPythonTool(BaseTool):
                     f"{tool.name} needs approval, so a script cannot call it; "
                     f"call {tool.name} directly instead"
                 )
+            trace = self._trace
+            if trace is not None:
+                trace.tool_call(tool.name, kwargs)
             result = await _execute(tool, params, self._cancel)
+            if trace is not None:
+                trace.tool_done(tool.name, len(_result_text(result)), ok=bool(result.success))
             if not result.success:
                 raise RuntimeError(f"{tool.name} failed: {result.result}")
             payload = result.structured if result.structured is not None else result.result
@@ -315,6 +376,22 @@ async def _execute(tool: BaseTool, params: BaseModel, cancel_event: asyncio.Even
         return await tool.execute(params, cancel_event=cancel_event)
     except TypeError:
         return await tool.execute(params)
+
+
+def _result_text(result: ToolResult) -> str:
+    payload = result.structured if result.structured is not None else result.result
+    return payload if isinstance(payload, str) else str(payload or "")
+
+
+def _cut(text: str) -> str:
+    """Keep the head and the tail: the end of a log says more than the middle of it."""
+    head = MAX_RESULT_CHARS * 3 // 4
+    tail = MAX_RESULT_CHARS - head
+    omitted = len(text) - MAX_RESULT_CHARS
+    return (
+        f"{text[:head]}\n… {omitted} chars omitted; return less, or keep the rest in a name "
+        f"and read it back in slices …\n{text[-tail:]}"
+    )
 
 
 def _dump(value: Any) -> str:

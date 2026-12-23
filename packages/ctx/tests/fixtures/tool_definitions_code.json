@@ -162,6 +162,35 @@
     "constrained_sampling": null
   },
   {
+    "name": "run_python",
+    "description": "Run one Python program that does a whole step, instead of a chain of tool calls: every other tool is an async function inside it (`text = await read(path='a.py')`, `hits = await search(pattern='def ')`, `out = await bash(command='pytest -q')`), and only the last expression's value enters the chat. Reach for it as soon as a step needs two or more results combined \u2014 read the files a search found, count what tests failed, parse a log, walk a directory \u2014 because the intermediate output stays inside the program. The namespace persists across calls: names, imports and helpers are still there next time, and each result ends with a `state:` line listing what is live. Example: `hits = await search(pattern='TODO', path='src')` then `len(hits.splitlines())`. No imports outside a fixed stdlib allowlist (`json`, `re`, `math`, `datetime`, `collections`, `itertools`, `statistics`\u2026), and no files or network except through tools. Match statements, generators and `except*` work. Bounds: `timeout_s` (60 s), 64 KB of printed output, 40 tool calls; the namespace is pruned of oversized values.",
+    "parameters": {
+      "properties": {
+        "code": {
+          "description": "The Python program to run. The value of its last expression is returned. Names it defines persist for the next call in this session.",
+          "type": "string"
+        },
+        "commentary": {
+          "description": "A 3-6 word note on what this program does, shown in the UI in place of the code, e.g. 'summarise failing tests'.",
+          "type": "string"
+        },
+        "timeout_s": {
+          "description": "Wall-clock budget in seconds; the run is stopped when it passes.",
+          "type": "number"
+        },
+        "reset": {
+          "description": "Drop every name in the session namespace before running, for a clean slate.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "constrained_sampling": null
+  },
+  {
     "name": "web",
     "description": "Web access for what this repo cannot answer. mode='search' (default) queries the web and returns titles, URLs and snippets; mode='fetch' downloads one URL and returns its readable text. A url in `query` is fetched in either mode. Replaces curl and wget in bash.",
     "parameters": {
@@ -528,31 +557,6 @@
       },
       "required": [
         "action"
-      ],
-      "type": "object"
-    },
-    "constrained_sampling": null
-  },
-  {
-    "name": "run_python",
-    "description": "Run a Python program where every other tool is an async function: `files = await read(path='a.py')`, `out = await bash(command='pytest -q')`. Use it when one answer needs several tool results combined (search then read across files, summarising a build log): the value of the last expression is returned and the raw output stays inside the program instead of entering the conversation. No imports outside a fixed stdlib allowlist (`json`, `re`, `math`, `datetime`, `collections`, `itertools`, `statistics`\u2026), and no files or network except through tools. Match statements, generators and `except*` work. Bounds: `timeout_s` (8 s), 64 KB of printed output, 40 tool calls.",
-    "parameters": {
-      "properties": {
-        "code": {
-          "description": "The Python program to run. The value of its last expression is returned.",
-          "type": "string"
-        },
-        "commentary": {
-          "description": "A 3-6 word note on what this program does, shown in the UI in place of the code, e.g. 'summarise failing tests'.",
-          "type": "string"
-        },
-        "timeout_s": {
-          "description": "Wall-clock budget in seconds; the run is stopped when it passes.",
-          "type": "number"
-        }
-      },
-      "required": [
-        "code"
       ],
       "type": "object"
     },

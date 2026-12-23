@@ -33,12 +33,18 @@ def run(tool: RunPythonTool, code: str, **kwargs) -> ToolResult:
     return asyncio.run(tool.execute(RunPythonParams(code=code, **kwargs)))
 
 
+def body(result: ToolResult) -> str:
+    """The rendered text of a successful result, non-optional for the type checker."""
+    assert result.result is not None
+    return result.result
+
+
 def test_a_value_defined_in_one_call_is_there_in_the_next():
     tool = build()
     assert run(tool, "x = 41").success
     result = run(tool, "x + 1")
     assert result.success
-    assert result.result.splitlines()[0] == "42"
+    assert body(result).splitlines()[0] == "42"
 
 
 def test_a_function_and_an_import_survive():
@@ -47,7 +53,7 @@ def test_a_function_and_an_import_survive():
     assert first.success
     second = run(tool, "load('a.py')")
     assert second.success
-    assert second.result.splitlines()[0] == '{"path": "a.py"}'
+    assert body(second).splitlines()[0] == '{"path": "a.py"}'
 
 
 def test_awaited_tool_results_stay_in_the_namespace():
@@ -55,7 +61,7 @@ def test_awaited_tool_results_stay_in_the_namespace():
     assert run(tool, "text = await read(path='a.py')").success
     result = run(tool, "len(text)")
     assert result.success
-    assert result.result.splitlines()[0] == str(len("<contents of a.py>"))
+    assert body(result).splitlines()[0] == str(len("<contents of a.py>"))
 
 
 def test_the_footer_names_what_is_live():
@@ -63,9 +69,9 @@ def test_the_footer_names_what_is_live():
     run(tool, "rows = [{'i': i} for i in range(200)]\ncount = 7")
     result = run(tool, "count")
     assert result.success
-    assert "state:" in result.result
-    assert "rows" in result.result
-    assert "2 names" in result.result
+    assert "state:" in body(result)
+    assert "rows" in body(result)
+    assert "2 names" in body(result)
 
 
 def test_reset_clears_the_namespace_first():
@@ -73,7 +79,7 @@ def test_reset_clears_the_namespace_first():
     run(tool, "x = 1")
     result = run(tool, "x + 1", reset=True)
     assert not result.success
-    assert "x" in result.result
+    assert "x" in body(result)
     after = run(tool, "1 + 1")
     assert after.success
 
@@ -83,18 +89,18 @@ def test_a_failed_call_keeps_what_the_namespace_already_had():
     run(tool, "kept = [1, 2, 3]")
     failed = run(tool, "kept[99]")
     assert not failed.success
-    assert "state:" in failed.result
+    assert "state:" in body(failed)
     after = run(tool, "len(kept)")
     assert after.success
-    assert after.result.splitlines()[0] == "3"
+    assert body(after).splitlines()[0] == "3"
 
 
 def test_printed_output_is_per_call_not_cumulative():
     tool = build()
     first = run(tool, "print('one')\n1")
-    assert "one" in first.result
+    assert "one" in body(first)
     second = run(tool, "2")
-    assert "one" not in second.result
+    assert "one" not in body(second)
 
 
 def test_two_tools_do_not_share_a_namespace():

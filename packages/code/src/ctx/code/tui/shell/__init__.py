@@ -59,6 +59,8 @@ class JobView:
     owner: str = ""
     log_path: str = ""
     waiting_for_input: str = ""
+    #: Typed trace lines for a ``run_python`` view; empty for a command.
+    trace: tuple[tuple[str, str], ...] = ()
 
     @property
     def running(self) -> bool:
@@ -288,8 +290,6 @@ class ShellBoard:
                     addition.append("")
                 addition.append(self._group_head(job.status, jobs))
                 last_state = job.status
-            elif lines and not compact:
-                addition.append("")
             addition.extend(card)
             if len(lines) + len(addition) > height:
                 remaining = len(jobs) - position
@@ -308,39 +308,24 @@ class ShellBoard:
         return f"{self._state_style(status)}{word.upper()} {count}{ansi.RESET}"
 
     def _card(self, job: JobView, width: int, chosen: bool, *, compact: bool) -> list[str]:
+        """One row per job, drawn the way the sidebar's Terminals list draws one.
+
+        ``● python · count defs per file    1.2s`` and a chevron -- the glyph says how it went,
+        the right edge says how long and that it opens: the same row you would click in
+        the sidebar, so the page and the panel teach the same gesture.
+        """
         t = theme.current()
         bar = f"{t.swarm.accent}▌{ansi.RESET}" if chosen else " "
         glyph, style = self._state_face(job)
+        badge = f"{t.swarm.accent}+{job.unread}{ansi.RESET}  " if job.unread else ""
+        meta = f"{badge}{t.dim_style}{_elapsed(job.secs(self.now))} ›{ansi.RESET}"
+        lead = f"{bar} {style}{glyph}{ansi.RESET} "
+        name = job.command or job.id
+        room = max(6, width - ansi.width(lead) - ansi.width(meta) - 1)
         bold = ansi.BOLD if chosen else ""
-        name = f"{t.hint_style}{bold}{job.id}{ansi.RESET}"
-        took = _elapsed(job.secs(self.now))
-        numbers = (
-            f"{t.dim_style}{took:>5}{ansi.RESET} "
-            f"{t.swarm.clock}{job.lines_total:>4}L{ansi.RESET}"
-            + (f" {t.swarm.accent}+{job.unread}{ansi.RESET}" if job.unread else "")
-        )
-        lead = f"{bar} "
-        room = width - ansi.width(lead) - ansi.width(numbers) - ansi.width(glyph) - 3
-        first = f"{lead}{style}{glyph}{ansi.RESET} {ansi.clip_ellipsis(name, max(4, room))}"
-        first = ansi.pad(first, max(1, width - ansi.width(numbers))) + numbers
-        if compact:
-            room_now = max(4, width - ansi.width(first) - 3)
-            return [
-                ansi.clip(
-                    f"{first} {t.dim_style}· {_short(job.command, room_now)}{ansi.RESET}", width
-                )
-            ]
-        second = f"{bar}  {t.dim_style}{_short(job.command, max(6, width - 4))}{ansi.RESET}"
-        third_bits = [job.state_word()]
-        if job.owner:
-            third_bits.append(job.owner)
-        if job.waiting_for_input:
-            third_bits.append(f"needs input: {job.waiting_for_input}")
-        third = (
-            f"{bar}  {self._state_style(job.status)}"
-            f"{_short(' · '.join(third_bits), max(6, width - 4))}{ansi.RESET}"
-        )
-        return [ansi.clip(first, width), ansi.clip(second, width), ansi.clip(third, width)]
+        row = f"{lead}{t.hint_style}{bold}{ansi.clip_ellipsis(name, room)}{ansi.RESET}"
+        row = ansi.pad(row, max(1, width - ansi.width(meta)))
+        return [ansi.clip(f"{row}{meta}", width)]
 
     def _state_face(self, job: JobView) -> tuple[str, str]:
         glyphs = {"running": "◈", "failed": "✕", "stopped": "■", "done": "○"}
@@ -377,6 +362,8 @@ class ShellBoard:
         if height <= 0:
             return []
         job = self._current()
+        if job is not None and job.trace:
+            return self._trace_output(job, width, height)
         rows: list[str] = [self._panel_head(width, job)]
         height -= 1
         if job is None or height <= 0:
@@ -400,6 +387,21 @@ class ShellBoard:
             for index, line in enumerate(shown)
         )
         return rows[: height + 1]
+
+    def _trace_output(self, job: JobView, width: int, height: int) -> list[str]:
+        """A run composes its trace; a command prints its tail. See ``trace.render``."""
+        from ctx.code.tui.shell import trace as trace_view
+
+        return trace_view.render(
+            job.trace,
+            width=width,
+            height=height,
+            elapsed=job.secs(self.now),
+            names=trace_view.names_in(job.trace),
+            status=job.status,
+            follow=self.follow,
+            scroll=self.scroll,
+        )
 
     def _panel_head(self, width: int, job: JobView | None) -> str:
         t = theme.current()
@@ -444,8 +446,11 @@ class ShellBoard:
         if name in ("enter", "o"):
             if ordered:
                 job = ordered[min(self.selected, len(ordered) - 1)]
-                self.open_job = "" if self.open_job == job.id else job.id
+                self.open_job = job.id
                 self.focus = "roster"
+                # The sidebar's terminal is a drawer over the frame; the page hands the
+                # same drawer the same job, so ⏎ opens one run exactly as a click does.
+                return f"open:{job.id}"
             return "redraw"
         if name == "f":
             self.follow = not self.follow
@@ -530,6 +535,7 @@ def snapshot_from_registry(registry: Any = None, *, cwd: str = "") -> ShellView:
                 owner=job.owner,
                 log_path=str(job.log_path or ""),
                 waiting_for_input=job.asked_for_input or "",
+                trace=tuple(getattr(job, "trace", ()) or ()),
             )
         )
     return ShellView(jobs=jobs, cwd=cwd)

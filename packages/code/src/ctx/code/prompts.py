@@ -73,9 +73,21 @@ _TOOL_LINES: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "bash",
-        "- `bash` — builds, tests, git, package managers, and piping command output.\n"
-        "  Run things here.",
-        "- `bash` — builds, tests, git, package managers, and piping command output.",
+        "- `bash` — builds, tests, git, package managers, and shell commands whose\n"
+        "  output is short enough to read.",
+        "- `bash` — builds, tests, git, package managers, and shell commands.",
+    ),
+    (
+        "run_python",
+        "- `run_python` — write a program whenever one step needs more than one tool\n"
+        "  result: `files = await search(...)` then read the hits, aggregate test output,\n"
+        "  parse a log, walk a directory. Its tools are async functions\n"
+        "  (`text = await read(path=...)`), its namespace **persists** (names, imports and\n"
+        "  helpers survive to the next call, and each result ends with a `state:` line\n"
+        "  saying what is live), and only the returned value enters the chat. Prefer one\n"
+        "  program over a chain of calls whose outputs you would only combine by hand.",
+        "- `run_python` — one program that combines several tool results and keeps its\n"
+        "  names between calls.",
     ),
     (
         "web",
@@ -94,15 +106,6 @@ _TOOL_LINES: tuple[tuple[str, str, str], ...] = (
         "- `todo` — the visible plan; on work of 3+ steps keep it current and tick\n"
         "  each step done as it finishes.",
         "- `todo` — the visible plan; keep current on multi-step work.",
-    ),
-    (
-        "run_python",
-        "- `run_python` — a program whose tools are async functions, in a namespace that\n"
-        "  **persists**: names, imports and helpers from earlier calls are still there, and\n"
-        "  each result ends with a `state:` line saying what is live. Only the return value\n"
-        "  enters the chat, so load data once and reuse it instead of re-running reads.",
-        "- `run_python` — programs that join several tool calls into one value and keep\n"
-        "  their names between calls.",
     ),
     (
         "ask_user",
@@ -133,6 +136,8 @@ _CALLING_TOOLS = """\
 Calling tools:
 - Fire independent calls together in one turn; go one at a time only when a
   call's arguments depend on another's output.
+- When several results have to be combined — filtered, counted, joined, read in
+  a loop — write one `run_python` program instead of making the calls one by one.
 - Prefer a targeted read (line range) or a narrow search over dumping a whole
   file or tree.
 - Never guess a signature, dict key, CLI flag, or test path; confirm it with
