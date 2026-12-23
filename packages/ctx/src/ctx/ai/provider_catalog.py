@@ -56,6 +56,10 @@ class ProviderInfo:
     is_local: bool = False
     max_tokens: int | None = None
     supports_thinking: bool = False
+    #: Whether the endpoint compiles a Lark tool grammar (``gmm.md``).
+    #: ``None`` means "not stated": the grammar is sent once and dropped if a
+    #: 400 names it, so an unstated provider is neither trusted nor refused.
+    supports_grammar: bool | None = None
     fetch_models: bool = False
     models_endpoint: str = "/models"
     headers: dict[str, str] = field(default_factory=dict)
@@ -124,6 +128,7 @@ def _parse_entry(entry: dict) -> ProviderInfo:
         is_local=entry.get("is_local", False),
         max_tokens=entry.get("max_tokens"),
         supports_thinking=entry.get("supports_thinking", False),
+        supports_grammar=entry.get("supports_grammar"),
         fetch_models=entry.get("fetch_models", False),
         models_endpoint=entry.get("models_endpoint", "/models"),
         headers=entry.get("headers") or {},

@@ -12,6 +12,7 @@ from typing import Any
 
 import aiohttp
 
+from ctx.ai import grammar_support
 from ctx.ai.provider_hooks import ProviderRetryableError, before_provider_retry, prepare_request
 from ctx.ai.sdk._sse import SSEState, StreamTruncatedError, iter_sse_json
 from ctx.ai.sdk.base import BaseLLMSDK, GenerationConfig, GenerationResponse, Message, ToolCall
@@ -81,21 +82,69 @@ def _flatten_tool_schemas(node: Any) -> bool:
     return changed
 
 
+#: Words an error body uses when it refuses a tool grammar. Specific enough
+#: that an unrelated 400 never costs the grammars: "tool" and "schema" are
+#: handled separately, and every one of these names constrained decoding.
+_GRAMMAR_MARKERS = ("grammar", "structured_output", "guided_")
+
+
+#: The grammar a provider dropped is the tool's own, so it is stripped from the
+#: copy of the tools this request carries rather than from the caller's list.
+def _strip_grammars(body: dict[str, Any]) -> dict[str, Any] | None:
+    """A copy of ``body`` with every tool grammar removed, or ``None``.
+
+    ``None`` means there was nothing to strip, so an error that only mentions
+    grammars in passing still surfaces unchanged instead of being retried as a
+    different request.
+    """
+    tools = body.get("tools")
+    if not isinstance(tools, list):
+        return None
+    stripped = copy.deepcopy(tools)
+    changed = False
+    for tool in stripped:
+        function = tool.get("function") if isinstance(tool, dict) else None
+        if isinstance(function, dict) and "grammar" in function:
+            function.pop("grammar")
+            changed = True
+    if not changed:
+        return None
+    new_body = dict(body)
+    new_body["tools"] = stripped
+    return new_body
+
+
 def _downgrade_body(
     body: dict[str, Any],
     error_text: str,
     tried: set[str] | None = None,
     params: tuple[tuple[str, str | None], ...] | None = None,
+    owner: tuple[str, str, str] | None = None,
 ) -> dict[str, Any] | None:
     """A copy of ``body`` with the parameter the provider rejected removed.
 
     Returns ``None`` when the error does not name a known-optional parameter, so
     a genuine request error still surfaces unchanged. ``tried`` stops the
     rename fallbacks from ping-ponging between ``max_tokens`` and
-    ``max_completion_tokens`` forever on a provider that accepts neither.
+    ``max_completion_tokens`` forever on a provider that accepts neither, and
+    records a rejected grammar so the request is never built with one again.
+
+    ``owner`` is this endpoint's ``(provider, base_url, model)``: a rejected
+    grammar is a fact about the endpoint, and it is published to
+    :mod:`ctx.ai.grammar_support` so the next call does not attach one.
     """
     tried = tried if tried is not None else set()
     lowered = error_text.lower()
+    if "grammar" not in tried and any(marker in lowered for marker in _GRAMMAR_MARKERS):
+        stripped = _strip_grammars(body)
+        if stripped is not None:
+            tried.add("grammar")
+            logger.warning(
+                "Provider rejected tool grammar; retrying unconstrained (%s)", error_text[:160]
+            )
+            if owner is not None:
+                grammar_support.note_unsupported(*owner, reason=error_text)
+            return stripped
     if "tools" not in tried and any(
         marker in lowered for marker in ("oneof", "anyof", "discriminator", "schema", "tool")
     ):
@@ -164,6 +213,10 @@ def _apply_rejected_params(
         tools = copy.deepcopy(current["tools"])
         if _flatten_tool_schemas(tools):
             current["tools"] = tools
+    if "grammar" in tried:
+        stripped = _strip_grammars(current)
+        if stripped is not None:
+            current = stripped
     for key, replacement in params if params is not None else _PARAM_FALLBACKS:
         if key in current and key in tried:
             value = current.pop(key)
@@ -698,7 +751,13 @@ class OpenAISDK(BaseLLMSDK):
         before a single token arrived. Retrying happens only while nothing has
         been read, so no output is ever duplicated.
         """
-        tried = _rejected_params(self, str(body.get("model") or ""), "chat")
+        model = str(body.get("model") or "")
+        tried = _rejected_params(self, model, "chat")
+        owner = (
+            str(getattr(self, "_provider_slug", "") or ""),
+            str(getattr(self, "base_url", "") or ""),
+            model,
+        )
         for attempt in range(_MAX_PARAM_FALLBACKS + 1):
             current = _apply_rejected_params(body, tried)
 
@@ -708,7 +767,7 @@ class OpenAISDK(BaseLLMSDK):
             try:
                 return await _retry_on_transient(_open)
             except RuntimeError as exc:
-                downgraded = _downgrade_body(current, str(exc), tried)
+                downgraded = _downgrade_body(current, str(exc), tried, owner=owner)
                 if downgraded is None or attempt == _MAX_PARAM_FALLBACKS:
                     raise
                 body = downgraded
@@ -717,7 +776,13 @@ class OpenAISDK(BaseLLMSDK):
     async def _request_completion(
         self, url: str, body: dict[str, Any], headers: dict[str, str]
     ) -> dict[str, Any]:
-        tried = _rejected_params(self, str(body.get("model") or ""), "chat")
+        model = str(body.get("model") or "")
+        tried = _rejected_params(self, model, "chat")
+        owner = (
+            str(getattr(self, "_provider_slug", "") or ""),
+            str(getattr(self, "base_url", "") or ""),
+            model,
+        )
         for attempt in range(_MAX_PARAM_FALLBACKS + 1):
             current = _apply_rejected_params(body, tried)
 
@@ -742,7 +807,7 @@ class OpenAISDK(BaseLLMSDK):
             try:
                 return await _retry_on_transient(_do_generate)
             except RuntimeError as exc:
-                downgraded = _downgrade_body(current, str(exc), tried)
+                downgraded = _downgrade_body(current, str(exc), tried, owner=owner)
                 if downgraded is None or attempt == _MAX_PARAM_FALLBACKS:
                     raise
                 body = downgraded

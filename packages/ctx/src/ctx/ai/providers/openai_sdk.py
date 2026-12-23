@@ -7,6 +7,7 @@ from typing import Any
 
 import aiohttp
 
+from ctx.ai import grammar_support
 from ctx.ai.base import BaseProvider, LLMStream, ProviderConfig, resolve_api_key
 from ctx.ai.provider_catalog import get as get_provider_info
 from ctx.ai.provider_catalog import is_oauth_provider
@@ -173,6 +174,18 @@ class OpenAISDKProvider(BaseProvider):
             role="tool", content=content, metadata={"tool_call_id": msg.tool_call_id}
         )
 
+    def _compiles_grammars(self) -> bool:
+        """Whether this endpoint takes a Lark grammar, asked afresh each request.
+
+        A declared answer is static, but a learned one (a 400 naming the
+        grammar) is published to :mod:`ctx.ai.grammar_support` by the
+        transport, so the next request from this provider leaves the grammar
+        out at the source instead of relying on the transport to strip it.
+        """
+        return grammar_support.supports(
+            self.config.provider, self._sdk.base_url, self.config.model
+        )
+
     def _convert_tools(self, tools: list[ToolDefinition]) -> list[dict[str, Any]]:
         converted: list[dict[str, Any]] = []
         for tool in tools:
@@ -182,14 +195,15 @@ class OpenAISDKProvider(BaseProvider):
                 "parameters": tool.parameters,
             }
             grammar = (
-                tool.constrained_sampling.for_provider(self.config.provider)
+                tool.constrained_sampling.for_dialect("lark")
                 if tool.constrained_sampling
                 else None
             )
-            if grammar is not None:
+            if grammar is not None and self._compiles_grammars():
                 # Carried alongside the function so the SDK can decide the wire
-                # shape; a provider with no dialect leaves the tool unconstrained
-                # rather than guessing at a format.
+                # shape. Whether this endpoint compiles Lark is detected, not
+                # assumed: a declared answer wins, and an endpoint that 400s on
+                # the field is remembered so the grammar is not sent again.
                 function["grammar"] = {"type": "lark", "definition": grammar}
             converted.append({"type": "function", "function": function})
         return converted

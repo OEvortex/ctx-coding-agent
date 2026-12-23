@@ -16,6 +16,12 @@
 #   api_key_optional:        Works without API key (default: false)
 #   is_local:                Local provider (default: false)
 #   supports_thinking:       Reasoning/thinking support (default: false)
+#   supports_grammar:        Compiles Lark tool grammars (gmm.md) for
+#                            grammar-constrained decoding. Unset means "try it
+#                            once": the grammar is sent and dropped if the
+#                            endpoint answers 400 naming it. Set true only when
+#                            the gateway really compiles it — one that accepts
+#                            and ignores the field looks identical otherwise.
 #   headers:                 Extra request headers, e.g. {"X-Foo": "bar"} (default: {})
 #   openmodelendpoint:       Provider's /models catalog is public (no key needed for
 #                            model discovery). Inference still requires a real key
@@ -44,6 +50,8 @@ providers:
       - gpt-4o-mini
       - gpt-4-turbo
     supports_vision: true
+    # Chat Completions rejects the field outright, so do not spend a 400 on it.
+    supports_grammar: false
     fetch_models: true
     models_endpoint: /models
     model_parser:

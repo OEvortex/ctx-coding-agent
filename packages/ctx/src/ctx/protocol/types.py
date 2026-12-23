@@ -189,25 +189,24 @@ class ConstrainedSampling(BaseModel):
 
     Grammar-constrained decoding makes the provider emit only text the grammar
     accepts, so a malformed argument is impossible rather than merely unlikely.
-    It is opt-in per tool and per provider, because support is uneven: today only
-    OpenAI's Chat Completions path is wired, and a provider with no entry in
-    ``variants`` is sent an unconstrained request.
+    A tool always carries the dialects it can be expressed in; whether the
+    endpoint at hand compiles one is the provider's question, answered by
+    ``ctx.ai.grammar_support``, not the tool's. So the tool never names a
+    provider and the provider never carries a copy of a grammar.
 
-    ``variants`` is keyed by provider slug so a second dialect (Anthropic, a local
-    llama.cpp endpoint) can be added without changing this type. The key is the
-    discriminator, not a fallback chain: silently applying one provider's grammar
-    to another's wire format would produce requests that fail or, worse, parse.
+    ``variants`` is keyed by dialect — ``"lark"`` today, ``"gbnf"`` if a local
+    llama.cpp endpoint is added — not by provider, and never as a fallback
+    chain: handing one dialect to a server that reads another produces requests
+    that fail or, worse, parse into something else.
     """
 
     type: Literal["grammar"] = "grammar"
-    #: provider slug -> grammar definition in that provider's dialect.
+    #: dialect name -> grammar definition in that dialect.
     variants: dict[str, str] = Field(default_factory=dict)
 
-    def for_provider(self, provider: str | None) -> str | None:
-        """The grammar for ``provider``, or ``None`` when it has no dialect."""
-        if not provider:
-            return None
-        return self.variants.get(provider.strip().lower())
+    def for_dialect(self, dialect: str) -> str | None:
+        """The grammar in ``dialect``, or ``None`` when the tool has none."""
+        return self.variants.get(dialect.strip().lower())
 
 
 class ToolDefinition(BaseModel):

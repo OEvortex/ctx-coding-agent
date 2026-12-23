@@ -4,7 +4,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
-from ctx.protocol.types import ToolResult
+from ctx.protocol.types import ConstrainedSampling, ToolResult
 
 
 @runtime_checkable
@@ -49,6 +49,10 @@ class BaseTool[T: BaseModel](ABC):
     parallel_safe: bool = False
     tool_icon: str = "→"
     prompt_guidelines: tuple[str, ...] = ()
+    #: Opt-in grammar-constrained decoding for this tool's arguments
+    #: (``gmm.md``). ``None`` means unconstrained. The provider decides whether
+    #: it compiles the dialect; see :mod:`ctx.ai.grammar_support`.
+    constrained_sampling: ConstrainedSampling | None = None
     needs_approval: bool = False
     """Set by SDK users via ``@tool(needs_approval=True)``.
     The SDK runner pauses the run for human approval when this is True."""
