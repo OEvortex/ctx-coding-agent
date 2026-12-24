@@ -136,6 +136,7 @@ _WIN_ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
 
 _WIN_STD_INPUT_HANDLE = -10
 _WIN_STD_OUTPUT_HANDLE = -11
+_WIN_UTF8_CODEPAGE = 65001
 
 
 def _on_windows() -> bool:
@@ -167,6 +168,10 @@ class _WindowsConsoleApi(Protocol):
     def wait_readable(self, handle: int, timeout_ms: int) -> bool: ...
     def read(self, handle: int, max_bytes: int) -> bytes: ...
     def console_size(self, handle: int) -> tuple[int, int] | None: ...
+    def get_console_cp(self) -> int: ...
+    def set_console_cp(self, codepage: int) -> bool: ...
+    def get_console_output_cp(self) -> int: ...
+    def set_console_output_cp(self, codepage: int) -> bool: ...
 
 
 class _Kernel32ConsoleApi:
@@ -221,6 +226,14 @@ class _Kernel32ConsoleApi:
             ctypes.POINTER(_ScreenBufferInfo),
         ]
         kernel32.GetConsoleScreenBufferInfo.restype = ctypes.c_int
+        kernel32.GetConsoleCP.argtypes = []
+        kernel32.GetConsoleCP.restype = ctypes.c_uint
+        kernel32.SetConsoleCP.argtypes = [ctypes.c_uint]
+        kernel32.SetConsoleCP.restype = ctypes.c_int
+        kernel32.GetConsoleOutputCP.argtypes = []
+        kernel32.GetConsoleOutputCP.restype = ctypes.c_uint
+        kernel32.SetConsoleOutputCP.argtypes = [ctypes.c_uint]
+        kernel32.SetConsoleOutputCP.restype = ctypes.c_int
         self._kernel32 = kernel32
 
     def get_std_handle(self, which: int) -> int:
@@ -261,6 +274,18 @@ class _Kernel32ConsoleApi:
             return None
         return rows, cols
 
+    def get_console_cp(self) -> int:
+        return int(self._kernel32.GetConsoleCP())
+
+    def set_console_cp(self, codepage: int) -> bool:
+        return bool(self._kernel32.SetConsoleCP(codepage))
+
+    def get_console_output_cp(self) -> int:
+        return int(self._kernel32.GetConsoleOutputCP())
+
+    def set_console_output_cp(self, codepage: int) -> bool:
+        return bool(self._kernel32.SetConsoleOutputCP(codepage))
+
 
 class _WindowsConsole:
     """Raw-mode console for Windows: the ``termios``/``tty`` analogue.
@@ -285,21 +310,50 @@ class _WindowsConsole:
         saved_out = api.get_console_mode(handle_out)
         if saved_in is None and saved_out is None:
             raise OSError("stdin/stdout is not a Windows console")
-        if saved_in is not None:
-            api.set_console_mode(handle_in, _win_in_mode(saved_in))
-        if saved_out is not None:
-            api.set_console_mode(handle_out, _win_out_mode(saved_out))
-        return (handle_in, saved_in, handle_out, saved_out)
+        saved_cp = api.get_console_cp()
+        saved_out_cp = api.get_console_output_cp()
+
+        def _restore() -> None:
+            if saved_cp:
+                api.set_console_cp(saved_cp)
+            if saved_out_cp:
+                api.set_console_output_cp(saved_out_cp)
+            if saved_in is not None:
+                api.set_console_mode(handle_in, saved_in)
+            if saved_out is not None:
+                api.set_console_mode(handle_out, saved_out)
+
+        if saved_cp:
+            api.set_console_cp(_WIN_UTF8_CODEPAGE)
+        if saved_out_cp:
+            api.set_console_output_cp(_WIN_UTF8_CODEPAGE)
+        if saved_in is not None and not api.set_console_mode(handle_in, _win_in_mode(saved_in)):
+            _restore()
+            raise OSError(
+                "console refused VT input mode (needs Windows Terminal or modern conhost)"
+            )
+        if saved_out is not None and not api.set_console_mode(
+            handle_out, _win_out_mode(saved_out)
+        ):
+            _restore()
+            raise OSError(
+                "console refused VT output mode (needs Windows Terminal or modern conhost)"
+            )
+        return (handle_in, saved_in, handle_out, saved_out, saved_cp, saved_out_cp)
 
     def exit(self, saved: tuple[Any, ...] | None) -> None:
         if not saved:
             return
         api = self._backend()
-        handle_in, mode_in, handle_out, mode_out = saved
+        handle_in, mode_in, handle_out, mode_out, cp, out_cp = saved
         if mode_in is not None:
             api.set_console_mode(handle_in, mode_in)
         if mode_out is not None:
             api.set_console_mode(handle_out, mode_out)
+        if cp:
+            api.set_console_cp(cp)
+        if out_cp:
+            api.set_console_output_cp(out_cp)
 
     def readable(self, timeout: float) -> bool:
         api = self._backend()

@@ -504,6 +504,8 @@ class TestWindowsConsole:
             def __init__(self):
                 self.modes = {-10: 0x0007, -11: 0x0003}
                 self.sets = []
+                self.in_cp = 850
+                self.out_cp = 850
 
             def get_std_handle(self, which):
                 return which
@@ -525,13 +527,64 @@ class TestWindowsConsole:
             def console_size(self, handle):
                 return (24, 80)
 
+            def get_console_cp(self):
+                return self.in_cp
+
+            def set_console_cp(self, codepage):
+                self.in_cp = codepage
+                return True
+
+            def get_console_output_cp(self):
+                return self.out_cp
+
+            def set_console_output_cp(self, codepage):
+                self.out_cp = codepage
+                return True
+
         api = FakeApi()
         console = terminal._WindowsConsole(api=api)
         saved = console.enter()
         assert api.sets[0] == (-10, terminal._win_in_mode(0x0007))
         assert api.sets[1] == (-11, terminal._win_out_mode(0x0003))
+        assert (api.in_cp, api.out_cp) == (65001, 65001)
         console.exit(saved)
         assert api.modes == {-10: 0x0007, -11: 0x0003}
+        assert (api.in_cp, api.out_cp) == (850, 850)
+
+    def test_backend_refuses_a_console_without_vt_input(self):
+        class FakeApi:
+            def get_std_handle(self, which):
+                return which
+
+            def get_console_mode(self, handle):
+                return 0x0007
+
+            def set_console_mode(self, handle, mode):
+                return False
+
+            def get_console_cp(self):
+                return 850
+
+            def get_console_output_cp(self):
+                return 850
+
+            def set_console_cp(self, codepage):
+                return True
+
+            def set_console_output_cp(self, codepage):
+                return True
+
+            def wait_readable(self, handle, timeout_ms):
+                return True
+
+            def read(self, handle, max_bytes):
+                return b""
+
+            def console_size(self, handle):
+                return (24, 80)
+
+        with pytest.raises(OSError):
+            terminal._WindowsConsole(api=FakeApi()).enter()
 
     def test_terminal_drives_the_windows_backend(self, monkeypatch):
         writes = []
