@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
+import sys
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .shared import _EXIT_POLL_MIN_SECONDS, _EXIT_POLL_SECONDS, MAX_OUTPUT_BYTES, TIMEOUT_SECONDS
+
+_IS_WINDOWS = sys.platform == "win32"
 
 
 @dataclass
@@ -73,7 +77,7 @@ async def _run(argv: list[str], cwd: Path, timeout: float = TIMEOUT_SECONDS) -> 
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            start_new_session=not _IS_WINDOWS,
         )
     except (FileNotFoundError, PermissionError, OSError) as exc:
         return Run(err=str(exc), code=127)
@@ -99,7 +103,7 @@ async def _run(argv: list[str], cwd: Path, timeout: float = TIMEOUT_SECONDS) -> 
                 # read, so it blocked until the deadline and the rung answered
                 # "timed out" with no hits -- losing 8 MB of real matches.
                 capped = True
-                _kill(proc)
+                await _kill(proc)
                 return
 
     async def drain_err() -> str:
@@ -119,7 +123,7 @@ async def _run(argv: list[str], cwd: Path, timeout: float = TIMEOUT_SECONDS) -> 
     while proc.returncode is None:
         if time.monotonic() >= deadline:
             timed_out = True
-            _kill(proc)
+            await _kill(proc)
             break
         await asyncio.sleep(delay)
         delay = min(delay * 2, _EXIT_POLL_SECONDS)
@@ -144,15 +148,28 @@ async def _run(argv: list[str], cwd: Path, timeout: float = TIMEOUT_SECONDS) -> 
     )
 
 
-def _kill(proc: asyncio.subprocess.Process) -> None:
+async def _kill(proc: asyncio.subprocess.Process) -> None:
     """Kill the whole group: a backend may have children of its own."""
     if proc.returncode is not None:
         return
     try:
-        os.killpg(proc.pid, 9)
-    except (ProcessLookupError, PermissionError, OSError):
-        with suppress(ProcessLookupError):
-            proc.kill()
+        if _IS_WINDOWS:
+            done = await asyncio.to_thread(
+                subprocess.run,
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                check=False,
+                timeout=5,
+            )
+            if done.returncode == 0:
+                return
+        else:
+            os.killpg(proc.pid, 9)
+            return
+    except (ProcessLookupError, PermissionError, OSError, subprocess.SubprocessError):
+        pass
+    with suppress(ProcessLookupError, OSError):
+        proc.kill()
 
 
 def _text(data: bytes) -> str:

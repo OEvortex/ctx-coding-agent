@@ -111,6 +111,13 @@ _PLAN_LINGER_SECONDS = 6.0
 #: readable, then drops, and with no jobs left the section hides on its own.
 _TERMINAL_LINGER_SECONDS = 6.0
 
+#: Windows console handles do not support ``loop.add_reader``, so vx polls.
+_WINDOWS_INPUT_POLL_SECONDS = 0.016
+
+
+def _on_windows() -> bool:
+    return os.name == "nt"
+
 
 def _completed_job_prompt(jobs: list[Any]) -> str:
     details = "\n\n".join(
@@ -339,6 +346,7 @@ class VxApp(_CommandBase):
 
         self._exiting = False
         self._ticker_task: asyncio.Task | None = None
+        self._stdin_task: asyncio.Task | None = None
         #: The ``(rows, cols)`` the last frame was laid out for. A resize that
         #: lands between ticks repaints through ``_draw`` itself, so a drag
         #: that emits forty SIGWINCHes costs one layout, not forty.
@@ -382,6 +390,8 @@ class VxApp(_CommandBase):
         finally:
             if self._ticker_task:
                 self._ticker_task.cancel()
+            if self._stdin_task:
+                self._stdin_task.cancel()
             if self._swarm_idle_engine is not None:
                 self._swarm_idle_engine.set_all_idle_callback(None)
                 self._swarm_idle_engine = None
@@ -427,8 +437,8 @@ class VxApp(_CommandBase):
         self.painter.reset()
         self._last_size = self.term.size()
         loop = asyncio.get_running_loop()
-        loop.add_reader(self.term._fd, self._on_stdin)
-        signal.signal(signal.SIGWINCH, lambda *_: self._on_resize())
+        self._start_input_reader(loop)
+        self._install_resize_handler()
         for key in early:
             with suppress(Exception):
                 self._handle_key(key)
@@ -767,6 +777,33 @@ class VxApp(_CommandBase):
         self._draw_wanted = False
         self._draw_force = False
         self._draw(force=force)
+
+    def _start_input_reader(self, loop: Any) -> None:
+        if _on_windows():
+            # Console handles are not selector-ready on Windows. Poll the
+            # non-blocking reader on the same cadence as the frame ticker.
+            self._stdin_task = loop.create_task(self._poll_stdin())
+            return
+        loop.add_reader(self.term._fd, self._on_stdin)
+
+    def _install_resize_handler(self) -> None:
+        sigwinch = getattr(signal, "SIGWINCH", None)
+        if sigwinch is not None:
+            signal.signal(sigwinch, lambda *_: self._on_resize())
+
+    async def _poll_stdin(self) -> None:
+        """Drive the console reader where ``add_reader`` is unsupported."""
+        import asyncio
+
+        try:
+            while not self._exiting:
+                try:
+                    self._on_stdin()
+                except Exception:  # noqa: BLE001
+                    logging.getLogger(__name__).debug("stdin poll failed", exc_info=True)
+                await asyncio.sleep(_WINDOWS_INPUT_POLL_SECONDS)
+        except asyncio.CancelledError:
+            pass
 
     def _on_resize(self) -> None:
         # Painter invalidation and the repaint decision live in ``_draw``:
