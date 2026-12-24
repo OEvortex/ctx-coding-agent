@@ -175,7 +175,6 @@ def render_rows(
     style: str = "unified",
     styles: Mapping[str, str] | None = None,
     emphasis: bool = False,
-    language: str | None = None,
 ) -> list[str]:
     """Rows for a diff the host already holds line by line.
 
@@ -189,16 +188,10 @@ def render_rows(
 
     The rows are a window, not a patch: no ``@@`` range labels are painted,
     because the host's slice is not the file's hunk.
-
-    Content is syntax-highlighted when ``language`` names a grammar, or -- when
-    ``language`` is ``None`` -- when ``path``'s extension maps to one, so a
-    diff of a source file reads like the file. Pass ``language=""`` to paint
-    plain text for a file whose extension lies.
     """
     palette = _palette(styles)
     _check_style(style)
     cols = max(1, int(cols))
-    language = _language_for(path) if language is None else language
     section = _Section(path=path or "", window=True)
     pending = 0
     hunk: list[_Row] = []
@@ -218,7 +211,7 @@ def render_rows(
                 op,
                 0 if op == "+" else number_value,
                 0 if op == "-" else number_value,
-                _painted(_clean(text), language),
+                _clean(text),
             )
         )
     if hunk:
@@ -690,60 +683,6 @@ def _check_style(style: str) -> None:
 def _clean(text: str) -> str:
     """A file line made safe to paint: no control bytes, tabs at real stops."""
     return _expand_tabs(ansi.sanitize_text(text)).rstrip()
-
-
-#: Extension -> the highlighter's grammar name. A path outside this map is
-#: painted plain: a diff of a README should not guess at a grammar.
-_LANGUAGE_BY_SUFFIX: dict[str, str] = {
-    ".py": "python",
-    ".pyi": "python",
-    ".js": "javascript",
-    ".jsx": "javascript",
-    ".mjs": "javascript",
-    ".cjs": "javascript",
-    ".ts": "typescript",
-    ".tsx": "typescript",
-    ".rs": "rust",
-    ".go": "go",
-    ".rb": "ruby",
-    ".java": "java",
-    ".c": "c",
-    ".h": "c",
-    ".cc": "cpp",
-    ".cpp": "cpp",
-    ".cxx": "cpp",
-    ".hpp": "cpp",
-    ".lua": "lua",
-    ".sh": "bash",
-    ".bash": "bash",
-    ".zsh": "zsh",
-    ".json": "json",
-    ".toml": "toml",
-    ".yaml": "yaml",
-    ".yml": "yaml",
-    ".sql": "sql",
-    ".zig": "zig",
-}
-
-
-def _language_for(path: str | None) -> str:
-    """The grammar a file's extension names, or ``""`` when it names none."""
-    if not path:
-        return ""
-    return _LANGUAGE_BY_SUFFIX.get(os.path.splitext(path)[1].lower(), "")
-
-
-def _painted(text: str, language: str) -> str:
-    """``text`` highlighted for ``language``, or unchanged when there is none.
-
-    A no-colour terminal gets none of it: the highlighter emits SGR escapes
-    whatever the terminal supports, and a diff already respects ``NO_COLOR``.
-    """
-    if not language or not text or not theme.color_enabled():
-        return text
-    from ctx.term.markdown.code import highlight_line
-
-    return highlight_line(text, language=language)
 
 
 def _expand_tabs(text: str) -> str:
