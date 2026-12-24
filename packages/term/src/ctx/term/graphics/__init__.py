@@ -191,21 +191,30 @@ def detect(term=None, *, timeout: float = 0.3, env: dict[str, str] | None = None
         return caps
     deadline = time.monotonic() + timeout
     reply = b""
+    # Windows console handles are not selector-ready; Terminal already has a
+    # Win32 wait/read pair for them, so use that when the host exposes it.
+    wait_readable = getattr(term, "_wait_readable", None)
+    read_console = getattr(term, "_read_fd", None)
+    console_read = os.name == "nt" and callable(wait_readable) and callable(read_console)
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         try:
-            ready, _, _ = select.select([fd], [], [], remaining)
+            if console_read:
+                if not wait_readable(remaining):
+                    break
+                chunk = read_console(4096)
+            else:
+                ready, _, _ = select.select([fd], [], [], remaining)
+                if not ready:
+                    break
+                chunk = os.read(fd, 4096)
         except (OSError, ValueError):
             break
-        if not ready:
-            break
-        try:
-            chunk = os.read(fd, 4096)
-        except OSError:
-            break
         if not chunk:
+            if console_read:
+                continue
             break
         reply += chunk
         if b"c" in reply and b"u" in reply:

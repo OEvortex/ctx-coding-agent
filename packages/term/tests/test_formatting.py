@@ -169,6 +169,10 @@ class TestShortenPath:
     def test_home_becomes_a_tilde(self):
         assert formatting.shorten_path("/home/u/a.py", 40, home="/home/u") == "~/a.py"
 
+    def test_windows_home_becomes_a_tilde(self):
+        path = r"C:\Users\u\projects\main.py"
+        assert formatting.shorten_path(path, 40, home=r"C:\Users\u") == r"~\projects\main.py"
+
     def test_a_fitting_home_path_keeps_its_tilde(self):
         assert formatting.shorten_path("/home/u/a.py", 6, home="/home/u") == "~/a.py"
 

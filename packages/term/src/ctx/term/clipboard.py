@@ -41,7 +41,16 @@ def paste_commands() -> tuple[list[str], ...]:
     if sys.platform == "darwin":
         return (["pbpaste"],)
     if sys.platform == "win32":
-        return (["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"],)
+        # Windows PowerShell redirects in the console code page; ask for UTF-8
+        # so non-ASCII text is not decoded as mojibake.
+        return (
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+            ],
+        )
     commands: list[list[str]] = []
     if os.environ.get("TERMUX_VERSION"):
         commands.append(["termux-clipboard-get"])
@@ -94,6 +103,18 @@ def copy_text(text: str) -> None:
         return
 
     if sys.platform == "win32":
+        if text.isascii():
+            _run_tool(["clip"], text)
+            return
+        # Non-ASCII goes through PowerShell as base64: clip.exe reads the
+        # console code page and would garble it, and the command line stays
+        # ASCII.
+        script = (
+            "$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("
+            f"'{encoded}')); Set-Clipboard -Value $t"
+        )
+        if _run_tool(["powershell", "-NoProfile", "-Command", script], ""):
+            return
         _run_tool(["clip"], text)
         return
 

@@ -191,9 +191,12 @@ def shorten_path(path: str, width: int, home: str | None = None) -> str:
     if width <= 0:
         return ""
     text = path
-    root = (home if home is not None else os.path.expanduser("~")).rstrip("/")
-    if root and (text == root or text.startswith(root + "/")):
-        text = "~" + text[len(root) :]
+    root = (home if home is not None else os.path.expanduser("~")).rstrip("/\\")
+    if root:
+        for sep in ("/", "\\"):
+            if text == root or text.startswith(root + sep):
+                text = "~" + text[len(root) :]
+                break
     if ansi.width(text) <= width:
         return text
     sep = "\\" if "\\" in text and "/" not in text else "/"

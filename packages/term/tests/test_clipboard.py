@@ -88,6 +88,26 @@ class TestCopyTextDispatch:
         clipboard.copy_text("hello")
         assert fake.calls[0][0] == ["clip"]
 
+    def test_windows_non_ascii_uses_powershell(self, monkeypatch):
+        monkeypatch.setattr(clipboard.sys, "platform", "win32")
+        _which_all(monkeypatch)
+        fake = _install_run(monkeypatch)
+        clipboard.copy_text("héllo")
+        assert fake.calls[0][0][0] == "powershell"
+
+    def test_windows_non_ascii_falls_back_to_clip(self, monkeypatch):
+        monkeypatch.setattr(clipboard.sys, "platform", "win32")
+        _which_all(monkeypatch)
+
+        def fail_on_powershell(command, kwargs):
+            if command[0] == "powershell":
+                raise OSError("no powershell")
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+
+        fake = _install_run(monkeypatch, fail_on_powershell)
+        clipboard.copy_text("héllo")
+        assert fake.calls[-1][0] == ["clip"]
+
     def test_termux_uses_termux_clipboard_set(self, monkeypatch):
         _linux(monkeypatch)
         _off_wayland(monkeypatch)
