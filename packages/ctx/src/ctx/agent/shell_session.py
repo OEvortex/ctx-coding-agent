@@ -67,6 +67,43 @@ class ShellResult:
     shell_died: bool = False
 
 
+_NON_POSIX_SHELLS = frozenset(
+    {"powershell", "powershell.exe", "pwsh", "pwsh.exe", "cmd", "cmd.exe"}
+)
+_MSYS_PATH = re.compile(r"^/(?:cygdrive/)?([A-Za-z])(?:/(.*))?$")
+
+
+def msys_to_native(path: str) -> str:
+    """A Git-Bash/MSYS path as a native Windows path; POSIX paths unchanged."""
+    if not IS_WINDOWS:
+        return path
+    match = _MSYS_PATH.match(path)
+    if not match:
+        return path
+    drive, rest = match.group(1).upper(), (match.group(2) or "").replace("/", "\\")
+    return f"{drive}:\\{rest}" if rest else f"{drive}:\\"
+
+
+def _msys_env_path(value: str) -> str:
+    """Translate an MSYS ``PATH`` (``/c/...:/usr/bin``) into Windows form.
+
+    A native Windows process cannot resolve ``/c/Program Files/...`` entries,
+    so a background job started from the persistent shell would fail to find
+    every executable. Values already in Windows form pass through untouched.
+    """
+    if not IS_WINDOWS or not value:
+        return value
+    if ";" in value:
+        parts = value.split(";")
+    elif value.startswith("/") and not re.search(r"^[A-Za-z]:[\\/]", value):
+        parts = value.split(":")
+    else:
+        return value
+    return ";".join(
+        msys_to_native(part) if part.startswith("/") else part for part in parts if part
+    )
+
+
 def _is_busybox(path: str) -> bool:
     return Path(path).name.lower().startswith("busybox")
 
@@ -91,7 +128,7 @@ def find_shell() -> ShellInfo | None:
     """
     override = os.environ.get("CTX_SHELL", "").strip()
     candidates: list[str] = []
-    if override:
+    if override and Path(override).name.lower() not in _NON_POSIX_SHELLS:
         candidates.append(override)
     if IS_WINDOWS:
         busybox = shutil.which("busybox")
@@ -101,6 +138,9 @@ def find_shell() -> ShellInfo | None:
             base = os.environ.get(var, "")
             if base:
                 candidates.append(os.path.join(base, "Git", "bin", "bash.exe"))
+        local = os.environ.get("LOCALAPPDATA", "")
+        if local:
+            candidates.append(os.path.join(local, "Programs", "Git", "bin", "bash.exe"))
         for name in ("bash", "sh"):
             found = shutil.which(name)
             if found:
@@ -198,7 +238,7 @@ class ShellSession:
         for entry in entries:
             key, sep, value = entry.partition("=")
             if sep and key:
-                env[key] = value
+                env[key] = _msys_env_path(value) if key.upper() == "PATH" else value
         self._env_cache = env
         return env
 

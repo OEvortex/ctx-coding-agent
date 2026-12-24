@@ -51,7 +51,9 @@ def list_candidates(cwd: str, query: str, limit: int = 40) -> list[str]:
     ordering here keeps typing an @ token stable instead of reshuffling rows
     as the walk finds more files.
     """
-    needle = query.strip().lstrip("./").lower()
+    needle = query.strip().lower()
+    while needle.startswith(("./", ".\\")):
+        needle = needle[2:]
     base = Path(cwd)
     skip = {".git", "__pycache__", "node_modules", ".venv", ".mypy_cache", ".ruff_cache"}
     matches: list[tuple[int, int, str]] = []

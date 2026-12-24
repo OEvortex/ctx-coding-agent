@@ -337,18 +337,23 @@ class JobRegistry:
         """
         job_id = self.new_id()
         argv = _get_spawn_argv(command)
+        spawn_kwargs: dict[str, Any] = {
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.PIPE,
+            "stdin": asyncio.subprocess.PIPE,
+            "env": env if env is not None else _get_env(),
+            "cwd": str(cwd) if cwd else None,
+            "start_new_session": not _IS_WINDOWS,
+            "limit": _STREAM_LIMIT_BYTES,
+        }
         if argv is None:
-            return None
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            stdin=asyncio.subprocess.PIPE,
-            env=env if env is not None else _get_env(),
-            cwd=str(cwd) if cwd else None,
-            start_new_session=not _IS_WINDOWS,
-            limit=_STREAM_LIMIT_BYTES,
-        )
+            # No POSIX shell found (Windows without Git Bash): cmd.exe is the
+            # platform shell the foreground fallback already uses, rather
+            # than failing every background task outright. A process that
+            # cannot spawn at all raises; the caller sees the error.
+            proc = await asyncio.create_subprocess_shell(command, **spawn_kwargs)
+        else:
+            proc = await asyncio.create_subprocess_exec(*argv, **spawn_kwargs)
         job = Job(
             id=job_id,
             command=command,

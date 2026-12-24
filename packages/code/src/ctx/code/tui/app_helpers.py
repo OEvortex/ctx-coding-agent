@@ -588,6 +588,8 @@ def _read_git_branch(cwd: str) -> str | None:
             cwd=cwd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=0.35,
         )
         if out.returncode != 0:

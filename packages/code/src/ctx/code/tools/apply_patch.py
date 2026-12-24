@@ -6,6 +6,7 @@ import difflib
 import json
 import os
 import tempfile
+import time
 import warnings
 from contextlib import suppress
 from pathlib import Path
@@ -64,7 +65,16 @@ def _write_atomic(path: Path, text: str, newline: str = "\n") -> None:
         if mode is not None:
             with suppress(OSError):
                 os.chmod(tmp_name, mode)
-        os.replace(tmp_name, path)
+        for attempt in range(5):
+            try:
+                os.replace(tmp_name, path)
+                break
+            except PermissionError:
+                # Windows refuses to replace a file another process holds
+                # open (editor, indexer, antivirus); retry briefly.
+                if attempt == 4:
+                    raise
+                time.sleep(0.05)
     except BaseException:
         with suppress(OSError):
             os.unlink(tmp_name)

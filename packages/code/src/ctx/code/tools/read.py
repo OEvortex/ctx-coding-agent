@@ -92,6 +92,27 @@ class ReadTool(BaseTool):
             return f"{path}:{start}-{end}"
         return path
 
+    @staticmethod
+    def _file_encoding(path: Path) -> str:
+        """Text encoding by BOM, else UTF-8.
+
+        Windows PowerShell redirection writes UTF-16LE with a BOM, and a
+        legacy ANSI file is common there too; reading either as strict UTF-8
+        raised instead of returning something readable.
+        """
+        try:
+            with path.open("rb") as fh:
+                head = fh.read(4)
+        except OSError:
+            return "utf-8"
+        if head.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+            return "utf-32"
+        if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+            return "utf-16"
+        if head.startswith(b"\xef\xbb\xbf"):
+            return "utf-8-sig"
+        return "utf-8"
+
     async def read_file(
         self, file_path: Path, start_line: int | None, end_line: int | None
     ) -> str:
@@ -104,7 +125,9 @@ class ReadTool(BaseTool):
             effective_limit = MAX_LINES_PER_FILE
         line_number = 0
 
-        async with aiofiles.open(file_path, encoding="utf-8") as f:
+        async with aiofiles.open(
+            file_path, encoding=self._file_encoding(file_path), errors="replace"
+        ) as f:
             async for line in f:
                 line_number += 1
                 if line_number <= start:

@@ -137,6 +137,8 @@ def _git_root(path: Path) -> Path | None:
                 [git, "-C", str(path), "rev-parse", "--show-toplevel"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=5,
             )
             if done.returncode == 0 and done.stdout.strip():

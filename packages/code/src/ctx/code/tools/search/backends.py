@@ -76,7 +76,11 @@ def _refusal(scope: Path, params: SearchParams) -> str:
         resolved = str(scope.resolve())
     except OSError:
         return ""
-    wide = resolved in WIDE_ROOTS or resolved == str(Path.home())
+    wide = (
+        resolved in WIDE_ROOTS
+        or resolved == str(Path.home())
+        or (os.name == "nt" and resolved == str(Path(resolved).anchor))
+    )
     named = bool(params.glob) or (params.mode == "files" and bool(params.pattern_list()))
     if wide and not named:
         return f"refusing to search {resolved} · give a path or a glob"

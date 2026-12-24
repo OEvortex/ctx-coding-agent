@@ -19,8 +19,10 @@ And four actions on those jobs, in agy's vocabulary: ``status``, ``list``,
 
 import asyncio
 import contextlib
+import locale
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -32,7 +34,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from ctx.agent.shell_session import ShellSession, find_shell
+from ctx.agent.shell_session import ShellSession, find_shell, msys_to_native
 from ctx.agent.tools.base import BaseTool
 from ctx.code.notifications import FINISHED, NOTICES, drain_text
 from ctx.code.tools.grammars import constrained
@@ -78,14 +80,16 @@ def _get_shell() -> str | None:
     if _IS_WINDOWS:
         program_files = os.environ.get("PROGRAMFILES", "")
         program_files_x86 = os.environ.get("PROGRAMFILES(X86)", "")
+        local_app_data = os.environ.get("LOCALAPPDATA", "")
         paths = [
             os.path.join(program_files, "Git", "bin", "bash.exe"),
             os.path.join(program_files_x86, "Git", "bin", "bash.exe"),
+            os.path.join(local_app_data, "Programs", "Git", "bin", "bash.exe"),
         ]
         for path in paths:
             if path and os.path.exists(path):
                 return path
-        return None
+        return shutil.which("bash")
     return os.environ.get("SHELL") or "/bin/bash"
 
 
@@ -94,6 +98,30 @@ def _get_spawn_argv(command: str) -> list[str] | None:
     if shell is None:
         return None
     return [shell, "-c", command]
+
+
+def _fallback_encoding() -> str:
+    """The code page native Windows tools write: OEM, not the ANSI locale."""
+    if _IS_WINDOWS:
+        try:
+            import ctypes
+
+            windll = getattr(ctypes, "windll", None)
+            if windll is not None:
+                cp = int(windll.kernel32.GetOEMCP())
+                if cp:
+                    return f"cp{cp}"
+        except Exception:  # noqa: BLE001
+            return locale.getpreferredencoding(False) or "utf-8"
+    return locale.getpreferredencoding(False) or "utf-8"
+
+
+def _decode_output(data: bytes) -> str:
+    """Command output as text: UTF-8 when it is, the OEM/locale code page otherwise."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode(_fallback_encoding(), errors="replace")
 
 
 def _sanitize_output(text: str) -> str:
@@ -564,7 +592,7 @@ class BashTool(BaseTool):
         if not params.command.strip():
             return self._fail("Command cannot be empty")
         session = self._shell_session
-        workdir = Path(session.current_cwd) if session is not None else Path.cwd()
+        workdir = Path(msys_to_native(session.current_cwd)) if session is not None else Path.cwd()
         # Hand the job the session's state: a background build started after
         # `. .venv/bin/activate` or `cd src` should see both.
         env = await session.snapshot_env() if session is not None else None
@@ -718,7 +746,7 @@ class BashTool(BaseTool):
                         dest.append(chunk)
                         if on_output and callable(on_output):
                             with contextlib.suppress(Exception):
-                                text = _sanitize_output(chunk.decode("utf-8", errors="replace"))
+                                text = _sanitize_output(_decode_output(chunk))
                                 if text:
                                     on_output(text)
 
@@ -766,8 +794,8 @@ class BashTool(BaseTool):
             else:
                 stdout_bytes, stderr_bytes = await comm_task
 
-            stdout_raw = stdout_bytes.decode("utf-8", errors="replace")
-            stderr_raw = stderr_bytes.decode("utf-8", errors="replace")
+            stdout_raw = _decode_output(stdout_bytes)
+            stderr_raw = _decode_output(stderr_bytes)
             stdout = _sanitize_output(stdout_raw)
             stderr = _sanitize_output(stderr_raw)
 
