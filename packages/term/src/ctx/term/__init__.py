@@ -6,6 +6,8 @@ The pieces are layered so a host can import only what it paints with:
 * :mod:`ctx.term.keys` — stdin bytes to key events.
 * :mod:`ctx.term.ansi` — cell widths, wrapping, clipping and SGR styles.
 * :mod:`ctx.term.canvas` — absolute-row painting with a changed-row diff.
+* :mod:`ctx.term.anim` — easing, tweens, timelines, springs and an adaptive
+  frame clock for host-owned animation loops.
 * :mod:`ctx.term.cache` — the paint generation a block's rows are keyed on.
 * :mod:`ctx.term.theme` — vx's two palettes, and a slot map hosts can extend.
 * :mod:`ctx.term.markdown`, :mod:`ctx.term.html`, :mod:`ctx.term.latex` —
@@ -56,6 +58,7 @@ from importlib import metadata as _metadata
 from typing import Any as _Any
 
 __all__ = [
+    "anim",
     "ansi",
     "cache",
     "canvas",

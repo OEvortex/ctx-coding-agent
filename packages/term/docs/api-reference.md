@@ -22,6 +22,7 @@ it. Conventions used on those pages:
 | `ctx.term.keys` | [keys.md](keys.md) | `KeyDecoder` |
 | `ctx.term.clipboard` | [terminal.md](terminal.md#clipboard-clipboardpy) | `copy_text`, `read_text`, `read_image`, `capture_tool`, `paste_commands` |
 | `ctx.term.canvas` | [painting.md](painting.md) | `Painter`, `Layer`, `compose` |
+| `ctx.term.anim` | [anim.md](anim.md) | `FrameClock`, `Tween`, `Timeline`, `Spring`, `Oscillator`, easing functions |
 | `ctx.term.cache` | [painting.md](painting.md#cache-cachepy) | `generation`, `bump_generation`, `Revisioned` |
 | `ctx.term.theme` | [painting.md](painting.md#theme) | `Theme`, `SyntaxPalette`, `SwarmPalette`, `VX_DARK`, `VX_LIGHT`, `current`, `style`, `apply_theme`, `apply_named`, `resolve_theme`, `list_themes`, `set_theme_source`, `make_theme`, `color_enabled`, `reduced_motion` |
 | `ctx.term.ansi` | [text-and-layout.md](text-and-layout.md) | `RESET`…`TAB_CELLS`, `style`, `dim`, `tag`, `strip_ansi`, `sanitize_text`, `sanitize_line`, `char_width`, `width`, `set_ambiguous`, `ambiguous`, `ambiguous_pinned`, `clip`, `clip_ellipsis`, `truncate_start`, `center`, `pad`, `repeat`, `fit_widths`, `wrap`, `hard_wrap`, `wrap_cached`, `hard_wrap_cached`, `mark_matches`, `osc8`, `link_at`, `markup_to_ansi`, `fg`, `bg`, `truecolor` |
@@ -39,7 +40,7 @@ it. Conventions used on those pages:
 | `ctx.term.html` | [html.md](html.md) | `render`, `HTMLView`, `CSS`, `HTML`, `raw`, `b`, `i`, `u`, `s`, `mark`, `small`, `code`, `span`, `link` |
 | `ctx.term.latex` | [latex.md](latex.md) | `render`, `preprocess_latex`, `render_display`, `DISPLAY_BREAK` |
 | `ctx.term.mermaid` | [mermaid.md](mermaid.md) | `render` |
-| `ctx.term.graphics` | [graphics.md](graphics.md) | `Caps`, `detect`, `render`, `load`, `DEFAULT_CELL`, `RGBA`, plus submodules `png`, `blocks`, `quadrants`, `braille`, `gif`, `palette`, `protocols` |
+| `ctx.term.graphics` | [graphics.md](graphics.md) | `Caps`, `detect`, `render`, `load`, `DEFAULT_CELL`, `RGBA`, plus submodules `png`, `blocks`, `quadrants`, `braille`, `gif`, `palette`, `protocols`, `font`, `alpha` |
 | `ctx.term` | [README.md](README.md) | `__version__` (from package metadata; currently `"2.0.1"`) |
 
 ## Exceptions

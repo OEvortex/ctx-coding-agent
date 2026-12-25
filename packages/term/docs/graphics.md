@@ -209,3 +209,53 @@ protocols.sixel((2, 2, bytes(16)))    # ''
 protocols.kitty_delete(3)             # '\x1b_Ga=d,d=i,i=3,q=2\x1b\\'
 protocols.paint("bogus", px, 2, 1)    # ''
 ```
+
+## Alpha compositing (`alpha.py`)
+
+RGBA buffers use straight alpha, so every drawing keeps soft edges, shadows
+and fades. What happens to that alpha is decided by the output path: kitty and
+iTerm2 send a PNG and honour per-pixel alpha; sixel only has a binary
+transparent/opaque mask; cell backends (half blocks, quadrants, braille) carry
+one foreground and one background colour per cell and need `flatten()` first.
+
+| Function | Notes |
+|---|---|
+| `blank(width, height, color=(0,0,0,0))` | New RGBA buffer filled with one colour. |
+| `over(dst, src, x=0, y=0, opacity=1.0)` | Porter-Duff source-over; clips at the destination edges, returns a new buffer. |
+| `fade(src, opacity)` | Scale alpha by `opacity`. |
+| `flatten(src, background=(24,24,30))` | Composite onto an opaque background (for cell backends). |
+| `tint(src, color, strength=1.0)` | Blend RGB toward `color`, preserving alpha. |
+| `Layer(width, height, background=(0,0,0,0))` | Mutable canvas: `.draw(src_or_Sprite, x, y, opacity)`, `.fill(color, x, y, width, height)`, `.clear()`, `.pixels`. |
+| `Sprite(pixels, x=0, y=0, opacity=1.0)` | Frozen image + pose; pass it to `Layer.draw` without repeating coordinates. |
+
+```python
+from ctx.term.graphics import alpha
+
+layer = alpha.Layer(64, 40)
+layer.draw(alpha.over(alpha.blank(16, 16), sprite, x=2, y=2), x=8, y=4, opacity=0.75)
+rows = graphics.render(alpha.flatten(layer.pixels, (24, 24, 30)), 32, 20)
+```
+
+## Arbitrary fonts (`font.py`)
+
+A terminal cell grid cannot switch its font, so text in a non-cell font is
+rasterised into an ordinary RGBA image by Pillow (the `graphics` extra) and
+drawn like any other image. The result is anti-aliased text with true
+per-pixel alpha: use pixel protocols to keep the alpha, or `alpha.flatten`
+before cell backends.
+
+| Symbol | Notes |
+|---|---|
+| `load(path=None, size=24, *, index=0) -> Font` | Open a `.ttf`/`.otf`/`.ttc`; without a path, auto-discovers a system font and falls back to Pillow's bundled default. Cached. |
+| `find_font(family=None, *, env=None) -> str \| None` | Resolve an explicit path, `CTX_FONT`, or a common installed family. |
+| `Font.measure(text, *, tracking=0.0) -> (w, h)` | Tight pixel size. |
+| `Font.rasterize(text, *, color=(255,255,255), alpha=1.0, stroke_width=0, stroke_color=(0,0,0), tracking=0.0) -> RGBA` | Anti-aliased text buffer; `alpha` scales the coverage mask. |
+| `raster(text, *, font=None, size=24, **kwargs) -> RGBA` | Convenience wrapper around `load(...).rasterize(...)`. |
+
+```python
+from ctx.term.graphics import font
+
+face = font.load("DejaVuSans-Bold.ttf", size=48)
+pixels = face.rasterize("Hello", color=(255, 210, 80), alpha=0.9)
+width, height = face.measure("Hello")
+```

@@ -21,6 +21,7 @@ and painting.
 - [terminal.md](terminal.md) — `Terminal`, `KeyDecoder`, clipboard.
 - [keys.md](keys.md) — key events, chords and the kitty keyboard protocol.
 - [painting.md](painting.md) — `Painter`, cache, theme.
+- [anim.md](anim.md) — easing, tweens, timelines, springs, and the adaptive frame clock.
 - [text-and-layout.md](text-and-layout.md) — `ansi`, `layout`, `fuzzy`, `formatting`.
 - [widgets.md](widgets.md) — `Composer`, `Viewport`, and the picker helpers `Menu` is built from.
 - [chrome.md](chrome.md) — frame furniture: `box`, `card`, `tabs`, `Tree`, `Log`, `sparkline`, `digits`.

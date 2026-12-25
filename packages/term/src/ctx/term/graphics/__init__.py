@@ -5,6 +5,9 @@ Two layers, one entry point:
 * ``blocks`` — half-block cells, works in every terminal, needs no detection.
 * ``quadrants`` — four pixels per cell, for fonts with quadrant glyphs.
 * ``braille`` — eight dots (2x4) per cell, for fonts with braille glyphs.
+* ``alpha`` — straight-alpha RGBA compositing, sprites and layers.
+* ``font`` — TrueType/OpenType text rasterised to an RGBA buffer with
+  per-pixel alpha (Pillow).
 * ``protocols`` — sixel / kitty / iTerm2 pixels, only where the terminal
   actually speaks them.
 
@@ -27,15 +30,17 @@ import select
 import time
 from dataclasses import dataclass, field
 
-from ctx.term.graphics import blocks, braille, palette, png, protocols, quadrants
+from ctx.term.graphics import alpha, blocks, braille, font, palette, png, protocols, quadrants
 from ctx.term.graphics.png import RGBA
 
 __all__ = [
     "RGBA",
     "Caps",
+    "alpha",
     "blocks",
     "braille",
     "detect",
+    "font",
     "palette",
     "png",
     "protocols",
