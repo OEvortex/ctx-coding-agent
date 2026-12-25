@@ -87,6 +87,15 @@ class TestSections:
 
 
 class TestLazyRules:
+    @pytest.mark.parametrize("blocks", (prompts.VX_CORE, prompts.VX_LITE_BLOCKS))
+    def test_user_owned_questions_use_ask_user_in_every_prompt_tier(self, blocks):
+        body = " ".join(next(b.body for b in blocks if b.name == "loop").split())
+        assert "call `ask_user`" in body
+        assert "put choices in its `options`" in body
+        assert "never present choices as a prose list" in body
+        assert "routine ambiguity" in body
+        assert "sensible default" in body
+
     def test_edits_prefers_reuse_over_new_dependencies(self):
         body = " ".join(next(b.body for b in prompts.VX_CORE if b.name == "edits").split())
         assert "existing codebase helpers" in body

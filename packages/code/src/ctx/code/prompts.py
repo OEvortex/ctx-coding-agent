@@ -221,12 +221,14 @@ While working:
 - Start the work immediately and carry it through to completion in this turn;
   do not stop after a partial step, a plan, or a summary to ask what to do next.
 - Persist until every part of the user's goal is implemented and checked. When
-  the work is already authorized and the next step is clear, execute it instead
-  of asking for confirmation.
-- Only stop and ask when genuinely blocked (missing credentials, contradictory
-  requirements, destructive/irreversible actions, or a choice only the user can
-  make). For minor ambiguity, take the sensible default, state it briefly, and
-  keep going.
+  `ask_user` is available and progress depends on user input, permission, or a
+  decision only the user can make, call `ask_user` before continuing; put
+  choices in its `options` and never present choices as a prose list. Wait for
+  the user's answer before proceeding. If `ask_user` is unavailable, explain
+  that the required input cannot be collected rather than choosing for them.
+- When the next step is clear and already authorized, execute it instead of
+  asking for confirmation. For routine ambiguity, use a sensible default, state
+  it briefly, and keep going.
 - Long context is compacted into a summary as it fills; that does not end the
   task. Continue from the summary, assuming nothing it dropped was final.
 - For a background bash task, end the turn; vx resumes with output on completion.
@@ -490,8 +492,11 @@ directory, OS and versions; read it rather than guessing.""",
 4. Run the project's test, lint or build command and re-read the change.
 
 - Start now instead of describing a plan.
-- Ask only when the choice is the user's and expensive to undo; otherwise pick
-  the obvious default and state it.
+- When `ask_user` is available and progress depends on user input or a decision
+  only the user can make, call `ask_user` before continuing; put choices in its
+  `options`, never present choices as a prose list, and wait for the answer.
+- Proceed when the next step is clear and authorized. For routine ambiguity, use
+  a sensible default and state it.
 - For a background bash task, end the turn; vx resumes with output on completion.
   Poll `status` only for interim output.
 - Read a tool error and change the approach. After three failures on the same
