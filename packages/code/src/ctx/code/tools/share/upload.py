@@ -262,12 +262,21 @@ viewer_mode: traces
 tags:
 - ctx-agent
 - agent-traces
+- format:agent-traces
+- traces
 - coding-agent
 - tool-use
 language:
 - en
 - code
 license: other
+configs:
+- config_name: default
+  default: true
+  data_files:
+  - split: train
+    path:
+    - '*.jsonl'
 ---
 
 # ctx-agent session traces

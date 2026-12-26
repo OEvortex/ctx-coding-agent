@@ -711,7 +711,7 @@ class TestShareCommand:
         app = App(Runtime(), viewport)
         await app._share_async("review")
 
-        assert app.draws >= 2
+        assert app.draws >= 1
         assert viewport.touched >= 2
         assert viewport.blocks == []
         assert app._activity == ""

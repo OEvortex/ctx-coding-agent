@@ -243,10 +243,7 @@ class ShareCommands(CommandSupport):
         self.viewport.add(progress)
         self.viewport.touch()
 
-        last_draw = 0.0
-
         def on_progress(update: Any) -> None:
-            nonlocal last_draw
             if getattr(update, "action", ""):
                 progress.action = update.action
             if getattr(update, "current", 0):
@@ -258,20 +255,8 @@ class ShareCommands(CommandSupport):
                 self._activity = f"share {progress.action} {progress.current}/{progress.total}"
             else:
                 self._activity = f"share {progress.action}…"
-            now = time.monotonic()
-            if now - last_draw < 0.25 and progress.current != progress.total:
-                return
-            last_draw = now
             self.viewport.touch()
-            self._draw()
 
-        async def ticker() -> None:
-            while True:
-                await asyncio.sleep(0.25)
-                self.viewport.touch()
-                self._draw()
-
-        tick_task = asyncio.create_task(ticker())
         try:
             if action == "collect":
                 stats = await service.collect(**live, on_progress=on_progress)
@@ -329,9 +314,6 @@ class ShareCommands(CommandSupport):
         except Exception as exc:  # noqa: BLE001 - a broken command must not kill the app
             self._fail(f"/share {action} failed: {exc}", topic=SHARE_NOTICE_TOPIC)
         finally:
-            tick_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await tick_task
             with suppress(Exception):
                 self.viewport.remove(progress)
             self.viewport.touch()

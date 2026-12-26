@@ -271,6 +271,8 @@ def test_stage_upload_builds_the_clean_ctx_agent_database(
     assert not (staging / "ctx-agent.db.gz").exists()
     card = (staging / "README.md").read_text(encoding="utf-8")
     assert "viewer_mode: traces" in card
+    assert "format:agent-traces" in card
+    assert "configs:" in card
     assert "uv tool install ctx-agent" in card
     assert str(tmp_path) not in card
     manifest = json.loads((staging / ".share-manifest").read_text())
