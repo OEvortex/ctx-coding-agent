@@ -9,6 +9,8 @@ all surface as a reason a session is not uploadable.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -66,6 +68,8 @@ class CollectOptions:
     #: An already-built provider, so the TUI can hand over the live one instead
     #: of the pipeline resolving a model from config.
     provider_obj: Any = None
+    #: Status text for long runs, throttled by the caller.
+    on_progress: Callable[[str], None] | None = None
 
 
 @dataclass
@@ -100,6 +104,13 @@ class CollectStats:
         if self.review_error:
             out.append(f"review skipped:            {self.review_error}")
         return out
+
+
+def _emit(on_progress: Callable[[str], None] | None, text: str) -> None:
+    if on_progress is None:
+        return
+    with suppress(Exception):
+        on_progress(text)
 
 
 def init_workspace(
@@ -329,8 +340,9 @@ async def collect(options: CollectOptions) -> CollectStats:
     scan_queue: list[tuple[str, Path, str]] = []
     review_queue: list[tuple[str, str]] = []
 
-    for source in files:
+    for index, source in enumerate(files, 1):
         name = source.name
+        _emit(options.on_progress, f"collecting {index}/{len(files)} — {name}")
         source_hash = _source_hash(source)
         key = redaction_key(source_hash, secrets_hash, redactor.no_images)
         redacted_path = workspace_path(options.workspace, "redacted", name)
@@ -385,6 +397,7 @@ async def collect(options: CollectOptions) -> CollectStats:
     save_local_manifest(options.workspace, local)
 
     if scan_queue:
+        _emit(options.on_progress, f"scanning {len(scan_queue)} redacted session(s)…")
         reports = scan_files(scan_queue)
         stats.scan_unavailable = not trufflehog_available()
         for name, _path, _digest in scan_queue:
@@ -399,7 +412,7 @@ async def collect(options: CollectOptions) -> CollectStats:
 
     if review_queue:
         try:
-            await review_pending(options, review_queue)
+            await review_pending(options, review_queue, on_progress=options.on_progress)
         except ReviewUnavailableError as exc:
             # The deterministic work is already on disk and cached; only the
             # judgment stage is missing, so say so instead of failing the run.
@@ -409,7 +422,10 @@ async def collect(options: CollectOptions) -> CollectStats:
 
 
 async def review_pending(
-    options: CollectOptions, queue: list[tuple[str, str]] | None = None
+    options: CollectOptions,
+    queue: list[tuple[str, str]] | None = None,
+    *,
+    on_progress: Callable[[str], None] | None = None,
 ) -> int:
     """Review sessions that have no current verdict. Returns how many ran."""
     config = read_config(options.workspace)
@@ -434,7 +450,9 @@ async def review_pending(
         else [(name, entry.redacted_hash) for name, entry in local.items()]
     )
     ran = 0
-    for name, digest in targets:
+    _emit(on_progress, f"reviewing {len(targets)} session(s)…")
+    for index, (name, digest) in enumerate(targets, 1):
+        _emit(on_progress, f"reviewing {index}/{len(targets)} — {name}")
         key = compute_review_key(
             digest,
             context_hashes,
@@ -464,6 +482,7 @@ async def review_pending(
             provider_name=provider_name,
             model_name=model_name,
             parallel=options.parallel,
+            on_progress=on_progress,
         )
         save_review(review_path(options.workspace, name), review)
         ran += 1

@@ -16,6 +16,8 @@ import asyncio
 import hashlib
 import json
 import re
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -463,6 +465,7 @@ async def review_session(
     provider_name: str = "",
     model_name: str = "",
     parallel: int = 1,
+    on_progress: Callable[[str], None] | None = None,
 ) -> SessionReview:
     """Review every chunk of one session and aggregate the verdicts."""
     pieces = chunk_transcript(transcript)
@@ -474,13 +477,27 @@ async def review_session(
         records.append(ChunkRecord(index=index, file=str(chunk_file), chars=len(piece)))
 
     semaphore = asyncio.Semaphore(max(1, parallel))
+    completed = 0
+    total_chunks = len(records)
+
+    def notify(text: str) -> None:
+        if on_progress is None:
+            return
+        with suppress(Exception):
+            on_progress(text)
+
+    if total_chunks:
+        notify(f"{name} · {total_chunks} chunk(s)")
 
     async def run(record: ChunkRecord, piece: str) -> None:
+        nonlocal completed
         async with semaphore:
             try:
                 record.verdict = await review_chunk(provider, context_text, piece)
             except Exception as exc:  # noqa: BLE001 - one chunk must not sink the rest
                 record.error = str(exc)
+            completed += 1
+            notify(f"{name} · chunk {completed}/{total_chunks}")
 
     await asyncio.gather(
         *(run(record, piece) for record, piece in zip(records, pieces, strict=True))

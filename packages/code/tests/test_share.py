@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from ctx.code.tools.share import (
@@ -640,3 +641,59 @@ class TestShareCommand:
         assert seen["provider"] == "agentastic"
         assert seen["model"] == "agentastic:particle"
         assert seen["thinking"] == "high"
+
+    @pytest.mark.asyncio
+    async def test_review_shows_live_progress_notice(self, tmp_path):
+        from ctx.code.commands.share import ShareCommands
+
+        class Service:
+            async def review(self, **kwargs):
+                kwargs["on_progress"]("reviewing 1/2 — a.jsonl")
+                kwargs["on_progress"]("a.jsonl · chunk 1/3")
+                return 2
+
+        class Viewport:
+            def __init__(self):
+                self.blocks: list[object] = []
+                self.touched = 0
+
+            def add(self, block):
+                self.blocks.append(block)
+
+            def remove(self, block):
+                self.blocks.remove(block)
+
+            def touch(self):
+                self.touched += 1
+
+        class Runtime:
+            def __init__(self):
+                self.plugin_ctx = {"share": Service()}
+
+        class App(ShareCommands):
+            def __init__(self, runtime, viewport: Any):
+                self.runtime = runtime
+                self.cwd = str(tmp_path)
+                self.viewport = viewport
+                self._activity = ""
+                self.seen: list[tuple[str, str]] = []
+                self.draws = 0
+
+            def _ok(self, body, *, topic=""):
+                self.seen.append(("ok", body))
+
+            def _fail(self, body, *, topic=""):
+                self.seen.append(("fail", body))
+
+            def _draw(self, *, force=False):
+                self.draws += 1
+
+        viewport = Viewport()
+        app = App(Runtime(), viewport)
+        await app._share_async("review")
+
+        assert app.draws >= 2
+        assert viewport.touched >= 2
+        assert viewport.blocks == []
+        assert app._activity == ""
+        assert app.seen == [("ok", "reviewed 2 session(s)")]

@@ -9,6 +9,7 @@ configure the defaults.
 from __future__ import annotations
 
 import builtins
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel
@@ -71,6 +72,7 @@ class ShareService:
         thinking: str = "",
         parallel: int | None = None,
         provider_obj: Any = None,
+        on_progress: Callable[[str], None] | None = None,
     ) -> Any:
         options = CollectOptions(
             workspace=self.config.workspace,
@@ -86,6 +88,7 @@ class ShareService:
             parallel=self.config.parallel if parallel is None else parallel,
             no_images=self.config.no_images,
             provider_obj=provider_obj,
+            on_progress=on_progress,
         )
         return await collect(options)
 
@@ -99,6 +102,7 @@ class ShareService:
         thinking: str = "",
         parallel: int | None = None,
         provider_obj: Any = None,
+        on_progress: Callable[[str], None] | None = None,
     ) -> int:
         options = CollectOptions(
             workspace=self.config.workspace,
@@ -111,6 +115,7 @@ class ShareService:
             parallel=self.config.parallel if parallel is None else parallel,
             no_images=self.config.no_images,
             provider_obj=provider_obj,
+            on_progress=on_progress,
         )
         return await review_pending(options)
 

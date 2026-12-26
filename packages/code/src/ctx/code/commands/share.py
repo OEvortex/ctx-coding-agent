@@ -9,10 +9,11 @@ function a script would.
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from typing import Any
 
 from ctx.code.commands.base import CommandSupport
-from ctx.code.tui import footer
+from ctx.code.tui import blocks, footer
 
 SHARE_USAGE = "usage: /share [init|collect|review|list|upload|reject|grep]"
 SHARE_NOTICE_TOPIC = "share"
@@ -209,12 +210,25 @@ class ShareCommands(CommandSupport):
             "thinking": getattr(rt, "thinking_level", "") or "",
         }
         self._activity = f"share {action}…"
+        progress: Any = None
+
+        def on_progress(text: str) -> None:
+            nonlocal progress
+            self._activity = text
+            if progress is None:
+                progress = blocks.Notice(topic=SHARE_NOTICE_TOPIC, body=text, tone="information")
+                self.viewport.add(progress)
+            else:
+                progress.body = text
+            self.viewport.touch()
+            self._draw()
+
         try:
             if action == "collect":
-                stats = await service.collect(**live)
+                stats = await service.collect(**live, on_progress=on_progress)
                 self._report("Share collect", [("Result", [(line, "") for line in stats.lines()])])
             elif action == "review":
-                ran = await service.review(**live)
+                ran = await service.review(**live, on_progress=on_progress)
                 self._ok(f"reviewed {ran} session(s)", topic=SHARE_NOTICE_TOPIC)
             elif action == "upload":
                 summary = await asyncio.to_thread(service.upload)
@@ -224,6 +238,11 @@ class ShareCommands(CommandSupport):
         except Exception as exc:  # noqa: BLE001 - a broken command must not kill the app
             self._fail(f"/share {action} failed: {exc}", topic=SHARE_NOTICE_TOPIC)
         finally:
+            if progress is not None:
+                with suppress(Exception):
+                    self.viewport.remove(progress)
+                self.viewport.touch()
+                self._draw()
             self._activity = ""
 
 
