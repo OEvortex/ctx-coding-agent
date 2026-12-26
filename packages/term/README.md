@@ -91,10 +91,7 @@ box.set("hello")
 with term:
     _rows, cols = term.size()
     render_rows, caret_row, caret_col = box.rows(cols, 3)
-    frame = [
-        f"{theme.current().hint_style}hello{ansi.RESET}",
-        *render_rows,
-    ]
+    frame = [f"{theme.current().hint_style}hello{ansi.RESET}", *render_rows]
     term.write(painter.paint(frame, cols, cursor=(1 + caret_row, caret_col)))
 ```
 
@@ -114,7 +111,7 @@ The renderers and layout engine need no terminal at all:
 ```python
 from ctx.term import html, layout, menu
 
-rows = html.render('<p>Hello <b>world</b></p>', 80)
+rows = html.render("<p>Hello <b>world</b></p>", 80)
 
 rects = layout.flex_row([2, layout.Item(2, grow=1)], 10, gap=1)
 # [Rect(x=0, y=0, width=2, height=1), Rect(x=3, y=0, width=7, height=1)]

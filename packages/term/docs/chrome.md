@@ -120,10 +120,10 @@ item sets the initial fold state -- or from any object with `label`, optional
 
 ```python
 tree = chrome.Tree([("src", [("ctx", [("term", [])]), "main.py"]), "README.md"])
-tree.toggle(1)              # close "ctx"
-tree.rows(cols, cursor=2)   # style the row for node 2
-tree.flatten()              # [("src", 0, False), ("src/main.py", 1, True), ...]
-tree.index_at(row)          # hit testing: visible row -> node index
+tree.toggle(1)  # close "ctx"
+tree.rows(cols, cursor=2)  # style the row for node 2
+tree.flatten()  # [("src", 0, False), ("src/main.py", 1, True), ...]
+tree.index_at(row)  # hit testing: visible row -> node index
 ```
 
 **Node indices are pre-order over every node, hidden ones included.** That is
@@ -141,7 +141,7 @@ tree = chrome.Tree([("src", [("ctx", [("term", [])]), "main.py"]), "README.md"])
 tree.node(1)
 # TreeItem(index=1, label='ctx', depth=1, expanded=True,
 #          is_last=False, parent=0, children=(2,))
-tree.children(1)      # [2]
+tree.children(1)  # [2]
 tree.has_children(1)  # True
 tree.has_children(2)  # False
 ```
@@ -224,10 +224,11 @@ guide columns keep their alignment:
 integer opens nodes shallower than that depth.
 
 ```python
-tree.expand_all(); tree.collapse_all()
-tree.rows(cols)              # each node's own state
+tree.expand_all()
+tree.collapse_all()
+tree.rows(cols)  # each node's own state
 tree.rows(cols, expand=False)  # collapsed view: only the roots
-tree.rows(cols, expand=2)      # everything down to depth 2
+tree.rows(cols, expand=2)  # everything down to depth 2
 ```
 
 ```text
@@ -257,11 +258,13 @@ of `max_lines`; the oldest lines are evicted and counted in `dropped`.
 
 ```python
 log = chrome.Log(rows=body_height, max_lines=2000)
-log.append(chunk)                  # from a stream, any shape
-for row in log.rows(cols):         # the tail, at most body_height rows
+log.append(chunk)  # from a stream, any shape
+for row in log.rows(cols):  # the tail, at most body_height rows
     ...
-log.at_bottom                      # False once scrolled up
-log.scroll_up(3); log.scroll_down(); log.to_bottom()
+log.at_bottom  # False once scrolled up
+log.scroll_up(3)
+log.scroll_down()
+log.to_bottom()
 ```
 
 Lines are **hard-wrapped**, not reflowed at word breaks: log output is literal
@@ -320,8 +323,8 @@ read as a gap, a flat series sits on the lowest step (so "nothing changed"
 looks flat, not mid-height), and empty input returns `""`.
 
 ```python
-chrome.sparkline(samples, cols)                    # ▁▂▃▄▅▆▇█
-chrome.sparkline(samples, cols, style="ascii")      # .:-=+*#@
+chrome.sparkline(samples, cols)  # ▁▂▃▄▅▆▇█
+chrome.sparkline(samples, cols, style="ascii")  # .:-=+*#@
 ```
 
 Twenty-four values, twenty-four cells:
@@ -362,8 +365,8 @@ fourteen-entry table (ten digits, `-`, `.`, `,`, `:`, blank) -- no font files,
 no per-glyph bloat. Characters with no glyph read as blanks.
 
 ```python
-chrome.digits(1284000)                       # ['1,284,000']
-chrome.digits(1042, style="seven")           # three rows
+chrome.digits(1284000)  # ['1,284,000']
+chrome.digits(1042, style="seven")  # three rows
 ```
 
 ```text

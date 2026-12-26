@@ -19,14 +19,14 @@ wants them is out of luck until the terminal runs the
 ```python
 @dataclass(frozen=True)
 class KeyEvent:
-    name: str                            # "enter", "up", "f5", "a", " "
-    mods: frozenset[str] = frozenset()   # subset of {"ctrl", "alt", "shift"}
-    kind: str = "key"                    # key | text | paste | focus | mouse | unknown
-    text: str | None = None              # what kind="text" would insert
-    event: str = "press"                 # press | repeat | release
+    name: str  # "enter", "up", "f5", "a", " "
+    mods: frozenset[str] = frozenset()  # subset of {"ctrl", "alt", "shift"}
+    kind: str = "key"  # key | text | paste | focus | mouse | unknown
+    text: str | None = None  # what kind="text" would insert
+    event: str = "press"  # press | repeat | release
 
     @property
-    def chord(self) -> str | None: ...   # "ctrl+alt+shift+<name>", None for non-keys
+    def chord(self) -> str | None: ...  # "ctrl+alt+shift+<name>", None for non-keys
 ```
 
 | `kind` | `name` | `chord` |
@@ -50,10 +50,10 @@ flag. A host that debounces reads it; `chord` and `Bindings.lookup` ignore it,
 so a release resolves to the same row as its press.
 
 ```python
-decoder = keys.KeyDecoder(structured=True)   # list[KeyEvent] instead of list[str]
+decoder = keys.KeyDecoder(structured=True)  # list[KeyEvent] instead of list[str]
 for event in decoder.feed(data):
     ...
-decoder.flush()                              # the lone-ESC grace period expired
+decoder.flush()  # the lone-ESC grace period expired
 ```
 
 `KeyDecoder(structured=False)` (the default) reports the legacy strings —
@@ -64,9 +64,9 @@ the same bytes; structured mode just keeps the fields a string cannot carry.
 ## Turning the protocol on
 
 ```python
-term = terminal.Terminal(keyboard_protocol=True)   # opt-in, default False
+term = terminal.Terminal(keyboard_protocol=True)  # opt-in, default False
 with term:
-    decoder = keys.KeyDecoder(structured=True)     # follows the terminal
+    decoder = keys.KeyDecoder(structured=True)  # follows the terminal
 ```
 
 `enter()` pushes the enhancement flags and `exit()` pops them:
@@ -202,8 +202,8 @@ with term:
         done = False
         for event in decoder.feed(term.read_available()):
             if event.event == "release":
-                continue                      # a release is not a second action
-            action = bindings.lookup(event)   # "newline" / "submit" / None
+                continue  # a release is not a second action
+            action = bindings.lookup(event)  # "newline" / "submit" / None
             if action == "submit":
                 term.write("\r\nsent: " + draft + "\r\n")
                 draft = ""

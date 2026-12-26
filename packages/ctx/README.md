@@ -33,10 +33,7 @@ def get_weather(city: str) -> str:
 
 
 agent = Agent(
-    name="Weather bot",
-    instructions="Be concise.",
-    model="gpt-4o-mini",
-    tools=[get_weather],
+    name="Weather bot", instructions="Be concise.", model="gpt-4o-mini", tools=[get_weather]
 )
 
 result = asyncio.run(Runner.run(agent, "Weather in Tokyo?"))

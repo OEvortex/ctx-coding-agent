@@ -17,10 +17,10 @@ from ctx.term import terminal, keys, clipboard
 ## `terminal.Terminal`
 
 ```python
-term = terminal.Terminal()                  # stdin/stdout default to sys streams
+term = terminal.Terminal()  # stdin/stdout default to sys streams
 with term:
     rows, cols = term.size()
-    data = term.read_available()            # b"" when nothing's pending (or EOF)
+    data = term.read_available()  # b"" when nothing's pending (or EOF)
     term.write(frame_string)
 ```
 
@@ -224,13 +224,13 @@ term.enter()
 rows: list[str] = []
 try:
     while not term.eof:
-        term.read_available()                 # hand the bytes to keys.KeyDecoder
-        repaint = f"\x1b[{len(rows)}A" if rows else ""   # cursor back to the top
-        rows = paint(cols=term.size()[1])     # your frame; do not pad rows
+        term.read_available()  # hand the bytes to keys.KeyDecoder
+        repaint = f"\x1b[{len(rows)}A" if rows else ""  # cursor back to the top
+        rows = paint(cols=term.size()[1])  # your frame; do not pad rows
         term.write(repaint + "\r" + "\r\n".join(rows))
 finally:
-    term.exit(replay=rows)                    # transcript survives above the prompt
-    term.notify("turn finished")              # silent where the terminal can't
+    term.exit(replay=rows)  # transcript survives above the prompt
+    term.notify("turn finished")  # silent where the terminal can't
 ```
 
 Inline rules of thumb:
@@ -250,18 +250,18 @@ best-effort extras that cost nothing when unsupported.
 ```python
 from ctx.term import terminal
 
-term = terminal.Terminal()                    # alt screen + mouse, no focus reports
+term = terminal.Terminal()  # alt screen + mouse, no focus reports
 term.set_title("ctx — dashboard")
 term.enter()
 try:
     rows, cols = term.size()
-    term.set_progress(0.62)                   # OSC 9;4 where advertised
-    term.write(render(rows, cols))            # padded, absolutely positioned rows
+    term.set_progress(0.62)  # OSC 9;4 where advertised
+    term.write(render(rows, cols))  # padded, absolutely positioned rows
     if done:
         term.bell()
         term.notify("turn finished")
 finally:
-    term.exit()                               # replay is ignored in this mode
+    term.exit()  # replay is ignored in this mode
 ```
 
 ### Follow-ups
@@ -279,11 +279,11 @@ Feed bytes, get events out. Two methods, no other public surface.
 
 ```python
 d = keys.KeyDecoder()
-d.feed(b"hi\x1b[A")                  # ['h', 'i', 'up']
-d.feed(b"\x03")                      # ['ctrl+c']
-d.feed(b"\x1b[200~a\nb\x1b[201~")    # ['paste:a\nb']
-d.feed(b"\x1b")                      # []  held — could be a split sequence
-d.flush()                            # ['esc'] once 100 ms passes
+d.feed(b"hi\x1b[A")  # ['h', 'i', 'up']
+d.feed(b"\x03")  # ['ctrl+c']
+d.feed(b"\x1b[200~a\nb\x1b[201~")  # ['paste:a\nb']
+d.feed(b"\x1b")  # []  held — could be a split sequence
+d.flush()  # ['esc'] once 100 ms passes
 ```
 
 - `feed(data: bytes) -> list[str]` — append bytes, return completed events.

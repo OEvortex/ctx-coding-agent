@@ -38,10 +38,10 @@ styled text.
 cells. Plain ASCII without tabs takes a `len()` fast path.
 
 ```python
-ansi.width("hello")                      # 5
-ansi.width("你好")                        # 4
-ansi.width("\x1b[1mhi\x1b[0m")           # 2
-ansi.strip_ansi("\x1b[1mhi\x1b[0m")      # 'hi'
+ansi.width("hello")  # 5
+ansi.width("你好")  # 4
+ansi.width("\x1b[1mhi\x1b[0m")  # 2
+ansi.strip_ansi("\x1b[1mhi\x1b[0m")  # 'hi'
 ```
 
 ### Ambiguous-width policy
@@ -74,13 +74,13 @@ results are cached, and pinning clears that cache).
 | `fit_widths(widths, available, *, minimum=3)` | Shrink columns into `available` cells, widest first. Floors are `min(minimum, width)`; empty columns count as 1. Returns widths, `[]` for none, or `None` when the floors don't fit. |
 
 ```python
-ansi.clip("\x1b[1mhello world\x1b[0m", 5)   # '\x1b[1mhello\x1b[0m'
-ansi.clip_ellipsis("hello world", 8)        # 'hello w…'
+ansi.clip("\x1b[1mhello world\x1b[0m", 5)  # '\x1b[1mhello\x1b[0m'
+ansi.clip_ellipsis("hello world", 8)  # 'hello w…'
 ansi.truncate_start("src/ctx/term/ansi.py", 12)  # '…erm/ansi.py'
-ansi.center("hi", 6)                        # '  hi'
-ansi.repeat("─", 10)                        # 10 glyphs narrow, 5 glyphs + 5 spaces wide-ambiguous
-ansi.fit_widths([20, 5, 5], 20)             # [10, 5, 5]
-ansi.fit_widths([20, 5], 5)                 # None (floors 3+3 > 5)
+ansi.center("hi", 6)  # '  hi'
+ansi.repeat("─", 10)  # 10 glyphs narrow, 5 glyphs + 5 spaces wide-ambiguous
+ansi.fit_widths([20, 5, 5], 20)  # [10, 5, 5]
+ansi.fit_widths([20, 5], 5)  # None (floors 3+3 > 5)
 ```
 
 ### Wrapping
@@ -128,7 +128,7 @@ exports `Item`, `Rect`, `flex`, `flex_column`, `flex_row`, `grid`,
 ```python
 layout.flex_row([2, layout.Item(2, grow=1)], 10, gap=1)
 # [Rect(x=0, y=0, width=2, height=1), Rect(x=3, y=0, width=7, height=1)]
-layout.grid_tracks("10ch 1fr 2fr", 40)   # [10, 10, 20]
+layout.grid_tracks("10ch 1fr 2fr", 40)  # [10, 10, 20]
 ```
 
 ### `Rect(x=0, y=0, width=0, height=0)` (frozen)
@@ -220,8 +220,8 @@ The natural width of a thing in cells: the widest line, measured with
 `ansi.width`, so escapes and two-cell glyphs count correctly. `""` is 0.
 
 ```python
-layout.measure("日本語")          # 6
-layout.measure("a\nbbbb\ncc")    # 4
+layout.measure("日本語")  # 6
+layout.measure("a\nbbbb\ncc")  # 4
 ```
 
 ### `split(cols, tracks, *, gap=0, y=0, height=1) -> list[tuple[str, Rect]]` (`layout.py:796`)
@@ -273,12 +273,20 @@ the base's own size, `width`/`height` to the modal's `measure` and its row
 count.
 
 ```python
-base = ["The build finished in 12s. 三つのテストが失敗しました。",
-        "  ✓ distilled 1,204 files",
-        "  ✗ 日本語のログ行はここに続きます、とても長い行",
-        "Ask: should I retry?", "", "又、別の質問があります。"]
-modal = ["╭─ confirm ──────────╮", "│ 重试失败的构建？   │",
-         "│  [y] yes   [n] no  │", "╰────────────────────╯"]
+base = [
+    "The build finished in 12s. 三つのテストが失敗しました。",
+    "  ✓ distilled 1,204 files",
+    "  ✗ 日本語のログ行はここに続きます、とても長い行",
+    "Ask: should I retry?",
+    "",
+    "又、別の質問があります。",
+]
+modal = [
+    "╭─ confirm ──────────╮",
+    "│ 重试失败的构建？   │",
+    "│  [y] yes   [n] no  │",
+    "╰────────────────────╯",
+]
 print("\n".join(canvas.compose(layout.overlay(base, modal))))
 ```
 
@@ -312,7 +320,7 @@ pays +100, where token edges are only whitespace, `/`, `:` — a `-`/`.`/
 `"claude-opus-5-fast"` gets no bonus.
 
 ```python
-fuzzy.fuzzy_match("opus", "anthropic/claude-opus-5")   # (32.6, (17, 18, 19, 20))
+fuzzy.fuzzy_match("opus", "anthropic/claude-opus-5")  # (32.6, (17, 18, 19, 20))
 ```
 
 `fuzzy_filter(items, query, get_text)` splits the query on whitespace

@@ -71,8 +71,8 @@ ctx plugin sources         # where each installed plugin came from
 Once installed, other plugins, the agent, and the human all see its parts:
 
 ```python
-hello = ctx.require("hello")   # the service
-hello.greet("ctx")             # -> "Hello, ctx!"
+hello = ctx.require("hello")  # the service
+hello.greet("ctx")  # -> "Hello, ctx!"
 ```
 
 ```text

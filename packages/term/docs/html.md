@@ -8,7 +8,7 @@ item at its allocated width.
 ```python
 from ctx.term import ansi, html
 
-html.render('<p>Hello <b>world</b></p>', 40)   # styled rows
+html.render("<p>Hello <b>world</b></p>", 40)  # styled rows
 html.HTMLView(40, css="p { color: #ff922b }").render(fragment)
 ```
 
@@ -144,12 +144,12 @@ left in tables.
 doc = (
     html.HTML(width=40)
     .h1("Title")
-    .p("Hello", bold="world")                       # appended after a space
+    .p("Hello", bold="world")  # appended after a space
     .ul(["one", {"text": "parent", "children": ["nested"]}])
     .table(["Name", "N"], [["a", "1"]], align={1: "right"})
 )
-doc.render()       # == html.render(doc.to_html(), 40, css=...)
-doc.text()         # rows joined by "\n"
+doc.render()  # == html.render(doc.to_html(), 40, css=...)
+doc.text()  # rows joined by "\n"
 [ansi.strip_ansi(r) for r in html.HTML(width=40).h1("T").p("Hello", bold="world").render()]
 # ['T', '────────────────────────────────────────', '', 'Hello world']
 ```

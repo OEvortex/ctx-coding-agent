@@ -45,10 +45,11 @@ below). Property: `empty`.
 
 ```python
 box = composer.Composer()
-box.set("hello")          # cursor to end by default
+box.set("hello")  # cursor to end by default
 box.insert("!")
-box.word_left(); box.backspace()
-sent = box.submit()       # records history if worth recording, clears, returns text
+box.word_left()
+box.backspace()
+sent = box.submit()  # records history if worth recording, clears, returns text
 rows, caret_row, caret_col = box.rows(cols, 3)
 ```
 
@@ -89,17 +90,17 @@ Scrolling. `box.scroll` is both the offset (a plain int — compare it,
 assign it, do arithmetic) and the controls:
 
 ```python
-box.scroll.up()          # pin the window 1 row up (amount=1 default)
-box.scroll.down(3)       # 3 rows down
-box.scroll.by(-2)        # signed delta
-box.scroll.page.up()     # one screenful (view height, else 10)
+box.scroll.up()  # pin the window 1 row up (amount=1 default)
+box.scroll.down(3)  # 3 rows down
+box.scroll.by(-2)  # signed delta
+box.scroll.page.up()  # one screenful (view height, else 10)
 box.scroll.page.down()
-box.scroll.top()         # first row
-box.scroll.bottom()      # last window
-box.scroll.follow()      # unpin, follow the caret
-box.scroll.reveal()      # scroll to caret unless pinned
-box.scroll.pinned        # True while pinned away from the caret
-box.scroll = 2           # assigning also pins
+box.scroll.top()  # first row
+box.scroll.bottom()  # last window
+box.scroll.follow()  # unpin, follow the caret
+box.scroll.reveal()  # scroll to caret unless pinned
+box.scroll.pinned  # True while pinned away from the caret
+box.scroll = 2  # assigning also pins
 ```
 
 Default is following the caret. Any edit or caret move unpins.
@@ -171,6 +172,7 @@ needed; `cache.Revisioned` is the usual starting point.
 ```python
 class Block(Protocol):
     kind: str
+
     def rows(self, width: int) -> list[str]: ...
     def parts(self) -> tuple[Any, ...]: ...
     def cacheable(self) -> bool: ...
@@ -230,12 +232,12 @@ as growth. A width change doesn't hold the anchor at all.
   is the rows-back-from-tail int; the methods move it:
 
   ```python
-  vp.scroll.up()          # 1 row into history (amount=1 default)
-  vp.scroll.down(3)       # 3 rows toward the tail
-  vp.scroll.by(-2)        # signed delta, positive = back into history
-  vp.scroll.page.up()     # height - 2 rows back
+  vp.scroll.up()  # 1 row into history (amount=1 default)
+  vp.scroll.down(3)  # 3 rows toward the tail
+  vp.scroll.by(-2)  # signed delta, positive = back into history
+  vp.scroll.page.up()  # height - 2 rows back
   vp.scroll.page.down()
-  vp.scroll.bottom()      # back to the tail, `unseen` cleared
+  vp.scroll.bottom()  # back to the tail, `unseen` cleared
   ```
 
   Each takes optional `width`/`height`, falling back to the last
@@ -310,10 +312,10 @@ its text.
 | `styles` | The `(on, off)` SGR stack; `None` picks the defaults for the terminal's colour mode. |
 
 ```python
-vp.selection.begin(mouse_row, mouse_col)        # left press
-vp.selection.to(mouse_row, mouse_col)           # drag
-clipboard.copy_text(vp.selection.selected_text())   # ctrl+shift+c / release
-rows = vp.selection.highlight(vp.visible(cols, height))   # before painting
+vp.selection.begin(mouse_row, mouse_col)  # left press
+vp.selection.to(mouse_row, mouse_col)  # drag
+clipboard.copy_text(vp.selection.selected_text())  # ctrl+shift+c / release
+rows = vp.selection.highlight(vp.visible(cols, height))  # before painting
 ```
 
 `highlight` accepts either `visible(w, h)` or `lines(w)` rows and maps them
@@ -341,11 +343,11 @@ that list, and `begin`/`extend_to` take the row and cell the click landed on.
 ```python
 rows = ["the quick brown fox", "jumps over the lazy dog"]
 sel = Selection.for_rows(rows)
-sel.begin(0, 4)         # True
-sel.extend_to(1, 9)     # True
-sel.selected_text()     # 'quick brown fox\njumps ove'
-sel.span                # ((0, 4), (1, 9))
-sel.highlight(rows)     # the same rows with the selection lit
+sel.begin(0, 4)  # True
+sel.extend_to(1, 9)  # True
+sel.selected_text()  # 'quick brown fox\njumps ove'
+sel.span  # ((0, 4), (1, 9))
+sel.highlight(rows)  # the same rows with the selection lit
 ```
 
 The highlight keeps the rows at their input width, and the fallback is the same
@@ -374,7 +376,7 @@ span, and the match's character offsets are converted to cells first so a wide
 glyph in front of a hit cannot shift it.
 
 ```python
-rows = vp.highlights(vp.visible(cols, height))   # hits first, then the selection
+rows = vp.highlights(vp.visible(cols, height))  # hits first, then the selection
 ```
 
 `vp.highlights(rows)` is the one call that does both in the order that keeps
@@ -428,5 +430,5 @@ Typical assembly: `chrome.frame(transcript, chrome.input_block(...)[0], rows=hei
 chrome.box(["tests 1051 passed", "ruff + ty clean"], 44, title="Checks", right="2/2")
 # ████████░░░░░░░░░░░░ 20
 chrome.progress(0.4, 20)
-chrome.spinner(3)                      # fourth frame; frozen on frame 0 under reduced motion
+chrome.spinner(3)  # fourth frame; frozen on frame 0 under reduced motion
 ```

@@ -47,9 +47,11 @@ A plugin is a folder anywhere under a plugin root — `~/.ctx/plugins`,
 ```python
 from ctx.plugins import plugin
 
+
 @plugin(name="notes")
 def apply(ctx, config):
     ctx.provide("notes", {"items": []})
+
 
 PLUGIN = apply
 ```

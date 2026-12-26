@@ -33,7 +33,7 @@ vectors.
 
 ```python
 slide = anim.Tween(0.0, 20.0, 0.4, easing="cubic_out")
-slide.at(0.2)          # ~17.5
+slide.at(0.2)  # ~17.5
 pulse = anim.Tween(0.5, 1.0, 0.8, yoyo=True).at(t)
 ```
 
@@ -50,7 +50,7 @@ pulse = anim.Tween(0.5, 1.0, 0.8, yoyo=True).at(t)
 tl = anim.Timeline()
 tl.add("x", [(0.0, 0.0), (0.5, 30.0), (1.5, 10.0)], easing="smoothstep")
 tl.add("alpha", [(0.0, 0.0), (0.4, 1.0)])
-tl.sample(0.25)        # {'x': ~15.0, 'alpha': ~0.6}
+tl.sample(0.25)  # {'x': ~15.0, 'alpha': ~0.6}
 ```
 
 ## Spring and oscillator

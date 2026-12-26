@@ -8,9 +8,9 @@ throughout. Import from `ctx.term.latex`, nowhere else.
 ```python
 import ctx.term as term
 
-term.latex.render(r"$\alpha + \frac{1}{2}$", 40)   # ['α + 1/2']
-term.latex.render(r"$\binom{n}{k}$", 40)            # ['C(n, k)']
-term.latex.render(r"$\sqrt[3]{x}$", 40)             # ['³√(x)']
+term.latex.render(r"$\alpha + \frac{1}{2}$", 40)  # ['α + 1/2']
+term.latex.render(r"$\binom{n}{k}$", 40)  # ['C(n, k)']
+term.latex.render(r"$\sqrt[3]{x}$", 40)  # ['³√(x)']
 term.latex.render(r"$\begin{pmatrix} a & b \\ c & d \end{pmatrix}$", 40)
 # ['(a, b; c, d)']  inline, so linear
 term.latex.render(r"$$\begin{pmatrix} a & b \\ c & d \end{pmatrix}$$", 40)
@@ -67,10 +67,10 @@ to words (`α` → `alpha`), math alphabets fall back through NFKD/Unicode
 names, leftovers become `?`.
 
 ```python
-preprocess_latex(r"$\mathbf{x}$")                    # '𝐱'
-preprocess_latex(r"$\frac{a+b}{c}$")                 # '(a+b)/(c)'
-preprocess_latex("`$x$` code")                       # '`$x$` code'
-preprocess_latex(r"$x^2 + \alpha$", unicode=False)   # 'x^2 + alpha'
+preprocess_latex(r"$\mathbf{x}$")  # '𝐱'
+preprocess_latex(r"$\frac{a+b}{c}$")  # '(a+b)/(c)'
+preprocess_latex("`$x$` code")  # '`$x$` code'
+preprocess_latex(r"$x^2 + \alpha$", unicode=False)  # 'x^2 + alpha'
 ```
 
 Styling: `render_display` lines always carry KaTeX-ish ANSI (bold
@@ -143,8 +143,8 @@ that into hard breaks and emits the rows as-is. Inline `$\sqrt{x}$` never
 gets the vinculum — compact `√(x)` only.
 
 ```python
-render_display(r"\frac{a}{b}")       # ['a', '─', 'b']
-render_display("a + b")              # None
+render_display(r"\frac{a}{b}")  # ['a', '─', 'b']
+render_display("a + b")  # None
 ```
 
 ## Inside the subpackage

@@ -16,9 +16,9 @@ quiet frames shouldn't cost a write.
 
 ```python
 p = canvas.Painter()
-p.paint(["hi"], 5)                    # '\x1b[?2026h\x1b[1;1Hhi   \x1b[?2026l'
-p.paint(["hi"], 5)                    # ''  (unchanged)
-p.paint(["hi!"], 5, cursor=(0, 3))   # changed-only row + caret placement
+p.paint(["hi"], 5)  # '\x1b[?2026h\x1b[1;1Hhi   \x1b[?2026l'
+p.paint(["hi"], 5)  # ''  (unchanged)
+p.paint(["hi!"], 5, cursor=(0, 3))  # changed-only row + caret placement
 ```
 
 ### `paint(rows: list[str], cols: int, cursor: tuple[int, int] | None = None) -> str` (`canvas.py:127`)
@@ -61,11 +61,13 @@ still diffs them and a composed frame costs the same as a plain one.
 ```python
 from ctx.term import canvas
 
-frame = canvas.compose([
-    canvas.Layer(base_rows),                                    # 0,0 — full screen
-    canvas.Layer(modal_rows, x=16, y=1, opaque=True),           # the dialog
-    canvas.Layer([" REC "], x=70, y=0, opaque=False),           # ornament on top
-])
+frame = canvas.compose(
+    [
+        canvas.Layer(base_rows),  # 0,0 — full screen
+        canvas.Layer(modal_rows, x=16, y=1, opaque=True),  # the dialog
+        canvas.Layer([" REC "], x=70, y=0, opaque=False),  # ornament on top
+    ]
+)
 painter.paint(frame, cols)
 ```
 
@@ -169,9 +171,9 @@ Two built-ins, both frozen dataclasses of SGR strings: `VX_DARK`
 (`name="vx-dark"`, the default) and `VX_LIGHT` (`name="vx-light"`).
 
 ```python
-theme.current().name            # 'vx-dark'
-theme.apply_named("light").name # 'vx-light'
-theme.list_themes()        # [('vx-dark', 'vx dark'), ('vx-light', 'vx light')]
+theme.current().name  # 'vx-dark'
+theme.apply_named("light").name  # 'vx-light'
+theme.list_themes()  # [('vx-dark', 'vx dark'), ('vx-light', 'vx light')]
 ```
 
 ### `Theme` fields (`theme.py:70`)

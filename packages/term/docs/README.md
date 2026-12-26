@@ -79,18 +79,15 @@ box.set("hello")
 with tty:  # raw mode + alternate screen, restored on exit
     _rows, cols = tty.size()
     rows, caret_row, caret_col = box.rows(cols, 3)
-    frame = [
-        f"{term.theme.current().hint_style}hello{term.ansi.RESET}",
-        *rows,
-    ]
+    frame = [f"{term.theme.current().hint_style}hello{term.ansi.RESET}", *rows]
     # Painter cursor is 0-based (row, col)
     tty.write(painter.paint(frame, cols, cursor=(1 + caret_row, caret_col)))
 ```
 
 ```python
 decoder = term.keys.KeyDecoder()
-decoder.feed(b"hi\x1b[A")        # ['h', 'i', 'up']
-decoder.feed(b"\x03\x1bb")       # ['ctrl+c', 'alt+b']
+decoder.feed(b"hi\x1b[A")  # ['h', 'i', 'up']
+decoder.feed(b"\x03\x1bb")  # ['ctrl+c', 'alt+b']
 decoder.feed(b"\x1b[<64;10;5M")  # ['mouse:wheelup:10:5']
 ```
 
@@ -103,9 +100,9 @@ term.layout.flex_row([2, term.layout.Item(2, grow=1)], 10, gap=1)
 picker = term.menu.Menu(items=[term.menu.MenuItem("model-a"), term.menu.MenuItem("model-b")])
 picker.render(80)  # ['Commands 2', '', '  model-a   ', '  model-b   '] (styled)
 
-term.markdown.render("# Hi", 40)                    # styled rows, no gutter
-term.html.render("<p>Hello <b>world</b></p>", 80)   # styled rows
-term.latex.render(r"$\alpha + \frac{1}{2}$", 40)    # ['α + 1/2']
+term.markdown.render("# Hi", 40)  # styled rows, no gutter
+term.html.render("<p>Hello <b>world</b></p>", 80)  # styled rows
+term.latex.render(r"$\alpha + \frac{1}{2}$", 40)  # ['α + 1/2']
 ```
 
 ## Layers

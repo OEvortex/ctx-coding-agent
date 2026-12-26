@@ -15,7 +15,7 @@ Cell backends return styled rows for `canvas.Painter`. Pixel protocols
 return raw escape strings — different contract, see below.
 
 ```python
-from ctx.term import graphics        # Caps, detect, render, load, DEFAULT_CELL, RGBA
+from ctx.term import graphics  # Caps, detect, render, load, DEFAULT_CELL, RGBA
 from ctx.term.graphics import png, blocks, quadrants, braille, gif, palette, protocols
 ```
 
@@ -71,7 +71,7 @@ returns leftovers).
 ```python
 graphics.detect(env={"TERM": "xterm-kitty"})
 # Caps(sixel=False, kitty=True, iterm=False, cell=(8, 16), probed=False, source='env', prefer='')
-graphics.detect(env={"VTX_GFX": "braille"}).best()   # 'braille'
+graphics.detect(env={"VTX_GFX": "braille"}).best()  # 'braille'
 ```
 
 ### `render(pixels, max_cols, max_rows, *, backend="blocks", mode="true") -> list[str]`
@@ -109,10 +109,10 @@ and blue ears out of the ink bucket. Output alpha is binary by majority
 coverage. Same size → returns `src`. No Pillow.
 
 ```python
-px = (2, 2, bytes([255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255]))
-png.crop(px, 1, 1, 2, 2)        # bottom-right white, rest transparent
-png.dominant(px, 2, 2) is px    # True
-png.encode(2, 2, b"short")      # ValueError: rgba has 5 bytes for a 2x2 image
+px = (2, 2, bytes([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]))
+png.crop(px, 1, 1, 2, 2)  # bottom-right white, rest transparent
+png.dominant(px, 2, 2) is px  # True
+png.encode(2, 2, b"short")  # ValueError: rgba has 5 bytes for a 2x2 image
 ```
 
 ## Cell backends: `blocks`, `quadrants`, `braille`
@@ -151,7 +151,7 @@ grid), quadrants `GLYPHS`, braille `ALL = 0xFF`.
 ```python
 blocks.render(px, 2, 1)
 # ['\x1b[38;2;255;0;0m\x1b[48;2;0;0;255m▀\x1b[38;2;0;255;0m\x1b[48;2;255;255;255m▀\x1b[0m']
-blocks.render((2, 2, bytes(16)), 4, 2)   # [] — fully transparent
+blocks.render((2, 2, bytes(16)), 4, 2)  # [] — fully transparent
 ```
 
 ## GIFs (`gif.py`)
@@ -166,8 +166,8 @@ gets padded at its offset. Non-GIF or no frames → `GIFError`. Missing
 delay defaults to 100 ms. `load(path)` reads a file (`str` or `Path`).
 
 ```python
-g = gif.load("sprite.gif")     # g.width, g.loop, len(g.frames), g.delays
-gif.decode(b"not a gif")       # GIFError
+g = gif.load("sprite.gif")  # g.width, g.loop, len(g.frames), g.delays
+gif.decode(b"not a gif")  # GIFError
 ```
 
 ## Palette (`palette.py`)
@@ -204,10 +204,10 @@ Konsole (partly). iTerm2 — iTerm2, WezTerm, VS Code. GNOME Terminal,
 Warp, Apple Terminal: none, ever. Hence `detect()`.
 
 ```python
-protocols.sixel(px)[:20]              # '\x1bP0;1;0q"1;1;2;2#196;2...'
-protocols.sixel((2, 2, bytes(16)))    # ''
-protocols.kitty_delete(3)             # '\x1b_Ga=d,d=i,i=3,q=2\x1b\\'
-protocols.paint("bogus", px, 2, 1)    # ''
+protocols.sixel(px)[:20]  # '\x1bP0;1;0q"1;1;2;2#196;2...'
+protocols.sixel((2, 2, bytes(16)))  # ''
+protocols.kitty_delete(3)  # '\x1b_Ga=d,d=i,i=3,q=2\x1b\\'
+protocols.paint("bogus", px, 2, 1)  # ''
 ```
 
 ## Alpha compositing (`alpha.py`)

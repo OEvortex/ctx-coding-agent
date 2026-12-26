@@ -387,9 +387,9 @@ definition has not arrived yet, so there is nothing wrong to report yet:
 ```python
 ui = genui.GenUI()
 ui.feed('root = Col([a], 0\na = Text("x")')
-ui.render(60, streaming=True)     # [] — mid-stream, nothing to admit yet
-ui.render(60, interactive=True)   # ['⚠ genui: line 1: unexpected end of statement']
-ui.errors                         # ['line 1: unexpected end of statement']
+ui.render(60, streaming=True)  # [] — mid-stream, nothing to admit yet
+ui.render(60, interactive=True)  # ['⚠ genui: line 1: unexpected end of statement']
+ui.errors  # ['line 1: unexpected end of statement']
 ```
 
 None of this raises. An unfinished answer must always paint something.
@@ -422,9 +422,9 @@ for action in ui.drain_actions():
     if action["kind"] == "fetch":
         source = action["text"]
         try:
-            ui.resolve_fetch(source, lookup(source))   # writes into the $target
+            ui.resolve_fetch(source, lookup(source))  # writes into the $target
         except Exception as exc:
-            ui.fail_fetch(source, str(exc))            # Query paints the reason
+            ui.fail_fetch(source, str(exc))  # Query paints the reason
 ```
 
 - `@Fetch(source, $target)` — source is a name the host understands; the
@@ -491,14 +491,14 @@ Plain state, host owns the loop — the same contract as `Menu`/`Composer`:
 
 ```python
 ui = genui.GenUI()
-ui.feed(chunk)                     # per streamed token chunk
-rows = ui.render(width, streaming=True)   # display-only while streaming
+ui.feed(chunk)  # per streamed token chunk
+rows = ui.render(width, streaming=True)  # display-only while streaming
 
 # stream ended:
 rows = ui.render(width, interactive=True)
-while ui.handle_key(key):          # Tab/shift+tab cycle focus
+while ui.handle_key(key):  # Tab/shift+tab cycle focus
     rows = ui.render(width, interactive=True)
-    for action in ui.drain_actions():     # "@ToAssistant" / "copy" / "open_url"
+    for action in ui.drain_actions():  # "@ToAssistant" / "copy" / "open_url"
         ...
 ```
 

@@ -106,7 +106,7 @@ accepted too), as a string of letters or as a sequence. A spec shorter than
 the table cycles:
 
 ```python
-table.render(rows, 34, headers=True, align="lrl")   # left, right, left, right
+table.render(rows, 34, headers=True, align="lrl")  # left, right, left, right
 ```
 
 Numbers belong on the right: a wide count column right-aligned keeps the

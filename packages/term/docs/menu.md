@@ -21,17 +21,27 @@ section row before each group's first item:
 ```python
 picker = menu.Menu(
     groups=[
-        ("Models", [menu.MenuItem("gpt-5.1", "frontier model", "OpenAI", "gpt", badge="◆"),
-                    menu.MenuItem("claude-opus-5", "long form", "Anthropic", "opus", badge="◆")]),
-        ("Skills", [menu.MenuItem("python-tests", "run pytest", "local", "py"),
-                    menu.MenuItem("docs", "write the docs", "local", "docs")]),
+        (
+            "Models",
+            [
+                menu.MenuItem("gpt-5.1", "frontier model", "OpenAI", "gpt", badge="◆"),
+                menu.MenuItem("claude-opus-5", "long form", "Anthropic", "opus", badge="◆"),
+            ],
+        ),
+        (
+            "Skills",
+            [
+                menu.MenuItem("python-tests", "run pytest", "local", "py"),
+                menu.MenuItem("docs", "write the docs", "local", "docs"),
+            ],
+        ),
     ],
     multi=True,
     noun="Picker",
 )
-picker.toggle(0)      # tick the first row
+picker.toggle(0)  # tick the first row
 picker.selected = 2
-picker.toggle()       # tick the cursor row
+picker.toggle()  # tick the cursor row
 for row in picker.render(52):
     print(row)
 ```
@@ -107,8 +117,8 @@ A picker that streams (`models arrive as they load`, a task list whose rows
 change) must not jump back to the top on every refresh.
 
 ```python
-picker.update("gpt", "gpt-5.1", badge="◆")       # change one row in place
-picker.set_items(new_items)                      # replace the list
+picker.update("gpt", "gpt-5.1", badge="◆")  # change one row in place
+picker.set_items(new_items)  # replace the list
 picker.set_items(models, groups=[("Models", models), ("Skills", skills)])
 ```
 
@@ -127,8 +137,8 @@ out and back in therefore round-trips:
 
 ```python
 picker.selected = 7
-picker.set_query("item-7")   # one row, cursor on it
-picker.set_query("")         # cursor is back on item 7
+picker.set_query("item-7")  # one row, cursor on it
+picker.set_query("")  # cursor is back on item 7
 ```
 
 ```

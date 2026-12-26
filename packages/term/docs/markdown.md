@@ -158,9 +158,8 @@ first line (the fence carrier) is stripped. `cols <= 0` → `[]`.
 language registry picks the grammar:
 
 ```python
-markdown.languages()          # ('bash', 'c', 'cpp', 'go', 'java', 'js', ...)
-markdown.register_language("zig", keywords={"fn", "pub", "const"},
-                           line_comments=("//",))
+markdown.languages()  # ('bash', 'c', 'cpp', 'go', 'java', 'js', ...)
+markdown.register_language("zig", keywords={"fn", "pub", "const"}, line_comments=("//",))
 markdown.unregister_language("zig")
 ```
 
@@ -198,7 +197,7 @@ hook is `(body_lines, cols) -> rows | None`; `None` declines and falls back to
 own:
 
 ```python
-markdown.fence_renderers()   # ('mermaid',)
+markdown.fence_renderers()  # ('mermaid',)
 markdown.register_fence("csv", lambda body, cols: [" | ".join(line.split(",")) for line in body])
 markdown.unregister_fence("csv")
 ```
