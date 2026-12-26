@@ -105,21 +105,24 @@ def test_upload_staged_commits_every_file_in_the_staging_dir(
     (staging / "README.md").write_text("# card", encoding="utf-8")
     (staging / "nested" / "session.jsonl").write_text("{}\n", encoding="utf-8")
     captured: dict[str, object] = {}
+    calls: list[dict[str, object]] = []
 
     def fake_commit(repo: str, files: dict[str, bytes], **kwargs: object) -> dict[str, str]:
+        calls.append({"repo": repo, "files": files, **kwargs})
+        if "files" not in captured:
+            captured["files"] = files
         captured["repo"] = repo
-        captured["files"] = files
-        captured["kwargs"] = kwargs
+        if not kwargs.get("deleted"):
+            captured["kwargs"] = kwargs
         return {}
 
     monkeypatch.setattr(hub, "commit_files", fake_commit)
     upload.upload_staged("org/dataset", staging, commit_message="my commit")
     assert captured["repo"] == "org/dataset"
     assert captured["files"] == {"README.md": b"# card", "nested/session.jsonl": b"{}\n"}
-    assert captured["kwargs"] == {
-        "summary": "my commit",
-        "deleted": ["README.md", "manifest.json"],
-    }
+    assert captured["kwargs"] == {"summary": "my commit"}
+    assert any(call.get("deleted") == ["README.md"] for call in calls)
+    assert any(call.get("deleted") == ["manifest.json"] for call in calls)
 
 
 def test_upload_staged_reports_hub_errors_as_unavailable(

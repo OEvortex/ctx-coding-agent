@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -190,11 +191,13 @@ def upload_staged(
                     )
                 )
             summary = message if len(batches) == 1 else f"{message} ({index}/{len(batches)})"
-            deleted = ["README.md", "manifest.json"] if index == 1 else None
-            hub.commit_files(repo, batch, summary=summary, deleted=deleted)
+            hub.commit_files(repo, batch, summary=summary)
             sent += len(batch)
     except hub.HubError as exc:
         raise UploadUnavailableError(str(exc)) from exc
+    for old in ("README.md", "manifest.json"):
+        with suppress(hub.HubError):
+            hub.commit_files(repo, {}, summary=f"ctx-share: remove {old}", deleted=[old])
     if on_progress is not None:
         on_progress(
             ProgressUpdate(
