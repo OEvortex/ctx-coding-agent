@@ -55,6 +55,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   drawn and which diagram types are supported, so it reaches for them instead
   of ASCII art.
 
+- **`/share` publishes sessions as Hugging Face Agent Traces** — the share
+  commands mount the `share` plugin row in the `base` bundle and read the live
+  runtime model for review. Sessions are read from `ctx.db`, redacted and
+  reviewed, then uploaded as root-level STS-Format JSONL traces (`harness:
+  ctx-agent`) with tool calls, tool results and timestamps in the Hub's native
+  envelope, plus a static README declaring `viewer_mode: traces`,
+  `format:agent-traces` and the `*.jsonl` config. Uploads use `aiohttp`, commit
+  in size-limited batches, and keep incremental bookkeeping in a hidden manifest.
+- **Share reports and progress use boxed cards** — `/share list`, `collect`,
+  `grep` and `upload` render styled `ShareCard` blocks, and long actions show a
+  live `ShareProgress` bar driven by the share pipeline's structured progress
+  events with the footer activity kept in sync.
+
+### Fixed
+- **`/share` commands work and render visible output** — fixed the plugin
+  lookup to use the plugin context and mounted the share row at boot.
+- **Share collect finds stored sessions** — sessions now come from the `ctx.db`
+  session/entry tables instead of the retired legacy JSONL logs.
+- **Share upload no longer fails on Hub transport or binary pushes** — the Hub
+  client speaks `aiohttp`, commits NDJSON in bounded batches, sends inline trace
+  JSONL instead of a binary database, and surfaces Hub error statuses.
+- **Share progress no longer freezes** — the viewport is touched at 20fps while
+  a share action runs so the TUI ticker animates the spinner and elapsed clock.
+
 ### Changed
 - **`run_python` now runs in a persistent CPython VM** — the in-process AST interpreter
   is gone; every program runs as real Python in a long-lived kernel process (full imports,
