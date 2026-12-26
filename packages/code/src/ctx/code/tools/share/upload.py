@@ -163,6 +163,15 @@ def download_remote_manifest(repo: str, workspace: str | Path) -> dict[str, Remo
         if exc.code == 404:
             cache.unlink(missing_ok=True)
             return {}
+        if exc.code in (401, 403) and hub.resolve_token() is None:
+            # A private or not-yet-created dataset reads as 401 without a token;
+            # let the upload step report the missing token instead of planning.
+            cache.unlink(missing_ok=True)
+            return {}
+        if exc.code in (401, 403):
+            raise UploadUnavailableError(
+                f"Hugging Face denied access ({exc.code}) to {repo} — check HF_TOKEN"
+            ) from exc
         raise UploadUnavailableError(f"remote manifest unavailable ({exc.code})") from exc
     except (URLError, hub.HubError):
         cache.unlink(missing_ok=True)

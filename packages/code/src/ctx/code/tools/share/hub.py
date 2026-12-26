@@ -86,7 +86,9 @@ def commit_files(
     """Commit ``path -> bytes`` to a dataset repository in one revision."""
     token = resolve_token()
     if not token:
-        raise HubError("no Hugging Face token found; set HF_TOKEN to upload")
+        raise HubError(
+            "no Hugging Face token found; set HF_TOKEN or run `hf auth login` to upload"
+        )
     payload = {
         "summary": summary,
         "description": description,

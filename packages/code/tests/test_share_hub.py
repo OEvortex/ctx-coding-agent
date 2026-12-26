@@ -152,3 +152,32 @@ def test_download_remote_manifest_handles_missing_and_present(
     monkeypatch.setattr(hub, "download_file", missing)
     assert upload.download_remote_manifest("org/dataset", workspace) == {}
     assert not (workspace / "remote-manifest.jsonl").exists()
+
+
+def test_download_remote_manifest_treats_unauthorized_without_token_as_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(hub, "resolve_token", lambda: None)
+
+    def unauthorized(repo: str, filename: str) -> bytes:
+        raise _http_error(401)
+
+    monkeypatch.setattr(hub, "download_file", unauthorized)
+    assert upload.download_remote_manifest("org/dataset", workspace) == {}
+
+
+def test_download_remote_manifest_names_a_rejected_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setattr(hub, "resolve_token", lambda: "hf_bad")
+
+    def unauthorized(repo: str, filename: str) -> bytes:
+        raise _http_error(401)
+
+    monkeypatch.setattr(hub, "download_file", unauthorized)
+    with pytest.raises(UploadUnavailableError, match="HF_TOKEN"):
+        upload.download_remote_manifest("org/dataset", workspace)
