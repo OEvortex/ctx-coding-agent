@@ -209,8 +209,7 @@ class ShareCommands(CommandSupport):
         self.viewport.touch()
         self._draw()
 
-    @staticmethod
-    def _summary_items(summary: str) -> list[tuple[str, str, str]]:
+    def _summary_items(self, summary: str) -> list[tuple[str, str, str]]:
         items: list[tuple[str, str, str]] = []
         for line in summary.splitlines():
             if not line.strip():
