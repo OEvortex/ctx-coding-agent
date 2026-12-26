@@ -265,6 +265,13 @@ class ShareCommands(CommandSupport):
             self.viewport.touch()
             self._draw()
 
+        async def ticker() -> None:
+            while True:
+                await asyncio.sleep(0.25)
+                self.viewport.touch()
+                self._draw()
+
+        tick_task = asyncio.create_task(ticker())
         try:
             if action == "collect":
                 stats = await service.collect(**live, on_progress=on_progress)
@@ -322,6 +329,9 @@ class ShareCommands(CommandSupport):
         except Exception as exc:  # noqa: BLE001 - a broken command must not kill the app
             self._fail(f"/share {action} failed: {exc}", topic=SHARE_NOTICE_TOPIC)
         finally:
+            tick_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await tick_task
             with suppress(Exception):
                 self.viewport.remove(progress)
             self.viewport.touch()
