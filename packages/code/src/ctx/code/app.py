@@ -3804,6 +3804,9 @@ class VxApp(_CommandBase):
             ]
         frame = transcript + foot
         frame = frame[:rows] if len(frame) > rows else frame + [""] * (rows - len(frame))
+        # Overlays paint over the assembled frame, on blank cells only, so an
+        # overlay never covers the transcript's own text.
+        frame = ext.overlay(self._facts(cols=cols, height=rows), frame)
         self._frame = frame
         cursor = None
         if caret is not None:

@@ -320,10 +320,13 @@ FrameRows = Callable[[Frame], list[str]]
 StatusSegment = Callable[[Frame], str]
 #: ``fn(frame)`` called from the ticker: where a contributor fetches asynchronously.
 Ticker = Callable[[Frame], None]
+#: ``fn(frame, rows) -> rows`` paints over the assembled frame; ``None`` leaves it.
+Overlay = Callable[[Frame, list[str]], list[str] | None]
 
 _FRAME_ROWS: list[FrameRows] = []
 _STATUS_SEGMENTS: list[StatusSegment] = []
 _TICKS: list[Ticker] = []
+_OVERLAYS: list[Overlay] = []
 
 
 def _contribute(table: list[Any], fn: Any, what: str) -> Callable[[], None]:
@@ -353,6 +356,11 @@ def on_status_segment(fn: StatusSegment) -> Callable[[], None]:
 def on_tick(fn: Ticker) -> Callable[[], None]:
     """Be called on every ticker pass, for whatever needs fetching."""
     return _contribute(_TICKS, fn, "ticker")
+
+
+def on_overlay(fn: Overlay) -> Callable[[], None]:
+    """Paint over the whole assembled frame. Return a disposer to stop."""
+    return _contribute(_OVERLAYS, fn, "overlay")
 
 
 def frame_rows(frame: Frame) -> list[str]:
@@ -387,6 +395,20 @@ def tick(frame: Frame) -> None:
             fn(frame)
         except Exception:  # noqa: BLE001
             log.warning("a ticker contributor failed", exc_info=True)
+
+
+def overlay(frame: Frame, rows: list[str]) -> list[str]:
+    """Run the assembled frame past every overlay; ``None`` from one is a skip."""
+    out = rows
+    for fn in list(_OVERLAYS):
+        try:
+            changed = fn(frame, out)
+        except Exception:  # noqa: BLE001
+            log.warning("an overlay contributor failed", exc_info=True)
+            continue
+        if changed is not None:
+            out = list(changed)
+    return out
 
 
 # -- arbitrary targets ----------------------------------------------------
@@ -507,6 +529,7 @@ def dispose_all() -> None:
     _FRAME_ROWS.clear()
     _STATUS_SEGMENTS.clear()
     _TICKS.clear()
+    _OVERLAYS.clear()
     _ACTIVE = False
     _invalidated()
 
@@ -554,6 +577,9 @@ class TuiService:
 
     def tick(self, fn: Ticker) -> Any:
         return on_tick(fn)
+
+    def overlay(self, fn: Overlay) -> Any:
+        return on_overlay(fn)
 
     @property
     def slots(self) -> tuple[str, ...]:
@@ -609,6 +635,7 @@ __all__ = [
     "TUI_ROW_ID",
     "Frame",
     "FrameRows",
+    "Overlay",
     "StatusSegment",
     "Ticker",
     "TuiService",
@@ -623,8 +650,10 @@ __all__ = [
     "iter_seams",
     "observe",
     "on_frame_rows",
+    "on_overlay",
     "on_status_segment",
     "on_tick",
+    "overlay",
     "patch_attr",
     "patches",
     "replace",
