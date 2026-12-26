@@ -121,8 +121,8 @@ def test_upload_staged_commits_every_file_in_the_staging_dir(
     assert captured["repo"] == "org/dataset"
     assert captured["files"] == {"README.md": b"# card", "nested/session.jsonl": b"{}\n"}
     assert captured["kwargs"] == {"summary": "my commit"}
-    assert any(call.get("deleted") == ["README.md"] for call in calls)
     assert any(call.get("deleted") == ["manifest.json"] for call in calls)
+    assert not any(call.get("deleted") == ["README.md"] for call in calls)
 
 
 def test_upload_staged_reports_hub_errors_as_unavailable(
@@ -269,7 +269,10 @@ def test_stage_upload_builds_the_clean_ctx_agent_database(
     assert trace[3]["message"]["content"] == "README.md"
     assert not (staging / "ctx-agent.db").exists()
     assert not (staging / "ctx-agent.db.gz").exists()
-    assert not (staging / "README.md").exists()
+    card = (staging / "README.md").read_text(encoding="utf-8")
+    assert "viewer_mode: traces" in card
+    assert "uv tool install ctx-agent" in card
+    assert str(tmp_path) not in card
     manifest = json.loads((staging / ".share-manifest").read_text())
     assert manifest == [
         {"file": session.name, "source_hash": "sh", "redacted_hash": "rh", "redaction_key": "rk"}

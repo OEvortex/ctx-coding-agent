@@ -145,6 +145,7 @@ def stage_upload(
     (staging / MANIFEST_FILE).write_text(
         json.dumps(manifest_rows, indent=2) + "\n", encoding="utf-8"
     )
+    (staging / "README.md").write_text(_dataset_card(), encoding="utf-8")
     return staging
 
 
@@ -195,7 +196,7 @@ def upload_staged(
             sent += len(batch)
     except hub.HubError as exc:
         raise UploadUnavailableError(str(exc)) from exc
-    for old in ("README.md", "manifest.json"):
+    for old in ("manifest.json",):
         with suppress(hub.HubError):
             hub.commit_files(repo, {}, summary=f"ctx-share: remove {old}", deleted=[old])
     if on_progress is not None:
@@ -252,6 +253,77 @@ def download_remote_manifest(repo: str, workspace: str | Path) -> dict[str, Remo
                 redaction_key=str(row.get("redaction_key", "")),
             )
     return manifest
+
+
+def _dataset_card() -> str:
+    return """---
+pretty_name: ctx-agent session traces
+viewer_mode: traces
+tags:
+- ctx-agent
+- agent-traces
+- coding-agent
+- tool-use
+language:
+- en
+- code
+license: other
+---
+
+# ctx-agent session traces
+
+Redacted coding-agent sessions collected with **ctx-agent**.
+
+## Install ctx-agent
+
+```bash
+uv tool install ctx-agent
+# or: pipx install ctx-agent / pip install ctx-agent
+
+ctx
+```
+
+## Format
+
+Each `.jsonl` file is one session in the Hugging Face Session Trace Simple
+Format (STS):
+
+- a single `session` header line with `"harness": "ctx-agent"`;
+- followed by `message` lines for `user`, `assistant`, and `tool` turns;
+- assistant tool calls use `toolCalls` with `function.name` and
+  `function.arguments`;
+- tool results use role `tool` with `toolCallId`, linking them to the call.
+
+Internal runtime entries — checkpoints, model-switch events, and other
+non-message bookkeeping — are filtered out.
+
+## Redaction and review
+
+Sessions passed three checks before publication:
+
+1. exact-literal secret redaction;
+2. a TruffleHog scan of the redacted output;
+3. an LLM review confirming the session is about the project and fit to
+   publish.
+
+## Loading
+
+```python
+import json
+from pathlib import Path
+
+for path in Path(".").glob("*.jsonl"):
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    header = lines[0]
+    messages = [line["message"] for line in lines if line.get("type") == "message"]
+```
+
+## Limitations
+
+Redaction and review are best-effort. Agent traces can contain code, commands,
+and file paths encountered during a session. Review the dataset contents before
+using it in a sensitive context.
+"""
 
 
 def summarize(plan: UploadPlan) -> str:
