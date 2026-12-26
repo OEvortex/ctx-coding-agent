@@ -600,3 +600,43 @@ class TestShareCommand:
         app = App(Runtime())
         app._handle_share_command("list")
         assert app.seen and "no sessions" in app.seen[0][1]
+
+    @pytest.mark.asyncio
+    async def test_review_uses_the_live_runtime_model(self, tmp_path):
+        from ctx.code.commands.share import ShareCommands
+
+        seen: dict[str, object] = {}
+
+        class Service:
+            async def review(self, **kwargs):
+                seen.update(kwargs)
+                return 1
+
+        class Runtime:
+            def __init__(self):
+                self.provider = object()
+                self.model_provider = "agentastic"
+                self.model = "agentastic:particle"
+                self.thinking_level = "high"
+                self.plugin_ctx = {"share": Service()}
+
+        class App(ShareCommands):
+            def __init__(self, runtime):
+                self.runtime = runtime
+                self.cwd = str(tmp_path)
+                self._activity = ""
+
+            def _ok(self, body, *, topic=""):
+                pass
+
+            def _fail(self, body, *, topic=""):
+                pass
+
+        runtime = Runtime()
+        app = App(runtime)
+        await app._share_async("review")
+
+        assert seen["provider_obj"] is runtime.provider
+        assert seen["provider"] == "agentastic"
+        assert seen["model"] == "agentastic:particle"
+        assert seen["thinking"] == "high"

@@ -201,13 +201,20 @@ class ShareCommands(CommandSupport):
         service = self._share_service()
         if service is None:
             return
+        rt = self.runtime
+        live = {
+            "provider_obj": getattr(rt, "provider", None) if rt is not None else None,
+            "provider": getattr(rt, "model_provider", "") or "",
+            "model": getattr(rt, "model", "") or "",
+            "thinking": getattr(rt, "thinking_level", "") or "",
+        }
         self._activity = f"share {action}…"
         try:
             if action == "collect":
-                stats = await service.collect()
+                stats = await service.collect(**live)
                 self._report("Share collect", [("Result", [(line, "") for line in stats.lines()])])
             elif action == "review":
-                ran = await service.review()
+                ran = await service.review(**live)
                 self._ok(f"reviewed {ran} session(s)", topic=SHARE_NOTICE_TOPIC)
             elif action == "upload":
                 summary = await asyncio.to_thread(service.upload)

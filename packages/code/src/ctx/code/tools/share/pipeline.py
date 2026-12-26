@@ -498,8 +498,8 @@ def _make_provider(options: CollectOptions) -> Any:
         return create_provider(api_type, config)
     except Exception as exc:
         raise ReviewUnavailableError(
-            f"no review provider is configured ({exc}); run `share review` after "
-            "setting a model, or pass --provider/--model"
+            f"no review provider is configured ({exc}); pick a model with /model "
+            "and run /share review again"
         ) from exc
 
 

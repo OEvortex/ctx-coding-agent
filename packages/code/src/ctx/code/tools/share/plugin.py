@@ -70,6 +70,7 @@ class ShareService:
         model: str = "",
         thinking: str = "",
         parallel: int | None = None,
+        provider_obj: Any = None,
     ) -> Any:
         options = CollectOptions(
             workspace=self.config.workspace,
@@ -84,6 +85,7 @@ class ShareService:
             thinking=thinking,
             parallel=self.config.parallel if parallel is None else parallel,
             no_images=self.config.no_images,
+            provider_obj=provider_obj,
         )
         return await collect(options)
 
@@ -96,6 +98,7 @@ class ShareService:
         model: str = "",
         thinking: str = "",
         parallel: int | None = None,
+        provider_obj: Any = None,
     ) -> int:
         options = CollectOptions(
             workspace=self.config.workspace,
@@ -107,6 +110,7 @@ class ShareService:
             thinking=thinking,
             parallel=self.config.parallel if parallel is None else parallel,
             no_images=self.config.no_images,
+            provider_obj=provider_obj,
         )
         return await review_pending(options)
 
