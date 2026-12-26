@@ -20,6 +20,7 @@ from __future__ import annotations
 from .pipeline import (
     CollectOptions,
     CollectStats,
+    SessionSource,
     collect,
     grep_sessions,
     init_workspace,
@@ -82,6 +83,7 @@ __all__ = [
     "Redactor",
     "RemoteEntry",
     "SessionReview",
+    "SessionSource",
     "TruffleReport",
     "UploadPlan",
     "UploadUnavailableError",

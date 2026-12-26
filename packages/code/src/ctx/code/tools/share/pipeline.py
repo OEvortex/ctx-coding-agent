@@ -112,14 +112,60 @@ def init_workspace(
     return config
 
 
-def session_files(cwd: str) -> list[Path]:
-    """Every session file for one project, oldest first."""
+@dataclass
+class SessionSource:
+    """One stored session, with the same ``.name`` a legacy log would carry."""
+
+    name: str
+    entries: list[dict[str, Any]] = field(default_factory=list)
+    origin: str = ""
+
+    def __str__(self) -> str:
+        return self.origin or self.name
+
+
+def serialize_entries(entries: list[dict[str, Any]]) -> str:
+    body = "\n".join(json.dumps(entry, ensure_ascii=False) for entry in entries)
+    return body + "\n" if body else ""
+
+
+def session_files(cwd: str) -> list[SessionSource | Path]:
+    """Every session for one project, oldest first.
+
+    Sessions live in ``ctx.db``; any legacy ``.jsonl`` log that has not been
+    imported yet is read directly so nothing is missed.
+    """
     from ctx.agent.session import Session
+    from ctx.agent.session._legacy import import_legacy_sessions
+    from ctx.core import store
 
     directory = Session.get_sessions_dir(cwd)
     if not directory.is_dir():
         return []
-    return sorted(path for path in directory.iterdir() if path.suffix == ".jsonl")
+    import_legacy_sessions(directory)
+    sources: list[SessionSource | Path] = []
+    seen: set[str] = set()
+    for row in reversed(store.list_sessions(directory.name)):
+        path = str(row["path"])
+        name = Path(path).name
+        sources.append(SessionSource(name=name, entries=store.session_entries(path), origin=path))
+        seen.add(name)
+    for path in sorted(directory.iterdir()):
+        if path.suffix == ".jsonl" and path.name not in seen:
+            sources.append(path)
+    return sources
+
+
+def _source_hash(source: SessionSource | Path) -> str:
+    if isinstance(source, Path):
+        return sha256_file(source)
+    return sha256_text(serialize_entries(source.entries))
+
+
+def _source_entries(source: SessionSource | Path) -> list[dict[str, Any]]:
+    if isinstance(source, Path):
+        return read_entries(source)
+    return list(source.entries)
 
 
 def read_entries(path: Path) -> list[dict[str, Any]]:
@@ -138,10 +184,31 @@ def read_entries(path: Path) -> list[dict[str, Any]]:
     return entries
 
 
+def _entry_rows(source: SessionSource | Path) -> list[tuple[int, dict[str, Any] | None, str]]:
+    if isinstance(source, SessionSource):
+        return [(number, entry, "") for number, entry in enumerate(source.entries, 1)]
+    rows: list[tuple[int, dict[str, Any] | None, str]] = []
+    for number, line in enumerate(
+        source.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+    ):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+            if not isinstance(entry, dict):
+                raise ValueError("expected a JSON object")
+        except (json.JSONDecodeError, ValueError) as exc:
+            rows.append((number, None, str(exc)))
+            continue
+        rows.append((number, entry, ""))
+    return rows
+
+
 def redact_session(
-    source: Path, *, workspace: str, redactor: Redactor
+    source: SessionSource | Path, *, workspace: str, redactor: Redactor
 ) -> tuple[str, int, int, int, bool]:
-    """Redact one session file, writing the output and its audit report.
+    """Redact one session, writing the output and its audit report.
 
     Returns ``(redacted_hash, entry_count, findings, lines_with_findings,
     has_secret_redactions)``.
@@ -159,17 +226,8 @@ def redact_session(
     out_lines: list[str] = []
     report_lines: list[str] = []
 
-    for number, line in enumerate(
-        source.read_text(encoding="utf-8", errors="replace").splitlines(), 1
-    ):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            entry = json.loads(line)
-            if not isinstance(entry, dict):
-                raise ValueError("expected a JSON object")
-        except (json.JSONDecodeError, ValueError) as exc:
+    for number, entry, error in _entry_rows(source):
+        if entry is None:
             report_lines.append(
                 json.dumps(
                     {
@@ -181,7 +239,7 @@ def redact_session(
                                 "jsonPath": "$",
                                 "replacement": "",
                                 "count": 1,
-                                "detail": str(exc),
+                                "detail": error,
                             }
                         ],
                     }
@@ -273,7 +331,7 @@ async def collect(options: CollectOptions) -> CollectStats:
 
     for source in files:
         name = source.name
-        source_hash = sha256_file(source)
+        source_hash = _source_hash(source)
         key = redaction_key(source_hash, secrets_hash, redactor.no_images)
         redacted_path = workspace_path(options.workspace, "redacted", name)
 
@@ -293,7 +351,7 @@ async def collect(options: CollectOptions) -> CollectStats:
             stats.skipped_remote += 1
             continue
 
-        entries = read_entries(source)
+        entries = _source_entries(source)
         denied = matches_deny(name, entries, options.deny)
         if denied:
             stats.denied += 1
@@ -517,6 +575,7 @@ def reject_session(workspace: str, target: str) -> str:
 __all__ = [
     "CollectOptions",
     "CollectStats",
+    "SessionSource",
     "collect",
     "grep_sessions",
     "init_workspace",

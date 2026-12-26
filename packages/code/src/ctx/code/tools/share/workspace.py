@@ -112,7 +112,7 @@ def write_config(workspace: str | Path, config: WorkspaceConfig) -> None:
 def read_config(workspace: str | Path) -> WorkspaceConfig:
     path = workspace_path(workspace, WORKSPACE_CONFIG_FILE)
     if not path.is_file():
-        raise FileNotFoundError(f"missing workspace config: {path} (run `share init` first)")
+        raise FileNotFoundError(f"missing workspace config: {path} (run `/share init` first)")
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"invalid workspace config: {path}")

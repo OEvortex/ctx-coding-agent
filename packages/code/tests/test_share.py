@@ -10,6 +10,7 @@ from ctx.code.tools.share import (
     ChunkVerdict,
     CollectOptions,
     Redactor,
+    SessionSource,
     aggregate,
     build_literal_secrets,
     chunk_transcript,
@@ -26,6 +27,7 @@ from ctx.code.tools.share import (
     reject_session,
     render_transcript,
     save_review,
+    session_files,
 )
 from ctx.code.tools.share.review import SessionReview, review_path
 from ctx.code.tools.share.workspace import LocalEntry, RemoteEntry, save_local_manifest
@@ -181,6 +183,61 @@ class TestRedactSession:
         assert lines == 1
         report = (workspace / "reports" / "session.jsonl.report.jsonl").read_text()
         assert "parse-error" in report
+
+    def test_stored_session_source_redacts_entries(self, tmp_path):
+        source = SessionSource(
+            name="stored.jsonl",
+            entries=[{"type": "message", "text": "key sk-secret-value"}],
+            origin="/home/u/.ctx/sessions/proj/stored.jsonl",
+        )
+        workspace = tmp_path / "ws"
+        redactor = Redactor(build_literal_secrets(tmp_path / "missing", ["sk-secret-value"]))
+
+        digest, count, findings, lines, had_secrets = redact_session(
+            source, workspace=str(workspace), redactor=redactor
+        )
+
+        assert count == 1
+        assert findings == 1
+        assert lines == 1
+        assert had_secrets
+        assert digest.startswith("sha256:")
+        redacted = (workspace / "redacted" / "stored.jsonl").read_text()
+        assert "sk-secret-value" not in redacted
+        assert (workspace / "reports" / "stored.jsonl.report.jsonl").is_file()
+
+    def test_session_files_reads_db_sessions_then_legacy_logs(self, tmp_path, monkeypatch):
+        from ctx.agent.session import Session
+        from ctx.core import store
+
+        sessions_dir = tmp_path / "sessions" / "slug"
+        sessions_dir.mkdir(parents=True)
+        legacy = sessions_dir / "legacy.jsonl"
+        legacy.write_text(json.dumps({"type": "message", "text": "old"}) + "\n")
+        monkeypatch.setattr(
+            Session, "get_sessions_dir", classmethod(lambda cls, cwd: sessions_dir)
+        )
+        monkeypatch.setattr(
+            "ctx.agent.session._legacy.import_legacy_sessions", lambda directory: None
+        )
+        monkeypatch.setattr(
+            store,
+            "list_sessions",
+            lambda slug: [
+                {"path": "/sessions/slug/new.jsonl"},
+                {"path": "/sessions/slug/old.jsonl"},
+            ],
+        )
+        monkeypatch.setattr(
+            store, "session_entries", lambda path: [{"type": "message", "text": path}]
+        )
+
+        found = session_files("/proj")
+
+        assert [source.name for source in found] == ["old.jsonl", "new.jsonl", "legacy.jsonl"]
+        assert isinstance(found[0], SessionSource)
+        assert found[0].entries == [{"type": "message", "text": "/sessions/slug/old.jsonl"}]
+        assert isinstance(found[-1], Path)
 
 
 # -- workspace ------------------------------------------------------------
