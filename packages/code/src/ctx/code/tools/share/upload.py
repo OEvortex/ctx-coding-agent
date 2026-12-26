@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .review import SessionReview, load_review, review_path
+from .review import load_review, review_path
 from .trufflehog import load_report, report_path
 from .workspace import (
     LOCAL_MANIFEST_FILE,
@@ -36,7 +36,7 @@ from .workspace import (
 STAGING_DIR = "_upload_staging"
 
 
-class UploadUnavailable(RuntimeError):
+class UploadUnavailableError(RuntimeError):
     """``huggingface_hub`` is not installed."""
 
 
@@ -106,13 +106,14 @@ def plan_upload(workspace: str | Path, remote: dict[str, RemoteEntry]) -> Upload
 
 
 def _require_hub() -> Any:
+    from importlib import import_module
+
     try:
-        import huggingface_hub  # noqa: PLC0415 - optional dependency
+        return import_module("huggingface_hub")
     except ImportError as exc:  # pragma: no cover - depends on the install
-        raise UploadUnavailable(
+        raise UploadUnavailableError(
             "uploading needs the Hugging Face client: pip install huggingface-hub"
         ) from exc
-    return huggingface_hub
 
 
 def stage_upload(
@@ -162,7 +163,7 @@ def download_remote_manifest(repo: str, workspace: str | Path) -> dict[str, Remo
         path = hub.hf_hub_download(
             repo_id=repo, filename=REMOTE_MANIFEST_FILE, repo_type="dataset"
         )
-    except UploadUnavailable:
+    except UploadUnavailableError:
         raise
     except Exception:  # noqa: BLE001 - a missing manifest is the normal first run
         cache.unlink(missing_ok=True)
@@ -242,7 +243,7 @@ __all__ = [
     "LOCAL_MANIFEST_FILE",
     "STAGING_DIR",
     "UploadPlan",
-    "UploadUnavailable",
+    "UploadUnavailableError",
     "download_remote_manifest",
     "plan_upload",
     "read_config",

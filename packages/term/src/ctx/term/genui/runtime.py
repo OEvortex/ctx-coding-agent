@@ -384,7 +384,7 @@ class GenUI:
                 from ctx.term import clipboard
 
                 clipboard.copy_text(text)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("clipboard copy failed", exc_info=True)
         elif step.name == "OpenUrl":
             url = _str(evaluator.eval(args[0], local, cache)) if args else ""

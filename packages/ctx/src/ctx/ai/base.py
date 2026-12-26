@@ -16,7 +16,7 @@ try:
     from ctx.ai._httpcore_patch import apply_patch as _apply_httpcore_patch
 
     _apply_httpcore_patch()
-except Exception:  # noqa: BLE001
+except Exception:
     logging.getLogger(__name__).debug(
         "httpcore GeneratorExit patch failed to apply", exc_info=True
     )
@@ -208,7 +208,7 @@ class LLMStream(AsyncIterator["StreamPart"]):
                 # the error is otherwise noisy (shown as "an error occurred
                 # during closing of asynchronous generator ...").
                 pass
-            except BaseException:  # noqa: BLE001
+            except BaseException:
                 # Any other close error is non-fatal.
                 log.debug("error closing stream", exc_info=True)
 

@@ -48,7 +48,7 @@ def _output_schema(output_type: Any) -> dict[str, Any] | None:
         return None
     try:
         return output_type.model_json_schema()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("output_type schema generation failed", exc_info=True)
         return None
 
@@ -73,14 +73,14 @@ class AgentOutputSchema:
         try:
             data = json.loads(text)
             return self.output_type.model_validate(data)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("direct output validation failed", exc_info=True)
         # Look for a JSON object inside the text.
         match = re.search(r"\{.*\}", text, re.DOTALL)
         if match:
             try:
                 return self.output_type.model_validate(json.loads(match.group(0)))
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("embedded output validation failed", exc_info=True)
         if self.validate_strict:
             raise ValueError(f"Model output did not match {self.output_type.__name__}: {text!r}")

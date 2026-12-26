@@ -15,7 +15,6 @@ from typing import Any
 
 from .redactor import Redactor
 from .review import (
-    SessionReview,
     compute_review_key,
     deny_hash,
     hash_context_files,
@@ -26,7 +25,7 @@ from .review import (
     save_review,
 )
 from .secrets import build_literal_secrets, compute_secret_hash
-from .trufflehog import TruffleReport, report_path, save_report, scan_files, trufflehog_available
+from .trufflehog import report_path, save_report, scan_files, trufflehog_available
 from .workspace import (
     LocalEntry,
     WorkspaceConfig,
@@ -46,7 +45,7 @@ from .workspace import (
 DEFAULT_CONTEXT_FILES = ("README.md", "AGENTS.md")
 
 
-class ReviewUnavailable(RuntimeError):
+class ReviewUnavailableError(RuntimeError):
     """No review provider is configured, so the LLM stage cannot run."""
 
 
@@ -343,7 +342,7 @@ async def collect(options: CollectOptions) -> CollectStats:
     if review_queue:
         try:
             await review_pending(options, review_queue)
-        except ReviewUnavailable as exc:
+        except ReviewUnavailableError as exc:
             # The deterministic work is already on disk and cached; only the
             # judgment stage is missing, so say so instead of failing the run.
             stats.review_error = str(exc)
@@ -416,19 +415,31 @@ async def review_pending(
 def _make_provider(options: CollectOptions) -> Any:
     """A provider for the review call, from the user's configured model.
 
-    Raises :class:`ReviewUnavailable` when no provider is configured, so the
+    Raises :class:`ReviewUnavailableError` when no provider is configured, so the
     caller can finish the deterministic stages and report the gap instead of
     losing the redaction work to an exception.
     """
     from ctx.agent.runtime import create_provider
     from ctx.ai import get_model, resolve_provider_api_type
+    from ctx.ai.base import ProviderConfig, resolve_api_key
 
     try:
         model = get_model(options.model or "", options.provider or None)
-        api_type = resolve_provider_api_type(options.provider or None)
-        return create_provider(api_type, model)
-    except Exception as exc:  # noqa: BLE001 - any provider failure means "no review"
-        raise ReviewUnavailable(
+        if model is None:
+            raise ValueError("unknown model")
+        api_type = resolve_provider_api_type(model.provider or options.provider or None)
+        key = resolve_api_key(None, base_url=model.base_url, auth_mode="auto")
+        config = ProviderConfig(
+            provider=model.provider,
+            model=model.id,
+            base_url=model.base_url,
+            api_key=key,
+            thinking_level=options.thinking or "high",
+            thinking_level_map=model.thinking_level_map,
+        )
+        return create_provider(api_type, config)
+    except Exception as exc:
+        raise ReviewUnavailableError(
             f"no review provider is configured ({exc}); run `share review` after "
             "setting a model, or pass --provider/--model"
         ) from exc

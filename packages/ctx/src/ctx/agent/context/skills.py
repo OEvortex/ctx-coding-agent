@@ -109,7 +109,7 @@ def _parse_frontmatter(content: str) -> dict[str, Any]:
         parsed = yaml.safe_load(frontmatter_text)
         if isinstance(parsed, dict):
             return {str(key): value for key, value in parsed.items()}
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("skill frontmatter yaml parse failed", exc_info=True)
 
     result: dict[str, Any] = {}
@@ -245,7 +245,7 @@ def _load_skills_from_dir(
             if skill:
                 skills.append(skill)
 
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("skill directory scan failed", exc_info=True)
 
     return LoadSkillsResult(skills=skills, warnings=warnings)
@@ -273,7 +273,7 @@ def _load_skills_recursive(directory: Path, *, max_depth: int = 2) -> LoadSkills
                     skills.append(skill)
                 else:
                     _walk(entry, depth + 1)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("recursive skill walk failed", exc_info=True)
 
     _walk(directory, 0)
@@ -378,7 +378,7 @@ def sync_builtin_skills(package_names: str | list[str] | None = None) -> None:
                         if dst.exists():
                             shutil.rmtree(dst)
                         shutil.copytree(skill_dir, dst)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("bundled skill copy failed", exc_info=True)
 
 
@@ -503,7 +503,7 @@ def load_builtin_cmd_skills(package_names: str | list[str] | None = None) -> Loa
                     ]
                 )
                 all_warnings.extend(result.warnings)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("bundled skills load failed", exc_info=True)
     return LoadSkillsResult(skills=all_skills, warnings=all_warnings)
 

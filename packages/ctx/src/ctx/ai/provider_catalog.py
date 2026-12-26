@@ -146,7 +146,7 @@ def _load_raw_yaml() -> dict:
         data = yaml.safe_load(text)
         if isinstance(data, dict) and "providers" in data:
             return data
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("provider.yaml load via ctx.ai resources failed", exc_info=True)
 
     # 2. Try importlib.resources under legacy ctx.llm
@@ -157,7 +157,7 @@ def _load_raw_yaml() -> dict:
         data = yaml.safe_load(text)
         if isinstance(data, dict) and "providers" in data:
             return data
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("provider.yaml load via ctx.llm resources failed", exc_info=True)
 
     # 3. Try relative to __file__ and sibling/parent dirs
@@ -173,7 +173,7 @@ def _load_raw_yaml() -> dict:
                     data = yaml.safe_load(f)
                 if isinstance(data, dict) and "providers" in data:
                     return data
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("provider.yaml load via %s failed", p, exc_info=True)
 
     return {}
@@ -402,7 +402,7 @@ def detect_provider_from_env() -> ProviderInfo:
 
                 if is_cline_logged_in():
                     return p
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("cline login probe failed", exc_info=True)
         elif slug in ("github-copilot", "copilot"):
             try:
@@ -410,7 +410,7 @@ def detect_provider_from_env() -> ProviderInfo:
 
                 if is_copilot_logged_in():
                     return p
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("copilot login probe failed", exc_info=True)
         elif slug == "codex":
             try:
@@ -418,7 +418,7 @@ def detect_provider_from_env() -> ProviderInfo:
 
                 if is_codex_logged_in():
                     return p
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("codex login probe failed", exc_info=True)
         elif slug == "devin":
             try:
@@ -426,7 +426,7 @@ def detect_provider_from_env() -> ProviderInfo:
 
                 if is_devin_logged_in():
                     return p
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("devin login probe failed", exc_info=True)
         elif slug == "agentastic":
             try:
@@ -434,7 +434,7 @@ def detect_provider_from_env() -> ProviderInfo:
 
                 if is_agentastic_logged_in():
                     return p
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("agentastic login probe failed", exc_info=True)
 
     for slug in order:
@@ -834,7 +834,7 @@ def _unsync_dynamic_provider(slug: str) -> None:
         from ctx.ai.dynamic_models import DYNAMIC_PROVIDERS
 
         DYNAMIC_PROVIDERS.pop(slug, None)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("unsync dynamic provider failed", exc_info=True)
 
 

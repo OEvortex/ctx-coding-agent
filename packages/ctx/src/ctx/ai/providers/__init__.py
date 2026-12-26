@@ -28,7 +28,7 @@ def resolve_provider_api_type(provider: str | None) -> ApiType:
         p = get(provider)
         if p is not None:
             return provider_api_type(p)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("provider slug -> api_type resolution failed", exc_info=True)
     try:
         return ApiType(provider)

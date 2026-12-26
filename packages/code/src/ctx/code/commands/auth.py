@@ -50,7 +50,7 @@ def _logged_in(provider: str, check: Callable[[], bool]) -> bool:
     """
     try:
         return bool(check())
-    except Exception:  # noqa: BLE001
+    except Exception:
         log.debug("%s login check failed", provider, exc_info=True)
         return False
 
@@ -58,7 +58,7 @@ def _logged_in(provider: str, check: Callable[[], bool]) -> bool:
 def _status_label(provider: str) -> str:
     try:
         status = get_provider_status(provider)
-    except Exception:  # noqa: BLE001
+    except Exception:
         log.debug("%s status check failed", provider, exc_info=True)
         return ""
     if status is None:

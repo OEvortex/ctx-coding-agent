@@ -121,7 +121,7 @@ def _default_auth(provider: Any) -> dict[str, str]:
             from ctx.ai.oauth.dynamic import get_dynamic_api_key
 
             key = get_dynamic_api_key(provider.slug)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("dynamic api key lookup failed", exc_info=True)
     if not key and provider.api_key_optional:
         key = "ctx-local"
@@ -199,7 +199,7 @@ def _fetch_json(spec: ModelFetchSpec, provider: Any) -> list[FetchedModel]:
     if spec.normalizer is not None:
         try:
             raw_models = spec.normalizer(raw_models)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("%s model normalize failed", provider.slug, exc_info=True)
     from ctx.ai.model_fetcher import _parse_models
 
@@ -223,7 +223,7 @@ def fetch_models(spec: ModelFetchSpec, provider: Any) -> list[FetchedModel]:
     if spec.fetch is not None:
         try:
             models = spec.fetch(provider)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("Error fetching models for %s", provider.slug, exc_info=True)
             return []
     else:

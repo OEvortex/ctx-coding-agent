@@ -530,7 +530,7 @@ class ModelCommands(CommandSupport):
                 getattr(rt, "thinking_level", None),
                 getattr(rt, "agent_name", None),
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("persist last-selected model failed", exc_info=True)
         self._ok(f"model changed to {model.id} ({model.provider})", topic="model")
         self._refresh_stats(force=True)

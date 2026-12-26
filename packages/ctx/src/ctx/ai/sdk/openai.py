@@ -575,7 +575,7 @@ async def _openai_stream_chunks(
                 from typing import cast as typing_cast
 
                 await typing_cast(Any, stream).close()
-            except BaseException:  # noqa: BLE001
+            except BaseException:
                 logger.debug("error closing stream", exc_info=True)
 
 

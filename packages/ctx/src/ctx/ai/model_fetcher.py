@@ -73,7 +73,7 @@ def _spec_for(provider: Any) -> Any | None:
             mounted = ctx.models.get(provider.slug)
             if mounted is not None:
                 return mounted
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("model fetch registry lookup failed", exc_info=True)
     from ctx.ai.oauth._fetch import builtin_spec
 
@@ -92,7 +92,7 @@ def _resolve_api_key(provider) -> str | None:
         dyn = get_dynamic_api_key(provider.slug)
         if dyn:
             return dyn
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("dynamic api key lookup failed", exc_info=True)
     if provider.api_key_optional:
         return "ctx-local"

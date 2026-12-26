@@ -60,7 +60,7 @@ def _warm_model_catalog() -> None:
         from ctx.ai.models import get_all_models
 
         get_all_models()
-    except Exception:  # noqa: BLE001
+    except Exception:
         log.debug("model catalog warm-up failed", exc_info=True)
 
 
@@ -275,9 +275,7 @@ class ConversationRuntime(_ModelSelection):
         # The todo tool ships in the coding-agent product (ctx-agent); a bare
         # ``ctx`` install simply has no todo list to refresh.
         try:
-            from ctx.code.tools.todo import (
-                register_todo_refresh,  # ty: ignore[missing-module-member]
-            )
+            from ctx.code.tools.todo import register_todo_refresh  # ty: ignore[missing-module-member]
         except ImportError:
             pass
         else:
@@ -619,9 +617,7 @@ class ConversationRuntime(_ModelSelection):
         self._unregister_agent_instance()
 
         try:
-            from ctx.code.tools.todo import (
-                unregister_todo_refresh,  # ty: ignore[missing-module-member]
-            )
+            from ctx.code.tools.todo import unregister_todo_refresh  # ty: ignore[missing-module-member]
         except ImportError:
             pass
         else:
@@ -664,7 +660,7 @@ class ConversationRuntime(_ModelSelection):
             key = str(getattr(session, "id", "") or "") or f"agent-{id(agent)}"
             service.register(agent, owner=self, key=key)
             self._agent_instance_key = key
-        except Exception:  # noqa: BLE001
+        except Exception:
             log.debug("agentInstances registration failed", exc_info=True)
 
     def _unregister_agent_instance(self) -> None:
@@ -676,7 +672,7 @@ class ConversationRuntime(_ModelSelection):
             return
         try:
             service.unregister(key)
-        except Exception:  # noqa: BLE001
+        except Exception:
             log.debug("agentInstances unregister failed", exc_info=True)
 
     def resolve_system_prompt(

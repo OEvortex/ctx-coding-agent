@@ -8,6 +8,7 @@ configure the defaults.
 
 from __future__ import annotations
 
+import builtins
 from typing import Any
 
 from pydantic import BaseModel
@@ -24,7 +25,7 @@ from .pipeline import (
     review_pending,
 )
 from .upload import (
-    UploadUnavailable,
+    UploadUnavailableError,
     download_remote_manifest,
     plan_upload,
     stage_upload,
@@ -60,9 +61,9 @@ class ShareService:
     async def collect(
         self,
         *,
-        secrets: list[str] | None = None,
-        deny: list[str] | None = None,
-        context_files: list[str] | None = None,
+        secrets: builtins.list[str] | None = None,
+        deny: builtins.list[str] | None = None,
+        context_files: builtins.list[str] | None = None,
         force: bool = False,
         session: str = "",
         provider: str = "",
@@ -89,8 +90,8 @@ class ShareService:
     async def review(
         self,
         *,
-        deny: list[str] | None = None,
-        context_files: list[str] | None = None,
+        deny: builtins.list[str] | None = None,
+        context_files: builtins.list[str] | None = None,
         provider: str = "",
         model: str = "",
         thinking: str = "",
@@ -109,10 +110,12 @@ class ShareService:
         )
         return await review_pending(options)
 
-    def list(self, *, uploadable_only: bool = False) -> list[dict[str, Any]]:
+    def list(self, *, uploadable_only: bool = False) -> builtins.list[dict[str, Any]]:
         return list_sessions(self.config.workspace, uploadable_only=uploadable_only)
 
-    def grep(self, pattern: str, *, ignore_case: bool = True) -> list[tuple[str, int, str]]:
+    def grep(
+        self, pattern: str, *, ignore_case: bool = True
+    ) -> builtins.list[tuple[str, int, str]]:
         return grep_sessions(self.config.workspace, pattern, ignore_case=ignore_case)
 
     def reject(self, target: str) -> str:
@@ -171,7 +174,7 @@ __all__ = [
     "PLUGIN",
     "Config",
     "ShareService",
-    "UploadUnavailable",
+    "UploadUnavailableError",
     "contribute_row",
     "contribute_rows",
 ]

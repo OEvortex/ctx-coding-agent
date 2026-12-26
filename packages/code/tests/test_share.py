@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from ctx.code.tools.share import (
     ChunkVerdict,
     CollectOptions,
@@ -27,12 +26,9 @@ from ctx.code.tools.share import (
     reject_session,
     render_transcript,
     save_review,
-    sha256_text,
-    workspace_path,
 )
 from ctx.code.tools.share.review import SessionReview, review_path
 from ctx.code.tools.share.workspace import LocalEntry, RemoteEntry, save_local_manifest
-
 
 # -- secrets --------------------------------------------------------------
 

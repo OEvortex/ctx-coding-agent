@@ -183,7 +183,7 @@ def _env_var_for(provider: str) -> str | None:
         config = DYNAMIC_PROVIDERS.get(provider)
         if config is not None:
             return config.env_var
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("dynamic provider env var lookup failed", exc_info=True)
     from ctx.ai.provider_catalog import get as get_provider_info
 
@@ -211,7 +211,7 @@ def get_dynamic_api_key(provider: str) -> str | None:
             creds = load_codex_credentials()
             if creds is not None and creds.access:
                 return creds.access
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("codex token lookup failed", exc_info=True)
 
     env_var = _env_var_for(provider)
@@ -231,7 +231,7 @@ def get_dynamic_api_key(provider: str) -> str | None:
             token = get_valid_agentastic_token_sync()
             if token:
                 return token
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("agentastic token lookup failed", exc_info=True)
 
     if provider in ("github-copilot", "copilot"):
@@ -244,7 +244,7 @@ def get_dynamic_api_key(provider: str) -> str | None:
             creds = load_credentials()
             if creds is not None and creds.copilot_token:
                 return creds.copilot_token
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("copilot token lookup failed", exc_info=True)
 
     if provider == "cline":
@@ -257,7 +257,7 @@ def get_dynamic_api_key(provider: str) -> str | None:
             creds = load_cline_credentials()
             if creds is not None and creds.access:
                 return creds.access
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("cline token lookup failed", exc_info=True)
 
     if provider == "devin":
@@ -270,7 +270,7 @@ def get_dynamic_api_key(provider: str) -> str | None:
             creds = load_devin_credentials()
             if creds is not None and creds.token:
                 return creds.token
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("devin token lookup failed", exc_info=True)
 
     if provider == "deepai":
@@ -283,7 +283,7 @@ def get_dynamic_api_key(provider: str) -> str | None:
             creds = load_deepai_credentials()
             if creds is not None and creds.api_key:
                 return creds.api_key
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("deepai token lookup failed", exc_info=True)
 
     return None

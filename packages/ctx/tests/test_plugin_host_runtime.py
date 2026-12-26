@@ -8,6 +8,7 @@ from ctx.plugins.errors import RequiredPluginError
 from ctx.plugins.host import PluginHost
 from ctx.plugins.loader import Row
 from ctx.plugins.manifest import Manifest, write_manifest
+from ctx.plugins.plugin import Plugin
 from ctx.plugins.watcher import PluginWatcher, WatchTarget
 
 
@@ -25,7 +26,7 @@ def write_plugin(folder: Path, name: str, *, value: str = "one", required: bool 
     return folder
 
 
-def load_from(folder: Path) -> tuple[str, object]:
+def load_from(folder: Path) -> tuple[str, Plugin]:
     discovery = discover_plugin(folder)
     discovered = discovery.plugins[0]
     return discovered.name, load_plugin(discovered)

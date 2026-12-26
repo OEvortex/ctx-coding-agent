@@ -355,7 +355,7 @@ def discover_anon_key() -> str:
             script_url = urljoin(_SIGNUP_PAGE, path)
             try:
                 script_status, script = _http_request(script_url)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug(
                     "Agentastic signup script fetch failed: %s", script_url, exc_info=True
                 )
@@ -554,7 +554,7 @@ def _get_valid_guest_token_sync() -> str | None:
     if guest is None:
         try:
             return _login_guest_sync().access
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("Agentastic guest login failed", exc_info=True)
             return None
     if not _needs_refresh(guest):

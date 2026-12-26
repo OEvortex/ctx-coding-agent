@@ -132,7 +132,8 @@ def from_spec(
     root = base_url
     if not root and isinstance(servers, list) and servers:
         root = str((servers[0] or {}).get("url") or "")
-    paths = spec.get("paths") if isinstance(spec.get("paths"), dict) else {}
+    raw_paths = spec.get("paths")
+    paths: dict[str, Any] = raw_paths if isinstance(raw_paths, dict) else {}
 
     def make_tool(operation: dict[str, Any], method: str, path: str, name: str) -> BaseTool | None:
         parameters = list(operation.get("parameters") or [])

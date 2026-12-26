@@ -56,7 +56,7 @@ def _is_uv_tool(package: str) -> bool:
             parts = line.strip().split()
             if parts and parts[0].lower() == package.lower():
                 return True
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("uv tool list probe failed", exc_info=True)
     return False
 

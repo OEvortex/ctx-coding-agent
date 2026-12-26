@@ -61,7 +61,7 @@ def _load_context_from_dir(directory: Path) -> ContextFile | None:
             try:
                 content = filepath.read_text(encoding="utf-8")
                 return ContextFile(path=str(filepath), content=content)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("AGENTS.md read failed: %s", filepath, exc_info=True)
     return None
 

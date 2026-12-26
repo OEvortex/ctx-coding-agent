@@ -137,7 +137,7 @@ class OpenAISDKProvider(BaseProvider):
                         if isinstance(obj, dict) and obj.get("type") == "reasoning":
                             metadata.setdefault("reasoning_items", []).append(item.signature)
                             continue
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         logger.debug("encrypted reasoning item parse failed", exc_info=True)
                     # Fallback: treat as generic signature
                     metadata.setdefault("reasoning_items", []).append(item.signature)

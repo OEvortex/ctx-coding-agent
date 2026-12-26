@@ -38,6 +38,7 @@ class CommandSupport:
     _exiting: bool
     _history: list[str]
     _searching: bool
+    _pending_queue: Any
 
     # -- provided by VxApp (declared here for type checking) --------------
 

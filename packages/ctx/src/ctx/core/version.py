@@ -15,7 +15,7 @@ def _get_project_metadata() -> tuple[str, str]:
             data = tomllib.loads(pyproject_path.read_text())
             project = data["project"]
             return project["name"], project["version"]
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("project metadata read failed", exc_info=True)
     return "ctx-sdk", "2.0.3"
 

@@ -47,7 +47,7 @@ from .secrets import LiteralSecret, build_literal_secrets, compute_secret_hash
 from .trufflehog import TruffleReport, load_report, report_path, scan_files, trufflehog_available
 from .upload import (
     UploadPlan,
-    UploadUnavailable,
+    UploadUnavailableError,
     download_remote_manifest,
     plan_upload,
     stage_upload,
@@ -84,7 +84,7 @@ __all__ = [
     "SessionReview",
     "TruffleReport",
     "UploadPlan",
-    "UploadUnavailable",
+    "UploadUnavailableError",
     "WorkspaceConfig",
     "aggregate",
     "build_literal_secrets",

@@ -187,6 +187,8 @@ def test_the_shell_page_is_where_a_running_job_shows():
     REGISTRY._next = 1
     app._open_shell()
     app._draw(force=True)
+    assert app.shell_page is not None
+    assert app.shell_page.board is not None
     assert [job.id for job in app.shell_page.board.view.jobs] == ["j1"]
     assert "npm run dev" in "\n".join(plain(app.shell_page.frame))
 

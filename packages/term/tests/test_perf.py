@@ -24,17 +24,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from benchmarks import corpus  # noqa: E402
-from ctx.term import (  # noqa: E402
-    ansi,
-    canvas,
-    chrome,
-    diff,
-    genui,
-    latex,
-    markdown,
-    table,
-    viewport,
-)
+from ctx.term import ansi, canvas, chrome, diff, genui, latex, markdown, table, viewport  # noqa: E402
 
 COLS = 100
 

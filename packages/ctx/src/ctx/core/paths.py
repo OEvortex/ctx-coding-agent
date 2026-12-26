@@ -30,7 +30,7 @@ def get_config_dir() -> Path:
         h = Path.home()
         if str(h) not in ("", "/"):
             return h / f".{CONFIG_DIR_NAME}"
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("home-based config dir lookup failed", exc_info=True)
     # Try pwd database (works even when HOME is unset).
     try:
@@ -39,7 +39,7 @@ def get_config_dir() -> Path:
         pw_dir = pwd.getpwuid(os.getuid()).pw_dir
         if pw_dir and pw_dir != "/":
             return Path(pw_dir) / f".{CONFIG_DIR_NAME}"
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("pwd-based config dir lookup failed", exc_info=True)
     # Last resort: use current directory's `.ctx` so we don't silently
     # write to `/.ctx` and lose data.
@@ -56,7 +56,7 @@ def get_agents_dir() -> Path:
         h = Path.home()
         if str(h) not in ("", "/"):
             return h / ".agents"
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("home-based agents dir lookup failed", exc_info=True)
     try:
         import pwd
@@ -64,7 +64,7 @@ def get_agents_dir() -> Path:
         pw_dir = pwd.getpwuid(os.getuid()).pw_dir
         if pw_dir and pw_dir != "/":
             return Path(pw_dir) / ".agents"
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("pwd-based agents dir lookup failed", exc_info=True)
     return Path.cwd() / ".agents"
 
@@ -75,6 +75,6 @@ def shorten_path(path: str) -> str:
         home = str(Path.home())
         if path.startswith(home):
             return "~" + path[len(home) :]
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("shorten_path failed", exc_info=True)
     return path

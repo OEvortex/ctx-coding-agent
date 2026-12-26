@@ -323,7 +323,7 @@ def _parse_manual_input(input_text: str) -> tuple[str | None, str | None]:
         if parsed.scheme and parsed.netloc:
             query = parse_qs(parsed.query)
             return (query.get("code") or [None])[0], (query.get("state") or [None])[0]
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("manual code URL parse failed", exc_info=True)
 
     if "code=" in text:
