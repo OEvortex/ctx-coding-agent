@@ -202,13 +202,9 @@ def boot_plugin_graph(argv_args: argparse.Namespace, *, cwd: str) -> None:
     # what keeps a profile on disk a name list rather than a copy of vx's rows.
     from ctx.code.tools.reduce import plugin as reduce_plugin
     from ctx.code.tui import ext as tui_ext
-    from ctx.code.tui import holidays as holidays_plugin
     from ctx.plugins import boot as boot_plugins
 
     tui_ext.contribute_rows()
-    # Seasonal flair: the snow row is inert outside December, but composing it
-    # once here is what makes the profile on disk stay a name list.
-    holidays_plugin.contribute_rows()
     # The reduce row lands in ``base`` so headless runs mount it too; it makes the
     # reduction engine addressable as ``ctx.reduce`` and applies profile config.
     reduce_plugin.contribute_rows()
