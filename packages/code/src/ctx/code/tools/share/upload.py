@@ -13,6 +13,7 @@ authenticates the commit.
 
 from __future__ import annotations
 
+import gzip
 import json
 import shutil
 from collections.abc import Callable
@@ -154,6 +155,10 @@ def stage_upload(
         manifest=[entry for entry in sorted(updated.values(), key=lambda e: e.file)],
         on_progress=on_progress,
     )
+    archive = staging / f"{DATASET_DB}.gz"
+    with open(staging / DATASET_DB, "rb") as source, gzip.open(archive, "wb") as target:
+        shutil.copyfileobj(source, target)
+    (staging / DATASET_DB).unlink(missing_ok=True)
     (staging / "README.md").write_text(
         _dataset_card(repo=repo, cwd=cwd, plan=plan), encoding="utf-8"
     )
@@ -176,22 +181,41 @@ def upload_staged(
         if path.is_file():
             files[path.relative_to(root).as_posix()] = path.read_bytes()
     message = commit_message or "ctx-share: upload approved sessions"
-    if on_progress is not None:
-        on_progress(
-            ProgressUpdate(
-                action="upload",
-                total=len(files),
-                detail=f"uploading {len(files)} file(s) to {repo}…",
-            )
-        )
+    batches: list[dict[str, bytes]] = []
+    current: dict[str, bytes] = {}
+    size = 0
+    limit = 2_000_000
+    for name, data in files.items():
+        if current and size + len(data) > limit:
+            batches.append(current)
+            current = {}
+            size = 0
+        current[name] = data
+        size += len(data)
+    if current or not batches:
+        batches.append(current)
+    total_files = len(files)
+    sent = 0
     try:
-        hub.commit_files(repo, files, summary=message)
+        for index, batch in enumerate(batches, 1):
+            if on_progress is not None:
+                on_progress(
+                    ProgressUpdate(
+                        action="upload",
+                        current=sent,
+                        total=total_files,
+                        detail=f"uploading batch {index}/{len(batches)} to {repo}…",
+                    )
+                )
+            summary = message if len(batches) == 1 else f"{message} ({index}/{len(batches)})"
+            hub.commit_files(repo, batch, summary=summary)
+            sent += len(batch)
     except hub.HubError as exc:
         raise UploadUnavailableError(str(exc)) from exc
     if on_progress is not None:
         on_progress(
             ProgressUpdate(
-                action="upload", current=len(files), total=len(files), detail="commit complete"
+                action="upload", current=total_files, total=total_files, detail="commit complete"
             )
         )
 
@@ -210,7 +234,7 @@ def download_remote_manifest(repo: str, workspace: str | Path) -> dict[str, Remo
         workspace_path(workspace, "remote-manifest.jsonl").unlink(missing_ok=True)
 
     try:
-        data = hub.download_file(repo, DATASET_DB)
+        data = hub.download_file(repo, f"{DATASET_DB}.gz")
     except HTTPError as exc:
         if exc.code == 404:
             clear_cache()
@@ -228,7 +252,10 @@ def download_remote_manifest(repo: str, workspace: str | Path) -> dict[str, Remo
     except (URLError, hub.HubError):
         clear_cache()
         return {}
-    cache.write_bytes(data)
+    try:
+        cache.write_bytes(gzip.decompress(data))
+    except OSError as exc:
+        raise UploadUnavailableError(f"remote dataset is not a gzip db ({exc})") from exc
     manifest: dict[str, RemoteEntry] = {}
     for row in read_manifest(cache):
         manifest[row["file"]] = RemoteEntry(
@@ -270,7 +297,8 @@ def _dataset_card(*, repo: str, cwd: str, plan: UploadPlan) -> str:
         "Hub Agent Traces viewer.",
         "",
         "The same sessions are also available in the SQLite database "
-        f"`{DATASET_DB}`, with clean `sessions` and `messages` tables for training.",
+        f"`{DATASET_DB}.gz` (`gunzip` it first), with clean `sessions` and "
+        "`messages` tables for training.",
         "",
         "## Schema",
         "",

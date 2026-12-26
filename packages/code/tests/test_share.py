@@ -716,3 +716,31 @@ class TestShareCommand:
         assert viewport.blocks == []
         assert app._activity == ""
         assert app.seen == [("ok", "reviewed 2 session(s)")]
+
+    def test_share_menu_is_filterable(self, tmp_path):
+        from ctx.code.commands.share import ShareCommands
+
+        class Config:
+            workspace = str(tmp_path)
+
+        class Service:
+            def __init__(self):
+                self.config = Config()
+
+        class Runtime:
+            def __init__(self):
+                self.plugin_ctx = {"share": Service()}
+
+        class App(ShareCommands):
+            def __init__(self, runtime):
+                self.runtime = runtime
+                self.cwd = str(tmp_path)
+                self.menu: dict[str, object] = {}
+
+            def _open_menu(self, items, **kwargs):
+                self.menu = {"items": items, **kwargs}
+
+        app = App(Runtime())
+        app._handle_share_command("")
+        assert app.menu["filterable"] is True
+        assert app.menu["noun"] == "Share"

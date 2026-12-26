@@ -69,7 +69,10 @@ class ShareCommands(CommandSupport):
             for value, label, detail in SHARE_ACTIONS
         ]
         self._open_menu(
-            items, noun="Share", on_select=lambda item: self._on_share_pick(item.value or "")
+            items,
+            noun="Share",
+            on_select=lambda item: self._on_share_pick(item.value or ""),
+            filterable=True,
         )
 
     def _on_share_pick(self, action: str) -> None:

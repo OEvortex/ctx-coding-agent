@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import json
 import sqlite3
 import urllib.error
@@ -148,7 +149,7 @@ def test_download_remote_manifest_handles_missing_and_present(
     conn.execute("INSERT INTO _manifest VALUES('a.jsonl', 's', 'r', 'k')")
     conn.commit()
     conn.close()
-    payload = db.read_bytes()
+    payload = gzip.compress(db.read_bytes())
 
     monkeypatch.setattr(hub, "download_file", lambda repo, filename: payload)
     remote = upload.download_remote_manifest("org/dataset", workspace)
@@ -273,8 +274,10 @@ def test_stage_upload_builds_the_clean_ctx_agent_database(
     assert trace[3]["message"]["role"] == "tool"
     assert trace[3]["message"]["toolCallId"] == "call_1"
     assert trace[3]["message"]["content"] == "README.md"
-    db = staging / "ctx-agent.db"
-    assert db.is_file()
+    archive = staging / "ctx-agent.db.gz"
+    assert archive.is_file()
+    db = tmp_path / "roundtrip.db"
+    db.write_bytes(gzip.decompress(archive.read_bytes()))
     conn = sqlite3.connect(db)
     sessions = conn.execute("SELECT id, model, provider, message_count FROM sessions").fetchall()
     meta = dict(conn.execute("SELECT k, v FROM meta").fetchall())
