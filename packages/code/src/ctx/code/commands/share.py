@@ -103,7 +103,7 @@ class ShareCommands(CommandSupport):
     def _share_service(self) -> Any:
         """The mounted service, or ``None`` when the plugin row is not composed."""
         rt = self.runtime
-        context = getattr(rt, "context", None) if rt is not None else None
+        context = getattr(rt, "plugin_ctx", None) if rt is not None else None
         service = context.get("share") if context is not None else None
         if service is None:
             self._warn(

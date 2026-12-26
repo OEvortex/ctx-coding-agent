@@ -519,3 +519,27 @@ class TestCollect:
         assert first.processed == 1
         assert second.reused == 1
         assert second.processed == 0
+
+
+class TestShareCommand:
+    def test_list_reads_the_service_from_the_plugin_context(self, tmp_path):
+        from ctx.code.commands.share import ShareCommands
+        from ctx.code.tools.share.plugin import Config, ShareService
+
+        class Runtime:
+            def __init__(self):
+                self.context = object()
+                self.plugin_ctx = {"share": ShareService(Config(workspace=str(tmp_path / "ws")))}
+
+        class App(ShareCommands):
+            def __init__(self, runtime):
+                self.runtime = runtime
+                self.cwd = str(tmp_path)
+                self.seen: list[tuple[str, str]] = []
+
+            def _notice(self, body, *, topic="", tone="information", detail=""):
+                self.seen.append((tone, body))
+
+        app = App(Runtime())
+        app._handle_share_command("list")
+        assert app.seen and "no sessions" in app.seen[0][1]

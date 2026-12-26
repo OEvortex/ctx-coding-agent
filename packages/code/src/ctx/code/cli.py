@@ -214,6 +214,7 @@ def boot_plugin_graph(argv_args: argparse.Namespace, *, cwd: str) -> None:
     # it. Added to the ``tui`` bundle before the profile is composed, which is
     # what keeps a profile on disk a name list rather than a copy of vx's rows.
     from ctx.code.tools.reduce import plugin as reduce_plugin
+    from ctx.code.tools.share import plugin as share_plugin
     from ctx.code.tui import ext as tui_ext
     from ctx.plugins import boot as boot_plugins
 
@@ -221,6 +222,9 @@ def boot_plugin_graph(argv_args: argparse.Namespace, *, cwd: str) -> None:
     # The reduce row lands in ``base`` so headless runs mount it too; it makes the
     # reduction engine addressable as ``ctx.reduce`` and applies profile config.
     reduce_plugin.contribute_rows()
+    # The share row lands in ``base`` so ``ctx.share`` is mounted for ``/share``
+    # without a profile edit; its config supplies the pipeline defaults.
+    share_plugin.contribute_rows()
     try:
         boot_plugins(argv_args.profile, argv_args.plugin_patches, cwd=cwd)
     except Exception as exc:
