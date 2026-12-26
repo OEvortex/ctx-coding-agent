@@ -128,11 +128,18 @@ _TOOLS: dict[str, tuple[str, ...]] = {
         r'| "," "\"budget\":" uint | "," "\"depth\":" uint',
     ),
     # `code` is free-form on purpose; the envelope still rules out the
-    # string-versus-boolean slips and a timeout written as a string.
+    # string-versus-boolean slips and a timeout written as a string. A named cell can
+    # also be re-run or deleted without re-sending its code.
     "run_python": (
-        r'start: "{" "\"code\":" str rp_opt* "}"',
+        r'start: "{" rp_body "}"',
+        r'rp_body: "\"code\":" str rp_opt* | "\"run_cell\":" str rp_opt* '
+        r'| "\"delete_cell\":" str rp_opt*',
         r'rp_opt: "," "\"commentary\":" str | "," "\"timeout_s\":" num '
-        r'| "," "\"reset\":" bool',
+        r'| "," "\"code\":" str | "," "\"reset\":" rp_reset | "," "\"cell\":" str '
+        r'| "," "\"run_cell\":" str | "," "\"delete_cell\":" str '
+        r'| "," "\"structured\":" bool | "," "\"packages\":" rp_str_list',
+        r"rp_reset: bool | rp_str_list",
+        r'rp_str_list: "[" str ("," str)* "]"',
     ),
     # Flat option lists on purpose: `add` needing a `brief` is a cross-field
     # rule for code. What the grammar fixes is the enum spellings and the types.

@@ -308,11 +308,10 @@ class ShellBoard:
         return f"{self._state_style(status)}{word.upper()} {count}{ansi.RESET}"
 
     def _card(self, job: JobView, width: int, chosen: bool, *, compact: bool) -> list[str]:
-        """One row per job, drawn the way the sidebar's Terminals list draws one.
+        """One row per job: the glyph says how it went, the right edge how long.
 
-        ``● python · count defs per file    1.2s`` and a chevron -- the glyph says how it went,
-        the right edge says how long and that it opens: the same row you would click in
-        the sidebar, so the page and the panel teach the same gesture.
+        ``● python · count defs per file    1.2s`` and a chevron: the right edge says
+        the row opens, so the page teaches the same gesture the drawer answers.
         """
         t = theme.current()
         bar = f"{t.swarm.accent}▌{ansi.RESET}" if chosen else " "
@@ -448,8 +447,8 @@ class ShellBoard:
                 job = ordered[min(self.selected, len(ordered) - 1)]
                 self.open_job = job.id
                 self.focus = "roster"
-                # The sidebar's terminal is a drawer over the frame; the page hands the
-                # same drawer the same job, so ⏎ opens one run exactly as a click does.
+                # A terminal is a drawer over the frame; the page hands it the job,
+                # so ⏎ opens one run exactly as a click does.
                 return f"open:{job.id}"
             return "redraw"
         if name == "f":

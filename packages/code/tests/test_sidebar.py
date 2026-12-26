@@ -1,4 +1,4 @@
-"""The sidebar: the plan and the terminals, real data, and the frame around it."""
+"""The sidebar: the plan and the stats, real data, and the frame around it."""
 
 import asyncio
 import time
@@ -6,16 +6,10 @@ from typing import cast
 
 import pytest
 from ctx.code import prefs
-from ctx.code.app import (
-    _MIN_TRANSCRIPT_COLS,
-    _RULE_GAP,
-    _TERMINAL_LINGER_SECONDS,
-    VxApp,
-    _job_rows,
-)
+from ctx.code.app import _MIN_TRANSCRIPT_COLS, _RULE_GAP, VxApp
 from ctx.code.jobs import REGISTRY, Job
 from ctx.code.tui import blocks
-from ctx.code.tui.sidebar import JobRow, Sidebar, Stats, Todo, sidebar_cols
+from ctx.code.tui.sidebar import Sidebar, Stats, Todo, sidebar_cols
 from ctx.core.events import ToolResultEvent
 from ctx.protocol.types import TextContent, ToolResultMessage
 from ctx.term import ansi
@@ -85,15 +79,9 @@ def give_plan(app: VxApp, *todos: Todo) -> VxApp:
     return app
 
 
-def give_jobs(app: VxApp, *rows: JobRow) -> VxApp:
-    app._sidebar.jobs = list(rows)
-    app._show_sidebar = True
-    return app
-
-
 def has_panel(app: VxApp) -> bool:
     app._draw(force=True)
-    return any(("PLAN" in row or "TERMINALS" in row) for row in plain(app._frame))
+    return any("PLAN" in row for row in plain(app._frame))
 
 
 # -- layout ----------------------------------------------------------------
@@ -106,14 +94,14 @@ def test_the_panel_never_takes_more_than_a_quarter_of_the_width():
 
 
 def test_a_small_terminal_gets_no_panel_at_all():
-    # A canvas narrower than a diff hunk, or shorter than both sections.
+    # A canvas narrower than a diff hunk, or shorter than the plan needs.
     assert sidebar_cols(90, 26) == 0
     assert sidebar_cols(100, 16) == 0
     assert sidebar_cols(92, 20) == sidebar_cols(92, 20) > 0
 
 
 def test_the_panel_fills_exactly_the_height_it_is_given():
-    panel = Sidebar([Todo("read it", "done")], [JobRow("j1", "npm run dev", label="3s")])
+    panel = Sidebar([Todo("read it", "done")])
     for height in (3, 4, 7, 12, 30):
         assert len(panel.rows(30, height)) == height
     assert len(Sidebar().rows(30, 5)) == 5
@@ -121,14 +109,12 @@ def test_the_panel_fills_exactly_the_height_it_is_given():
 
 def test_no_row_is_wider_than_the_panel():
     todos = [Todo("a step " * 12, "active"), Todo("another step", "done")]
-    jobs = [JobRow("j1", "npm run dev --host 0.0.0.0 " * 2, "running", "12s")]
     for width in (12, 18, 24, 30, 61):
         for height in range(3, 40):
             for todos_open in (True, False):
-                for jobs_open in (True, False):
-                    panel = Sidebar(todos, jobs, todos_open, jobs_open)
-                    for row in panel.rows(width, height):
-                        assert ansi.width(row) <= max(width, 0), (width, height, row)
+                panel = Sidebar(todos, todos_open=todos_open)
+                for row in panel.rows(width, height):
+                    assert ansi.width(row) <= max(width, 0), (width, height, row)
 
 
 # -- the plan --------------------------------------------------------------
@@ -168,86 +154,41 @@ def test_a_long_plan_says_how_much_is_cut_not_that_it_ended():
     assert "12" not in text.split("more…")[0].splitlines()[-1]
 
 
-# -- the terminals ---------------------------------------------------------
+# -- the terminals live in the shell page, not the panel ------------------
 
 
-def test_the_terminals_header_counts_running_out_of_total():
-    panel = Sidebar(
-        [Todo("read", "active")],
-        [
-            JobRow("j1", "npm run dev", "running", "12s"),
-            JobRow("j2", "uv run pytest -q", "done", "4s"),
-            JobRow("j3", "make release", "failed", "2 · 11s"),
-        ],
-    )
-    rows = plain(panel.rows(30, 20))
-    assert "1/3" in "\n".join(rows)
-    assert "TERMINALS" in "\n".join(rows)
-
-
-def test_every_terminal_row_is_openable():
-    panel = Sidebar(
-        [], [JobRow("j1", "npm run dev", "running", "12s"), JobRow("j2", "pytest", "done", "4s")]
-    )
-    panel.rows(30, 20)
-    assert sorted(panel.job_hits.values()) == ["j1", "j2"]
-    for row in plain(panel.rows(30, 20)):
-        if "npm run dev" in row or "pytest" in row:
-            assert row.rstrip().endswith("›")
-
-
-def test_a_folded_section_keeps_its_header_only():
-    panel = Sidebar([], [JobRow("j1", "npm run dev", "running", "12s")], jobs_open=False)
-    rows = plain(panel.rows(30, 20))
-    assert any("▸ TERMINALS" in row for row in rows)
-    assert "npm run dev" not in "\n".join(rows)
-
-
-def test_finished_jobs_show_how_they_ended():
-    panel = Sidebar(
-        [],
-        [JobRow("j3", "make release", "failed", "2 · 11s"), JobRow("j1", "dev", "running", "9s")],
-    )
-    text = "\n".join(plain(panel.rows(30, 16)))
-    assert "2 · 11s" in text
-    assert "✕" in text
-    assert "●" in text
-
-
-def test_the_registry_is_what_the_panel_draws():
-    REGISTRY.jobs["j1"] = Job(id="j1", command="npm run dev", proc=None, group=None)
-    REGISTRY._next = 1
-    assert [row.id for row in _job_rows()] == ["j1"]
-    assert _job_rows()[0].status == "running"
-
-
-def test_the_panel_lists_only_running_tasks():
-    # An old finished task is not drawn beside the running ones.
-    REGISTRY.jobs["j1"] = Job(id="j1", command="npm run dev", proc=None, group=None)
-    REGISTRY.jobs["j2"] = Job(id="j2", command="uv run pytest -q", proc=None, group=None)
-    REGISTRY.jobs["j2"].status = "done"
-    REGISTRY.jobs["j2"].ended = time.monotonic() - 100
-    REGISTRY._next = 2
-    assert [row.id for row in _job_rows()] == ["j1"]
-
-
-def test_a_finished_task_lingers_then_drops():
+def test_the_panel_never_draws_a_terminals_section():
     app = make_app(100, 26)
     REGISTRY.jobs["j1"] = Job(id="j1", command="npm run dev", proc=None, group=None)
     REGISTRY._next = 1
-    assert not has_panel(app)  # a running job alone never opens the panel
+    give_plan(app, Todo("read", "active"))
+    app._draw(force=True)
+    text = "\n".join(plain(app._frame))
+    assert "PLAN" in text
+    assert "TERMINALS" not in text
+    assert "npm run dev" not in text
+
+
+def test_a_running_job_does_not_open_or_show_in_the_panel():
+    app = make_app(100, 26)
+    REGISTRY.jobs["j1"] = Job(id="j1", command="npm run dev", proc=None, group=None)
+    REGISTRY._next = 1
+    assert not has_panel(app)
     app._handle_key("alt+t")
-    assert has_panel(app)  # running: it shows in Terminals
-    # Finished just now: it lingers so its final state is readable.
-    REGISTRY.jobs["j1"].status = "done"
-    REGISTRY.jobs["j1"].ended = time.monotonic()
     app._draw(force=True)
-    assert "TERMINALS" in "\n".join(plain(app._frame))
-    # Past the linger window it drops, and the section hides -- the panel stays.
-    REGISTRY.jobs["j1"].ended = time.monotonic() - _TERMINAL_LINGER_SECONDS - 1
+    text = "\n".join(plain(app._frame))
+    assert "TERMINALS" not in text
+    assert "npm run dev" not in text
+
+
+def test_the_shell_page_is_where_a_running_job_shows():
+    app = make_app(100, 26)
+    REGISTRY.jobs["j1"] = Job(id="j1", command="npm run dev", proc=None, group=None)
+    REGISTRY._next = 1
+    app._open_shell()
     app._draw(force=True)
-    assert app._show_sidebar is True
-    assert "TERMINALS" not in "\n".join(plain(app._frame))
+    assert [job.id for job in app.shell_page.board.view.jobs] == ["j1"]
+    assert "npm run dev" in "\n".join(plain(app.shell_page.frame))
 
 
 def test_the_panel_opens_only_on_alt_t():
@@ -292,11 +233,10 @@ def test_ctrl_t_no_longer_touches_the_panel():
 def test_ctrl_g_closes_both_sections():
     app = make_app(100, 26)
     app._sidebar.todos = [Todo("read", "active")]
-    app._sidebar.jobs = [JobRow("j1", "dev", "running", "2s")]
     app._handle_key("ctrl+g")
-    assert not app._sidebar.todos_open and not app._sidebar.jobs_open
+    assert not app._sidebar.todos_open and not app._sidebar.stats_open
     app._handle_key("ctrl+g")
-    assert app._sidebar.todos_open and app._sidebar.jobs_open
+    assert app._sidebar.todos_open and app._sidebar.stats_open
 
 
 def test_alt_t_hides_and_restores_the_whole_panel():
@@ -342,34 +282,6 @@ def test_a_fresh_session_draws_no_panel():
 def sidebar_x(app: VxApp) -> int:
     # First column of the panel's content: past the gap and the rule.
     return app._side_main + _RULE_GAP + 3
-
-
-def test_clicking_a_terminal_row_opens_its_drawer():
-    app = make_app(100, 26)
-    REGISTRY.jobs["j1"] = Job(id="j1", command="npm run dev", proc=None, group=None)
-    REGISTRY._next = 1
-    give_jobs(app, JobRow("j1", "npm run dev", "running", "2s"))
-    app._draw(force=True)
-    row = next(iter(app._sidebar.job_hits))
-    app._mouse_key(f"mouse:left:{sidebar_x(app)}:{row + 1}")
-    assert app._terminal is not None
-    assert app._terminal.job is REGISTRY.jobs["j1"]
-
-
-def test_clicking_a_terminal_row_is_not_swallowed_by_the_menu(monkeypatch):
-    app = make_app(100, 26)
-    REGISTRY.jobs["j1"] = Job(id="j1", command="npm run dev", proc=None, group=None)
-    REGISTRY._next = 1
-    give_jobs(app, JobRow("j1", "npm run dev", "running", "2s"))
-    app._draw(force=True)
-    row = next(iter(app._sidebar.job_hits))
-    app._menu = {"kind": "test"}
-    monkeypatch.setattr(app, "_menu_key", lambda _key: None)
-
-    app._handle_key(f"mouse:left:{sidebar_x(app)}:{row + 1}")
-
-    assert app._terminal is not None
-    assert app._terminal.job is REGISTRY.jobs["j1"]
 
 
 def test_clicking_the_section_header_folds_it():
@@ -456,7 +368,9 @@ def test_a_started_job_does_not_open_the_panel():
     REGISTRY._next = 1
     assert not has_panel(app)
     app._handle_key("alt+t")
-    assert has_panel(app)
+    app._draw(force=True)
+    assert app._show_sidebar  # the panel opens, but the job is not in it
+    assert "TERMINALS" not in "\n".join(plain(app._frame))
 
 
 def test_a_replayed_session_gets_its_plan_back():
@@ -492,26 +406,29 @@ def test_folded_sections_come_back_folded():
     give_plan(make_app(100, 26), Todo("read", "active"))._handle_key("ctrl+g")
     fresh = make_app(100, 26)
     assert not fresh._sidebar.todos_open
-    assert not fresh._sidebar.jobs_open
+    assert not fresh._sidebar.stats_open
     fresh._sidebar.todos = [Todo("read", "active")]
     assert fresh._sidebar.rows(30, 10)[0].find("PLAN") >= 0
 
 
-def test_a_prefs_file_from_before_the_terminals_keeps_its_fold():
-    write_raw_prefs('{"sidebar_files_open": false}')
-    _plan, jobs_open, _stats = prefs.sidebar_folds()
-    assert jobs_open is False
-
-
 def test_fold_preferences_survive_a_corrupt_file():
     write_raw_prefs("{not json")
-    assert prefs.sidebar_folds() == (True, True, True)
+    assert prefs.sidebar_folds() == (True, True)
     assert make_app(100, 26)._show_sidebar is False
 
 
 def test_a_non_boolean_fold_pref_falls_back_to_the_default():
     write_raw_prefs('{"sidebar_plan_open": "yes"}')
-    assert prefs.sidebar_folds() == (True, True, True)
+    assert prefs.sidebar_folds() == (True, True)
+
+
+def test_a_stale_terminals_fold_is_dropped():
+    # The panel has no terminals section any more, so its fold is nobody's.
+    write_raw_prefs('{"sidebar_files_open": false, "sidebar_jobs_open": false}')
+    assert prefs.sidebar_folds() == (True, True)
+    prefs.set_sidebar_folds(True, True)
+    assert prefs.sidebar_folds() == (True, True)
+    assert "sidebar_jobs_open" not in prefs._read()
 
 
 # -- scrolling beside the panel ---------------------------------------------
@@ -628,8 +545,8 @@ def test_live_stats_do_not_open_the_panel():
 
 
 def test_stats_fold_preference_round_trips():
-    prefs.set_sidebar_folds(True, False, False)
-    assert prefs.sidebar_folds() == (True, False, False)
+    prefs.set_sidebar_folds(True, False)
+    assert prefs.sidebar_folds() == (True, False)
 
 
 # -- queued prompts and steering -------------------------------------------

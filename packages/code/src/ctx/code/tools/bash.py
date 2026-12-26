@@ -426,6 +426,11 @@ class BashTool(BaseTool):
         # person is watching -- instead of making them copy a jN out of `list`.
         target = params.target()
         job = REGISTRY.get(target) if target else REGISTRY.latest_running()
+        if job is not None and job.transient:
+            return self._fail(
+                f"Task “{job.id}” is a foreground run shown on the shell page, not a task; "
+                'use bash(action="list") for the running ones.'
+            )
         if job is None:
             if target:
                 return self._unknown_target(target)
@@ -437,7 +442,9 @@ class BashTool(BaseTool):
     def _list(self) -> ToolResult:
         from ctx.code.jobs import REGISTRY
 
-        jobs = REGISTRY.all()
+        # A transient row (a foreground run) is on the shell page, not a task the
+        # model owns: listing it would make the same call answer differently.
+        jobs = [job for job in REGISTRY.all() if not job.transient]
         if not jobs:
             msg = "No running tasks."
             return ToolResult(success=True, result=msg, ui_summary="no tasks")
@@ -451,7 +458,7 @@ class BashTool(BaseTool):
     def _unknown_target(self, target: str) -> ToolResult:
         from ctx.code.jobs import REGISTRY
 
-        known = ", ".join(job.id for job in REGISTRY.all())
+        known = ", ".join(job.id for job in REGISTRY.all() if not job.transient)
         return self._fail(
             f'No task “{target}”; known: {known or "none"}. Use bash(action="list").'
         )
@@ -578,7 +585,13 @@ class BashTool(BaseTool):
             )
         result = _exit_block(exit_code, body)
         NOTICES.discard(job.id, FINISHED)
-        REGISTRY.forget(job)
+        # The command finished inside the wait window, so it is not a task: it
+        # stays on the shell page as history, like a wait_ms=0 run.
+        from ctx.code.live import FOREGROUND_OWNER, KEEP_FOREGROUND, _prune_owner
+
+        job.transient = True
+        job.owner = FOREGROUND_OWNER
+        _prune_owner(FOREGROUND_OWNER, KEEP_FOREGROUND)
         return ToolResult(
             success=exit_code == 0,
             result=self._with_notices(result),
@@ -610,14 +623,34 @@ class BashTool(BaseTool):
     ) -> ToolResult:
         """Foreground (``wait_ms=0``) runs in the persistent shell when one is
         available; ``CTX_BASH_PERSISTENT=0`` or no shell falls back to a
-        fresh process per call."""
-        if _persistent_enabled() and find_shell() is not None:
-            return await self._run_foreground_persistent(
-                params, cancel_event=cancel_event, on_output=on_output
+        fresh process per call. Either way the run gets a row on the shell page."""
+        from ctx.code.live import ForegroundRun
+
+        if not params.command.strip():
+            return self._fail("Command cannot be empty")
+        run = ForegroundRun(params.commentary.strip() or params.command, cancel_event)
+
+        def _feed(text: str) -> None:
+            # The page's row sees every delta the real consumer sees.
+            run.feed(text)
+            if on_output is not None:
+                on_output(text)
+
+        def _settle(exit_code: int | None, cancelled: bool = False) -> None:
+            run.finish(exit_code, cancelled=cancelled)
+
+        try:
+            if _persistent_enabled() and find_shell() is not None:
+                return await self._run_foreground_persistent(
+                    params, cancel_event=cancel_event, on_output=_feed, on_exit=_settle
+                )
+            return await self._run_foreground_fresh(
+                params, cancel_event=cancel_event, on_output=_feed, on_exit=_settle
             )
-        return await self._run_foreground_fresh(
-            params, cancel_event=cancel_event, on_output=on_output
-        )
+        finally:
+            # Every way out closes the row: one left running would sit on the
+            # page claiming work that is already over.
+            run.finish(None)
 
     async def _run_foreground_persistent(
         self,
@@ -625,6 +658,7 @@ class BashTool(BaseTool):
         *,
         cancel_event: asyncio.Event | None,
         on_output: Callable[[str], None] | None,
+        on_exit: Callable[[int | None, bool], None] | None = None,
     ) -> ToolResult:
         if not params.command.strip():
             return self._fail("Command cannot be empty")
@@ -648,6 +682,8 @@ class BashTool(BaseTool):
             return self._fail(f"Error running command: {e}")
 
         if result.cancelled:
+            if on_exit is not None:
+                on_exit(None, True)
             return ToolResult(
                 success=False,
                 result="Command aborted",
@@ -670,6 +706,8 @@ class BashTool(BaseTool):
             result.duration_ms,
         )
         result_text = _exit_block(result.exit_code, body)
+        if on_exit is not None:
+            on_exit(result.exit_code, False)
         return ToolResult(
             success=result.exit_code == 0,
             result=self._with_notices(result_text),
@@ -682,6 +720,7 @@ class BashTool(BaseTool):
         *,
         cancel_event: asyncio.Event | None,
         on_output: Callable[[str], None] | None,
+        on_exit: Callable[[int | None, bool], None] | None = None,
     ) -> ToolResult:
         if not params.command.strip():
             return self._fail("Command cannot be empty")
@@ -782,6 +821,8 @@ class BashTool(BaseTool):
                     await _cancel_all(pending)
                     await _kill_process_tree(proc, group)
                     await _drain_comm(comm_task)
+                    if on_exit is not None:
+                        on_exit(None, True)
                     return ToolResult(
                         success=False,
                         result="Command aborted",
@@ -808,6 +849,8 @@ class BashTool(BaseTool):
             note(params.command, kind, len(full_output), len(reduced), proc.returncode or 0, 0.0)
 
             result_text = _exit_block(proc.returncode, body)
+            if on_exit is not None:
+                on_exit(proc.returncode, False)
 
             return ToolResult(
                 success=proc.returncode == 0,

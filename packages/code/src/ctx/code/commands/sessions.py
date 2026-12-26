@@ -259,16 +259,20 @@ class SessionCommands(CommandSupport):
             result = await rt.compact_now(instructions or None, on_progress=_on_progress)
         except Exception as exc:  # noqa: BLE001
             self._finish_compaction(aborted=True, reason=str(exc), card=card)
-            return
+        else:
+            self._finish_compaction(
+                before=result.tokens_before,
+                after=result.tokens_after,
+                summary=result.summary,
+                card=card,
+            )
         finally:
             self._activity = ""
-        self._finish_compaction(
-            before=result.tokens_before,
-            after=result.tokens_after,
-            summary=result.summary,
-            card=card,
-        )
         self._refresh_stats(force=True)
+        if self._pending_queue:
+            self._enqueue_or_run(self._pending_queue.popleft())
+        else:
+            self._queue_open = False
 
     # -- /export and /copy -----------------------------------------------
 

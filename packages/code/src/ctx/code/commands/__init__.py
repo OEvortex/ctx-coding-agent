@@ -26,6 +26,7 @@ from ctx.code.commands.dream import DreamCommands
 from ctx.code.commands.models import ModelCommands
 from ctx.code.commands.sessions import SessionCommands
 from ctx.code.commands.settings import SettingsCommands
+from ctx.code.commands.share import ShareCommands
 from ctx.code.commands.system import SystemCommands
 from ctx.code.tui import blocks, footer
 
@@ -58,6 +59,7 @@ SLASH_COMMANDS: list[tuple[str, str, str]] = [
     ("/skills", "list the loaded skills", "Workspace"),
     ("/tools", "list the available tools", "Workspace"),
     ("/dream", "review recent sessions to tighten AGENTS.md and skills", "Workspace"),
+    ("/share", "publish redacted sessions to a Hugging Face dataset", "Workspace"),
     ("/reload", "reload config and tools", "System"),
     ("/update", "update vx to the latest release", "System"),
     ("/quit", "exit vx", "General"),
@@ -144,6 +146,7 @@ class CommandsMixin(
     AuthCommands,
     SystemCommands,
     DreamCommands,
+    ShareCommands,
     CommandSupport,
 ):
     """``/command`` handling for the vx app."""
@@ -180,6 +183,7 @@ class CommandsMixin(
             "attach": lambda: self._handle_attach_command(args),
             "compact": lambda: self._handle_compact_command(args),
             "dream": lambda: self._handle_dream_command(args),
+            "share": lambda: self._handle_share_command(args),
             "session": self._handle_session_command,
             "usage": self._handle_usage_command,
             "export": self._handle_export_command,

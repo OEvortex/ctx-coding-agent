@@ -178,8 +178,11 @@ exclusion with a subagent task belongs here once that flag lands: as two bodies,
 `code` and `subagent_task` cannot appear in the same object.
 
 ```lark
-start: "{" "\"code\":" str rp_opt* "}"
-rp_opt: "," "\"commentary\":" str | "," "\"timeout_s\":" num | "," "\"reset\":" bool
+start: "{" rp_body "}"
+rp_body: "\"code\":" str rp_opt* | "\"run_cell\":" str rp_opt* | "\"delete_cell\":" str rp_opt*
+rp_opt: "," "\"commentary\":" str | "," "\"timeout_s\":" num | "," "\"code\":" str | "," "\"reset\":" rp_reset | "," "\"cell\":" str | "," "\"run_cell\":" str | "," "\"delete_cell\":" str | "," "\"structured\":" bool | "," "\"packages\":" rp_str_list
+rp_reset: bool | rp_str_list
+rp_str_list: "[" str ("," str)* "]"
 ```
 
 ## 11. `swarm` and `board`

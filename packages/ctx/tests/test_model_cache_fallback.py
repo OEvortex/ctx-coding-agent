@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 
 import pytest
-from ctx.ai import dynamic_models, model_fetcher
+from ctx.ai import dynamic_models, model_cache, model_fetcher
 from ctx.ai import models as models_mod
 from ctx.ai.model_fetcher import get_fetched_models
 from ctx.ai.provider_catalog import get as get_provider
@@ -30,7 +30,7 @@ def fake_store(monkeypatch, tmp_path):
         "put_catalog",
         lambda name, payload, fetched_at=None, conn=None: rows.__setitem__(name, payload),
     )
-    monkeypatch.setattr(model_fetcher, "_cache_path", lambda slug: tmp_path / f"{slug}.json")
+    monkeypatch.setattr(model_cache, "_cache_path", lambda slug: tmp_path / f"{slug}.json")
     for memo in (model_fetcher._MODELS_CACHE, model_fetcher._LITE_CACHE, model_fetcher._IDS_CACHE):
         memo.clear()
     yield rows

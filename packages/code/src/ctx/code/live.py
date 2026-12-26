@@ -12,11 +12,13 @@ registry they already read.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import time
 from collections.abc import Callable
 from typing import Any
 
-from ctx.code.jobs import REGISTRY, Job
+from ctx.code.jobs import REGISTRY, Job, _shell_code
 
 #: The gutter the program is printed with, so its lines read as a cell rather than output.
 GUTTER = " │ "
@@ -24,6 +26,63 @@ GUTTER = " │ "
 #: Finished traces kept in the roster. A session that runs fifty programs should not push
 #: its background commands off the page with them.
 KEEP_FINISHED = 10
+
+#: The same budget for finished foreground commands: they are the page's history, not tasks.
+KEEP_FOREGROUND = 10
+
+#: The owner a foreground ``bash`` row carries; background jobs leave theirs empty.
+FOREGROUND_OWNER = "bash"
+
+
+def _prune_owner(owner: str, keep: int) -> None:
+    """Forget the oldest finished rows of one owner, newest kept."""
+    finished = [job for job in REGISTRY.all() if job.owner == owner and job.status != "running"]
+    for job in finished[:-keep] if len(finished) > keep else ():
+        REGISTRY.forget(job)
+
+
+class ForegroundRun:
+    """A foreground ``bash`` run as a transient job, so the shell page can watch it.
+
+    The command is not a background task: nothing can be polled through it, fed to it
+    or signalled, so its row is display only. Stopping it from the page goes through
+    the run's own cancel event.
+    """
+
+    def __init__(self, command: str, cancel_event: asyncio.Event | None = None) -> None:
+        job_id = REGISTRY.new_id()
+        self.job = Job(
+            id=job_id,
+            command=command,
+            proc=None,
+            group=None,
+            owner=FOREGROUND_OWNER,
+            transient=True,
+        )
+        # Nothing here can be signalled: the page's `k` aborts the run through the
+        # same event the turn's cancel uses.
+        self.job.stop_hook = cancel_event.set if cancel_event is not None else None
+        REGISTRY.jobs[job_id] = self.job
+        _prune_owner(FOREGROUND_OWNER, KEEP_FOREGROUND)
+
+    def feed(self, text: str) -> None:
+        self.job.write("out", text)
+
+    def finish(self, exit_code: int | None, *, cancelled: bool = False) -> None:
+        """Close the row. A row the page already stopped keeps its own ending."""
+        job = self.job
+        job.flush()
+        if job.status != "running":
+            return
+        with contextlib.suppress(Exception):
+            job.exit_code = _shell_code(exit_code)
+        job.status = "stopped" if cancelled else ("done" if job.exit_code == 0 else "failed")
+        if cancelled and job.exit_code is None:
+            job.exit_code = 143
+        job.ended = time.monotonic()
+        job.drained.set()
+        job.settled.set()
+        _prune_owner(FOREGROUND_OWNER, KEEP_FOREGROUND)
 
 
 def _short(text: str, width: int = 96) -> str:
@@ -58,11 +117,7 @@ class RunTrace:
     @staticmethod
     def _prune() -> None:
         """Forget the oldest finished traces, so the roster stays about work in flight."""
-        finished = [
-            job for job in REGISTRY.all() if job.owner == "run_python" and job.status != "running"
-        ]
-        for job in finished[:-KEEP_FINISHED] if len(finished) > KEEP_FINISHED else ():
-            REGISTRY.forget(job)
+        _prune_owner("run_python", KEEP_FINISHED)
 
     # -- what the tool calls ---------------------------------------------------
 
@@ -126,4 +181,4 @@ class RunTrace:
         self._prune()
 
 
-__all__ = ["GUTTER", "RunTrace"]
+__all__ = ["FOREGROUND_OWNER", "GUTTER", "KEEP_FOREGROUND", "ForegroundRun", "RunTrace"]

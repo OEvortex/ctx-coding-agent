@@ -34,6 +34,8 @@ class Plugin:
     inject: tuple[str, ...] = ()
     config: type[Any] | None = None
     meta: Mapping[str, Any] = field(default_factory=dict)
+    #: A required plugin failing to mount fails the whole composition.
+    required: bool = False
 
     def __repr__(self) -> str:  # pragma: no cover - diagnostics only
         inject = "".join(f",{k}" for k in self.inject)
@@ -45,12 +47,20 @@ def plugin(
     *,
     inject: tuple[str, ...] | list[str] = (),
     config: type[Any] | None = None,
+    required: bool = False,
     **meta: Any,
 ) -> Any:
     """Decorator turning a function into a :class:`Plugin`."""
 
     def decorator(fn: ApplyFn) -> Plugin:
-        return Plugin(name=name, apply=fn, inject=tuple(inject), config=config, meta=dict(meta))
+        return Plugin(
+            name=name,
+            apply=fn,
+            inject=tuple(inject),
+            config=config,
+            meta=dict(meta),
+            required=required,
+        )
 
     return decorator
 
@@ -82,6 +92,7 @@ def as_plugin(obj: Any) -> Plugin:
             apply=obj.start,
             inject=tuple(obj.inject),
             config=obj.Config,
+            required=bool(getattr(obj, "required", False)),
         )
     if isinstance(obj, type) and issubclass(obj, Service):
         return as_plugin(obj())
@@ -90,12 +101,24 @@ def as_plugin(obj: Any) -> Plugin:
         name = getattr(obj, "name", None) or getattr(obj, "__name__", None) or "plugin"
         inject = getattr(obj, "inject", ()) or ()
         config = getattr(obj, "Config", None) or getattr(obj, "config", None)
-        return Plugin(name=str(name), apply=apply, inject=tuple(inject), config=config)
+        return Plugin(
+            name=str(name),
+            apply=apply,
+            inject=tuple(inject),
+            config=config,
+            required=bool(getattr(obj, "required", False)),
+        )
     if callable(obj):
         name = getattr(obj, "__name__", "plugin")
         inject = getattr(obj, "inject", ()) or ()
         config = getattr(obj, "Config", None) or getattr(obj, "config", None)
-        return Plugin(name=str(name), apply=obj, inject=tuple(inject), config=config)
+        return Plugin(
+            name=str(name),
+            apply=obj,
+            inject=tuple(inject),
+            config=config,
+            required=bool(getattr(obj, "required", False)),
+        )
     raise TypeError(f"{obj!r} is not a plugin: it has no apply and is not callable")
 
 

@@ -407,7 +407,11 @@ class ApprovalView:
                 f"  {t.dim_style}Reason:{ansi.RESET} {ansi.clip_ellipsis(self.reason, cols - 11)}"
             )
         if self.target:
-            rows.append(f"  {ansi.clip_ellipsis(self.target, cols - 2)}")
+            # Package plans are multi-line; wrap each line instead of letting a
+            # newline inside one clipped row corrupt the panel.
+            for raw in self.target.splitlines() or [""]:
+                for line in ansi.wrap(raw, max(1, cols - 2)) or [""]:
+                    rows.append(f"  {ansi.clip(line, max(1, cols - 2))}")
         for index, choice in enumerate(self.choices):
             marker = "❯ " if index == self.selected else "  "
             if index == self.selected:

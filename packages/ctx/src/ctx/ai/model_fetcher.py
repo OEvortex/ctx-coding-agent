@@ -1,16 +1,14 @@
 """Auto-fetch model lists from provider /models endpoints.
 
-.. deprecated::
-    ``ai.model_fetcher`` is retained for backward compatibility but its
-    logic duplicates :mod:`ai.dynamic_models`. New code should use
-    :mod:`ai.dynamic_models` and :func:`ai.provider_catalog.get_all_catalog_models`
-    instead. The module will be removed once the provider catalog no longer
-    reads its legacy cache format; until then it remains a thin shim that
-    shares the same cache directory as :mod:`ai.dynamic_models`.
-
 When a provider has ``fetch_models: true`` in provider.yaml, this module
-can fetch ``<base_url>/models``, parse the response, and cache the result
-to ``~/.ctx/models/<provider>.json`` with a configurable TTL.
+fetches ``<base_url>/models`` (or whatever a provider-specific fetcher does),
+parses the response, and caches it under ``~/.ctx/models/<provider>.json``.
+
+This module is a thin dispatcher: the provider-specific auth, request shape
+and parsing live in ``ctx.ai.oauth.<provider>:MODEL_FETCH_SPEC``, where the
+spec is built through ``_fetch.model()`` and registers itself. What stays here
+is what is genuinely shared — the cache read/write, the parse step, the model lookups the
+catalog uses, and the limit enrichment.
 
 Fetching is opt-in: call ``refresh_provider_models(slug)`` or
 ``refresh_all_provider_models()`` to trigger a fetch. The catalog
@@ -19,163 +17,67 @@ only reads from cache, never blocks on network I/O.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-import time
 from contextlib import suppress
-from dataclasses import asdict, dataclass
-from pathlib import Path
 from typing import Any
 
+from ctx.ai.model_cache import (
+    _IDS_CACHE,
+    _LITE_CACHE,
+    _MODELS_CACHE,
+    CACHE_DIR,
+    DEFAULT_COOLDOWN,
+    FetchedModel,
+    _cache_path,
+    _get_cache_dir,
+    _read_cache,
+    _write_cache,
+)
 from ctx.ai.models import ApiType, Model, invalidate_all_models_cache
+
+# Re-exported for backwards compatibility: these moved to ctx.ai.model_cache
+# so the plugin layer can import the type without importing this dispatcher.
+__all__ = [
+    "CACHE_DIR",
+    "DEFAULT_COOLDOWN",
+    "_IDS_CACHE",
+    "_LITE_CACHE",
+    "_MODELS_CACHE",
+    "FetchedModel",
+    "_cache_path",
+    "_get_cache_dir",
+    "_read_cache",
+    "_write_cache",
+    "fetched_ids",
+    "get_fetched_models",
+    "refresh_all_provider_models",
+    "refresh_provider_models",
+]
 
 logger = logging.getLogger(__name__)
 
 
-CACHE_DIR = "models"
-DEFAULT_COOLDOWN = 60  # minutes
+def _spec_for(provider: Any) -> Any | None:
+    """The ``ModelFetchSpec`` for ``provider``: a mounted override, else its own.
 
-#: provider slug -> models built from its cached fetch, in this process.
-_MODELS_CACHE: dict[str, list[Model]] = {}
-
-#: Same, but without resolving token limits (names/metadata only).
-_LITE_CACHE: dict[str, list[Model]] = {}
-
-
-@dataclass
-class FetchedModel:
-    id: str
-    name: str
-    context_length: int = 0
-    max_output_tokens: int = 0
-    supports_images: bool = False
-    api_model_id: str = ""
-    supports_thinking: bool = False
-    thinking_level_map: dict[str, str | None] | None = None
-    is_free: bool = False
-    hidden: bool = False
-    # Per-model endpoint override (a provider's multi-route gateway). Empty =
-    # use the provider-level base_url.
-    base_url: str = ""
-    # Per-model transport override (e.g. "openai-responses"). Empty = use the
-    # provider's api type.
-    api: str = ""
-
-
-def _get_cache_dir() -> Path:
-    from ctx.core.paths import get_config_dir
-
-    env = os.environ.get("CTX_MODELS_CACHE_DIR")
-    return Path(env) if env else get_config_dir() / CACHE_DIR
-
-
-def _cache_path(provider_slug: str) -> Path:
-    return _get_cache_dir() / f"{provider_slug}.json"
-
-
-def _cached_entry_api(entry: dict[str, Any]) -> str:
-    """Per-model transport override from a cached entry.
-
-    Caches written before per-model overrides existed have no top-level
-    ``api``; the provider's raw catalog entry still carries it, so fall back to
-    that instead of silently sending such a model down the default transport.
+    A composition can register its own spec on ``ctx.models``, which wins for
+    that composition. Otherwise the provider's oauth module owns it through
+    ``_fetch.model()``, and :func:`builtin_spec` imports that module on demand.
     """
-    value = entry.get("api")
-    if not value:
-        raw = entry.get("raw")
-        if isinstance(raw, dict):
-            value = raw.get("api") or raw.get("endpoint_type")
-    return str(value).strip().lower() if isinstance(value, str) else ""
-
-
-def _read_cache(provider_slug: str, *, check_cooldown: bool = False) -> list[FetchedModel] | None:
-    from ctx.core import store
-
-    data: dict | None = None
     try:
-        data = store.get_catalog(f"fetch:{provider_slug}")
+        from ctx.plugins.bootstrap import active_context
+
+        ctx = active_context()
+        if ctx is not None and "models" in ctx:
+            mounted = ctx.models.get(provider.slug)
+            if mounted is not None:
+                return mounted
     except Exception:  # noqa: BLE001
-        data = None
-    from_fallback = False
-    if data is None:
-        # Refreshes land in the dynamic: row first (the dynamic fetcher speaks
-        # gateways the legacy one cannot, e.g. kilo's banner headers). Its
-        # entries parse through the same shape below, so fall back to it
-        # before the legacy JSON files.
-        try:
-            data = store.get_catalog(f"dynamic:{provider_slug}")
-        except Exception:  # noqa: BLE001
-            data = None
-        from_fallback = data is not None
-    if data is None:
-        # One-time migration from the per-provider JSON files this used to
-        # write; the row is the store now and the file is only a fallback.
-        try:
-            data = json.loads(_cache_path(provider_slug).read_text(encoding="utf-8"))
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
-            return None
-        from_fallback = True
-    if from_fallback:
-        with suppress(Exception):
-            store.put_catalog(f"fetch:{provider_slug}", data)
+        logger.debug("model fetch registry lookup failed", exc_info=True)
+    from ctx.ai.oauth._fetch import builtin_spec
 
-    if check_cooldown:
-        fetched_at = data.get("fetched_at", 0)
-        cooldown = data.get("cooldown_minutes", DEFAULT_COOLDOWN) * 60
-        if time.time() - fetched_at > cooldown:
-            return None
-
-    models = []
-    for entry in data.get("models", []):
-        if not isinstance(entry, dict) or not entry.get("id"):
-            continue
-        ctx = entry.get("context_length")
-        if ctx is None:
-            ctx = entry.get("context_window", 0)
-        max_out = entry.get("max_output_tokens")
-        if max_out is None:
-            max_out = entry.get("max_tokens", 0)
-
-        models.append(
-            FetchedModel(
-                id=str(entry["id"]),
-                name=str(entry.get("name", entry["id"])),
-                context_length=int(ctx) if ctx else 0,
-                max_output_tokens=int(max_out) if max_out else 0,
-                supports_images=bool(entry.get("supports_images", False)),
-                api_model_id=str(entry.get("api_model_id", "")),
-                supports_thinking=bool(entry.get("supports_thinking", False)),
-                thinking_level_map=entry.get("thinking_level_map"),
-                is_free=bool(entry.get("is_free", False)),
-                hidden=bool(entry.get("hidden", False)),
-                base_url=str(entry.get("base_url", "")),
-                api=_cached_entry_api(entry),
-            )
-        )
-    return models
-
-
-def _write_cache(provider_slug: str, models: list[FetchedModel], cooldown_minutes: int) -> None:
-    from ctx.core import store
-
-    _MODELS_CACHE.pop(provider_slug, None)
-    _LITE_CACHE.pop(provider_slug, None)
-    _IDS_CACHE.pop(provider_slug, None)
-    # A fetch landing here (devin/sync paths) must not leave the
-    # whole-catalog memo in ctx.ai.models serving the pre-fetch list.
-    invalidate_all_models_cache()
-    try:
-        store.put_catalog(
-            f"fetch:{provider_slug}",
-            {
-                "fetched_at": time.time(),
-                "cooldown_minutes": cooldown_minutes,
-                "models": [asdict(m) for m in models],
-            },
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Failed to write model cache for %s: %s", provider_slug, exc)
+    return builtin_spec(provider.slug)
 
 
 def _resolve_api_key(provider) -> str | None:
@@ -336,143 +238,29 @@ def _parse_models(
     return models
 
 
-def _raw_model_list(payload: Any) -> list[dict[str, Any]]:
-    if isinstance(payload, list):
-        return [m for m in payload if isinstance(m, dict)]
-    if isinstance(payload, dict):
-        for key in ("data", "models", "results"):
-            val = payload.get(key)
-            if isinstance(val, list):
-                return [m for m in val if isinstance(m, dict)]
-    return []
-
-
-def _fetch_devin_models(provider) -> list[FetchedModel]:
-    """Fetch Devin models via the Connect-RPC ``GetCascadeModelConfigs`` call."""
-    try:
-        from ctx.ai.oauth.devin import list_devin_models
-
-        async def _run():
-            return await list_devin_models()
-
-        import asyncio
-
-        raw = asyncio.run(_run())
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("Error fetching devin models: %s", exc)
-        return []
-    models = [
-        FetchedModel(
-            id=m["id"],
-            name=m.get("name") or m["id"],
-            max_output_tokens=int(m.get("max_tokens") or 0),
-            context_length=int(m.get("context_length") or 0),
-            supports_images=bool(m.get("supports_images")),
-            supports_thinking=bool(m.get("supports_thinking")),
-            thinking_level_map=m.get("thinking_level_map"),
-        )
-        for m in raw
-        if m.get("id")
-    ]
-    _write_cache(provider.slug, models, provider.model_parser.cooldown_minutes)
-    return models
-
-
 def _fetch_models_sync(provider) -> list[FetchedModel]:
-    """Fetch models from a provider's /models endpoint (sync, with network)."""
-    if provider.slug == "devin":
-        return _fetch_devin_models(provider)
-    if not provider.fetch_models or not provider.base_url:
+    """Fetch models through the provider's spec (sync, with network).
+
+    The spec owns the request shape: either a generic ``/models`` GET with the
+    provider's auth headers plus optional normalizer, or a custom fetcher that
+    returns :class:`FetchedModel` objects directly (devin, codex).
+    """
+    if not provider.fetch_models:
         return []
+    spec = _spec_for(provider)
+    if spec is None:
+        if not provider.base_url:
+            return []
+        from ctx.ai.oauth._fetch import ModelFetchSpec
 
-    api_key = _resolve_api_key(provider)
-    base = provider.base_url.rstrip("/")
-    url = f"{base}{provider.models_endpoint}"
+        spec = ModelFetchSpec(slug=provider.slug)
+    from ctx.ai.oauth._fetch import fetch_models
 
-    headers = {"Accept": "application/json", **getattr(provider, "headers", {})}
-    if api_key and api_key != "ctx-local":
-        if provider.slug == "deepai":
-            headers["Api-Key"] = api_key
-            try:
-                from ctx.ai.oauth.deepai import (
-                    LANE_VERSION,
-                    build_headers,
-                    load_deepai_credentials,
-                )
-
-                creds = load_deepai_credentials()
-                if creds:
-                    lane = build_headers(creds, lane_version=LANE_VERSION)
-                    for k in (
-                        "X-DeepAI-Code-Theos",
-                        "X-DeepAI-Code-Machine",
-                        "X-DeepAI-Code-Instance",
-                    ):
-                        if k in lane:
-                            headers[k] = lane[k]
-            except Exception:  # noqa: BLE001
-                logger.debug("lane header build failed", exc_info=True)
-        else:
-            headers["Authorization"] = f"Bearer {api_key}"
-
-    # This fetcher is synchronous and is called from sync-only code paths, so an
-    # async HTTP client cannot be used here without a running event loop. Use the
-    # stdlib urllib for this single GET instead of pulling in a sync HTTP stack.
-    from urllib.parse import urlsplit, urlunsplit
-    from urllib.request import Request, urlopen
-
-    try:
-        # The old client collapsed dot segments in URLs (e.g. the freepi endpoint
-        # "/v1/../client-version" -> "/client-version"); urllib does not, so do it
-        # here to keep the request path identical.
-        parts = urlsplit(url)
-        path = parts.path
-        if ".." in path:
-            from posixpath import normpath
-
-            path = normpath(path)
-        request = Request(
-            urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment)),
-            # Avoid gzip/deflate payloads: unlike the old client, urllib does not
-            # transparently decompress response bodies.
-            headers={**headers, "Accept-Encoding": "identity"},
-        )
-        with urlopen(request, timeout=10.0) as resp:
-            if resp.status >= 400:
-                logger.debug("Failed to fetch models for %s: %s", provider.slug, resp.status)
-                return []
-            payload = json.loads(resp.read().decode("utf-8"))
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("Error fetching models for %s: %s", provider.slug, exc)
-        return []
-
-    raw_models = _raw_model_list(payload)
-    if not raw_models:
-        return []
-    if provider.slug == "deepai":
-        try:
-            from ctx.ai.dynamic_models import _normalize_deepai_models
-
-            raw_models = _normalize_deepai_models(raw_models)
-        except Exception:  # noqa: BLE001
-            logger.debug("deepai model normalize failed", exc_info=True)
-    elif provider.slug == "agentastic":
-        try:
-            from ctx.ai.oauth.agentastic import normalize_agentastic_models
-
-            raw_models = normalize_agentastic_models(raw_models)
-        except Exception:  # noqa: BLE001
-            logger.debug("agentastic model normalize failed", exc_info=True)
-
-    models = _parse_models(raw_models, provider.model_parser, provider_slug=provider.slug)
-    cooldown = provider.model_parser.cooldown_minutes
-    _write_cache(provider.slug, models, cooldown)
-    return models
+    return fetch_models(spec, provider)
 
 
 def refresh_provider_models(slug: str) -> int:
     """Force-refresh a single provider's model cache. Returns model count."""
-    from ctx.ai.models import invalidate_all_models_cache
     from ctx.ai.provider_catalog import get
 
     invalidate_all_models_cache()
@@ -491,7 +279,6 @@ def refresh_all_provider_models(provider_slugs: list[str] | None = None) -> dict
     This allows callers to skip providers already covered by the dynamic
     fetcher and avoid duplicate sequential network I/O.
     """
-    from ctx.ai.models import invalidate_all_models_cache
     from ctx.ai.provider_catalog import list_providers
 
     invalidate_all_models_cache()
@@ -505,10 +292,6 @@ def refresh_all_provider_models(provider_slugs: list[str] | None = None) -> dict
         models = _fetch_models_sync(p)
         results[p.slug] = len(models)
     return results
-
-
-#: provider slug -> model ids present in its cached fetch, in this process.
-_IDS_CACHE: dict[str, set[str]] = {}
 
 
 def fetched_ids(provider) -> set[str]:

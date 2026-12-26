@@ -28,6 +28,7 @@ STANDARD_KEYS: frozenset[str] = frozenset(
         "commands",
         "compaction",
         "llm",
+        "models",
         "permissions",
         "prompts",
         "sandbox",
@@ -206,6 +207,10 @@ class Context:
     @property
     def llm(self) -> Any:
         return self.require("llm")
+
+    @property
+    def models(self) -> Any:
+        return self.require("models")
 
     @property
     def sessions(self) -> Any:

@@ -14,11 +14,9 @@ import time
 from contextlib import suppress
 from typing import Any
 
-from ctx.code.tui import blocks, sidebar
+from ctx.code.tui import blocks
 from ctx.code.tui.blocks.base import _short
 from ctx.term import ansi
-
-_TERMINAL_LINGER_SECONDS = 6.0
 
 
 def _release_boot_memory() -> None:
@@ -101,29 +99,6 @@ def _fit_size(size: tuple[int, int]) -> tuple[int, int]:
     """
     rows, cols = size
     return max(1, rows), max(1, cols)
-
-
-def _job_rows() -> list[sidebar.JobRow]:
-    """The tasks to draw: the running ones, plus any that just finished.
-
-    A finished task lingers for a few seconds so its final state is readable,
-    then drops; with no running and no lingering jobs left the Terminals section
-    hides on its own. The registry keeps finished jobs for ``bash`` status.
-    """
-    from ctx.code.jobs import REGISTRY
-
-    now = time.monotonic()
-    rows: list[sidebar.JobRow] = []
-    for job in REGISTRY.all():
-        running = job.status == "running"
-        recent = job.ended is not None and (now - job.ended) <= _TERMINAL_LINGER_SECONDS
-        if running or recent:
-            rows.append(
-                sidebar.JobRow(
-                    id=job.id, command=job.command, status=job.status, label=job.label()
-                )
-            )
-    return rows
 
 
 #: A row widened to ``width`` visible cells, escapes kept intact. ``app``

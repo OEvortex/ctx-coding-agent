@@ -153,14 +153,16 @@ def test_printed_output_comes_back_with_the_value():
     result = run(tool, "print('working on it')\n40 + 2")
     assert result.success
     assert "working on it" in (result.result or "")
-    assert (result.result or "").rstrip().endswith("42")
+    assert "42" in (result.result or "").splitlines()
+    assert "time " in (result.result or "")
 
 
-def test_wall_clock_budget_stops_a_runaway_program():
+def test_chosen_timeout_stops_a_runaway_program_at_a_visible_line():
     tool = build(ReadStub())
     result = run(tool, "total = 0\nwhile True:\n    total += 1", timeout_s=0.2)
     assert not result.success
-    assert "budget" in (result.result or "")
+    assert "your chosen timeout of 0.2s" in (result.result or "")
+    assert "line 3" in (result.result or "")
 
 
 def test_large_tool_output_is_clipped_before_the_guest_uses_it():

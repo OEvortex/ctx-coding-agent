@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
+from ctx.ai.oauth._fetch import model
 from ctx.core.paths import get_config_dir
 
 logger = logging.getLogger(__name__)
@@ -567,3 +568,139 @@ def get_valid_codex_token_sync() -> str | None:
     if env:
         return env
     return None
+
+
+# ---------------------------------------------------------------------------
+# Model fetch
+# ---------------------------------------------------------------------------
+
+#: Base URL and models endpoint for the codex model listing. Mirrors the
+#: provider catalog entry; a fetch spec is metadata about shape/auth, so it
+#: cannot read them off the catalog (which is what the fetcher is fed).
+_CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
+_CODEX_MODELS_ENDPOINT = "/models?client_version=0.167.1"
+
+#: Effort words the thinking-level map speaks, in ladder order. A level codex
+#: publishes outside this vocabulary (e.g. "ultra") is appended after them so
+#: the ladder is not silently truncated.
+_KNOWN_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def _codex_thinking_level_map(raw: dict[str, Any]) -> dict[str, str | None] | None:
+    efforts = [
+        str(level["effort"])
+        for level in (raw.get("supported_reasoning_levels") or [])
+        if isinstance(level, dict) and level.get("effort")
+    ]
+    if not efforts:
+        return None
+    mapping: dict[str, str | None] = {"off": None}
+    for level in _KNOWN_EFFORTS:
+        mapping[level] = level if level in efforts else None
+    for level in efforts:
+        mapping.setdefault(level, level)
+    return mapping
+
+
+def _codex_fetched_models(payload: Any) -> list[Any]:
+    """Turn the codes /models payload into :class:`FetchedModel` entries.
+
+    The endpoint returns ``{"models": [{slug, display_name, visibility,
+    context_window, input_modalities, supported_reasoning_levels, ...}]}``;
+    the generic parser reads ``id`` / ``name`` and would drop every entry.
+    """
+    from ctx.ai.model_cache import FetchedModel
+
+    models_raw = payload.get("models") if isinstance(payload, dict) else payload
+    if not isinstance(models_raw, list):
+        return []
+    out: list[FetchedModel] = []
+    for raw in models_raw:
+        if not isinstance(raw, dict):
+            continue
+        slug = raw.get("slug") or raw.get("id")
+        if not slug:
+            continue
+        modalities = raw.get("input_modalities")
+        supports_images = isinstance(modalities, list) and "image" in modalities
+        levels = raw.get("supported_reasoning_levels")
+        out.append(
+            FetchedModel(
+                id=str(slug),
+                name=str(raw.get("display_name") or slug),
+                context_length=int(raw.get("context_window") or 0),
+                supports_images=supports_images,
+                supports_thinking=bool(levels),
+                thinking_level_map=_codex_thinking_level_map(raw),
+                hidden=raw.get("visibility") == "hide",
+            )
+        )
+    return out
+
+
+async def _fetch_codex_models_async() -> list[dict[str, Any]]:
+    import aiohttp
+
+    token = await get_valid_codex_token()
+    if not token:
+        return []
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+        "originator": os.getenv("CODEX_INTERNAL_ORIGINATOR_OVERRIDE", _DEFAULT_ORIGINATOR),
+    }
+    async with (
+        aiohttp.ClientSession() as session,
+        session.get(
+            f"{_CODEX_BASE_URL}{_CODEX_MODELS_ENDPOINT}",
+            headers=headers,
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as response,
+    ):
+        if response.status >= 400:
+            logger.debug("codex models fetch failed: %s", response.status)
+            return []
+        return await response.json()
+
+
+def _fetch_codex_models(provider: Any) -> list[Any]:
+    """Sync wrapper over :func:`_fetch_codex_models_async`."""
+    from ctx.ai.oauth._fetch import run_in_thread
+
+    payload = run_in_thread(_fetch_codex_models_async)
+    return _codex_fetched_models(payload)
+
+
+def codex_auth_headers() -> dict[str, str] | None:
+    """Headers for the codex listing: the OAuth token wins over ``OPENAI_API_KEY``.
+
+    The codex backend rejects plain API keys, so the OAuth token must win over
+    a generic ``OPENAI_API_KEY`` env var (mirrors ``get_valid_codex_token_sync``).
+    """
+    token = get_valid_codex_token_sync()
+    if not token:
+        return None
+    return {
+        "Authorization": f"Bearer {token}",
+        "originator": os.getenv("CODEX_INTERNAL_ORIGINATOR_OVERRIDE", _DEFAULT_ORIGINATOR),
+    }
+
+
+MODEL_FETCH_SPEC = model(slug="codex", auth=codex_auth_headers, fetch=_fetch_codex_models)
+
+
+__all__ = [
+    "MODEL_FETCH_SPEC",
+    "CodexCredentials",
+    "clear_codex_credentials",
+    "codex_auth_headers",
+    "codex_login",
+    "get_codex_auth_path",
+    "get_valid_codex_credentials",
+    "get_valid_codex_token",
+    "get_valid_codex_token_sync",
+    "is_codex_logged_in",
+    "load_codex_credentials",
+    "refresh_codex_token",
+    "save_codex_credentials",
+]

@@ -177,6 +177,42 @@ class LLMService:
 
 
 # --------------------------------------------------------------------------
+# ctx.models
+# --------------------------------------------------------------------------
+
+
+class ModelFetchService:
+    """``ctx.models`` — per-composition overrides for provider model fetches.
+
+    Providers own their stock spec through ``ctx.ai.oauth._fetch.model()``, so
+    nothing here is needed for the built-ins to work. A composition that wants
+    a different listing registers a
+    :class:`~ctx.ai.oauth._fetch.ModelFetchSpec` here; the fetcher prefers it
+    over the provider's own.
+    """
+
+    def __init__(self) -> None:
+        self._specs: dict[str, Any] = {}
+
+    def register(self, spec: Any) -> Any:
+        self._specs[spec.slug] = spec
+        return spec
+
+    def unregister(self, slug: str) -> None:
+        self._specs.pop(slug, None)
+
+    def get(self, slug: str) -> Any | None:
+        return self._specs.get(slug)
+
+    def slugs(self) -> list[str]:
+        return sorted(self._specs)
+
+    def reset(self) -> None:
+        """Drop every spec. Wired as the ``models`` row's teardown."""
+        self._specs.clear()
+
+
+# --------------------------------------------------------------------------
 # ctx.sessions
 # --------------------------------------------------------------------------
 
@@ -569,6 +605,7 @@ __all__ = [
     "AgentService",
     "CompactionService",
     "LLMService",
+    "ModelFetchService",
     "PermissionService",
     "Projection",
     "ProjectionService",

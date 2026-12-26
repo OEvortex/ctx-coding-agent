@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **`run_python` uses Code Mode-style tool hooks and catalog paths** — the tool
+  namespace now carries descriptions/signatures, `search(...)` is available as a
+  builtin beside `find_tool`/`tool_search`, and permission checks and tracing run
+  through `ToolHooks` with stable call keys. Programs that access `tools`
+  dynamically or alias it are refused before execution by the static tool scan.
 - **A `run_python` call is now a live job you can watch and stop** — each run is
   published into the job registry as a `RunTrace` (`ctx.code.live`), so it gets a
   row in the sidebar, a line in the shell page and a drawer fed as it happens: the
@@ -45,6 +50,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of ASCII art.
 
 ### Changed
+- **Every session's commands live on the `vx shell` page** — the sidebar's
+  Terminals section (rows, fold and click-through) is removed; a session's jobs
+  are listed by the shell page, opened with `down` at an empty composer. The
+  panel now draws just the plan and the stats line, and the stale
+  `sidebar_jobs_open` fold key is dropped on the next save. Foreground `bash`
+  runs (`wait_ms=0`) now publish a transient job (`ctx.code.live.ForegroundRun`)
+  too, so they stream their output into that page while they run and stay as
+  history (bounded to `KEEP_FOREGROUND`) once finished, opening in the drawer
+  like any background task. Their rows are display only: they post no notices,
+  are hidden from `bash(action="list"|"status")` and cannot be fed input, and
+  `k` on the page aborts the run through its cancel event.
 - **The `@` file filter and the search fallback now respect ignore files** — a
   new `ctx.code.ignore` module (`IgnoreMatcher`, backed by `pathspec`) applies
   git's precedence: the global `core.excludesFile`, `.git/info/exclude`, then

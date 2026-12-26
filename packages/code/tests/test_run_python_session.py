@@ -138,10 +138,12 @@ def test_the_summary_reports_the_cell_number():
     assert (second.ui_summary or "").startswith("c2 ·")
 
 
-def test_the_namespace_is_capped_and_reports_what_it_dropped():
+def test_the_namespace_is_never_pruned():
     tool = build()
     run(tool, "small = 1")
     result = run(tool, "big = [0] * 2000000\nlen(big)")
     assert result.success
-    dropped = run(tool, "big")
-    assert not dropped.success
+    kept = run(tool, "len(big)")
+    assert kept.success
+    assert body(kept).splitlines()[0] == "2000000"
+    assert "dropped" not in body(kept)

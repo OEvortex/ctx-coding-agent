@@ -178,7 +178,7 @@
   },
   {
     "name": "run_python",
-    "description": "Run one Python program that does a whole step, instead of a chain of tool calls: every other tool is an async function inside it (`text = await read(path='a.py')`, `hits = await search(pattern='def ')`, `out = await bash(command='pytest -q')`), and only the last expression's value enters the chat. Reach for it as soon as a step needs two or more results combined \u2014 read the files a search found, count what tests failed, parse a log, walk a directory \u2014 because the intermediate output stays inside the program. The namespace persists across calls: names, imports and helpers are still there next time, and each result ends with a `state:` line listing what is live. Example: `hits = await search(pattern='TODO', path='src')` then `len(hits.splitlines())`. No imports outside a fixed stdlib allowlist (`json`, `re`, `math`, `datetime`, `collections`, `itertools`, `statistics`\u2026), and no files or network except through tools. Match statements, generators and `except*` work. Bounds: `timeout_s` (60 s), 64 KB of printed output, 40 tool calls; the namespace is pruned of oversized values.",
+    "description": "Run one Python program that does a whole step, instead of a chain of tool calls: every other tool is an async function inside it (`text = await read(path='a.py')`, `hits = await search(pattern='def ')`, `out = await bash(command='pytest -q')`; `await tools.read(...)` is equivalent), and only the last expression's value enters the chat. `find_tool('slack')` (also `tool_search(...)`) searches the tool catalog for signatures without loading them into context. Reach for it as soon as a step needs two or more results combined \u2014 read the files a search found, count what tests failed, parse a log, walk a directory \u2014 because the intermediate output stays inside the program; use `bash` instead for a single command or anything with shell semantics. The namespace persists across calls with no silent pruning: names, imports and helpers stay until `del` or reset. `state()` (also `vars()`/`dir()`) prints every live name with type, size, cell provenance and a one-line preview without returning it; `_` holds the last result. Name a cell with `cell='load_rows'` to re-run it later with `run_cell`, edit it with code + `run_cell`, or remove it with `delete_cell`. Errors show a real traceback with line numbers and source, even into older cells. Set `timeout_s` to choose the clock (default 300s, no hidden step wall); `structured=True` also returns the last value as data; `reset=['a','b']` drops specific names; `packages=['pyyaml']` requests external packages behind an explicit user allow/deny prompt (approved packages run inside the sandbox jail, no ambient filesystem or network). Imports outside the allowlist and files/network except through tools are refused. Match statements, generators and `except*` work. Bounds: 64 KB of printed output, 40 tool calls.",
     "parameters": {
       "properties": {
         "code": {
@@ -190,23 +190,53 @@
           "type": "string"
         },
         "timeout_s": {
-          "description": "Wall-clock budget in seconds; the run is stopped when it passes.",
+          "description": "Wall-clock budget in seconds for this call, chosen by you (default 300s). There is no hidden step limit; this clock is the limit.",
           "type": "number"
         },
         "reset": {
-          "description": "Drop every name in the session namespace before running, for a clean slate.",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "description": "True drops every name in the session namespace; a list of names drops only those names, keeping everything else."
+        },
+        "structured": {
+          "description": "Return the last expression's value as structured data on the tool result, in addition to the readable text.",
           "type": "boolean"
+        },
+        "packages": {
+          "description": "External packages needed by this program, e.g. ['requests', 'pyyaml>=6']. Each requires an explicit user allow/deny before anything is installed; denied packages fail the run cleanly.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cell": {
+          "description": "Name this cell (e.g. 'load_rows') so it can be re-run, edited or deleted later, and so `state()` shows which cell defined each live name.",
+          "type": "string"
+        },
+        "run_cell": {
+          "description": "Re-run a named cell by name without re-sending the other cells; pass code to edit it first.",
+          "type": "string"
+        },
+        "delete_cell": {
+          "description": "Delete a named cell and drop the names it defined, without touching other cells.",
+          "type": "string"
         }
       },
-      "required": [
-        "code"
-      ],
       "type": "object"
     },
     "constrained_sampling": {
       "type": "grammar",
       "variants": {
-        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" \"\\\"code\\\":\" str rp_opt* \"}\"\nrp_opt: \",\" \"\\\"commentary\\\":\" str | \",\" \"\\\"timeout_s\\\":\" num | \",\" \"\\\"reset\\\":\" bool\n"
+        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" rp_body \"}\"\nrp_body: \"\\\"code\\\":\" str rp_opt* | \"\\\"run_cell\\\":\" str rp_opt* | \"\\\"delete_cell\\\":\" str rp_opt*\nrp_opt: \",\" \"\\\"commentary\\\":\" str | \",\" \"\\\"timeout_s\\\":\" num | \",\" \"\\\"code\\\":\" str | \",\" \"\\\"reset\\\":\" rp_reset | \",\" \"\\\"cell\\\":\" str | \",\" \"\\\"run_cell\\\":\" str | \",\" \"\\\"delete_cell\\\":\" str | \",\" \"\\\"structured\\\":\" bool | \",\" \"\\\"packages\\\":\" rp_str_list\nrp_reset: bool | rp_str_list\nrp_str_list: \"[\" str (\",\" str)* \"]\"\n"
       }
     }
   },

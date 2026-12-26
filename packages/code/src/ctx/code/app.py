@@ -37,7 +37,6 @@ from ctx.code.tui.app_helpers import (
     _diff_sections,
     _fit_size,
     _git_branch,
-    _job_rows,
     _make_tool_status_block,
     _name_rank,
     _pad_to,
@@ -106,10 +105,6 @@ _RULE_GAP = 2
 #: plan by marking every step done (or clearing it); a moment of "all done" is
 #: worth seeing, a finished plan parked in the corner forever is not.
 _PLAN_LINGER_SECONDS = 6.0
-
-#: The same grace for the terminals: a finished job lingers so its final state is
-#: readable, then drops, and with no jobs left the section hides on its own.
-_TERMINAL_LINGER_SECONDS = 6.0
 
 #: Windows console handles do not support ``loop.add_reader``, so vx polls.
 _WINDOWS_INPUT_POLL_SECONDS = 0.016
@@ -250,9 +245,8 @@ class VxApp(_CommandBase):
         self._live_thinking: blocks.Thinking | None = None
         self._thinking_started: float | None = None
         self._tool_blocks: dict[str, blocks.ToolStatusBlock] = {}
-        #: The plan on the right, and the terminals the run left open. Both are
-        #: read off real state -- a tool result, or the job registry. Nothing to
-        #: drift.
+        #: The plan on the right, read off real state -- a tool result. Nothing
+        #: to drift.
         self._sidebar = sidebar.Sidebar()
         #: When a closed plan should stop being drawn (monotonic), or None.
         self._plan_hide_at: float | None = None
@@ -281,9 +275,8 @@ class VxApp(_CommandBase):
         self._side_cols = 0
         with suppress(Exception):
             # Reading prefs is cheap here and must never fail boot.
-            plan_open, jobs_open, stats_open = prefs.sidebar_folds()
+            plan_open, stats_open = prefs.sidebar_folds()
             self._sidebar.todos_open = plan_open
-            self._sidebar.jobs_open = jobs_open
             self._sidebar.stats_open = stats_open
         #: The diff drawn under a patch that is still being written.
         self._stream_diffs: dict[str, blocks.DiffOutput] = {}
@@ -935,9 +928,7 @@ class VxApp(_CommandBase):
         return self.terminal_page.over(y)
 
     def _click_panel(self, x: int, y: int) -> bool:
-        """A click on the panel: fold a section, or open that terminal."""
-        from ctx.code.jobs import REGISTRY
-
+        """A click on the panel: fold a section."""
         panel_start = self._side_main + _RULE_GAP + sidebar.SIDEBAR_CHROME
         if not self._side_cols or (x - 1) < panel_start:
             return False
@@ -947,19 +938,10 @@ class VxApp(_CommandBase):
             self._save_folds()
             self._draw()
             return True
-        if row == self._sidebar.jobs_header_row:
-            self._sidebar.jobs_open = not self._sidebar.jobs_open
-            self._save_folds()
-            self._draw()
-            return True
         if row == self._sidebar.stats_header_row:
             self._sidebar.stats_open = not self._sidebar.stats_open
             self._save_folds()
             self._draw()
-            return True
-        job_id = self._sidebar.job_hits.get(row)
-        if job_id and REGISTRY.get(job_id) is not None:
-            self._open_terminal(job_id)
             return True
         return False
 
@@ -997,7 +979,7 @@ class VxApp(_CommandBase):
     # -- the terminal drawer ---------------------------------------------
 
     def open_terminal(self, job_id: str) -> None:
-        """Open ``job_id`` in the drawer — the gesture a sidebar row and a page row share."""
+        """Open ``job_id`` in the drawer — the gesture a page row uses."""
         self._open_terminal(job_id)
 
     def _open_terminal(self, job_id: str) -> None:
@@ -1311,11 +1293,8 @@ class VxApp(_CommandBase):
                 self.viewport.touch()
             return
         if key == "ctrl+g":
-            fold = not (
-                self._sidebar.todos_open or self._sidebar.jobs_open or self._sidebar.stats_open
-            )
+            fold = not (self._sidebar.todos_open or self._sidebar.stats_open)
             self._sidebar.todos_open = fold
-            self._sidebar.jobs_open = fold
             self._sidebar.stats_open = fold
             self._save_folds()
             return
@@ -2198,7 +2177,8 @@ class VxApp(_CommandBase):
     # ==================================================================
 
     def _enqueue_or_run(self, prompt: str, images: list[Any] | None = None) -> None:
-        if self._is_running:
+        compaction = self._compaction_card
+        if self._is_running or (compaction is not None and compaction.compacting):
             self._pending_queue.append(prompt)
             return
         self._is_running = True
@@ -2853,9 +2833,7 @@ class VxApp(_CommandBase):
     def _save_folds(self) -> None:
         """A folded section stays folded; the panel's presence is not ours to keep."""
         with suppress(Exception):
-            prefs.set_sidebar_folds(
-                self._sidebar.todos_open, self._sidebar.jobs_open, self._sidebar.stats_open
-            )
+            prefs.set_sidebar_folds(self._sidebar.todos_open, self._sidebar.stats_open)
 
     def _reset_sidebar(self) -> None:
         """A new conversation has no plan of its own yet."""
@@ -3528,7 +3506,8 @@ class VxApp(_CommandBase):
                 choices=["1. Approve", "2. Deny"],
                 selected=ap["selected"],
             )
-            return [chrome.rule(cols), *view.panel(cols)[:7], view.hint(cols)], None
+            panel_rows = max(7, min(14, height - 3))
+            return [chrome.rule(cols), *view.panel(cols)[:panel_rows], view.hint(cols)], None
 
         if self._searching:
             search_rows, caret_row, caret_col = render_rows(
@@ -3764,7 +3743,6 @@ class VxApp(_CommandBase):
         # its rows are refreshed here either way, ready for the next open.
         self._expire_plan()
         self._sidebar.stats = self._stats_snapshot()
-        self._sidebar.jobs = _job_rows()
         panel_cols = self._panel_cols(cols, rows)
         main = cols - (panel_cols + sidebar.SIDEBAR_CHROME + _RULE_GAP) if panel_cols else cols
         foot, caret = self._footer(main, rows)

@@ -55,11 +55,11 @@ select = [
 "packages/ctx/src/ctx/ai/_httpcore_patch.py" = ["N806", "N812", "SIM117", "RUF002", "RUF003", "B009", "E501"]
 "packages/code/**" = ["RUF001", "RUF003"]
 "packages/term/**" = ["RUF001", "RUF003"]
-# The sandbox bridges host exceptions out of native operations on purpose (BLE001), and its
-# interpreter and guest builtins dispatch on dunder-named members (N802).
-"packages/sandbox/**" = ["N802", "N807", "N815", "BLE001", "N818"]
-# Guest snippets in the sandbox tests are literal one-line programs.
-"packages/sandbox/tests/**" = ["E501"]
+# The REPL sandbox bridges host exceptions out of native operations on purpose (BLE001),
+# and its interpreter and guest builtins dispatch on dunder-named members (N802).
+"packages/code/src/ctx/code/tools/repl/sandbox/**" = ["N802", "N807", "N815", "BLE001", "N818"]
+# Guest snippets in the REPL sandbox tests are literal one-line programs.
+"packages/code/tests/repl_sandbox/**" = ["E501"]
 
 [tool.ruff.lint.isort]
 split-on-trailing-comma = false

@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ctx.ai.oauth._fetch import model
 from ctx.core.paths import get_config_dir
 
 logger = logging.getLogger(__name__)
@@ -542,3 +543,18 @@ def get_cline_free_model_ids(*, allow_fetch: bool = True) -> set[str]:
         except Exception:  # noqa: BLE001
             logger.debug("cline free cache read failed", exc_info=True)
     return set()
+
+
+# ---------------------------------------------------------------------------
+# Model fetch
+# ---------------------------------------------------------------------------
+
+
+def cline_auth_headers() -> dict[str, str] | None:
+    token = get_valid_cline_token_sync()
+    if not token:
+        return None
+    return {"Authorization": f"Bearer {token}"}
+
+
+MODEL_FETCH_SPEC = model(slug="cline", auth=cline_auth_headers)

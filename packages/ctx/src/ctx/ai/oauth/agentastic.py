@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
+from ctx.ai.oauth._fetch import model
 from ctx.core.paths import get_config_dir
 
 logger = logging.getLogger(__name__)
@@ -674,7 +675,9 @@ def normalize_agentastic_models(raw_models: list[dict[str, Any]]) -> list[dict[s
 
 __all__ = [
     "AGENTASTIC_API_BASE",
+    "MODEL_FETCH_SPEC",
     "AgentasticCredentials",
+    "agentastic_auth_headers",
     "agentastic_login",
     "build_turn_metadata",
     "clear_agentastic_credentials",
@@ -692,3 +695,21 @@ __all__ = [
     "refresh_agentastic_token_sync",
     "save_agentastic_credentials",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Model fetch
+# ---------------------------------------------------------------------------
+
+
+def agentastic_auth_headers() -> dict[str, str]:
+    token = get_valid_agentastic_token_sync()
+    headers = {"User-Agent": agentastic_user_agent()}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+MODEL_FETCH_SPEC = model(
+    slug="agentastic", auth=agentastic_auth_headers, normalizer=normalize_agentastic_models
+)

@@ -57,6 +57,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `reset_rejected_params()` forgets it (tests, or after an endpoint change).
 
 ### Changed
+- **Model-fetch specs register themselves per OAuth provider** — each provider's
+  oauth module now builds its `ModelFetchSpec` through
+  `ctx.ai.oauth._fetch.model()`, which registers it by slug when the module
+  loads, and `builtin_spec()` imports that module on demand. The six
+  `model-fetch-*` plugin rows and the duplicate `_builtin_specs` map are gone;
+  `ctx.models` remains an optional per-composition override that wins over the
+  provider's own spec.
+
 - **The Responses transport sends the system prompt as `instructions`** — it
   used to ride as a `{role: system}` item inside `input`, which is not what the
   Responses API is for: the prompt was replayed as conversation history on

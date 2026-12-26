@@ -126,6 +126,8 @@ class PendingToolCall:
     display: str
     approval_preview: str = ""
     preflight_error: str | None = None
+    package_approved: bool | None = None
+    package_error: str | None = None
 
 
 async def _safe_anext(aiter):
@@ -1088,6 +1090,53 @@ class _TurnRunner(_ChunkHandlers):
         async for event in self._run_one_tool_default(pending):
             yield event
 
+    async def _approve_packages(
+        self, pending: PendingToolCall, specs: list
+    ) -> AsyncIterator[StreamEvent]:
+        """One explicit human allow/deny for `run_python`'s external packages.
+
+        The prompt carries the download/change plan and the jail boundary; the decision
+        is recorded on ``pending`` for the execution gate.
+        """
+        from ctx.core.permissions import ApprovalResponse
+
+        try:
+            from ctx.code.tools.packages import plan_packages
+
+            plan = plan_packages(specs)
+        except Exception as exc:  # noqa: BLE001 - bad specs fail closed
+            pending.package_error = f"invalid packages: {exc}"
+            pending.package_approved = False
+            return
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[ApprovalResponse] = loop.create_future()
+        if self._extensions is not None:
+            await self._extensions.emit(
+                PERMISSION_REQUEST,
+                cancel_event=self._cancel_event,
+                permission="packages",
+                tool_name=pending.tool_call.name,
+                arguments=dict(pending.tool_call.arguments),
+                tool_call_id=pending.tool_call.id,
+            )
+        yield ToolApprovalEvent(
+            tool_call_id=pending.tool_call.id,
+            tool_name=pending.tool_call.name,
+            display=plan.display,
+            future=future,
+        )
+        approved = await _await_approval(future, self._cancel_event) == ApprovalResponse.APPROVE
+        pending.package_approved = approved
+        if not approved and self._extensions is not None:
+            await self._extensions.emit(
+                PERMISSION_DENIED,
+                cancel_event=self._cancel_event,
+                permission="packages",
+                tool_name=pending.tool_call.name,
+                arguments=dict(pending.tool_call.arguments),
+                tool_call_id=pending.tool_call.id,
+            )
+
     async def _run_one_tool_default(self, pending: PendingToolCall) -> AsyncIterator[StreamEvent]:
         """The stock one-tool-call pipeline: gate, approval, hook, execute."""
         file_changes = None
@@ -1253,43 +1302,74 @@ class _TurnRunner(_ChunkHandlers):
                                 )
                                 return
 
-                    output_queue: asyncio.Queue[str] = asyncio.Queue()
-
-                    def _on_tool_output(delta: str) -> None:
-                        output_queue.put_nowait(delta)
-
-                    exec_task = asyncio.create_task(
-                        _execute_tool(
-                            pending.tool_call,
-                            pending.tool,
-                            self._cancel_event,
-                            on_output=_on_tool_output,
-                        )
+                    approval_var = None
+                    pkg_token = None
+                    packages = (
+                        pending.tool_call.arguments.get("packages")
+                        if pending.tool is not None and pending.tool.name == "run_python"
+                        else None
                     )
+                    if packages:
+                        async for event in self._approve_packages(pending, packages):
+                            yield event
+                        if not getattr(pending, "package_approved", False):
+                            reason = getattr(pending, "package_error", None) or (
+                                f"package {', '.join(map(str, packages))} was denied by the "
+                                "user; nothing was installed and no code ran."
+                            )
+                            result = _create_skipped_tool_result(pending.tool_call, reason=reason)
+                            self._tool_results.append(result)
+                            yield ToolResultEvent(
+                                tool_call_id=pending.tool_call.id,
+                                tool_name=pending.tool_call.name,
+                                result=result,
+                                file_changes=None,
+                            )
+                            return
+                        from ctx.code.tools.packages import package_approval as approval_var
 
-                    while not exec_task.done():
-                        try:
-                            delta = await asyncio.wait_for(output_queue.get(), timeout=0.03)
+                        pkg_token = approval_var.set(True)
+                    try:
+                        output_queue: asyncio.Queue[str] = asyncio.Queue()
+
+                        def _on_tool_output(delta: str) -> None:
+                            output_queue.put_nowait(delta)
+
+                        exec_task = asyncio.create_task(
+                            _execute_tool(
+                                pending.tool_call,
+                                pending.tool,
+                                self._cancel_event,
+                                on_output=_on_tool_output,
+                            )
+                        )
+
+                        while not exec_task.done():
+                            try:
+                                delta = await asyncio.wait_for(output_queue.get(), timeout=0.03)
+                                if delta:
+                                    yield ToolOutputDeltaEvent(
+                                        tool_call_id=pending.tool_call.id,
+                                        tool_name=pending.tool_call.name,
+                                        delta=delta,
+                                    )
+                            except TimeoutError:
+                                continue
+
+                        while not output_queue.empty():
+                            delta = output_queue.get_nowait()
                             if delta:
                                 yield ToolOutputDeltaEvent(
                                     tool_call_id=pending.tool_call.id,
                                     tool_name=pending.tool_call.name,
                                     delta=delta,
                                 )
-                        except TimeoutError:
-                            continue
 
-                    while not output_queue.empty():
-                        delta = output_queue.get_nowait()
-                        if delta:
-                            yield ToolOutputDeltaEvent(
-                                tool_call_id=pending.tool_call.id,
-                                tool_name=pending.tool_call.name,
-                                delta=delta,
-                            )
-
-                    result, file_changes = await exec_task
-                    tool_executed = True
+                        result, file_changes = await exec_task
+                        tool_executed = True
+                    finally:
+                        if approval_var is not None and pkg_token is not None:
+                            approval_var.reset(pkg_token)
 
                     # Tool-level finalize_content hook: the tool may return a
                     # replacement ToolResultMessage (None keeps the original).
