@@ -45,6 +45,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of ASCII art.
 
 ### Changed
+- **The `@` file filter and the search fallback now respect ignore files** — a
+  new `ctx.code.ignore` module (`IgnoreMatcher`, backed by `pathspec`) applies
+  git's precedence: the global `core.excludesFile`, `.git/info/exclude`, then
+  nested `.gitignore`, `.ignore` and `.rgignore` files, with deeper files and
+  later lines winning and `!` negations re-including. The `@` menu no longer
+  offers vendored trees, build output or local secrets, and the search tool's
+  Python rung walks the same rules as the ripgrep rung instead of a hardcoded
+  directory list. Parsed specs are cached on `(path, mtime, size)`, so re-walking
+  on every keystroke stays cheap.
 - **The tool guidance steers toward `run_python` for combined work** — the
   system prompt (`# Tools`, both tiers) and the `run_python` tool description now
   frame it as the way to do a whole step: whenever two or more tool results must

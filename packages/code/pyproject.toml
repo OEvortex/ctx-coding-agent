@@ -23,6 +23,7 @@ dependencies = [
     "ctx-sandbox>=0.1.0",
     "ctx-sdk>=2.0.4",
     "ctx-term>=2.0.1",
+    "pathspec>=1.1.1",
     "tree-sitter>=0.25",
     "tree-sitter-language-pack>=2.0",
 ]

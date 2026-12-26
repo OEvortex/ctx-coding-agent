@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from ctx.code.ignore import IgnoreMatcher
+
 
 def is_boundary(ch: str) -> bool:
     return ch.isspace() or ch in "([{<\"'`"
@@ -50,18 +52,28 @@ def list_candidates(cwd: str, query: str, limit: int = 40) -> list[str]:
     vx ranks by basename prefix, then substring, then path order; the same
     ordering here keeps typing an @ token stable instead of reshuffling rows
     as the walk finds more files.
+
+    Ignored paths are not candidates: the walk honours ``.gitignore``,
+    ``.git/info/exclude``, the global excludes file and ripgrep's
+    ``.ignore``/``.rgignore``, so the menu offers the project, not the
+    vendored tree next to it.
     """
     needle = query.strip().lower()
     while needle.startswith(("./", ".\\")):
         needle = needle[2:]
     base = Path(cwd)
-    skip = {".git", "__pycache__", "node_modules", ".venv", ".mypy_cache", ".ruff_cache"}
+    ignore = IgnoreMatcher(base)
     matches: list[tuple[int, int, str]] = []
     for root, dirs, files in os.walk(base):
-        dirs[:] = sorted(d for d in dirs if d not in skip and not d.startswith("."))
         depth = 0 if root == str(base) else root[len(str(base)) + 1 :].count(os.sep) + 1
         if depth >= 6:
             dirs[:] = []
+        kept: list[str] = []
+        for name in sorted(dirs):
+            if not ignore.is_ignored(os.path.join(root, name), is_dir=True):
+                kept.append(name)
+        dirs[:] = kept
+        files = [name for name in files if not ignore.is_ignored(os.path.join(root, name))]
         for name in files + dirs:
             rel = os.path.relpath(os.path.join(root, name), base)
             low = rel.lower()

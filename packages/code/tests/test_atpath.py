@@ -84,6 +84,63 @@ class TestListCandidates:
         assert len(list_candidates(str(tmp_path), "", limit=10)) == 10
 
 
+class TestListCandidatesIgnoreRules:
+    def test_gitignore_hides_files_and_dirs(self, tmp_path):
+        (tmp_path / ".gitignore").write_text("*.log\nbuild/\n")
+        (tmp_path / "keep.py").write_text("x")
+        (tmp_path / "noise.log").write_text("x")
+        (tmp_path / "build").mkdir()
+        (tmp_path / "build" / "out.py").write_text("x")
+        candidates = list_candidates(str(tmp_path), "")
+        assert "keep.py" in candidates
+        assert "noise.log" not in candidates
+        assert not any(c.startswith("build") for c in candidates)
+
+    def test_negation_reincludes(self, tmp_path):
+        (tmp_path / ".gitignore").write_text("*.log\n!important.log\n")
+        (tmp_path / "important.log").write_text("x")
+        (tmp_path / "other.log").write_text("x")
+        candidates = list_candidates(str(tmp_path), "")
+        assert "important.log" in candidates
+        assert "other.log" not in candidates
+
+    def test_nested_gitignore_overrides_parent(self, tmp_path):
+        (tmp_path / ".gitignore").write_text("*.txt\n")
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / ".gitignore").write_text("!keep.txt\n")
+        (tmp_path / "sub" / "keep.txt").write_text("x")
+        (tmp_path / "sub" / "drop.txt").write_text("x")
+        candidates = list_candidates(str(tmp_path), "")
+        assert "sub/keep.txt" in candidates
+        assert "sub/drop.txt" not in candidates
+
+    def test_ignore_and_rgignore_are_honoured(self, tmp_path):
+        (tmp_path / ".ignore").write_text("from_ignore.py\n")
+        (tmp_path / ".rgignore").write_text("from_rgignore.py\n")
+        (tmp_path / "from_ignore.py").write_text("x")
+        (tmp_path / "from_rgignore.py").write_text("x")
+        (tmp_path / "kept.py").write_text("x")
+        candidates = list_candidates(str(tmp_path), "")
+        assert "kept.py" in candidates
+        assert "from_ignore.py" not in candidates
+        assert "from_rgignore.py" not in candidates
+
+    def test_git_metadata_never_listed(self, tmp_path):
+        (tmp_path / ".git").mkdir()
+        (tmp_path / ".git" / "config").write_text("x")
+        (tmp_path / "a.py").write_text("x")
+        assert list_candidates(str(tmp_path), "") == ["a.py"]
+
+    def test_fallback_skips_noise_without_ignore_files(self, tmp_path):
+        (tmp_path / "node_modules").mkdir()
+        (tmp_path / "node_modules" / "dep.js").write_text("x")
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "app.py").write_text("x")
+        candidates = list_candidates(str(tmp_path), "")
+        assert "src/app.py" in candidates
+        assert not any("node_modules" in c for c in candidates)
+
+
 class TestExpandPaths:
     def test_relative_path_becomes_absolute(self, tmp_path):
         out = expand_paths("read @src/main.py", str(tmp_path))

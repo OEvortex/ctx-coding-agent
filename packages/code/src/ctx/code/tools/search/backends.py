@@ -10,6 +10,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from ctx.code.ignore import IgnoreMatcher
+
 from . import shared
 from .params import SearchParams
 from .results import Hit, Outcome, _run, _text, _whole_lines
@@ -169,7 +171,13 @@ def _wanted(name: str, params: SearchParams) -> bool:
 
 
 def _walk(scope: Path, params: SearchParams) -> list[Path]:
-    """The floor: every rung above may be missing, `os.scandir` is always there."""
+    """The floor: every rung above may be missing, `os.scandir` is always there.
+
+    Without git there is no `ls-files` to ask, so the walk reads the ignore
+    files itself: the same `.gitignore`/`.ignore`/`.rgignore` rules the rg rung
+    obeys, so the fallback answers the same question as the fast path.
+    """
+    ignore = IgnoreMatcher(scope, skip_hidden=False)
     files: list[Path] = []
     stack = [scope]
     while stack:
@@ -181,9 +189,13 @@ def _walk(scope: Path, params: SearchParams) -> list[Path]:
         for entry in entries:
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    if entry.name not in IGNORED_DIRS:
+                    if not ignore.is_ignored(entry.path, is_dir=True):
                         stack.append(Path(entry.path))
-                elif entry.is_file(follow_symlinks=False) and _wanted(entry.name, params):
+                elif (
+                    entry.is_file(follow_symlinks=False)
+                    and _wanted(entry.name, params)
+                    and not ignore.is_ignored(entry.path)
+                ):
                     files.append(Path(entry.path))
             except OSError:
                 continue
