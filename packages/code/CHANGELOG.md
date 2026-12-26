@@ -67,11 +67,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   harness. `tree-sitter` and `tree-sitter-language-pack` became direct
   dependencies of `ctx-agent`. The tool's name, parameters, output format and
   17-language coverage are unchanged.
-- **`ask_user` is for any user-only choice, not just blockers** — the tool
-  description and both prompt lines dropped the "last resort" framing. The
-  model is now told to ask when the next step depends on a choice only the user
-  can make (a scope pick, a tradeoff, a preference) and to turn a 2+ option
-  prose question into an `ask_user` call instead of guessing.
+- **`ask_user` asks only for essential input, and every question goes through
+  it** — the tool description and both prompt tiers now steer the model to pick
+  a sensible default for routine preferences and reversible choices instead of
+  asking, while any question that remains must go through `ask_user` with its
+  choices, never a prose list, whether or not it is called essential. This
+  narrows the earlier "ask for any user-only choice" framing.
 - **The TUI renders through `ctx.term`'s public API** — transcript diffs, boxes
   and card feet, formatting humanisers and theme styles now come from
   `ctx.term.diff`, `ctx.term.chrome`, `ctx.term.formatting` and
@@ -164,6 +165,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   transcript resizes cost roughly 80% less, and swarm board frames about half.
 
 ### Removed
+- **The holiday snow plugin** — the seasonal `holidays` row (a December snow
+  band with a "Merry Christmas" greeting above the composer) is gone, along
+  with its tests and the `cli.py` registration that composed it.
 - **`/undo` and `/redo`** — both stepped the transcript back and forward, but
   neither restored a file. File restore depended on `ctx.agent.snapshot`, which
   nothing ever fed (no caller of `record_turn_snapshot`), so every revert took

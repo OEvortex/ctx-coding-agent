@@ -210,14 +210,15 @@ class AskUserTool(BaseTool):
     params = AskUserParams
     mutating = False
     description = (
-        "The only way to ask the user a question. Use only when you cannot safely or "
+        "The only way to ask the user a question. Use it when you cannot safely or "
         "correctly proceed without essential user-owned information or explicit "
-        "authorization for a consequential action. For routine preferences and "
-        "reversible implementation choices, choose a sensible default and proceed "
-        "without asking. When an answer is essential, send one or more questions in "
-        f"one call, each with up to {MAX_OPTIONS} options (a label plus a one-line "
-        "description) or none for free text; `multi_select` allows several picks. "
-        "Never pose an essential question as a prose list in your reply."
+        "authorization for a consequential action; routine preferences and reversible "
+        "implementation choices get a sensible default instead. Any question you do "
+        "ask goes through this tool with its choices in `options` -- never a prose "
+        "list in your reply, even when you would not call it essential. Send one or "
+        f"more questions in one call, each with up to {MAX_OPTIONS} options (a label "
+        "plus a one-line description) or none for free text; `multi_select` allows "
+        "several picks."
     )
 
     def format_call(self, params: AskUserParams) -> str:

@@ -93,14 +93,16 @@ class TestLazyRules:
         ).lower()
         assert "essential user-owned information" in tools_full
         assert "reversible implementation choices" in tools_full
-        assert "put any choices in `options`" in tools_full
-        assert "do not ask in prose" in tools_full
+        assert "choices in `options`" in tools_full
+        assert "never a prose list" in tools_full
+        assert "even when you would not call it essential" in tools_full
 
         tools_lite = " ".join(
             next(b.body for b in prompts.VX_LITE_BLOCKS if b.name == "tools").split()
         ).lower()
-        assert "essential user input or consequential authorization" in tools_lite
-        assert "choose a reasonable default and proceed" in tools_lite
+        assert "essential input or consequential authorization" in tools_lite
+        assert "pick a default and proceed" in tools_lite
+        assert "never ask in prose" in tools_lite
 
     def test_edits_prefers_reuse_over_new_dependencies(self):
         body = " ".join(next(b.body for b in prompts.VX_CORE if b.name == "edits").split())

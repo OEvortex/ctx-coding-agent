@@ -273,7 +273,7 @@
   },
   {
     "name": "ask_user",
-    "description": "The only way to ask the user anything. Send one or more questions in one call, each with up to 9 options (a label plus a one-line description) or none for free text; `multi_select` allows several picks. Whenever you need input, a decision, a preference, permission, or a choice between approaches, call this tool -- never pose the question as a prose list in your reply. Use free text (no options) when the answer is open, options when it is a pick.",
+    "description": "The only way to ask the user a question. Use it when you cannot safely or correctly proceed without essential user-owned information or explicit authorization for a consequential action; routine preferences and reversible implementation choices get a sensible default instead. Any question you do ask goes through this tool with its choices in `options` -- never a prose list in your reply, even when you would not call it essential. Send one or more questions in one call, each with up to 9 options (a label plus a one-line description) or none for free text; `multi_select` allows several picks.",
     "parameters": {
       "properties": {
         "questions": {

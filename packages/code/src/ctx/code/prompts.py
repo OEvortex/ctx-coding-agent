@@ -109,13 +109,14 @@ _TOOL_LINES: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "ask_user",
-        "- `ask_user` — use only when you cannot safely or correctly proceed without\n"
-        "  essential user-owned information or explicit authorization for a consequential\n"
-        "  action. For routine preferences and reversible implementation choices, choose\n"
-        "  a reasonable default and proceed. When an answer is essential, ask with this\n"
-        "  tool and put any choices in `options`; do not ask in prose.",
-        "- `ask_user` — only for essential user input or consequential authorization;\n"
-        "  otherwise choose a reasonable default and proceed.",
+        "- `ask_user` — the only way to ask the user a question. Use it when you\n"
+        "  cannot safely or correctly proceed without essential user-owned information or\n"
+        "  explicit authorization for a consequential action; routine preferences and\n"
+        "  reversible implementation choices get a sensible default. Any question you\n"
+        "  do ask goes through this tool with its choices in `options`, never a prose\n"
+        "  list in your reply, even when you would not call it essential.",
+        "- `ask_user` — the only way to ask; only for essential input or consequential\n"
+        "  authorization, otherwise pick a default and proceed; never ask in prose.",
     ),
 )
 
@@ -221,7 +222,9 @@ While working:
   do not stop after a partial step, a plan, or a summary to ask what to do next.
 - Persist until every part of the user's goal is implemented and checked. Choose
   sensible defaults for routine ambiguity, preferences, and reversible
-  implementation choices; do not ask merely to confirm a plan or choice.
+  implementation choices; do not ask merely to confirm a plan or choice. If a
+  question remains, call `ask_user` with its choices in `options` -- never put a
+  question in your reply.
 - Long context is compacted into a summary as it fills; that does not end the
   task. Continue from the summary, assuming nothing it dropped was final.
 - For a background bash task, end the turn; vx resumes with output on completion.
@@ -457,7 +460,7 @@ for it or when a task splits cleanly into independent units of work.
   `git add -p`, interactive prompts without non-interactive flags).
 - Do not bypass access controls, permission checks, or approval gates.
 - If the user denies a shell approval, note what is blocked and continue with
-  safe alternatives or ask how they would like to proceed.""",
+  safe alternatives; use `ask_user` if you need to ask how to proceed.""",
     ),
 )
 
@@ -487,7 +490,8 @@ directory, OS and versions; read it rather than guessing.""",
 
 - Start now instead of describing a plan.
 - Choose sensible defaults for routine ambiguity, preferences, and reversible
-  implementation choices; do not ask merely to confirm a plan or choice.
+  implementation choices; do not ask merely to confirm a plan or choice. Any
+  question that remains goes through `ask_user` with its choices, never prose.
 - For a background bash task, end the turn; vx resumes with output on completion.
   Poll `status` only for interim output.
 - Read a tool error and change the approach. After three failures on the same
