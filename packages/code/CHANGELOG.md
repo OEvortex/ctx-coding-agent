@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **Serve the TUI in a browser** — `ctx --web [--port N]` runs the full TUI
+  through `ctx.term.web`: a stdlib WebSocket server streams the app's frames
+  to an xterm.js page and feeds keystrokes back, with one fresh app session
+  per browser connection. The app reads the web terminal without relying on a
+  tty descriptor (the input reader polls it every 4 ms instead of
+  `loop.add_reader`), so resize and keys behave as they do in the terminal.
 - **`run_python` uses Code Mode-style tool hooks and catalog paths** — the tool
   namespace now carries descriptions/signatures, `search(...)` is available as a
   builtin beside `find_tool`/`tool_search`, and permission checks and tracing run

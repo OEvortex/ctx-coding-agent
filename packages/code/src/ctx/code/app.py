@@ -109,6 +109,10 @@ _PLAN_LINGER_SECONDS = 6.0
 #: Windows console handles do not support ``loop.add_reader``, so vx polls.
 _WINDOWS_INPUT_POLL_SECONDS = 0.016
 
+#: A served web terminal has no descriptor either; poll it four times faster
+#: than the console so a keystroke does not wait a whole frame to be read.
+_WEB_INPUT_POLL_SECONDS = 0.004
+
 
 def _on_windows() -> bool:
     return os.name == "nt"
@@ -772,29 +776,34 @@ class VxApp(_CommandBase):
         self._draw(force=force)
 
     def _start_input_reader(self, loop: Any) -> None:
-        if _on_windows():
-            # Console handles are not selector-ready on Windows. Poll the
-            # non-blocking reader on the same cadence as the frame ticker.
-            self._stdin_task = loop.create_task(self._poll_stdin())
+        if _on_windows() or not hasattr(self.term, "_fd"):
+            # Console handles are not selector-ready on Windows, and a served
+            # web terminal has no descriptor at all. Poll the non-blocking
+            # reader, on the console's cadence or faster for the web.
+            interval = _WINDOWS_INPUT_POLL_SECONDS if _on_windows() else _WEB_INPUT_POLL_SECONDS
+            self._stdin_task = loop.create_task(self._poll_stdin(interval))
             return
         loop.add_reader(self.term._fd, self._on_stdin)
 
     def _install_resize_handler(self) -> None:
         sigwinch = getattr(signal, "SIGWINCH", None)
-        if sigwinch is not None:
+        # Signals can only be installed from the main thread; a browser session
+        # runs in its own thread and gets resizes from ``term.size`` instead.
+        if sigwinch is not None and threading.current_thread() is threading.main_thread():
             signal.signal(sigwinch, lambda *_: self._on_resize())
 
-    async def _poll_stdin(self) -> None:
+    async def _poll_stdin(self, interval: float | None = None) -> None:
         """Drive the console reader where ``add_reader`` is unsupported."""
         import asyncio
 
+        delay = _WINDOWS_INPUT_POLL_SECONDS if interval is None else interval
         try:
             while not self._exiting:
                 try:
                     self._on_stdin()
                 except Exception:  # noqa: BLE001
                     logging.getLogger(__name__).debug("stdin poll failed", exc_info=True)
-                await asyncio.sleep(_WINDOWS_INPUT_POLL_SECONDS)
+                await asyncio.sleep(delay)
         except asyncio.CancelledError:
             pass
 

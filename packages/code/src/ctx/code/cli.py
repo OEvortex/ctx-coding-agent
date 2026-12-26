@@ -108,6 +108,15 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Apply a plugin patch layer after the profile's own layer (repeatable)",
     )
+    parser.add_argument(
+        "--web", action="store_true", help="Serve the TUI in a browser tab instead of the terminal"
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="With --web, port for the local browser server (default 8000)",
+    )
     parser.add_argument("--version", action="version", version=f"{PROGRAM_NAME} {VERSION}")
     return parser
 
@@ -263,12 +272,61 @@ def _probe_ambiguous(term: Any) -> None:
         return
 
 
+def _launch(args: argparse.Namespace, term: Any, cwd: str) -> int:
+    """Paint the splash, build the app for ``term`` and run it to exit."""
+    from ctx.code.tui import splash
+
+    painter = splash.paint(term, cwd=cwd)
+    trace("splash painted")
+
+    # Imported here, not at module load: the module graph costs most of a
+    # second, and the splash is already up.
+    from ctx.code.app import VxApp
+
+    trace("ctx.code.app imported")
+    app = VxApp(
+        cwd=cwd,
+        model=args.model,
+        provider=args.provider,
+        api_key=args.api_key,
+        base_url=args.base_url,
+        resume_session=args.resume_session,
+        continue_recent=args.continue_recent,
+        openai_compat_auth_mode=args.openai_compat_auth,
+        anthropic_compat_auth_mode=args.anthropic_compat_auth,
+        terminal=term,
+        painter=painter,
+        # The plugin graph loads in the app's background boot, so the
+        # shell is on screen and reading keys first.
+        boot_args=args,
+    )
+    trace("app constructed")
+    # asyncio costs ~90 ms to import; it is only needed once the frame is up.
+    import asyncio
+
+    return asyncio.run(app.run())
+
+
+def _run_web(args: argparse.Namespace) -> int:
+    """Serve the TUI in a browser tab: one fresh app session per connection."""
+    from ctx.term import web
+
+    cwd = os.getcwd()
+
+    def session(term: web.WebTerminal) -> int:
+        return _launch(args, term, cwd)
+
+    web.serve(session, port=args.port, title=f"{PROGRAM_NAME} web")
+    return 0
+
+
 def _run_tui(args: argparse.Namespace) -> int:
+    if args.web:
+        return _run_web(args)
     cwd = os.getcwd()
     trace("args parsed")
 
     # Paint the shell before ctx loads, so the terminal is never blank.
-    from ctx.code.tui import splash
     from ctx.term.terminal import Terminal, TerminalError
 
     term = Terminal()
@@ -280,31 +338,7 @@ def _run_tui(args: argparse.Namespace) -> int:
     trace("terminal in raw mode")
     _probe_ambiguous(term)
     try:
-        painter = splash.paint(term, cwd=cwd)
-        trace("splash painted")
-
-        # Imported here, not at module load: the module graph costs most of a
-        # second, and the splash is already up.
-        from ctx.code.app import VxApp
-
-        trace("ctx.code.app imported")
-        app = VxApp(
-            cwd=cwd,
-            model=args.model,
-            provider=args.provider,
-            api_key=args.api_key,
-            base_url=args.base_url,
-            resume_session=args.resume_session,
-            continue_recent=args.continue_recent,
-            openai_compat_auth_mode=args.openai_compat_auth,
-            anthropic_compat_auth_mode=args.anthropic_compat_auth,
-            terminal=term,
-            painter=painter,
-            # The plugin graph loads in the app's background boot, so the
-            # shell is on screen and reading keys first.
-            boot_args=args,
-        )
-        trace("app constructed")
+        return _launch(args, term, cwd)
     except BootError as exc:
         # The message belongs on the normal screen, not the alternate one.
         term.exit()
@@ -313,10 +347,6 @@ def _run_tui(args: argparse.Namespace) -> int:
     except BaseException:
         term.exit()
         raise
-    # asyncio costs ~90 ms to import; it is only needed once the frame is up.
-    import asyncio
-
-    return asyncio.run(app.run())
 
 
 if __name__ == "__main__":
