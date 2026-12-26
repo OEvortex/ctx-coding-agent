@@ -190,6 +190,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   transcript resizes cost roughly 80% less, and swarm board frames about half.
 
 ### Removed
+- **The REPL namespace UI plugin** — the `repl` TUI plugin that drew live
+  `run_python` names above the composer (the `REPL · <cell> · N names` box) and
+  the `REPL N` status segment is gone, along with its bundle wiring in `cli.py`,
+  the `repl.publish`/`repl.clear` calls in `run_python.py`, and the snapshot
+  publisher in `ctx.code.tools.repl`. The `run_python` sandbox engine under that
+  package is untouched and still drives the tool.
 - **The holiday snow plugin** — the seasonal `holidays` row (a December snow
   band with a "Merry Christmas" greeting above the composer) is gone, along
   with its tests and the `cli.py` registration that composed it.

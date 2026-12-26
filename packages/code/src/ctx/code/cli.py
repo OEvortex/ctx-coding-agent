@@ -130,6 +130,10 @@ def main() -> None:
         from ctx.code.commands.attribution import main as attribution_main
 
         raise SystemExit(attribution_main(argv[1:]))
+    if argv and argv[0] == "plugin":
+        from ctx.code.commands.plugin import main as plugin_main
+
+        raise SystemExit(plugin_main(argv[1:]))
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.provider:
@@ -201,12 +205,10 @@ def boot_plugin_graph(argv_args: argparse.Namespace, *, cwd: str) -> None:
     # it. Added to the ``tui`` bundle before the profile is composed, which is
     # what keeps a profile on disk a name list rather than a copy of vx's rows.
     from ctx.code.tools.reduce import plugin as reduce_plugin
-    from ctx.code.tools.repl import plugin as repl_plugin
     from ctx.code.tui import ext as tui_ext
     from ctx.plugins import boot as boot_plugins
 
     tui_ext.contribute_rows()
-    repl_plugin.contribute_rows()
     # The reduce row lands in ``base`` so headless runs mount it too; it makes the
     # reduction engine addressable as ``ctx.reduce`` and applies profile config.
     reduce_plugin.contribute_rows()

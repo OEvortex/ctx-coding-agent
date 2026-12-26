@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 from ctx.agent.tools import get_all_tools, get_parent_only_tools
 from ctx.agent.tools.base import BaseTool, ToolResult
 from ctx.code.live import RunTrace
-from ctx.code.tools import catalog, repl
+from ctx.code.tools import catalog
 from ctx.code.tools import packages as pkg_mod
 from ctx.code.tools.grammars import constrained
 from ctx.code.tools.packages import PackageError, package_approval
@@ -201,7 +201,6 @@ class RunPythonTool(BaseTool):
         self._session = None
         self._session_key = None
         self._bound_names = frozenset()
-        repl.clear()
 
     def format_call(self, params: RunPythonParams) -> str:
         note = params.commentary.strip()
@@ -305,7 +304,6 @@ class RunPythonTool(BaseTool):
             raise
         finally:
             self._trace = None
-            repl.publish(session)
         elapsed = time.monotonic() - started
         body = self._render(value, session.output)
         footer = self._footer(
@@ -355,7 +353,6 @@ class RunPythonTool(BaseTool):
         )
         footer = self._footer(session, [], 0.0, timeout, cell_label, False)
         text = f"{body}\n{footer}" if footer else body
-        repl.publish(session)
         return ToolResult(
             success=True,
             result=text,

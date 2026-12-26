@@ -402,24 +402,6 @@ def test_find_tool_and_tool_search_rank_signatures_from_the_catalog():
     assert build(ReadStub())._bindings()["read"].__name__ == "read"
 
 
-# -- REPL plugin state -----------------------------------------------------------
-def test_repl_snapshot_tracks_live_names_and_provenance():
-    from ctx.code.tools import repl
-
-    tool = build()
-    assert run(tool, "rows = [1, 2, 3]\ncount = len(rows)", cell="load").success
-    state = repl.snapshot()
-    assert state.cell == "cell:load"
-    by_name = {entry.name: entry for entry in state.entries}
-    assert by_name["rows"].shape == "3 items"
-    assert by_name["rows"].cell == "cell:load"
-    assert by_name["count"].type_name == "int"
-    assert run(tool, delete_cell="load").success
-    assert {entry.name for entry in repl.snapshot().entries} == set()
-    tool.close_session()
-    assert repl.snapshot().entries == ()
-
-
 # -- nice to have + description -------------------------------------------------
 def test_last_result_is_available_as_underscore():
     tool = build()
