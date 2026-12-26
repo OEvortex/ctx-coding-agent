@@ -87,14 +87,20 @@ class TestSections:
 
 
 class TestLazyRules:
-    @pytest.mark.parametrize("blocks", (prompts.VX_CORE, prompts.VX_LITE_BLOCKS))
-    def test_user_owned_questions_use_ask_user_in_every_prompt_tier(self, blocks):
-        body = " ".join(next(b.body for b in blocks if b.name == "loop").split())
-        assert "call `ask_user`" in body
-        assert "put choices in its `options`" in body
-        assert "never present choices as a prose list" in body
-        assert "routine ambiguity" in body
-        assert "sensible default" in body
+    def test_agent_asks_only_for_essential_input_in_tools_block(self):
+        tools_full = " ".join(
+            next(b.body for b in prompts.VX_CORE if b.name == "tools").split()
+        ).lower()
+        assert "essential user-owned information" in tools_full
+        assert "reversible implementation choices" in tools_full
+        assert "put any choices in `options`" in tools_full
+        assert "do not ask in prose" in tools_full
+
+        tools_lite = " ".join(
+            next(b.body for b in prompts.VX_LITE_BLOCKS if b.name == "tools").split()
+        ).lower()
+        assert "essential user input or consequential authorization" in tools_lite
+        assert "choose a reasonable default and proceed" in tools_lite
 
     def test_edits_prefers_reuse_over_new_dependencies(self):
         body = " ".join(next(b.body for b in prompts.VX_CORE if b.name == "edits").split())

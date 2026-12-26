@@ -109,14 +109,13 @@ _TOOL_LINES: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "ask_user",
-        "- `ask_user` — **the only way to ask the user anything.** Whenever you need\n"
-        "  input, a decision, a preference, permission for a destructive action, or a\n"
-        "  choice between approaches, call this tool; never pose a question as a plain\n"
-        "  prose list and wait for a reply. Prose questions in your final message are\n"
-        "  not allowed — if you have a question, ask it here. The sole exception is\n"
-        "  confirming an obvious, already-authorized next step (just proceed) or the\n"
-        "  plain `git push`-style permission the guidelines already grant.",
-        "- `ask_user` — the only way to ask the user anything; never ask in prose.",
+        "- `ask_user` — use only when you cannot safely or correctly proceed without\n"
+        "  essential user-owned information or explicit authorization for a consequential\n"
+        "  action. For routine preferences and reversible implementation choices, choose\n"
+        "  a reasonable default and proceed. When an answer is essential, ask with this\n"
+        "  tool and put any choices in `options`; do not ask in prose.",
+        "- `ask_user` — only for essential user input or consequential authorization;\n"
+        "  otherwise choose a reasonable default and proceed.",
     ),
 )
 
@@ -220,22 +219,17 @@ For every task:
 While working:
 - Start the work immediately and carry it through to completion in this turn;
   do not stop after a partial step, a plan, or a summary to ask what to do next.
-- Persist until every part of the user's goal is implemented and checked. When
-  `ask_user` is available and progress depends on user input, permission, or a
-  decision only the user can make, call `ask_user` before continuing; put
-  choices in its `options` and never present choices as a prose list. Wait for
-  the user's answer before proceeding. If `ask_user` is unavailable, explain
-  that the required input cannot be collected rather than choosing for them.
-- When the next step is clear and already authorized, execute it instead of
-  asking for confirmation. For routine ambiguity, use a sensible default, state
-  it briefly, and keep going.
+- Persist until every part of the user's goal is implemented and checked. Choose
+  sensible defaults for routine ambiguity, preferences, and reversible
+  implementation choices; do not ask merely to confirm a plan or choice.
 - Long context is compacted into a summary as it fills; that does not end the
   task. Continue from the summary, assuming nothing it dropped was final.
 - For a background bash task, end the turn; vx resumes with output on completion.
   Poll `status` only when you need interim output.
 - Read each tool error and change approach; on a failed patch re-read the exact
-  lines instead of retrying blindly. Only stop and ask after you have tried
-  distinct approaches and are genuinely stuck.
+  lines instead of retrying blindly. After distinct approaches fail, report the
+  concrete blocker and continue with safe alternatives; ask only if essential
+  user-owned input is needed to make progress.
 - Run only the test files your change affects unless the user asks for the suite.""",
     ),
     PromptBlock(
@@ -321,7 +315,7 @@ Before finishing, confirm:
 - Lead with the direct outcome or answer; keep supporting detail concise and
   scannable.
 - While working, short commentary updates (a finding, a decision, an assumption)
-  are welcome; put questions and the final answer in the final reply, not mid-work.
+  are welcome.
 - Cite code locations as `path:line` (or `path:start-end`) and use language-tagged
   fenced blocks for code snippets or commands.
 - Fenced `mermaid` blocks are drawn as diagrams in this terminal: `flowchart`
@@ -492,15 +486,13 @@ directory, OS and versions; read it rather than guessing.""",
 4. Run the project's test, lint or build command and re-read the change.
 
 - Start now instead of describing a plan.
-- When `ask_user` is available and progress depends on user input or a decision
-  only the user can make, call `ask_user` before continuing; put choices in its
-  `options`, never present choices as a prose list, and wait for the answer.
-- Proceed when the next step is clear and authorized. For routine ambiguity, use
-  a sensible default and state it.
+- Choose sensible defaults for routine ambiguity, preferences, and reversible
+  implementation choices; do not ask merely to confirm a plan or choice.
 - For a background bash task, end the turn; vx resumes with output on completion.
   Poll `status` only for interim output.
 - Read a tool error and change the approach. After three failures on the same
-  target with no new progress, stop and ask.""",
+  target with no new progress, report the blocker and continue with safe
+  alternatives; ask only if essential user-owned input is needed.""",
     ),
     PromptBlock(
         name="edits",
