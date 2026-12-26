@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import base64
-import gzip
 import json
-import sqlite3
 from pathlib import Path
 
 import pytest
@@ -137,22 +135,14 @@ def test_download_remote_manifest_handles_missing_and_present(
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    db = tmp_path / "remote.db"
-    conn = sqlite3.connect(db)
-    conn.execute(
-        "CREATE TABLE _manifest(file TEXT PRIMARY KEY, source_hash TEXT NOT NULL,"
-        " redacted_hash TEXT NOT NULL, redaction_key TEXT NOT NULL)"
-    )
-    conn.execute("INSERT INTO _manifest VALUES('a.jsonl', 's', 'r', 'k')")
-    conn.commit()
-    conn.close()
-    payload = gzip.compress(db.read_bytes())
+    payload = json.dumps(
+        [{"file": "a.jsonl", "source_hash": "s", "redacted_hash": "r", "redaction_key": "k"}]
+    ).encode("utf-8")
 
     monkeypatch.setattr(hub, "download_file", lambda repo, filename: payload)
     remote = upload.download_remote_manifest("org/dataset", workspace)
     assert list(remote) == ["a.jsonl"]
     assert remote["a.jsonl"].redacted_hash == "r"
-    assert (workspace / "remote.db").is_file()
     assert (workspace / "remote-manifest.jsonl").is_file()
 
     def missing(repo: str, filename: str) -> bytes:
@@ -271,24 +261,12 @@ def test_stage_upload_builds_the_clean_ctx_agent_database(
     assert trace[3]["message"]["role"] == "tool"
     assert trace[3]["message"]["toolCallId"] == "call_1"
     assert trace[3]["message"]["content"] == "README.md"
-    archive = staging / "ctx-agent.db.gz"
-    assert archive.is_file()
-    db = tmp_path / "roundtrip.db"
-    db.write_bytes(gzip.decompress(archive.read_bytes()))
-    conn = sqlite3.connect(db)
-    sessions = conn.execute("SELECT id, model, provider, message_count FROM sessions").fetchall()
-    meta = dict(conn.execute("SELECT k, v FROM meta").fetchall())
-    messages = conn.execute(
-        "SELECT role, content, tool_calls FROM messages ORDER BY seq"
-    ).fetchall()
-    manifest = conn.execute("SELECT file, redacted_hash FROM _manifest").fetchall()
-    conn.close()
-    assert sessions == [("abc123", "m", "p", 3)]
-    assert meta["harness"] == "ctx-agent"
-    assert messages[0][0] == "user" and messages[0][1] == "hello"
-    assert messages[1][0] == "assistant"
-    assert messages[1][2] == 'bash({"command": "ls"})'
-    assert manifest == [(session.name, "rh")]
+    assert not (staging / "ctx-agent.db").exists()
+    assert not (staging / "ctx-agent.db.gz").exists()
+    manifest = json.loads((staging / "manifest.json").read_text())
+    assert manifest == [
+        {"file": session.name, "source_hash": "sh", "redacted_hash": "rh", "redaction_key": "rk"}
+    ]
     card = (staging / "README.md").read_text(encoding="utf-8")
     assert "ctx-agent" in card
     assert not any(word.lower() == "pi" for word in card.split())

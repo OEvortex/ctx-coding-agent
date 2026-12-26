@@ -244,7 +244,10 @@ class ShareCommands(CommandSupport):
         self.viewport.add(progress)
         self.viewport.touch()
 
+        last_draw = 0.0
+
         def on_progress(update: Any) -> None:
+            nonlocal last_draw
             if getattr(update, "action", ""):
                 progress.action = update.action
             if getattr(update, "current", 0):
@@ -256,6 +259,10 @@ class ShareCommands(CommandSupport):
                 self._activity = f"share {progress.action} {progress.current}/{progress.total}"
             else:
                 self._activity = f"share {progress.action}…"
+            now = time.monotonic()
+            if now - last_draw < 0.25 and progress.current != progress.total:
+                return
+            last_draw = now
             self.viewport.touch()
             self._draw()
 
