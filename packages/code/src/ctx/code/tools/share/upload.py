@@ -222,8 +222,6 @@ def upload_staged(
 
 def download_remote_manifest(repo: str, workspace: str | Path) -> dict[str, RemoteEntry]:
     """Fetch the dataset's manifest, or an empty map when it does not exist yet."""
-    from urllib.error import HTTPError, URLError
-
     from . import hub
 
     cache = workspace_path(workspace, "remote.db")
@@ -235,21 +233,21 @@ def download_remote_manifest(repo: str, workspace: str | Path) -> dict[str, Remo
 
     try:
         data = hub.download_file(repo, f"{DATASET_DB}.gz")
-    except HTTPError as exc:
-        if exc.code == 404:
+    except hub.HubHTTPError as exc:
+        if exc.status == 404:
             clear_cache()
             return {}
-        if exc.code in (401, 403) and hub.resolve_token() is None:
+        if exc.status in (401, 403) and hub.resolve_token() is None:
             # A private or not-yet-created dataset reads as 401 without a token;
             # let the upload step report the missing token instead of planning.
             clear_cache()
             return {}
-        if exc.code in (401, 403):
+        if exc.status in (401, 403):
             raise UploadUnavailableError(
-                f"Hugging Face denied access ({exc.code}) to {repo} — check HF_TOKEN"
+                f"Hugging Face denied access ({exc.status}) to {repo} — check HF_TOKEN"
             ) from exc
-        raise UploadUnavailableError(f"remote manifest unavailable ({exc.code})") from exc
-    except (URLError, hub.HubError):
+        raise UploadUnavailableError(f"remote manifest unavailable ({exc.status})") from exc
+    except hub.HubError:
         clear_cache()
         return {}
     try:

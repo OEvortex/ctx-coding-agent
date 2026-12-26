@@ -1,22 +1,18 @@
-"""The small slice of the Hugging Face Hub REST API the share upload stage needs.
+"""The small slice of the Hugging Face Hub API the share upload stage needs.
 
-Uses the standard library's ``urllib.request`` (the same HTTP stack as the web
-tool) instead of the optional ``huggingface_hub`` package: committing files to a
-dataset and downloading one file are plain HTTPS requests.
-
+Uses ``aiohttp`` for transport: the same async HTTP stack the rest of ctx uses.
 - ``GET  /datasets/<repo>/resolve/<rev>/<path>`` — download a file.
-- ``POST /api/datasets/<repo>/commit/<rev>`` — commit files, base64 JSON payload.
+- ``POST /api/datasets/<repo>/commit/<rev>`` — commit files, NDJSON payload.
 - ``POST /api/repos/create`` — create the dataset repo when it does not exist.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
-import urllib.error
-import urllib.parse
-import urllib.request
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -27,6 +23,18 @@ USER_AGENT = "ctx-share"
 
 class HubError(RuntimeError):
     """A Hub request failed or no token was available."""
+
+
+class HubHTTPError(HubError):
+    """The Hub answered with an HTTP error status."""
+
+    def __init__(self, status: int, url: str, body: str = "") -> None:
+        self.status = status
+        self.code = status
+        self.url = url
+        self.body = body
+        detail = f": {body[:400]}" if body else ""
+        super().__init__(f"HTTP {status}{detail}")
 
 
 def resolve_token() -> str | None:
@@ -48,6 +56,68 @@ def resolve_token() -> str | None:
     return None
 
 
+def _run(coro: Any) -> Any:
+    """Run an aiohttp coroutine from sync code, even from inside a running loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    result: list[Any] = []
+    error: list[BaseException] = []
+
+    def runner() -> None:
+        try:
+            result.append(asyncio.run(coro))
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the caller thread
+            error.append(exc)
+
+    thread = threading.Thread(target=runner)
+    thread.start()
+    thread.join()
+    if error:
+        raise error[0]
+    return result[0]
+
+
+async def _send(
+    method: str,
+    url: str,
+    *,
+    token: str | None = None,
+    data: bytes | None = None,
+    headers: Mapping[str, str] | None = None,
+    timeout: float = 60.0,
+) -> bytes:
+    import aiohttp
+
+    request_headers = {"User-Agent": USER_AGENT}
+    if headers:
+        request_headers.update(headers)
+    if token:
+        request_headers["Authorization"] = f"Bearer {token}"
+    try:
+        async with (
+            aiohttp.ClientSession() as session,
+            session.request(
+                method,
+                url,
+                data=data,
+                headers=request_headers,
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as response,
+        ):
+            body = await response.read()
+            if response.status >= 400:
+                raise HubHTTPError(response.status, url, body.decode("utf-8", "replace").strip())
+            return body
+    except HubHTTPError:
+        raise
+    except aiohttp.ClientError as exc:
+        raise HubError(f"request failed: {exc}") from exc
+    except TimeoutError as exc:
+        raise HubError(f"request timed out after {timeout:.0f}s") from exc
+
+
 def _request(
     method: str,
     url: str,
@@ -57,99 +127,25 @@ def _request(
     headers: Mapping[str, str] | None = None,
     timeout: float = 60.0,
 ) -> bytes:
-    request_headers = {"User-Agent": USER_AGENT}
-    if headers:
-        request_headers.update(headers)
-    if token:
-        request_headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(url, data=data, method=method, headers=request_headers)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read()
+    return _run(_send(method, url, token=token, data=data, headers=headers, timeout=timeout))
+
+
+def _quote_path(path: str) -> str:
+    safe = "/-._~"
+    out: list[str] = []
+    for char in path:
+        if char.isalnum() or char in safe:
+            out.append(char)
+        else:
+            out.extend(f"%{byte:02X}" for byte in char.encode("utf-8"))
+    return "".join(out)
 
 
 def download_file(repo: str, filename: str, *, revision: str = "main") -> bytes:
     """Download one file from a dataset repository."""
-    quoted = urllib.parse.quote(filename, safe="/")
+    quoted = _quote_path(filename)
     url = f"{HUB_URL}/datasets/{repo}/resolve/{revision}/{quoted}"
     return _request("GET", url, token=resolve_token())
-
-
-def _post_ndjson_with_requests(
-    url: str, body: bytes, token: str, timeout: float
-) -> tuple[int, bytes]:
-    try:
-        import requests
-    except ImportError:
-        return 0, b""
-    try:
-        response = requests.post(
-            url,
-            data=body,
-            headers={
-                "Content-Type": "application/x-ndjson",
-                "Authorization": f"Bearer {token}",
-                "User-Agent": USER_AGENT,
-            },
-            timeout=timeout,
-        )
-    except Exception as exc:
-        raise HubError(f"commit failed: {exc}") from exc
-    return response.status_code, response.content
-
-
-def _post_ndjson_with_aiohttp(
-    url: str, body: bytes, token: str, timeout: float
-) -> tuple[int, bytes]:
-    import asyncio
-
-    import aiohttp
-
-    async def send() -> tuple[int, bytes]:
-        async with (
-            aiohttp.ClientSession() as session,
-            session.post(
-                url,
-                data=body,
-                headers={
-                    "Content-Type": "application/x-ndjson",
-                    "Authorization": f"Bearer {token}",
-                    "User-Agent": USER_AGENT,
-                },
-                timeout=aiohttp.ClientTimeout(total=timeout),
-            ) as response,
-        ):
-            return response.status, await response.read()
-
-    try:
-        return asyncio.run(send())
-    except RuntimeError:
-        return 0, b""
-    except Exception as exc:
-        raise HubError(f"commit failed: {exc}") from exc
-
-
-def _commit_post(url: str, body: bytes, token: str) -> tuple[int, bytes]:
-    headers = {"Content-Type": "application/x-ndjson"}
-    try:
-        raw = _request("POST", url, token=token, data=body, headers=headers, timeout=300.0)
-        return 200, raw
-    except urllib.error.HTTPError as exc:
-        try:
-            return exc.code, exc.read()
-        except OSError:
-            return exc.code, b""
-    except urllib.error.URLError as exc:
-        status, raw = _post_ndjson_with_requests(url, body, token, 300.0)
-        if not status:
-            status, raw = _post_ndjson_with_aiohttp(url, body, token, 300.0)
-        if status:
-            return status, raw
-        reason = exc.reason
-        if isinstance(reason, BrokenPipeError):
-            raise HubError(
-                "commit failed: the Hub closed the connection (check that HF_TOKEN is valid)"
-            ) from exc
-        raise HubError(f"commit failed: {reason}") from exc
 
 
 def commit_files(
@@ -185,14 +181,22 @@ def commit_files(
         )
     body = ("\n".join(lines) + "\n").encode("utf-8")
     url = f"{HUB_URL}/api/datasets/{repo}/commit/{revision}"
-    status, raw = _commit_post(url, body, token)
-    if status == 404 and create_repo:
-        _create_repo(repo, token)
-        status, raw = _commit_post(url, body, token)
-    if status >= 400:
-        detail = raw.decode("utf-8", "replace").strip()
-        suffix = f": {detail[:400]}" if detail else ""
-        raise HubError(f"commit failed ({status}){suffix}")
+    headers = {"Content-Type": "application/x-ndjson"}
+    try:
+        raw = _request("POST", url, token=token, data=body, headers=headers, timeout=300.0)
+    except HubHTTPError as exc:
+        if exc.status == 404 and create_repo:
+            _create_repo(repo, token)
+            try:
+                raw = _request("POST", url, token=token, data=body, headers=headers, timeout=300.0)
+            except HubHTTPError as retry_exc:
+                raise HubError(
+                    f"commit failed ({retry_exc.status}): {retry_exc.body[:400]}"
+                ) from retry_exc
+        else:
+            raise HubError(f"commit failed ({exc.status}): {exc.body[:400]}") from exc
+    except HubError as exc:
+        raise HubError(f"commit failed: {exc}") from exc
     try:
         parsed = json.loads(raw or b"{}")
     except ValueError:
@@ -213,20 +217,20 @@ def _create_repo(repo: str, token: str) -> None:
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
-    except urllib.error.HTTPError as exc:
-        if exc.code == 409:
+    except HubHTTPError as exc:
+        if exc.status == 409:
             return
-        raise HubError(_http_detail("repo create failed", exc)) from exc
-    except urllib.error.URLError as exc:
-        raise HubError(f"repo create failed: {exc.reason}") from exc
+        raise HubError(f"repo create failed ({exc.status}): {exc.body[:400]}") from exc
+    except HubError as exc:
+        raise HubError(f"repo create failed: {exc}") from exc
 
 
-def _http_detail(prefix: str, exc: urllib.error.HTTPError) -> str:
-    try:
-        body = exc.read().decode("utf-8", "replace").strip()
-    except OSError:
-        body = ""
-    return f"{prefix} ({exc.code}): {body[:400]}" if body else f"{prefix} ({exc.code})"
-
-
-__all__ = ["HUB_URL", "USER_AGENT", "HubError", "commit_files", "download_file", "resolve_token"]
+__all__ = [
+    "HUB_URL",
+    "USER_AGENT",
+    "HubError",
+    "HubHTTPError",
+    "commit_files",
+    "download_file",
+    "resolve_token",
+]

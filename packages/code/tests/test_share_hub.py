@@ -6,9 +6,6 @@ import base64
 import gzip
 import json
 import sqlite3
-import urllib.error
-import urllib.request
-from email.message import Message
 from pathlib import Path
 
 import pytest
@@ -30,8 +27,8 @@ class _Response:
         return False
 
 
-def _http_error(code: int, url: str = "https://huggingface.co") -> urllib.error.HTTPError:
-    return urllib.error.HTTPError(url, code, "error", Message(), None)
+def _http_error(code: int, url: str = "https://huggingface.co") -> hub.HubHTTPError:
+    return hub.HubHTTPError(code, url, "error")
 
 
 def test_commit_files_sends_base64_files_with_the_token(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -91,11 +88,11 @@ def test_commit_creates_the_repo_when_the_endpoint_is_missing(
 def test_download_file_targets_the_dataset_resolve_url(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[tuple[str, str]] = []
 
-    def fake_urlopen(request, timeout=0):
-        seen.append((request.get_method(), request.full_url))
-        return _Response(b"hello")
+    def fake_request(method: str, url: str, **kwargs: object) -> bytes:
+        seen.append((method, url))
+        return b"hello"
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(hub, "_request", fake_request)
     assert hub.download_file("org/dataset", "remote-manifest.jsonl") == b"hello"
     assert seen == [
         ("GET", "https://huggingface.co/datasets/org/dataset/resolve/main/remote-manifest.jsonl")
