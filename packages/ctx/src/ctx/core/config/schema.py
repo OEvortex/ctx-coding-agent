@@ -213,6 +213,17 @@ class ToolExecConfig(BaseModel):
     max_parallel: int = Field(default=8, ge=1)
 
 
+class ExperimentalConfig(BaseModel):
+    """Opt-in features that are still settling.
+
+    ``snapshots`` captures the workspace into ctx's private snapshot store
+    after each model turn and enables ``/undo`` and ``/redo``. Off by default
+    because the store takes disk space under ``~/.ctx/snapshots``.
+    """
+
+    snapshots: bool = False
+
+
 class ConfigSchema(BaseModel):
     meta: MetaConfig
     llm: LLMConfig
@@ -229,6 +240,8 @@ class ConfigSchema(BaseModel):
     agents: AgentsConfig = AgentsConfig()
     # Parallel execution of independent read-only tool calls in one turn.
     tools: ToolExecConfig = ToolExecConfig()
+    # Opt-in features that are still settling.
+    experimental: ExperimentalConfig = ExperimentalConfig()
 
 
 # =================================================================================================
@@ -342,3 +355,7 @@ class Config:
     @property
     def tools(self) -> ToolExecConfig:
         return self._parsed.tools
+
+    @property
+    def experimental(self) -> ExperimentalConfig:
+        return self._parsed.experimental

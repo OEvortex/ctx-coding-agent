@@ -9,6 +9,7 @@ picker, or the composer used as a one-line prompt.
 - models.py   — /model, /provider
 - sessions.py — /new, /clear, /session, /handoff, /compact,
   /export, /copy, /usage, /recap
+- rewind.py   — /undo, /redo
 - agents.py   — /agent, /switch
 - dream.py    — /dream
 - auth.py     — /login, /logout
@@ -24,11 +25,13 @@ from ctx.code.commands.auth import AuthCommands
 from ctx.code.commands.base import CommandSupport
 from ctx.code.commands.dream import DreamCommands
 from ctx.code.commands.models import ModelCommands
+from ctx.code.commands.rewind import RewindCommands
 from ctx.code.commands.sessions import SessionCommands
 from ctx.code.commands.settings import SettingsCommands
 from ctx.code.commands.share import ShareCommands
 from ctx.code.commands.system import SystemCommands
 from ctx.code.tui import blocks, footer
+from ctx.git.snapshots import snapshots_enabled
 
 #: name, description, presentation category. vx groups commands this way and
 #: vx shows the category in the picker's metadata column.
@@ -48,6 +51,8 @@ SLASH_COMMANDS: list[tuple[str, str, str]] = [
     ("/clear", "clear the transcript, keep the session", "Session"),
     ("/attach", "attach an image to the next prompt", "Session"),
     ("/compact", "summarise the context window", "Session"),
+    ("/undo", "rewind the last prompt and its file changes", "Session"),
+    ("/redo", "redo the last rewind", "Session"),
     ("/session", "switch to another session", "Session"),
     ("/usage", "token usage for this session and overall", "Session"),
     ("/export", "write the session to an HTML file", "Session"),
@@ -108,6 +113,10 @@ SLASH_ALIASES: dict[str, str] = {
     "commands": "help",
 }
 
+#: Commands that only exist while the experimental snapshot toggle is on.
+EXPERIMENTAL_COMMANDS = frozenset({"undo", "redo"})
+EXPERIMENTAL_SLASH_NAMES = frozenset({"/undo", "/redo"})
+
 #: Commands that need the runtime to be up before they can do anything.
 NEEDS_RUNTIME = frozenset(
     {
@@ -123,6 +132,8 @@ NEEDS_RUNTIME = frozenset(
         "new",
         "clear",
         "compact",
+        "undo",
+        "redo",
         "dream",
         "session",
         "usage",
@@ -142,6 +153,7 @@ class CommandsMixin(
     SettingsCommands,
     ModelCommands,
     SessionCommands,
+    RewindCommands,
     AgentCommands,
     AuthCommands,
     SystemCommands,
@@ -159,6 +171,9 @@ class CommandsMixin(
         args = parts[1].strip() if len(parts) > 1 else ""
         cmd = SLASH_ALIASES.get(raw, raw)
 
+        if cmd in EXPERIMENTAL_COMMANDS and not snapshots_enabled():
+            self._warn(f"unknown command: /{cmd}")
+            return True
         if cmd in ("quit", "exit", "q"):
             self._exiting = True
             return True
@@ -182,6 +197,8 @@ class CommandsMixin(
             "clear": self._handle_clear_command,
             "attach": lambda: self._handle_attach_command(args),
             "compact": lambda: self._handle_compact_command(args),
+            "undo": self._handle_undo_command,
+            "redo": self._handle_redo_command,
             "dream": lambda: self._handle_dream_command(args),
             "share": lambda: self._handle_share_command(args),
             "session": self._handle_session_command,
@@ -268,9 +285,11 @@ class CommandsMixin(
         return True
 
     def _show_help_menu(self) -> None:
+        enabled = snapshots_enabled()
         items = [
             footer.MenuItem(label=name, detail=description, metadata=category, value=name)
             for name, description, category in SLASH_COMMANDS
+            if enabled or name not in EXPERIMENTAL_SLASH_NAMES
         ]
         items.extend(
             footer.MenuItem(label=keys, detail=description, metadata="Keys", value="key:")

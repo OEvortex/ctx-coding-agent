@@ -801,7 +801,7 @@ class VxApp(_CommandBase):
             while not self._exiting:
                 try:
                     self._on_stdin()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logging.getLogger(__name__).debug("stdin poll failed", exc_info=True)
                 await asyncio.sleep(delay)
         except asyncio.CancelledError:
@@ -1753,9 +1753,13 @@ class VxApp(_CommandBase):
         """
         ranked: list[tuple[int, int, int, footer.MenuItem]] = []
         # The command table lives in ctx.code.commands, which is imported lazily.
-        from ctx.code.commands import SLASH_COMMANDS
+        from ctx.code.commands import EXPERIMENTAL_SLASH_NAMES, SLASH_COMMANDS
+        from ctx.git.snapshots import snapshots_enabled
 
+        snapshots = snapshots_enabled()
         for order, (name, description, category) in enumerate(SLASH_COMMANDS):
+            if not snapshots and name in EXPERIMENTAL_SLASH_NAMES:
+                continue
             stem = name[1:].lower()
             rank = _name_rank(prefix, stem)
             if rank is None:
@@ -2210,7 +2214,7 @@ class VxApp(_CommandBase):
             if perms is not None:
                 mode_map = {"ask": "prompt", "auto": "auto"}
                 perms.mode = mode_map.get(self._permission_runtime.mode, "prompt")
-        except Exception:  # noqa: BLE001
+        except Exception:
             logging.getLogger(__name__).debug("permission mode sync failed", exc_info=True)
         asyncio.get_running_loop().create_task(self._run_agent(agent, prompt, images))
 
@@ -2245,7 +2249,7 @@ class VxApp(_CommandBase):
         if agent is not None and hasattr(agent, "steer"):
             try:
                 agent.steer(text)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logging.getLogger(__name__).debug("steer failed", exc_info=True)
             self.viewport.touch()
             return
@@ -2809,7 +2813,7 @@ class VxApp(_CommandBase):
                     text = await generate_recap(context, provider)
                     if text:
                         return text
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logging.getLogger(__name__).debug(
                     "provider recap generation failed", exc_info=True
                 )
@@ -3470,7 +3474,7 @@ class VxApp(_CommandBase):
                             with suppress(Exception):
                                 self._handle_key(ev)
                     self._draw()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     # Never let a single bad event or frame kill the ticker,
                     # which would freeze event draining and rendering.
                     logging.getLogger(__name__).debug("event tick failed", exc_info=True)

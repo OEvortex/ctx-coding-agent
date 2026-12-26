@@ -64,6 +64,8 @@ OAuth providers open a browser and print the authorization URL. API keys are ent
 | `/clear` | | Clear the transcript and start a new session **under** the current one (the session tree keeps the parent) |
 | `/session` | | Session picker: saved sessions for this directory as a tree (handoff children nested under parents), with message counts and age. Filterable |
 | `/compact` | `[focus]` | Summarize the context window now; text steers the summary |
+| `/undo` | | Rewind the last prompt: branch the session back to before it, restore every file its turns changed to the state before the first change, and put the prompt back in the composer. **Experimental**: only exists while `/settings` → experimental → snapshots is on |
+| `/redo` | | Reverse the last `/undo`: restore the files and return the branch to the unwound turns. **Experimental**, same toggle |
 | `/handoff` | `<query>` | Create a handoff session seeded with this conversation and pre-fill the composer with `<query>`; press enter to send |
 | `/usage` | | Token usage: this session, rolling month, and lifetime over a year heatmap. Runs in a worker thread because it reads every session log |
 | `/export` | | Write the session to an HTML file in the working directory |
@@ -71,7 +73,7 @@ OAuth providers open a browser and print the authorization URL. API keys are ent
 | `/recap` | | Draft a "where you left off" summary into the composer box |
 | `/attach` | `[path]` | Attach an image to the next prompt. No argument lists pending attachments; `clear`, `none`, `off` drops them. Same list ctrl+v fills |
 
-`/new`, `/clear`, `/compact`, `/session`, and `/handoff` refuse while a turn is running (`cannot <verb> while the agent is running — press esc to interrupt`).
+`/new`, `/clear`, `/compact`, `/undo`, `/redo`, `/session`, and `/handoff` refuse while a turn is running (`cannot <verb> while the agent is running — press esc to interrupt`).
 
 ## Agents
 
@@ -119,7 +121,7 @@ OAuth providers open a browser and print the authorization URL. API keys are ent
 
 | Command | Arguments | What it does |
 |---|---|---|
-| `/settings` | | Settings picker: colored-tool-badge, git-context, history (scrollback), notifications, recap, recap-idle, show-shortcuts, permissions, thinking, thinking-lines. Most rows toggle in place and reopen the picker |
+| `/settings` | | Settings picker: colored-tool-badge, git-context, history (scrollback), notifications, recap, recap-idle, show-shortcuts, permissions, thinking, thinking-lines, experimental. Most rows toggle in place and reopen the picker. **experimental** opens a sub-picker with `snapshots` (off by default): turning it on captures workspace snapshots each turn and enables `/undo` and `/redo` |
 | `/notifications` | `[on\|off]` | Toggle notification sounds. Alias `/notification` |
 
 `recap-idle` offers 15s/30s/1m/2m/5m quiet thresholds; `history` offers unlimited or a row cap (default unlimited, 500 rows trims the tail). `git-context` only applies to new conversations or after a restart — the command says so.

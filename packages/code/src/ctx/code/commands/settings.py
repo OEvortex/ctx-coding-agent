@@ -23,9 +23,11 @@ from ctx.core.config import (
     set_recap_enabled,
     set_recap_idle_seconds,
     set_show_welcome_shortcuts,
+    set_snapshots_enabled,
     set_thinking_lines,
 )
 from ctx.core.config import PermissionMode as CtxPermissionMode
+from ctx.git.snapshots import snapshots_enabled
 
 #: What each effort level buys, so the picker is a menu and not a wall of names.
 THINKING_LEVEL_DESCRIPTIONS = {
@@ -359,6 +361,11 @@ class SettingsCommands(CommandSupport):
                 detail=str(config.ui.thinking_lines),
                 value="thinking-lines",
             ),
+            footer.MenuItem(
+                label="experimental",
+                detail=f"snapshots {'on' if snapshots_enabled() else 'off'}",
+                value="experimental",
+            ),
         ]
 
     def _handle_settings_command(self, args: str = "") -> None:
@@ -444,7 +451,37 @@ class SettingsCommands(CommandSupport):
                 THINKING_LINES_DESCRIPTIONS,
             )
             return
+        elif value == "experimental":
+            self._show_experimental_picker()
+            return
         self._show_settings_picker(selected_value=value)
+
+    def _show_experimental_picker(self) -> None:
+        self._open_menu(
+            [
+                footer.MenuItem(
+                    label="snapshots",
+                    detail="on" if snapshots_enabled() else "off",
+                    value="snapshots",
+                )
+            ],
+            noun="Experimental",
+            on_select=self._handle_experimental_select,
+        )
+
+    def _handle_experimental_select(self, item: footer.MenuItem) -> None:
+        value = item.value or item.label
+        if value == "snapshots":
+            enabled = not snapshots_enabled()
+            set_snapshots_enabled(enabled)
+            self._ok(f"snapshots turned {'on' if enabled else 'off'}", topic="settings")
+            if enabled:
+                self._warn(
+                    "snapshot capture starts on the next turn; /undo and /redo are now available"
+                )
+            else:
+                self._warn("snapshots are off; /undo and /redo are no longer available")
+        self._show_experimental_picker()
 
     def _select_recap_idle(self, label: str) -> None:
         seconds = recap_idle_seconds(label)

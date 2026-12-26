@@ -43,6 +43,7 @@ from .schema import (  # noqa: F401 (re-exports)
     CompactionConfig,
     Config,
     ConfigSchema,
+    ExperimentalConfig,
     LastSelectedConfig,
     LLMConfig,
     MetaConfig,
@@ -230,6 +231,11 @@ def set_recap_idle_seconds(seconds: float) -> Config:
     fire between two thoughts of the same turn.
     """
     return _update_config_value(max(5.0, float(seconds)), "recap", "idle_seconds")
+
+
+def set_snapshots_enabled(enabled: bool) -> Config:
+    """Turn workspace snapshots (and with them /undo and /redo) on or off."""
+    return _update_config_value(enabled, "experimental", "snapshots")
 
 
 def set_model_provider_filter(provider: str) -> Config:

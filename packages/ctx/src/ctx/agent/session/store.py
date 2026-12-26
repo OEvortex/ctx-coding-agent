@@ -34,12 +34,14 @@ from .entries import (
     LeafEntry,
     MessageEntry,
     ModelChangeEntry,
+    RevertEntry,
     RuntimeCheckpointEntry,
     SessionEntry,
     SessionHeader,
     SessionInfo,
     SessionInfoEntry,
     SessionTokenTotals,
+    SnapshotEntry,
     ThinkingLevelChangeEntry,
 )
 
@@ -63,6 +65,8 @@ def _entry_from_data(data: dict[str, Any]) -> SessionEntry | None:
                 "harness_state": HarnessStateEntry,
                 "session_info": SessionInfoEntry,
                 "leaf": LeafEntry,
+                "snapshot": SnapshotEntry,
+                "revert": RevertEntry,
                 "runtime_checkpoint": RuntimeCheckpointEntry,
             }
         )
@@ -514,6 +518,39 @@ class Session:
             content=content,
             display=display,
             details=details,
+        )
+        self._append_entry(entry)
+        return entry.id
+
+    def append_snapshot(self, start: str, end: str | None, files: builtins.list[str]) -> str:
+        """Record the snapshot pair for one model turn and the files it changed."""
+        entry = SnapshotEntry(
+            id=self._generate_entry_id(),
+            parent_id=self._leaf_id,
+            timestamp=_now_iso(),
+            start=start,
+            end=end,
+            files=list(files),
+        )
+        self._append_entry(entry)
+        return entry.id
+
+    def append_revert(
+        self,
+        target_id: str,
+        previous_leaf_id: str | None,
+        snapshot: str | None,
+        files: builtins.list[str],
+    ) -> str:
+        """Mark a staged undo on the branch, with what it restored and where redo returns."""
+        entry = RevertEntry(
+            id=self._generate_entry_id(),
+            parent_id=self._leaf_id,
+            timestamp=_now_iso(),
+            target_id=target_id,
+            previous_leaf_id=previous_leaf_id,
+            snapshot=snapshot,
+            files=list(files),
         )
         self._append_entry(entry)
         return entry.id
