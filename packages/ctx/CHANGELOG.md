@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Workspace snapshots and session rewind** — a new `ctx.git.snapshots` store captures the
+  workspace tree at the start and end of each top-level model turn, recording the files a
+  turn changed. `ExperimentalConfig.snapshots` (`experimental.snapshots` in the config) is
+  off by default; when on, the agent records `SnapshotEntry` pairs on the session and the
+  new `ctx.agent.session.rewind` helpers (`stage_undo`, `redo`) stage `RevertEntry` undo /
+  redo records and restore files from the captured trees. The chat app exposes them as the
+  experimental `/undo` and `/redo` commands.
+
 - **Agentastic provider (free tier, guest or signed-in account)** — a new
   `ctx.ai.oauth.agentastic` module signs in with a real Agentastic account when
   one exists (env token, the Agentastic CLI's `auth.json`, or ctx's saved

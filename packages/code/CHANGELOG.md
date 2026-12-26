@@ -56,6 +56,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of ASCII art.
 
 ### Changed
+- **`run_python` now runs in a persistent CPython VM** — the in-process AST interpreter
+  is gone; every program runs as real Python in a long-lived kernel process (full imports,
+  filesystem, network and subprocess access), keeping the persistent namespace, named
+  cells, `state:` footer, permission-gated async tool bindings, static `tools.<path>` scan
+  and live trace. New: `# @options:` header, `text()`/`image()`/`exit()`, `store()`/`load()`,
+  discovery globals (`api`, `searchTools`, `describeTool`, `describeNamespace`, `find_tool`,
+  `tool_search`, `search`), real tracebacks with rollback on failure, `save`/`restore`
+  snapshots, direct package installs without an approval prompt, and kernel prewarm so the
+  first call does not pay process startup. `packages/ctx` wiring drops the package-approval
+  turn prompt.
+- **`/undo` and `/redo` rewind the last prompt** — experimental and hidden until
+  `/settings` → experimental → snapshots is on. `/undo` branches the session back to before
+  the last prompt, restores every file its turns changed from the turn snapshots, and puts
+  the prompt back in the composer; `/redo` reverses it.
 - **Every session's commands live on the `vx shell` page** — the sidebar's
   Terminals section (rows, fold and click-through) is removed; a session's jobs
   are listed by the shell page, opened with `down` at an empty composer. The
