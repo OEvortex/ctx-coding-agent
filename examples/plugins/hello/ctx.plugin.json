@@ -1,0 +1,6 @@
+{
+  "name": "hello",
+  "version": "0.1.0",
+  "description": "The worked example plugin: a service, a tool, a command and an event listener.",
+  "entry": "plugin.py"
+}
