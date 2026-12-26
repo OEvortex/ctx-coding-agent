@@ -116,7 +116,10 @@ def test_upload_staged_commits_every_file_in_the_staging_dir(
     upload.upload_staged("org/dataset", staging, commit_message="my commit")
     assert captured["repo"] == "org/dataset"
     assert captured["files"] == {"README.md": b"# card", "nested/session.jsonl": b"{}\n"}
-    assert captured["kwargs"] == {"summary": "my commit"}
+    assert captured["kwargs"] == {
+        "summary": "my commit",
+        "deleted": ["README.md", "manifest.json"],
+    }
 
 
 def test_upload_staged_reports_hub_errors_as_unavailable(
@@ -263,10 +266,8 @@ def test_stage_upload_builds_the_clean_ctx_agent_database(
     assert trace[3]["message"]["content"] == "README.md"
     assert not (staging / "ctx-agent.db").exists()
     assert not (staging / "ctx-agent.db.gz").exists()
-    manifest = json.loads((staging / "manifest.json").read_text())
+    assert not (staging / "README.md").exists()
+    manifest = json.loads((staging / ".share-manifest").read_text())
     assert manifest == [
         {"file": session.name, "source_hash": "sh", "redacted_hash": "rh", "redaction_key": "rk"}
     ]
-    card = (staging / "README.md").read_text(encoding="utf-8")
-    assert "ctx-agent" in card
-    assert not any(word.lower() == "pi" for word in card.split())

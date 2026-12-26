@@ -35,7 +35,7 @@ from .workspace import (
 
 #: Where approved files are staged before the client sees them.
 STAGING_DIR = "_upload_staging"
-MANIFEST_FILE = "manifest.json"
+MANIFEST_FILE = ".share-manifest"
 
 
 class UploadUnavailableError(RuntimeError):
@@ -144,9 +144,6 @@ def stage_upload(
     (staging / MANIFEST_FILE).write_text(
         json.dumps(manifest_rows, indent=2) + "\n", encoding="utf-8"
     )
-    (staging / "README.md").write_text(
-        _dataset_card(repo=repo, cwd=cwd, plan=plan), encoding="utf-8"
-    )
     return staging
 
 
@@ -193,7 +190,8 @@ def upload_staged(
                     )
                 )
             summary = message if len(batches) == 1 else f"{message} ({index}/{len(batches)})"
-            hub.commit_files(repo, batch, summary=summary)
+            deleted = ["README.md", "manifest.json"] if index == 1 else None
+            hub.commit_files(repo, batch, summary=summary, deleted=deleted)
             sent += len(batch)
     except hub.HubError as exc:
         raise UploadUnavailableError(str(exc)) from exc
@@ -251,61 +249,6 @@ def download_remote_manifest(repo: str, workspace: str | Path) -> dict[str, Remo
                 redaction_key=str(row.get("redaction_key", "")),
             )
     return manifest
-
-
-def _dataset_card(*, repo: str, cwd: str, plan: UploadPlan) -> str:
-    lines = [
-        "---",
-        "pretty_name: ctx-agent session traces",
-        "task_categories:",
-        "- text-generation",
-        "tags:",
-        "- ctx-agent",
-        "- agent-traces",
-        "- coding-agent",
-        "- tool-use",
-        "- sqlite",
-        "language:",
-        "- en",
-        "- code",
-        "license: other",
-        "---",
-        "",
-        f"# ctx-agent session traces ({repo})",
-        "",
-        "Agent traces produced by **ctx-agent**, collected while working on "
-        f"`{cwd}`. Each `.jsonl` file is a Hugging Face Session Trace Simple "
-        "Format document with `harness: ctx-agent`, so it opens directly in the "
-        "Hub Agent Traces viewer.",
-        "",
-        "A `session` header line is followed by clean `message` lines with tool "
-        "calls and tool results. Runtime checkpoints, model-switch noise, and "
-        "other internal entries are filtered out.",
-        "",
-        "## Loading",
-        "",
-        "```python",
-        "import json",
-        "from pathlib import Path",
-        "",
-        'for path in Path(".").glob("*.jsonl"):',
-        "    lines = [json.loads(line) for line in path.read_text().splitlines()]",
-        "    messages = [line['message'] for line in lines if line.get('type') == 'message']",
-        "```",
-        "",
-        "## Redaction and review",
-        "",
-        "Sessions passed exact-literal secret redaction, a TruffleHog scan of the "
-        "redacted output, and an LLM review confirming they are about the project "
-        "and fit to publish.",
-        "",
-        "## Limitations",
-        "",
-        "This dataset is best-effort redacted. Agent transcripts can still contain "
-        "sensitive or off-topic content. Use with appropriate caution.",
-        "",
-    ]
-    return "\n".join(lines)
 
 
 def summarize(plan: UploadPlan) -> str:

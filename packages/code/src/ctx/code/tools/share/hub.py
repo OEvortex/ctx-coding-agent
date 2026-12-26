@@ -156,6 +156,7 @@ def commit_files(
     description: str = "",
     revision: str = "main",
     create_repo: bool = True,
+    deleted: list[str] | None = None,
 ) -> dict[str, Any]:
     """Commit ``path -> bytes`` to a dataset repository in one revision."""
     token = resolve_token()
@@ -179,6 +180,8 @@ def commit_files(
                 }
             )
         )
+    for path in deleted or ():
+        lines.append(json.dumps({"key": "deletedFile", "value": {"path": path}}))
     body = ("\n".join(lines) + "\n").encode("utf-8")
     url = f"{HUB_URL}/api/datasets/{repo}/commit/{revision}"
     headers = {"Content-Type": "application/x-ndjson"}
