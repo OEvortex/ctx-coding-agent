@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Serve a TUI in the browser** — `ctx.term.web` adds `WebTerminal` (a
+  `Terminal` drop-in whose screen is a browser), `WebServer`, and `serve()`.
+  A stdlib-only HTTP/WebSocket server streams the app's ANSI frames to an
+  xterm.js page and feeds keystrokes and resizes back; each WebSocket
+  connection runs its own session, so tabs never share state. The page uses
+  the WebGL renderer (2D canvas and DOM fallbacks), WebSocket sends disable
+  Nagle so frames are not held for an ACK, and xterm.js plus its addons are
+  bundled in `web_assets/` and served gzipped from the local server with a
+  long cache lifetime, so the page loads without any CDN request. Any ctx.term
+  app that accepts an injected terminal runs unchanged, and
+  `examples/gallery.py --web` serves the gallery directly.
+
 - **The built-in highlighter reads multi-line constructs** — a docstring or
   any triple-quoted string, a `/* ... */` block comment, a `@decorator`, and
   hex/binary/underscored/exponent numeric literals are now painted correctly.

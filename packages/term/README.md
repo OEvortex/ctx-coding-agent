@@ -165,6 +165,7 @@ examples for every public symbol):
 | [`composer`](src/ctx/term/composer.py) | Text wrapping, caret placement, built-in scrolling, editable `Composer` |
 | [`menu`](src/ctx/term/menu.py) | Picker item/window/rows, fuzzy-filterable `Menu` |
 | [`viewport`](src/ctx/term/viewport.py) | Block row cache, scroll anchor, search, visible window |
+| [`web`](src/ctx/term/web.py) | Serve a TUI in the browser: a `Terminal`-compatible `WebTerminal`, stdlib HTTP/WebSocket server and xterm.js page |
 | [`chrome`](src/ctx/term/chrome.py) | Rules, status line, chips, centred pill, composer block, boot frame, titled boxes and cards, progress bar, spinner, tab strip, tree, log pane, sparkline, big digits |
 | [`theme`](src/ctx/term/theme.py) | vx-dark / vx-light palettes and a host palette hook |
 | [`markdown`](src/ctx/term/markdown/__init__.py) | Headings, lists, fences, quotes, tables, inline styles |

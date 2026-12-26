@@ -19,6 +19,7 @@ it. Conventions used on those pages:
 | Module | Page | Public symbols |
 |---|---|---|
 | `ctx.term.terminal` | [terminal.md](terminal.md) | `Terminal`, `TerminalError` |
+| `ctx.term.web` | [web.md](web.md) | `WebTerminal`, `WebServer`, `serve` |
 | `ctx.term.keys` | [keys.md](keys.md) | `KeyDecoder` |
 | `ctx.term.clipboard` | [terminal.md](terminal.md#clipboard-clipboardpy) | `copy_text`, `read_text`, `read_image`, `capture_tool`, `paste_commands` |
 | `ctx.term.canvas` | [painting.md](painting.md) | `Painter`, `Layer`, `compose` |

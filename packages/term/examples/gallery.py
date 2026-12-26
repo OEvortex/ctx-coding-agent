@@ -63,6 +63,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from ctx.term import (
     ansi,
@@ -1169,14 +1170,20 @@ def capture_text(cols: int, rows: int, *, styled: bool = False) -> str:
     return "\n".join(out)
 
 
-def run_live(gallery: Gallery) -> int:
-    """Take the screen and read keys until the user quits."""
-    term = terminal.Terminal(alternate_screen=True, mouse=False)
-    try:
-        term.enter()
-    except terminal.TerminalError as exc:
-        print(f"gallery: {exc}", file=sys.stderr)
-        return 1
+def run_live(gallery: Gallery, term: Any = None) -> int:
+    """Take the screen and read keys until the user quits.
+
+    ``term`` is an injected endpoint (a :class:`ctx.term.web.WebTerminal`);
+    when omitted a real :class:`Terminal` is opened for the loop.
+    """
+    owned = term is None
+    if owned:
+        term = terminal.Terminal(alternate_screen=True, mouse=False)
+        try:
+            term.enter()
+        except terminal.TerminalError as exc:
+            print(f"gallery: {exc}", file=sys.stderr)
+            return 1
     decoder = keys_mod.KeyDecoder()
     painted = time.monotonic()
     try:
@@ -1205,7 +1212,8 @@ def run_live(gallery: Gallery) -> int:
     except KeyboardInterrupt:  # pragma: no cover - raw mode reports ctrl+c as a key
         return 0
     finally:
-        term.exit()
+        if owned:
+            term.exit()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1222,10 +1230,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--styled", action="store_true", help="with --capture, keep SGR colour and OSC 8 links"
     )
+    parser.add_argument("--web", action="store_true", help="serve the gallery in a browser")
+    parser.add_argument("--port", type=int, default=8000, help="with --web, port to listen on")
     args = parser.parse_args(argv)
     cols, rows = max(24, args.cols), max(10, args.rows)
     if args.capture:
         print(capture_text(cols, rows, styled=args.styled))
+        return 0
+    if args.web:
+        from ctx.term import web
+
+        def session(term: web.WebTerminal) -> int:
+            return run_live(Gallery(cols=cols, rows=rows), term=term)
+
+        web.serve(session, port=args.port, title="ctx.term gallery")
         return 0
     if os.environ.get("TERM") == "dumb" or not (sys.stdin.isatty() and sys.stdout.isatty()):
         gallery = Gallery(cols=cols, rows=rows)
