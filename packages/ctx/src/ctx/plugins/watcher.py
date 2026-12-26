@@ -9,6 +9,7 @@ ignored.
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -17,6 +18,8 @@ from pathlib import Path
 from ctx.plugins.host import PluginHost
 
 _SKIP_DIRS = frozenset({"__pycache__", ".git", ".venv", "node_modules", ".mypy_cache"})
+
+log = logging.getLogger("ctx.plugins.watcher")
 
 
 @dataclass(frozen=True)
@@ -40,10 +43,7 @@ class WatchTarget:
                 stat = file.stat()
             except OSError:
                 continue
-            files[file.relative_to(self.path).as_posix()] = (
-                stat.st_mtime_ns,
-                stat.st_size,
-            )
+            files[file.relative_to(self.path).as_posix()] = (stat.st_mtime_ns, stat.st_size)
         return files
 
 
@@ -89,13 +89,11 @@ class PluginWatcher:
             self.on_change(changed)
         return changed
 
-    def start(self) -> "PluginWatcher":
+    def start(self) -> PluginWatcher:
         if self._thread is not None and self._thread.is_alive():
             return self
         self._stop.clear()
-        self._thread = threading.Thread(
-            target=self._run, name="ctx-plugin-watcher", daemon=True
-        )
+        self._thread = threading.Thread(target=self._run, name="ctx-plugin-watcher", daemon=True)
         self._thread.start()
         return self
 
@@ -103,8 +101,8 @@ class PluginWatcher:
         while not self._stop.wait(self.interval):
             try:
                 self.poll_once()
-            except Exception:  # noqa: BLE001 - a watcher never takes the app down
-                continue
+            except Exception as exc:  # noqa: BLE001 - a watcher never takes the app down
+                log.debug("plugin watcher poll failed: %s", exc)
 
     def stop(self) -> None:
         self._stop.set()

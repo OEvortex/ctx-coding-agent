@@ -8,6 +8,7 @@ what decided which ``ctx.tools`` you have.
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Sequence
 from pathlib import Path
@@ -15,6 +16,8 @@ from pathlib import Path
 from ctx.plugins.context import Context
 from ctx.plugins.host import PluginHost
 from ctx.plugins.profile import DEFAULT_PROFILE, load_profile
+
+log = logging.getLogger("ctx.plugins.bootstrap")
 
 _ACTIVE: PluginHost | None = None
 
@@ -24,18 +27,34 @@ def boot(
     patches: Sequence[str | Path] | None = None,
     *,
     cwd: str | None = None,
+    discover: bool = True,
 ) -> PluginHost:
     """Mount a profile and make its host the active one.
 
-    ``patches`` are applied after the profile's own layer, in order. The
-    composition is exactly the profile's rows: there is no parallel extension
-    system — anything that wants to add a row adds it to a profile.
+    ``patches`` are applied after the profile's own layer, in order. ``discover``
+    also mounts the plugins found under the profile's plugin roots, the way Pi
+    loads its plugin folders. A broken discovered plugin is recorded on the host
+    rather than taking the boot down.
     """
     global _ACTIVE
     name = profile or os.environ.get("CTX_PROFILE") or DEFAULT_PROFILE
     rows = load_profile(name, patches)
     host = PluginHost(rows, label=name)
-    host.mount()
+    if discover:
+        from ctx.plugins.discover import load_plugin
+        from ctx.plugins.manager import PluginManager
+
+        manager = PluginManager(name, cwd=cwd)
+        for discovered in manager.enabled():
+            try:
+                spec = load_plugin(discovered)
+            except Exception as exc:  # noqa: BLE001 - one broken plugin loses only itself
+                log.warning("skipped plugin %s: %s", discovered.name, exc)
+                continue
+            if discovered.name in {row.id for row in host.rows}:
+                continue
+            host.add(spec, row_id=discovered.name)
+    host.mount(isolate=discover)
     _ACTIVE = host
     _install_provider_bridge(host)
     return host

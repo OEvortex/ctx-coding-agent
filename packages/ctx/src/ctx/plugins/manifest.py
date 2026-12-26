@@ -71,7 +71,7 @@ class Manifest:
     meta: Mapping[str, object] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, object], *, source: str = "") -> "Manifest":
+    def from_dict(cls, data: Mapping[str, object], *, source: str = "") -> Manifest:
         where = f" ({source})" if source else ""
         name = data.get("name")
         if not isinstance(name, str) or not name:
@@ -92,15 +92,7 @@ class Manifest:
         entry = data.get("entry", DEFAULT_ENTRY)
         if not isinstance(entry, str) or not entry:
             raise ManifestError(f"{PLUGIN_MANIFEST}{where}: `entry` must be a path")
-        known = {
-            "name",
-            "version",
-            "description",
-            "entry",
-            "requires",
-            "required",
-            "disabled",
-        }
+        known = {"name", "version", "description", "entry", "requires", "required", "disabled"}
         meta = {key: value for key, value in data.items() if key not in known}
         return cls(
             name=name,

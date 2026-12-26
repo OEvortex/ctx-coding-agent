@@ -193,11 +193,7 @@ def _record_names(
 
 
 def _install_dir(
-    parsed: SourceSpec,
-    *,
-    root: Path,
-    profile: str | None,
-    store: PluginStore | None,
+    parsed: SourceSpec, *, root: Path, profile: str | None, store: PluginStore | None
 ) -> InstallResult:
     source = Path(parsed.value)
     target = root / source.name
@@ -207,23 +203,15 @@ def _install_dir(
         target.symlink_to(source, target_is_directory=True)
     except OSError:
         shutil.copytree(source, target)
-    discovery = _record_names(
-        parsed, root, installed_path=target, profile=profile, store=store
-    )
-    names = tuple(
-        plugin.name for plugin in discovery.plugins if _under(plugin.path, target)
-    )
+    discovery = _record_names(parsed, root, installed_path=target, profile=profile, store=store)
+    names = tuple(plugin.name for plugin in discovery.plugins if _under(plugin.path, target))
     if not names:
         return InstallResult(False, message=f"{source} holds no plugin discovery found")
     return InstallResult(True, names=names, message=f"installed {', '.join(names)}")
 
 
 def _install_git(
-    parsed: SourceSpec,
-    *,
-    root: Path,
-    profile: str | None,
-    store: PluginStore | None,
+    parsed: SourceSpec, *, root: Path, profile: str | None, store: PluginStore | None
 ) -> InstallResult:
     if parsed.value.startswith("-"):
         return InstallResult(False, message=f"refusing option-like git address {parsed.value!r}")
@@ -244,9 +232,7 @@ def _install_git(
         if target.exists():
             shutil.rmtree(target, ignore_errors=True)
         return InstallResult(False, message=(result.stderr or result.stdout).strip())
-    discovery = _record_names(
-        parsed, root, installed_path=target, profile=profile, store=store
-    )
+    discovery = _record_names(parsed, root, installed_path=target, profile=profile, store=store)
     names = tuple(plugin.name for plugin in discovery.plugins if _under(plugin.path, target))
     if not names:
         return InstallResult(False, message=f"{parsed.value} holds no plugin discovery found")
@@ -254,10 +240,7 @@ def _install_git(
 
 
 def _install_pypi(
-    parsed: SourceSpec,
-    *,
-    profile: str | None,
-    store: PluginStore | None,
+    parsed: SourceSpec, *, profile: str | None, store: PluginStore | None
 ) -> InstallResult:
     spec = parsed.value + (f"=={parsed.ref}" if parsed.ref else "")
     ok, message = install_distribution(spec, profile=profile or "default")
@@ -267,11 +250,7 @@ def _install_pypi(
     if state is not None:
         state.put(
             PluginRecord(
-                name=parsed.value,
-                source=parsed.request,
-                version=parsed.ref,
-                path="",
-                enabled=True,
+                name=parsed.value, source=parsed.request, version=parsed.ref, path="", enabled=True
             )
         )
     return InstallResult(True, names=(parsed.value,), message=message)

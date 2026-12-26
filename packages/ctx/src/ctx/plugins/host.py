@@ -112,7 +112,7 @@ class PluginHost:
         for row in list(pending):
             try:
                 specs[row.id] = self._resolve(row.name)
-            except Exception as exc:  # noqa: BLE001 - a broken plugin loses only itself
+            except Exception as exc:
                 pending.remove(row)
                 if not isolate:
                     raise
@@ -126,7 +126,7 @@ class PluginHost:
                     continue
                 try:
                     self._mount_one(row, spec)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     if not isolate:
                         raise
                     self._fail(row, exc, spec=spec)
@@ -158,13 +158,7 @@ class PluginHost:
         self.mounted.append((row, spec, scope, config))
         self._last_config[row.id] = config
 
-    def _fail(
-        self,
-        row: Row,
-        exc: Exception,
-        *,
-        spec: Plugin | None = None,
-    ) -> None:
+    def _fail(self, row: Row, exc: Exception, *, spec: Plugin | None = None) -> None:
         failure = PluginFailure(
             row_id=row.id,
             name=row.name,
@@ -194,7 +188,7 @@ class PluginHost:
         try:
             spec = self._resolve(row.name)
             self._mount_one(row, spec)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if not isolate:
                 raise
             self._fail(row, exc)

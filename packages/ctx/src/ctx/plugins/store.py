@@ -40,7 +40,7 @@ class PluginRecord:
         }
 
     @classmethod
-    def from_dict(cls, name: str, data: dict[str, Any]) -> "PluginRecord":
+    def from_dict(cls, name: str, data: dict[str, Any]) -> PluginRecord:
         return cls(
             name=name,
             source=str(data.get("source", "")),

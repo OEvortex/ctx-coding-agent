@@ -19,6 +19,7 @@ replaces the old module rather than stacking a second copy.
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import importlib.util
 import sys
@@ -123,12 +124,10 @@ class Discovery:
         return {
             "plugins": [plugin.to_dict() for plugin in self.plugins],
             "shadowed": [
-                {"plugin": plugin.to_dict(), "by": str(holder)}
-                for plugin, holder in self.shadowed
+                {"plugin": plugin.to_dict(), "by": str(holder)} for plugin, holder in self.shadowed
             ],
             "excluded": [
-                {"plugin": plugin.to_dict(), "reason": reason}
-                for plugin, reason in self.excluded
+                {"plugin": plugin.to_dict(), "reason": reason} for plugin, reason in self.excluded
             ],
             "problems": [problem.to_dict() for problem in self.problems],
         }
@@ -189,7 +188,9 @@ def _entry_for(directory: Path, manifest: Manifest | None) -> Path | None:
     return None
 
 
-def _discover_folder(directory: Path, pname: str, root: Path) -> tuple[DiscoveredPlugin | None, list[Problem]]:
+def _discover_folder(
+    directory: Path, pname: str, root: Path
+) -> tuple[DiscoveredPlugin | None, list[Problem]]:
     problems: list[Problem] = []
     try:
         manifest = read_manifest(directory)
@@ -298,9 +299,7 @@ def _iter_root(root: PluginRoot) -> tuple[list[DiscoveredPlugin], list[Problem]]
 
 
 def discover_plugins(
-    roots: Sequence[Path | str | PluginRoot],
-    *,
-    select: SelectFn | None = None,
+    roots: Sequence[Path | str | PluginRoot], *, select: SelectFn | None = None
 ) -> Discovery:
     """Discover plugins across ``roots`` in order.
 
@@ -351,6 +350,12 @@ def discover_plugins(
     else:
         chosen = list(found)
 
+    def _chosen_required(plugin: DiscoveredPlugin) -> bool:
+        answer = choices.get(plugin.name)
+        if answer is not None and answer.required is not None:
+            return answer.required
+        return plugin.required
+
     # An answer may upgrade requiredness; carry the answer into the record.
     chosen = [
         DiscoveredPlugin(
@@ -359,16 +364,14 @@ def discover_plugins(
             entry=plugin.entry,
             manifest=plugin.manifest,
             single_file=plugin.single_file,
-            required=(
-                choices[plugin.name].required
-                if plugin.name in choices and choices[plugin.name].required is not None
-                else plugin.required
-            ),
+            required=_chosen_required(plugin),
             root=plugin.root,
         )
         for plugin in chosen
     ]
-    return Discovery(plugins=chosen, shadowed=shadowed, excluded=excluded, problems=problems, choices=choices)
+    return Discovery(
+        plugins=chosen, shadowed=shadowed, excluded=excluded, problems=problems, choices=choices
+    )
 
 
 def _module_name(plugin_name: str) -> str:
@@ -400,10 +403,8 @@ def import_entry(entry: Path, module_name: str) -> ModuleType:
         spec.loader.exec_module(module)
     finally:
         if inserted:
-            try:
+            with contextlib.suppress(ValueError):
                 sys.path.remove(str(directory))
-            except ValueError:
-                pass
     return module
 
 
@@ -417,9 +418,7 @@ def _plugin_from_module(module: ModuleType, where: str) -> Plugin:
     if target is None:
         target = getattr(module, "apply", None)
     if target is None:
-        raise RowError(
-            f"plugin {where!r} exposes no PLUGIN export and no apply function"
-        )
+        raise RowError(f"plugin {where!r} exposes no PLUGIN export and no apply function")
     try:
         return as_plugin(target)
     except TypeError as exc:
@@ -453,6 +452,13 @@ def load_plugins(discovery: Discovery) -> list[tuple[DiscoveredPlugin, Plugin]]:
     return loaded
 
 
+def discover_plugin(folder: Path | str) -> Discovery:
+    """Discover a single plugin folder, as a harness or ``plugin check`` does."""
+    directory = Path(folder).expanduser().resolve()
+    found, problems = _discover_folder(directory, directory.name, directory.parent)
+    return Discovery(plugins=[found] if found is not None else [], problems=problems)
+
+
 __all__ = [
     "DiscoveredPlugin",
     "Discovery",
@@ -460,6 +466,7 @@ __all__ = [
     "Problem",
     "SelectFn",
     "Selection",
+    "discover_plugin",
     "discover_plugins",
     "import_entry",
     "load_plugin",

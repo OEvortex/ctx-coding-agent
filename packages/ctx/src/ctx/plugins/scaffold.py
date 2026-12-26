@@ -98,19 +98,10 @@ def new_plugin(
     display = title or plugin_name.rsplit("/", 1)[-1]
     write_manifest(
         directory,
-        Manifest(
-            name=plugin_name,
-            version="0.1.0",
-            description=description,
-            entry="plugin.py",
-        ),
+        Manifest(name=plugin_name, version="0.1.0", description=description, entry="plugin.py"),
     )
     (directory / "plugin.py").write_text(
-        PLUGIN_TEMPLATE.format(
-            name=plugin_name,
-            service=_service_key(plugin_name),
-            title=display,
-        ),
+        PLUGIN_TEMPLATE.format(name=plugin_name, service=_service_key(plugin_name), title=display),
         encoding="utf-8",
     )
     (directory / "README.md").write_text(

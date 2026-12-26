@@ -23,6 +23,56 @@ covers the public surface of the package itself.
 | `services.py` | The typed façades: `ToolService`, `LLMService`, `SessionService`, … |
 | `builtins/` | CTX's own subsystems as rows: `services/` provide `ctx.<key>`, `tools/` register one tool each |
 | `errors.py` | `PluginError` and its subclasses |
+| `manifest.py` | `ctx.plugin.json` and plugin-name rules |
+| `discover.py` | `${PLUGIN_ROOT}` scanning: folders, single files, repo listings, shadowing, problems |
+| `sources.py` | source strings (`dir:`, `git:`, `pypi:`) and installing/removing them |
+| `store.py` | per-profile `plugins.json`: sources and on/off state |
+| `manager.py` | roots, discovery, install, on/off, and listing for a profile |
+| `watcher.py` | polling file watcher that reloads a row in place |
+| `scaffold.py` | `plugin new` — the starter plugin folder |
+| `check.py` | `plugin check` — load a plugin the way the app would |
+| `testkit.py` | `test_plugin` — mount one plugin on its own |
+
+## Plugin folders
+
+A plugin is a folder anywhere under a plugin root — `~/.ctx/plugins`,
+`~/.ctx/profiles/<profile>/plugins`, or a project's `.ctx/plugins` — carrying a
+`ctx.plugin.json` and an entry module that exports `PLUGIN`:
+
+```json
+{ "name": "notes", "version": "0.1.0", "entry": "plugin.py",
+  "requires": ">=2.0.0,<3.0.0" }
+```
+
+```python
+from ctx.plugins import plugin
+
+@plugin(name="notes")
+def apply(ctx, config):
+    ctx.provide("notes", {"items": []})
+
+PLUGIN = apply
+```
+
+A top-level `<name>.plugin.py` file is a single-file plugin; a folder whose
+`pyproject.toml` has `[tool.ctx] plugins = ["polls", "stats"]` is a repository
+of several. Discovery reports a broken folder as a problem and keeps reading.
+
+```bash
+ctx plugin new ./notes --name notes --description "Notes for a team"
+ctx plugin install dir:./notes          # or git:<url>[@ref], pypi:<name>
+ctx plugin list                         # on/off state, version, source
+ctx plugin off notes / ctx plugin on notes
+ctx plugin check ./notes                # entry, manifest, ctx requirement
+ctx plugin test ./notes                 # mount it alone
+ctx plugin remove notes
+```
+
+`PluginManager.disable(name)` (and `ctx plugin off`) keeps a discovered plugin
+in the tree but out of the composition. `PluginHost.mount(isolate=True)` keeps
+a failing plugin to itself — it lands in `host.failures` — while a failing
+required plugin raises `RequiredPluginError`, and `PluginWatcher` reloads a row
+in place when its files change.
 
 ## Minimal use
 
