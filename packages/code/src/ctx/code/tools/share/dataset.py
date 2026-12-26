@@ -6,6 +6,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Iterable
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -184,6 +185,90 @@ def _message_rows(session_id: str, entries: list[dict[str, Any]]) -> list[tuple[
         )
         seq += 1
     return rows
+
+
+def _epoch_ms(value: Any) -> int | None:
+    if not isinstance(value, str) or not value:
+        return None
+    with suppress(ValueError):
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            return int(parsed.timestamp() * 1000)
+        return int(parsed.timestamp() * 1000)
+    return None
+
+
+def _sts_tool_calls(content: Any) -> list[dict[str, Any]]:
+    if not isinstance(content, list):
+        return []
+    calls: list[dict[str, Any]] = []
+    for index, block in enumerate(content):
+        if not isinstance(block, dict) or block.get("type") != "tool_call":
+            continue
+        arguments = block.get("arguments")
+        if not isinstance(arguments, str):
+            arguments = json.dumps(arguments or {}, ensure_ascii=False)
+        calls.append(
+            {
+                "id": str(block.get("id") or f"call_{index}"),
+                "function": {"name": str(block.get("name") or "tool"), "arguments": arguments},
+            }
+        )
+    return calls
+
+
+def _sts_reasoning(content: Any) -> str:
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for block in content:
+        if isinstance(block, dict) and block.get("type") in ("thinking", "reasoning"):
+            text = block.get("thinking") or block.get("text")
+            if text:
+                parts.append(str(text))
+    return "\n".join(parts)
+
+
+def build_sts_trace(name: str, source_file: str, entries: list[dict[str, Any]]) -> str:
+    """One Hugging Face Session Trace Simple Format document for a session."""
+    meta = _session_metadata(name, source_file, entries)
+    header: dict[str, Any] = {"type": "session", "harness": "ctx-agent", "id": meta["id"]}
+    for key in ("name", "created", "modified", "model", "provider"):
+        if meta.get(key):
+            header[key] = meta[key]
+    lines = [json.dumps(header, ensure_ascii=False)]
+    for entry in entries:
+        if entry.get("type") != "message":
+            continue
+        message = entry.get("message")
+        if not isinstance(message, dict):
+            continue
+        role = str(message.get("role") or "assistant")
+        content = message.get("content")
+        text = _text_of(content)
+        payload: dict[str, Any]
+        if role == "tool_result":
+            payload = {"role": "tool", "content": text}
+            if message.get("tool_call_id"):
+                payload["toolCallId"] = str(message["tool_call_id"])
+        elif role == "assistant":
+            payload = {"role": "assistant", "content": text}
+            calls = _sts_tool_calls(content)
+            if calls:
+                payload["toolCalls"] = calls
+            reasoning = _sts_reasoning(content)
+            if reasoning:
+                payload["reasoningContent"] = reasoning
+        else:
+            payload = {"role": role, "content": text}
+        timestamp = _epoch_ms(entry.get("timestamp"))
+        if timestamp is not None:
+            payload["timestamp"] = timestamp
+        model = message.get("model")
+        if model:
+            payload["model"] = str(model)
+        lines.append(json.dumps({"type": "message", "message": payload}, ensure_ascii=False))
+    return "\n".join(lines) + "\n"
 
 
 def build_database(

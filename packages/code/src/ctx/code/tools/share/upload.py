@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .dataset import DATASET_DB, build_database, read_manifest
+from .dataset import DATASET_DB, _read_jsonl, build_database, build_sts_trace, read_manifest
 from .pipeline import ProgressUpdate
 from .review import load_review, review_path
 from .trufflehog import load_report, report_path
@@ -132,6 +132,17 @@ def stage_upload(
             redacted_hash=entry.redacted_hash,
             redaction_key=entry.redaction_key,
         )
+        trace = build_sts_trace(entry.file, entry.source_file, _read_jsonl(source))
+        (staging / entry.file).write_text(trace, encoding="utf-8")
+
+    local = load_local_manifest(workspace)
+    for name in plan.unchanged:
+        entry = local.get(name)
+        if entry is None:
+            continue
+        source = workspace_path(workspace, "redacted", name)
+        if source.is_file():
+            sessions.append((name, source, entry.source_file))
 
     if on_progress is not None:
         on_progress(
@@ -253,10 +264,13 @@ def _dataset_card(*, repo: str, cwd: str, plan: UploadPlan) -> str:
         "",
         f"# ctx-agent session traces ({repo})",
         "",
-        "Clean coding-agent sessions produced by **ctx-agent**, collected while "
-        f"working on `{cwd}`. Approved sessions are stored in a single SQLite "
-        f"database, `{DATASET_DB}`, structured for straightforward training and "
-        "analysis.",
+        "Agent traces produced by **ctx-agent**, collected while working on "
+        f"`{cwd}`. Each session is a Hugging Face Session Trace Simple Format "
+        "(STS) JSONL file with `harness: ctx-agent`, so it opens directly in the "
+        "Hub Agent Traces viewer.",
+        "",
+        "The same sessions are also available in the SQLite database "
+        f"`{DATASET_DB}`, with clean `sessions` and `messages` tables for training.",
         "",
         "## Schema",
         "",

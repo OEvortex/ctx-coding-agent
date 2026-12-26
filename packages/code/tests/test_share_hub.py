@@ -219,8 +219,24 @@ def test_stage_upload_builds_the_clean_ctx_agent_database(
                 "role": "assistant",
                 "content": [
                     {"type": "text", "text": "running"},
-                    {"type": "tool_call", "name": "bash", "arguments": {"command": "ls"}},
+                    {
+                        "type": "tool_call",
+                        "id": "call_1",
+                        "name": "bash",
+                        "arguments": {"command": "ls"},
+                    },
                 ],
+            },
+        },
+        {
+            "id": "m3",
+            "type": "message",
+            "timestamp": "2026-12-26T09:00:02+00:00",
+            "message": {
+                "role": "tool_result",
+                "tool_call_id": "call_1",
+                "tool_name": "bash",
+                "content": [{"type": "text", "text": "README.md"}],
             },
         },
     ]
@@ -242,7 +258,20 @@ def test_stage_upload_builds_the_clean_ctx_agent_database(
 
     staging = upload.stage_upload(workspace, plan, {}, repo="org/ctx-agent", cwd="/proj")
 
-    assert not list((staging).glob("*.jsonl"))
+    trace_file = staging / session.name
+    assert trace_file.is_file()
+    trace = [json.loads(line) for line in trace_file.read_text().splitlines()]
+    assert trace[0]["type"] == "session"
+    assert trace[0]["harness"] == "ctx-agent"
+    assert trace[0]["id"] == "abc123"
+    assert trace[1]["type"] == "message" and trace[1]["message"]["role"] == "user"
+    assert trace[2]["message"]["toolCalls"][0]["function"] == {
+        "name": "bash",
+        "arguments": '{"command": "ls"}',
+    }
+    assert trace[3]["message"]["role"] == "tool"
+    assert trace[3]["message"]["toolCallId"] == "call_1"
+    assert trace[3]["message"]["content"] == "README.md"
     db = staging / "ctx-agent.db"
     assert db.is_file()
     conn = sqlite3.connect(db)
@@ -253,7 +282,7 @@ def test_stage_upload_builds_the_clean_ctx_agent_database(
     ).fetchall()
     manifest = conn.execute("SELECT file, redacted_hash FROM _manifest").fetchall()
     conn.close()
-    assert sessions == [("abc123", "m", "p", 2)]
+    assert sessions == [("abc123", "m", "p", 3)]
     assert meta["harness"] == "ctx-agent"
     assert messages[0][0] == "user" and messages[0][1] == "hello"
     assert messages[1][0] == "assistant"
