@@ -74,6 +74,84 @@ def download_file(repo: str, filename: str, *, revision: str = "main") -> bytes:
     return _request("GET", url, token=resolve_token())
 
 
+def _post_ndjson_with_requests(
+    url: str, body: bytes, token: str, timeout: float
+) -> tuple[int, bytes]:
+    try:
+        import requests
+    except ImportError:
+        return 0, b""
+    try:
+        response = requests.post(
+            url,
+            data=body,
+            headers={
+                "Content-Type": "application/x-ndjson",
+                "Authorization": f"Bearer {token}",
+                "User-Agent": USER_AGENT,
+            },
+            timeout=timeout,
+        )
+    except Exception as exc:
+        raise HubError(f"commit failed: {exc}") from exc
+    return response.status_code, response.content
+
+
+def _post_ndjson_with_aiohttp(
+    url: str, body: bytes, token: str, timeout: float
+) -> tuple[int, bytes]:
+    import asyncio
+
+    import aiohttp
+
+    async def send() -> tuple[int, bytes]:
+        async with (
+            aiohttp.ClientSession() as session,
+            session.post(
+                url,
+                data=body,
+                headers={
+                    "Content-Type": "application/x-ndjson",
+                    "Authorization": f"Bearer {token}",
+                    "User-Agent": USER_AGENT,
+                },
+                timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as response,
+        ):
+            return response.status, await response.read()
+
+    try:
+        return asyncio.run(send())
+    except RuntimeError:
+        return 0, b""
+    except Exception as exc:
+        raise HubError(f"commit failed: {exc}") from exc
+
+
+def _commit_post(url: str, body: bytes, token: str) -> tuple[int, bytes]:
+    headers = {"Content-Type": "application/x-ndjson"}
+    try:
+        raw = _request("POST", url, token=token, data=body, headers=headers, timeout=300.0)
+        return 200, raw
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, exc.read()
+        except OSError:
+            return exc.code, b""
+    except urllib.error.URLError as exc:
+        status, raw = _post_ndjson_with_requests(url, body, token, 300.0)
+        if not status:
+            status, raw = _post_ndjson_with_aiohttp(url, body, token, 300.0)
+        if status:
+            return status, raw
+        reason = exc.reason
+        if isinstance(reason, BrokenPipeError):
+            raise HubError(
+                "commit failed: the Hub closed the connection (check that HF_TOKEN is valid)"
+            ) from exc
+        raise HubError(f"commit failed: {reason}") from exc
+
+
 def commit_files(
     repo: str,
     files: Mapping[str, bytes],
@@ -107,20 +185,14 @@ def commit_files(
         )
     body = ("\n".join(lines) + "\n").encode("utf-8")
     url = f"{HUB_URL}/api/datasets/{repo}/commit/{revision}"
-    headers = {"Content-Type": "application/x-ndjson"}
-    try:
-        raw = _request("POST", url, token=token, data=body, headers=headers, timeout=300.0)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404 and create_repo:
-            _create_repo(repo, token)
-            try:
-                raw = _request("POST", url, token=token, data=body, headers=headers, timeout=300.0)
-            except urllib.error.HTTPError as retry_exc:
-                raise HubError(_http_detail("commit failed", retry_exc)) from retry_exc
-        else:
-            raise HubError(_http_detail("commit failed", exc)) from exc
-    except urllib.error.URLError as exc:
-        raise HubError(f"commit failed: {exc.reason}") from exc
+    status, raw = _commit_post(url, body, token)
+    if status == 404 and create_repo:
+        _create_repo(repo, token)
+        status, raw = _commit_post(url, body, token)
+    if status >= 400:
+        detail = raw.decode("utf-8", "replace").strip()
+        suffix = f": {detail[:400]}" if detail else ""
+        raise HubError(f"commit failed ({status}){suffix}")
     try:
         parsed = json.loads(raw or b"{}")
     except ValueError:
