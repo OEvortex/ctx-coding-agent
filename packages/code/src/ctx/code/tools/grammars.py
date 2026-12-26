@@ -137,7 +137,9 @@ _TOOLS: dict[str, tuple[str, ...]] = {
         r'rp_opt: "," "\"commentary\":" str | "," "\"timeout_s\":" num '
         r'| "," "\"code\":" str | "," "\"reset\":" rp_reset | "," "\"cell\":" str '
         r'| "," "\"run_cell\":" str | "," "\"delete_cell\":" str '
-        r'| "," "\"structured\":" bool | "," "\"packages\":" rp_str_list',
+        r'| "," "\"structured\":" bool | "," "\"packages\":" rp_str_list '
+        r'| "," "\"max_tool_calls\":" uint | "," "\"max_output_chars\":" uint '
+        r'| "," "\"memory_limit_mb\":" uint',
         r"rp_reset: bool | rp_str_list",
         r'rp_str_list: "[" str ("," str)* "]"',
     ),

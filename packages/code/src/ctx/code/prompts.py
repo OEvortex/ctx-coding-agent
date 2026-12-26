@@ -79,13 +79,15 @@ _TOOL_LINES: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "run_python",
-        "- `run_python` — write a program whenever one step needs more than one tool\n"
-        "  result: `files = await search(...)` then read the hits, aggregate test output,\n"
-        "  parse a log, walk a directory. Its tools are async functions\n"
-        "  (`text = await read(path=...)`), its namespace **persists** (names, imports and\n"
-        "  helpers survive to the next call, and each result ends with a `state:` line\n"
-        "  saying what is live), and only the returned value enters the chat. Prefer one\n"
-        "  program over a chain of calls whose outputs you would only combine by hand.",
+        "- `run_python` — write a real Python program whenever one step needs more than one\n"
+        "  tool result: `files = await search(...)` then read the hits, aggregate test output,\n"
+        "  parse a log, walk a directory. It is a persistent CPython VM with full module,\n"
+        "  filesystem and network access, and its tools are async functions\n"
+        "  (`text = await read(path=...)`); `api(...)` lists tool signatures. Its namespace\n"
+        "  **persists** (names, imports and helpers survive to the next call, and each\n"
+        "  result ends with a `state:` line saying what is live), and only the returned\n"
+        "  value enters the chat. Prefer one program over a chain of calls whose outputs\n"
+        "  you would only combine by hand.",
         "- `run_python` — one program that combines several tool results and keeps its\n"
         "  names between calls.",
     ),

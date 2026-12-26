@@ -180,7 +180,7 @@ exclusion with a subagent task belongs here once that flag lands: as two bodies,
 ```lark
 start: "{" rp_body "}"
 rp_body: "\"code\":" str rp_opt* | "\"run_cell\":" str rp_opt* | "\"delete_cell\":" str rp_opt*
-rp_opt: "," "\"commentary\":" str | "," "\"timeout_s\":" num | "," "\"code\":" str | "," "\"reset\":" rp_reset | "," "\"cell\":" str | "," "\"run_cell\":" str | "," "\"delete_cell\":" str | "," "\"structured\":" bool | "," "\"packages\":" rp_str_list
+rp_opt: "," "\"commentary\":" str | "," "\"timeout_s\":" num | "," "\"code\":" str | "," "\"reset\":" rp_reset | "," "\"cell\":" str | "," "\"run_cell\":" str | "," "\"delete_cell\":" str | "," "\"structured\":" bool | "," "\"packages\":" rp_str_list | "," "\"max_tool_calls\":" uint | "," "\"max_output_chars\":" uint | "," "\"memory_limit_mb\":" uint
 rp_reset: bool | rp_str_list
 rp_str_list: "[" str ("," str)* "]"
 ```

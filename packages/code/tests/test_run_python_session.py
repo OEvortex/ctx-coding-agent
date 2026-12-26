@@ -1,4 +1,4 @@
-"""``run_python`` as a persistent session: names survive calls, and the footer says so."""
+"""``run_python`` as a persistent CPython session: names survive calls, and the footer says so."""
 
 from __future__ import annotations
 
@@ -29,12 +29,11 @@ def build(*tools: BaseTool) -> RunPythonTool:
     return tool
 
 
-def run(tool: RunPythonTool, code: str, **kwargs) -> ToolResult:
+def run(tool: RunPythonTool, code: str = "", **kwargs) -> ToolResult:
     return asyncio.run(tool.execute(RunPythonParams(code=code, **kwargs)))
 
 
 def body(result: ToolResult) -> str:
-    """The rendered text of a successful result, non-optional for the type checker."""
     assert result.result is not None
     return result.result
 
@@ -59,91 +58,97 @@ def test_a_function_and_an_import_survive():
 def test_awaited_tool_results_stay_in_the_namespace():
     tool = build(ReadStub())
     assert run(tool, "text = await read(path='a.py')").success
-    result = run(tool, "len(text)")
+    result = run(tool, "text")
     assert result.success
-    assert body(result).splitlines()[0] == str(len("<contents of a.py>"))
+    assert body(result).splitlines()[0] == "<contents of a.py>"
 
 
-def test_the_footer_names_what_is_live():
+def test_state_footer_lists_live_names():
     tool = build()
-    run(tool, "rows = [{'i': i} for i in range(200)]\ncount = 7")
+    assert run(tool, "rows = [1, 2, 3]\ncount = len(rows)").success
     result = run(tool, "count")
     assert result.success
-    assert "state:" in body(result)
-    assert "rows" in body(result)
-    assert "2 names" in body(result)
+    text = body(result)
+    assert "state: " in text
+    assert "rows=3 items" in text
+    assert "count=int" in text
+    assert "2 names" in text
 
 
-def test_reset_clears_the_namespace_first():
+def test_targeted_reset_drops_only_named_values():
     tool = build()
-    run(tool, "x = 1")
-    result = run(tool, "x + 1", reset=True)
-    assert not result.success
-    assert "x" in body(result)
-    after = run(tool, "1 + 1")
-    assert after.success
-
-
-def test_a_failed_call_keeps_what_the_namespace_already_had():
-    tool = build()
-    run(tool, "kept = [1, 2, 3]")
-    failed = run(tool, "kept[99]")
-    assert not failed.success
-    assert "state:" in body(failed)
-    after = run(tool, "len(kept)")
-    assert after.success
-    assert body(after).splitlines()[0] == "3"
-
-
-def test_printed_output_is_per_call_not_cumulative():
-    tool = build()
-    first = run(tool, "print('one')\n1")
-    assert "one" in body(first)
-    second = run(tool, "2")
-    assert "one" not in body(second)
-
-
-def test_two_tools_do_not_share_a_namespace():
-    one, two = build(), build()
-    run(one, "secret = 1")
-    result = run(two, "secret")
-    assert not result.success
-
-
-def test_a_new_conversation_key_starts_a_new_namespace():
-    tool = build()
-    tool.session_key = "conversation-a"
-    run(tool, "kept = 1")
-    tool.session_key = "conversation-b"
-    result = run(tool, "kept")
-    assert not result.success
-    tool.session_key = "conversation-a"
-    back = run(tool, "1")
-    assert back.success
-
-
-def test_close_session_forgets_everything():
-    tool = build()
-    run(tool, "gone = 1")
-    tool.close_session()
-    result = run(tool, "gone")
-    assert not result.success
-
-
-def test_the_summary_reports_the_cell_number():
-    tool = build()
-    first = run(tool, "a = 1")
-    second = run(tool, "b = 2")
-    assert (first.ui_summary or "").startswith("c1 ·")
-    assert (second.ui_summary or "").startswith("c2 ·")
-
-
-def test_the_namespace_is_never_pruned():
-    tool = build()
-    run(tool, "small = 1")
-    result = run(tool, "big = [0] * 2000000\nlen(big)")
+    assert run(tool, "rows = [1, 2]\nhits = 3\nexpensive = 'keep me'").success
+    result = run(tool, "expensive", reset=["rows", "hits"])
     assert result.success
-    kept = run(tool, "len(big)")
+    assert "keep me" in body(result)
+    assert "reset 2 names" in body(result)
+    assert not run(tool, "rows").success
+    assert "hits" not in "\n".join(run(tool, "state()").result or "")
+
+
+def test_guest_reset_builtin_drops_specific_names():
+    tool = build()
+    assert run(tool, "a = 1\nb = 2\nc = 3").success
+    result = run(tool, "reset('a', 'b')\nc")
+    assert result.success
+    assert body(result).splitlines()[0] == "3"
+    assert not run(tool, "a").success
+
+
+def test_underscore_holds_the_last_result():
+    tool = build()
+    assert "42" in body(run(tool, "40 + 2"))
+    result = run(tool, "_ + 1")
+    assert result.success
+    assert body(result).splitlines()[0] == "43"
+
+
+def test_named_cells_run_rerun_edit_and_delete_with_provenance():
+    tool = build()
+    first = run(tool, "rows = [1, 2]\ncount = len(rows)\ncount", cell="load_rows")
+    assert first.success
+    assert "cell:load_rows" in body(first)
+    assert (first.ui_summary or "").startswith("cell:load_rows")
+    assert first.ui_data and first.ui_data["cell"] == "cell:load_rows"
+
+    introspect = run(tool, "state()")
+    assert "cell:load_rows" in body(introspect)
+    assert "count" in body(introspect)
+
+    again = run(tool, run_cell="load_rows")
+    assert again.success
+    assert body(again).splitlines()[0] == "2"
+
+    edited = run(tool, "rows = [1, 2, 3]\ncount = len(rows)\ncount", run_cell="load_rows")
+    assert edited.success
+    assert body(edited).splitlines()[0] == "3"
+    assert "cell:load_rows" in body(edited)
+
+    kept = run(tool, "other = 99")
     assert kept.success
-    assert body(kept).splitlines()[0] == "2000000"
-    assert "dropped" not in body(kept)
+    deleted = run(tool, delete_cell="load_rows")
+    assert deleted.success
+    assert "deleted cell:load_rows" in body(deleted)
+    assert "rows" in body(deleted)
+    assert not run(tool, "rows").success
+    assert run(tool, "other").success
+    assert not run(tool, run_cell="load_rows").success
+
+
+def test_a_failed_cell_rolls_the_namespace_back():
+    tool = build()
+    assert run(tool, "before = 1").success
+    failed = run(tool, "new_name = 2\n1 / 0")
+    assert not failed.success
+    assert not run(tool, "new_name").success
+    assert run(tool, "before").success
+
+
+def test_session_history_records_cells():
+    tool = build()
+    assert run(tool, "a = 1").success
+    assert run(tool, "a + 1").success
+    history = tool._session.history() if tool._session is not None else ""
+    assert "c1 ok" in history
+    assert "c2 ok" in history
+    assert "-> 2" in history

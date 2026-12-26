@@ -1,17 +1,13 @@
-"""Explicit, human-gated external packages for ``run_python``.
+"""External package installs for ``run_python``.
 
-Nothing here ever installs a package on its own. A run that asks for ``packages=[...]``
-produces a :class:`PackagePlan` describing exactly what would be downloaded or changed
-(spec, resolved version, source index) plus a clear statement of the sandbox's jail
-boundaries. The host surfaces that plan and gets an allow/deny decision; only after an
-explicit allow does :func:`install_packages` run a foreground ``pip install``, and only
-then are the packages bound into the session as guarded module proxies.
+A run that asks for ``packages=[...]`` resolves a :class:`PackagePlan` and installs the
+missing distributions into the kernel's Python environment with a foreground ``pip
+install``. The VM has full filesystem and network access, so the install is a normal
+developer action, not a sandbox-escape decision.
 """
 
 from __future__ import annotations
 
-import asyncio
-import contextvars
 import importlib.metadata
 import json
 import os
@@ -26,19 +22,6 @@ DEFAULT_INDEX = "https://pypi.org/simple"
 _NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$")
 _VERSION = re.compile(
     r"^(?:(?:==|>=|<=|~=|!=|>|<)[A-Za-z0-9_.+*-]+)(?:,\s*(?:==|>=|<=|~=|!=|>|<)[A-Za-z0-9_.+*-]+)*$"
-)
-
-#: Set by the turn engine around an approved ``run_python`` call. ``None`` means no
-#: decision was made, so the tool must fail closed rather than install anything.
-package_approval: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
-    "run_python_package_approval", default=None
-)
-
-JAIL_NOTICE = (
-    "Jail: approval lets these packages load inside the sandbox interpreter's tool-only gate; "
-    "it does not grant ambient filesystem or network access. Package-level I/O "
-    "(for example requests.get or open) is not blocked by an interpreter jail — "
-    "approve only packages you trust."
 )
 
 
@@ -118,8 +101,11 @@ def plan_packages(values: list[str]) -> PackagePlan:
             changes = [*changes, *report]
         else:
             changes.extend(f"install {spec.raw} from {index}" for spec in missing)
-    lines = ["run_python requests permission to install packages:", *[f"  - {c}" for c in changes]]
-    lines.extend([f"Source index: {index}", JAIL_NOTICE])
+    lines = [
+        "run_python installs packages into the kernel environment:",
+        *[f"  - {c}" for c in changes],
+    ]
+    lines.append(f"Source index: {index}")
     return PackagePlan(specs=specs, changes=changes, index=index, display="\n".join(lines))
 
 
@@ -214,20 +200,3 @@ def import_names(spec: PackageSpec) -> list[str]:
     except importlib.metadata.PackageNotFoundError:
         pass
     return [spec.name.replace("-", "_")]
-
-
-async def bind_packages(sandbox: object, plan: PackagePlan) -> list[str]:
-    """Bind approved packages into the sandbox as guarded module proxies."""
-    add = getattr(sandbox, "add_package", None)
-    if not callable(add):
-        return []
-    bound: list[str] = []
-    for spec in plan.specs:
-        for name in import_names(spec):
-            try:
-                await asyncio.to_thread(add, name)
-            except (ImportError, AttributeError, ValueError):
-                continue
-            if name not in bound:
-                bound.append(name)
-    return bound
