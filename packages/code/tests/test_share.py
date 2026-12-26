@@ -621,10 +621,21 @@ class TestShareCommand:
                 self.thinking_level = "high"
                 self.plugin_ctx = {"share": Service()}
 
+        class Viewport:
+            def add(self, block):
+                pass
+
+            def remove(self, block):
+                pass
+
+            def touch(self):
+                pass
+
         class App(ShareCommands):
-            def __init__(self, runtime):
+            def __init__(self, runtime, viewport: Any):
                 self.runtime = runtime
                 self.cwd = str(tmp_path)
+                self.viewport = viewport
                 self._activity = ""
 
             def _ok(self, body, *, topic=""):
@@ -633,8 +644,11 @@ class TestShareCommand:
             def _fail(self, body, *, topic=""):
                 pass
 
+            def _draw(self, *, force=False):
+                pass
+
         runtime = Runtime()
-        app = App(runtime)
+        app = App(runtime, Viewport())
         await app._share_async("review")
 
         assert seen["provider_obj"] is runtime.provider
@@ -645,11 +659,16 @@ class TestShareCommand:
     @pytest.mark.asyncio
     async def test_review_shows_live_progress_notice(self, tmp_path):
         from ctx.code.commands.share import ShareCommands
+        from ctx.code.tools.share import ProgressUpdate
 
         class Service:
             async def review(self, **kwargs):
-                kwargs["on_progress"]("reviewing 1/2 — a.jsonl")
-                kwargs["on_progress"]("a.jsonl · chunk 1/3")
+                kwargs["on_progress"](
+                    ProgressUpdate(action="review", current=1, total=2, detail="a.jsonl")
+                )
+                kwargs["on_progress"](
+                    ProgressUpdate(action="review", detail="a.jsonl · chunk 1/3")
+                )
                 return 2
 
         class Viewport:

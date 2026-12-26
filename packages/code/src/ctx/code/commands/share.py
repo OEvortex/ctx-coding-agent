@@ -9,6 +9,7 @@ function a script would.
 from __future__ import annotations
 
 import asyncio
+import time
 from contextlib import suppress
 from typing import Any
 
@@ -127,23 +128,23 @@ class ShareCommands(CommandSupport):
                 "no sessions in the workspace yet — run /share collect", topic=SHARE_NOTICE_TOPIC
             )
             return
-        sections: list[tuple[str, list[tuple[str, str]]]] = [
-            (
-                "Sessions",
-                [
-                    (
-                        f"{'✓' if row['uploadable'] else '·'} {row['file']}",
-                        f"{row['shareable']} · {row['about_project']} · {row['entries']} entries",
-                    )
-                    for row in rows
-                ],
+        items: list[tuple[str, str, str]] = []
+        for row in rows:
+            mark = "✓" if row["uploadable"] else "○"
+            tone = "ok" if row["uploadable"] else ("warn" if row["shareable"] != "yes" else "dim")
+            items.append(
+                (
+                    f"{mark} {row['file']}",
+                    f"{row['shareable']} · {row['about_project']} · {row['entries']} entries",
+                    tone,
+                )
             )
-        ]
         uploadable = sum(1 for row in rows if row["uploadable"])
-        self._report(
-            "Share workspace",
-            sections,
-            detail=f"{uploadable} of {len(rows)} session(s) uploadable",
+        self._share_card(
+            "share · sessions",
+            subtitle=f"{uploadable}/{len(rows)} uploadable",
+            items=items,
+            foot=f"{uploadable} of {len(rows)} session(s) uploadable",
         )
 
     def _share_reject(self, target: str) -> None:
@@ -177,10 +178,10 @@ class ShareCommands(CommandSupport):
                 f"no matches in the uploadable set for {pattern!r}", topic=SHARE_NOTICE_TOPIC
             )
             return
-        sections: list[tuple[str, list[tuple[str, str]]]] = [
-            ("Matches", [(f"{name}:{line}", text) for name, line, text in hits[:50]])
-        ]
-        self._report("Share grep", sections, detail=f"{len(hits)} match(es)")
+        items = [(f"{name}:{line}", text, "") for name, line, text in hits[:50]]
+        self._share_card(
+            "share · grep", subtitle=f"{len(hits)} match(es)", items=items, foot=pattern
+        )
 
     def _share_init(self, repo: str) -> None:
         service = self._share_service()
@@ -198,6 +199,32 @@ class ShareCommands(CommandSupport):
 
     # -- long-running actions --------------------------------------------
 
+    def _share_card(
+        self, title: str, *, subtitle: str = "", items: list[tuple[str, str, str]], foot: str = ""
+    ) -> None:
+        self.viewport.add(blocks.ShareCard(title=title, subtitle=subtitle, items=items, foot=foot))
+        self.viewport.touch()
+        self._draw()
+
+    @staticmethod
+    def _summary_items(summary: str) -> list[tuple[str, str, str]]:
+        items: list[tuple[str, str, str]] = []
+        for line in summary.splitlines():
+            if not line.strip():
+                continue
+            label, sep, value = line.partition(":")
+            if not sep:
+                items.append((line.strip(), "", ""))
+                continue
+            key = label.strip()
+            tone = ""
+            if any(word in key for word in ("blocked", "rejected", "missing")):
+                tone = "warn"
+            elif key == "approved":
+                tone = "ok"
+            items.append((key, value.strip(), tone))
+        return items
+
     async def _share_async(self, action: str) -> None:
         service = self._share_service()
         if service is None:
@@ -210,39 +237,86 @@ class ShareCommands(CommandSupport):
             "thinking": getattr(rt, "thinking_level", "") or "",
         }
         self._activity = f"share {action}…"
-        progress: Any = None
+        progress = blocks.ShareProgress(action=action, started=time.monotonic())
+        self.viewport.add(progress)
+        self.viewport.touch()
 
-        def on_progress(text: str) -> None:
-            nonlocal progress
-            self._activity = text
-            if progress is None:
-                progress = blocks.Notice(topic=SHARE_NOTICE_TOPIC, body=text, tone="information")
-                self.viewport.add(progress)
+        def on_progress(update: Any) -> None:
+            if getattr(update, "action", ""):
+                progress.action = update.action
+            if getattr(update, "current", 0):
+                progress.current = update.current
+            if getattr(update, "total", 0):
+                progress.total = update.total
+            progress.detail = getattr(update, "detail", "")
+            if progress.total:
+                self._activity = f"share {progress.action} {progress.current}/{progress.total}"
             else:
-                progress.body = text
+                self._activity = f"share {progress.action}…"
             self.viewport.touch()
             self._draw()
 
         try:
             if action == "collect":
                 stats = await service.collect(**live, on_progress=on_progress)
-                self._report("Share collect", [("Result", [(line, "") for line in stats.lines()])])
+                items = [
+                    ("sessions found", str(stats.found), ""),
+                    (
+                        "processed",
+                        f"{stats.processed} ({stats.new} new · {stats.changed} changed)",
+                        "ok" if stats.processed else "dim",
+                    ),
+                    ("cached", str(stats.reused), "dim"),
+                    ("already on hub", str(stats.skipped_remote), "dim"),
+                    ("denied", str(stats.denied), "warn" if stats.denied else "dim"),
+                    (
+                        "secret redactions",
+                        str(stats.with_secret_redactions),
+                        "warn" if stats.with_secret_redactions else "dim",
+                    ),
+                    (
+                        "scan findings",
+                        str(stats.with_findings),
+                        "warn" if stats.with_findings else "dim",
+                    ),
+                    (
+                        "blocked by scan",
+                        str(stats.blocked_by_scan),
+                        "bad" if stats.blocked_by_scan else "dim",
+                    ),
+                    (
+                        "secret scan",
+                        "available" if not stats.scan_unavailable else "unavailable",
+                        "ok" if not stats.scan_unavailable else "warn",
+                    ),
+                ]
+                if stats.review_error:
+                    items.append(("review skipped", stats.review_error, "warn"))
+                self._share_card(
+                    "share · collect",
+                    subtitle=f"{stats.processed} processed",
+                    items=items,
+                    foot=f"{stats.found} session(s) found",
+                )
             elif action == "review":
                 ran = await service.review(**live, on_progress=on_progress)
                 self._ok(f"reviewed {ran} session(s)", topic=SHARE_NOTICE_TOPIC)
             elif action == "upload":
-                summary = await asyncio.to_thread(service.upload)
-                self._report(
-                    "Share upload", [("Result", [(line, "") for line in summary.splitlines()])]
+                loop = asyncio.get_running_loop()
+                summary = await asyncio.to_thread(
+                    service.upload,
+                    on_progress=lambda update: loop.call_soon_threadsafe(on_progress, update),
+                )
+                self._share_card(
+                    "share · upload", subtitle="dataset pushed", items=self._summary_items(summary)
                 )
         except Exception as exc:  # noqa: BLE001 - a broken command must not kill the app
             self._fail(f"/share {action} failed: {exc}", topic=SHARE_NOTICE_TOPIC)
         finally:
-            if progress is not None:
-                with suppress(Exception):
-                    self.viewport.remove(progress)
-                self.viewport.touch()
-                self._draw()
+            with suppress(Exception):
+                self.viewport.remove(progress)
+            self.viewport.touch()
+            self._draw()
             self._activity = ""
 
 

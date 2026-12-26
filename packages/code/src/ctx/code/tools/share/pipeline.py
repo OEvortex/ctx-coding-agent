@@ -52,6 +52,16 @@ class ReviewUnavailableError(RuntimeError):
 
 
 @dataclass
+class ProgressUpdate:
+    """One progress tick from a long share run."""
+
+    action: str = ""
+    current: int = 0
+    total: int = 0
+    detail: str = ""
+
+
+@dataclass
 class CollectOptions:
     workspace: str
     env_file: str = "~/.zshrc"
@@ -68,8 +78,8 @@ class CollectOptions:
     #: An already-built provider, so the TUI can hand over the live one instead
     #: of the pipeline resolving a model from config.
     provider_obj: Any = None
-    #: Status text for long runs, throttled by the caller.
-    on_progress: Callable[[str], None] | None = None
+    #: Status updates for long runs.
+    on_progress: Callable[[ProgressUpdate], None] | None = None
 
 
 @dataclass
@@ -106,11 +116,11 @@ class CollectStats:
         return out
 
 
-def _emit(on_progress: Callable[[str], None] | None, text: str) -> None:
+def _emit(on_progress: Callable[[ProgressUpdate], None] | None, update: ProgressUpdate) -> None:
     if on_progress is None:
         return
     with suppress(Exception):
-        on_progress(text)
+        on_progress(update)
 
 
 def init_workspace(
@@ -342,7 +352,10 @@ async def collect(options: CollectOptions) -> CollectStats:
 
     for index, source in enumerate(files, 1):
         name = source.name
-        _emit(options.on_progress, f"collecting {index}/{len(files)} — {name}")
+        _emit(
+            options.on_progress,
+            ProgressUpdate(action="collect", current=index, total=len(files), detail=name),
+        )
         source_hash = _source_hash(source)
         key = redaction_key(source_hash, secrets_hash, redactor.no_images)
         redacted_path = workspace_path(options.workspace, "redacted", name)
@@ -397,7 +410,12 @@ async def collect(options: CollectOptions) -> CollectStats:
     save_local_manifest(options.workspace, local)
 
     if scan_queue:
-        _emit(options.on_progress, f"scanning {len(scan_queue)} redacted session(s)…")
+        _emit(
+            options.on_progress,
+            ProgressUpdate(
+                action="collect", detail=f"scanning {len(scan_queue)} redacted session(s)…"
+            ),
+        )
         reports = scan_files(scan_queue)
         stats.scan_unavailable = not trufflehog_available()
         for name, _path, _digest in scan_queue:
@@ -425,7 +443,7 @@ async def review_pending(
     options: CollectOptions,
     queue: list[tuple[str, str]] | None = None,
     *,
-    on_progress: Callable[[str], None] | None = None,
+    on_progress: Callable[[ProgressUpdate], None] | None = None,
 ) -> int:
     """Review sessions that have no current verdict. Returns how many ran."""
     config = read_config(options.workspace)
@@ -450,9 +468,14 @@ async def review_pending(
         else [(name, entry.redacted_hash) for name, entry in local.items()]
     )
     ran = 0
-    _emit(on_progress, f"reviewing {len(targets)} session(s)…")
+    _emit(
+        on_progress, ProgressUpdate(action="review", total=len(targets), detail="starting review…")
+    )
     for index, (name, digest) in enumerate(targets, 1):
-        _emit(on_progress, f"reviewing {index}/{len(targets)} — {name}")
+        _emit(
+            on_progress,
+            ProgressUpdate(action="review", current=index, total=len(targets), detail=name),
+        )
         key = compute_review_key(
             digest,
             context_hashes,
@@ -594,6 +617,7 @@ def reject_session(workspace: str, target: str) -> str:
 __all__ = [
     "CollectOptions",
     "CollectStats",
+    "ProgressUpdate",
     "SessionSource",
     "collect",
     "grep_sessions",

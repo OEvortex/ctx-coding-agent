@@ -15,14 +15,16 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .dataset import DATASET_DB, build_database, read_manifest
+from .pipeline import ProgressUpdate
 from .review import load_review, review_path
 from .trufflehog import load_report, report_path
 from .workspace import (
     LOCAL_MANIFEST_FILE,
-    REMOTE_MANIFEST_FILE,
     LocalEntry,
     RemoteEntry,
     load_local_manifest,
@@ -106,17 +108,24 @@ def plan_upload(workspace: str | Path, remote: dict[str, RemoteEntry]) -> Upload
 
 
 def stage_upload(
-    workspace: str | Path, plan: UploadPlan, remote: dict[str, RemoteEntry], *, repo: str, cwd: str
+    workspace: str | Path,
+    plan: UploadPlan,
+    remote: dict[str, RemoteEntry],
+    *,
+    repo: str,
+    cwd: str,
+    on_progress: Callable[[ProgressUpdate], None] | None = None,
 ) -> Path:
-    """Copy approved files plus a fresh manifest and card into a staging dir."""
+    """Build the clean dataset database and card into a staging dir."""
     staging = workspace_path(workspace, STAGING_DIR)
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True, exist_ok=True)
 
     updated = dict(remote)
+    sessions: list[tuple[str, Path, str]] = []
     for entry in plan.approved:
         source = workspace_path(workspace, "redacted", entry.file)
-        shutil.copyfile(source, staging / entry.file)
+        sessions.append((entry.file, source, entry.source_file))
         updated[entry.file] = RemoteEntry(
             file=entry.file,
             source_hash=entry.source_hash,
@@ -124,15 +133,29 @@ def stage_upload(
             redaction_key=entry.redaction_key,
         )
 
-    rows = [entry.to_dict() for entry in sorted(updated.values(), key=lambda e: e.file)]
-    write_jsonl(staging / REMOTE_MANIFEST_FILE, rows)
+    if on_progress is not None:
+        on_progress(
+            ProgressUpdate(action="upload", total=len(sessions), detail=f"building {DATASET_DB}…")
+        )
+    build_database(
+        sessions,
+        out=staging / DATASET_DB,
+        manifest=[entry for entry in sorted(updated.values(), key=lambda e: e.file)],
+        on_progress=on_progress,
+    )
     (staging / "README.md").write_text(
         _dataset_card(repo=repo, cwd=cwd, plan=plan), encoding="utf-8"
     )
     return staging
 
 
-def upload_staged(repo: str, staging: str | Path, *, commit_message: str = "") -> None:
+def upload_staged(
+    repo: str,
+    staging: str | Path,
+    *,
+    commit_message: str = "",
+    on_progress: Callable[[ProgressUpdate], None] | None = None,
+) -> None:
     """Push the staging directory as one commit through the Hub REST API."""
     from . import hub
 
@@ -142,10 +165,24 @@ def upload_staged(repo: str, staging: str | Path, *, commit_message: str = "") -
         if path.is_file():
             files[path.relative_to(root).as_posix()] = path.read_bytes()
     message = commit_message or "ctx-share: upload approved sessions"
+    if on_progress is not None:
+        on_progress(
+            ProgressUpdate(
+                action="upload",
+                total=len(files),
+                detail=f"uploading {len(files)} file(s) to {repo}…",
+            )
+        )
     try:
         hub.commit_files(repo, files, summary=message)
     except hub.HubError as exc:
         raise UploadUnavailableError(str(exc)) from exc
+    if on_progress is not None:
+        on_progress(
+            ProgressUpdate(
+                action="upload", current=len(files), total=len(files), detail="commit complete"
+            )
+        )
 
 
 def download_remote_manifest(repo: str, workspace: str | Path) -> dict[str, RemoteEntry]:
@@ -153,20 +190,24 @@ def download_remote_manifest(repo: str, workspace: str | Path) -> dict[str, Remo
     from urllib.error import HTTPError, URLError
 
     from . import hub
-    from .workspace import load_remote_manifest
 
-    cache = workspace_path(workspace, "remote-manifest.jsonl")
+    cache = workspace_path(workspace, "remote.db")
     cache.parent.mkdir(parents=True, exist_ok=True)
+
+    def clear_cache() -> None:
+        cache.unlink(missing_ok=True)
+        workspace_path(workspace, "remote-manifest.jsonl").unlink(missing_ok=True)
+
     try:
-        data = hub.download_file(repo, REMOTE_MANIFEST_FILE)
+        data = hub.download_file(repo, DATASET_DB)
     except HTTPError as exc:
         if exc.code == 404:
-            cache.unlink(missing_ok=True)
+            clear_cache()
             return {}
         if exc.code in (401, 403) and hub.resolve_token() is None:
             # A private or not-yet-created dataset reads as 401 without a token;
             # let the upload step report the missing token instead of planning.
-            cache.unlink(missing_ok=True)
+            clear_cache()
             return {}
         if exc.code in (401, 403):
             raise UploadUnavailableError(
@@ -174,45 +215,79 @@ def download_remote_manifest(repo: str, workspace: str | Path) -> dict[str, Remo
             ) from exc
         raise UploadUnavailableError(f"remote manifest unavailable ({exc.code})") from exc
     except (URLError, hub.HubError):
-        cache.unlink(missing_ok=True)
+        clear_cache()
         return {}
     cache.write_bytes(data)
-    return load_remote_manifest(cache)
+    manifest: dict[str, RemoteEntry] = {}
+    for row in read_manifest(cache):
+        manifest[row["file"]] = RemoteEntry(
+            file=row["file"],
+            source_hash=row["source_hash"],
+            redacted_hash=row["redacted_hash"],
+            redaction_key=row["redaction_key"],
+        )
+    write_jsonl(
+        workspace_path(workspace, "remote-manifest.jsonl"),
+        [entry.to_dict() for entry in manifest.values()],
+    )
+    return manifest
 
 
 def _dataset_card(*, repo: str, cwd: str, plan: UploadPlan) -> str:
     lines = [
         "---",
-        "pretty_name: coding agent session traces",
+        "pretty_name: ctx-agent session traces",
         "task_categories:",
         "- text-generation",
         "tags:",
+        "- ctx-agent",
         "- agent-traces",
         "- coding-agent",
-        "- ctx-share",
+        "- tool-use",
+        "- sqlite",
         "language:",
         "- en",
         "- code",
         "license: other",
         "---",
         "",
-        f"# Coding agent session traces for {repo}",
+        f"# ctx-agent session traces ({repo})",
         "",
-        "Redacted coding agent session traces collected while working on "
-        f"`{cwd}`. Each `*.jsonl` file is one session, filtered to keep only "
-        "sessions that passed deterministic redaction, a secret scan, and LLM "
-        "review.",
+        "Clean coding-agent sessions produced by **ctx-agent**, collected while "
+        f"working on `{cwd}`. Approved sessions are stored in a single SQLite "
+        f"database, `{DATASET_DB}`, structured for straightforward training and "
+        "analysis.",
+        "",
+        "## Schema",
+        "",
+        "- `meta(k, v)` — dataset metadata (`harness = ctx-agent`)",
+        "- `sessions(id, name, created, modified, model, provider, message_count, first_message)`",
+        "- `messages(id, session_id, seq, parent_id, role, timestamp, content, "
+        "tool_name, tool_call_id, tool_calls)`",
+        "",
+        "Each approved session keeps its user, assistant, and tool-result messages; "
+        "runtime checkpoints, model-switch noise, and other internal entries are "
+        "filtered out.",
+        "",
+        "## Loading",
+        "",
+        "```python",
+        "import sqlite3",
+        "",
+        f'conn = sqlite3.connect("{DATASET_DB}")',
+        'rows = conn.execute("SELECT role, content FROM messages ORDER BY session_id, seq")',
+        "```",
         "",
         "## Redaction and review",
         "",
-        "Sessions were processed with the `share` pipeline: exact-literal secret "
-        "redaction, a TruffleHog scan of the redacted output, and an LLM review "
-        "that decides whether a session is about the project and fit to publish.",
+        "Sessions passed exact-literal secret redaction, a TruffleHog scan of the "
+        "redacted output, and an LLM review confirming they are about the project "
+        "and fit to publish.",
         "",
         "## Limitations",
         "",
-        "This dataset is best-effort redacted. Agent transcripts can still "
-        "contain sensitive or off-topic content. Use with appropriate caution.",
+        "This dataset is best-effort redacted. Agent transcripts can still contain "
+        "sensitive or off-topic content. Use with appropriate caution.",
         "",
     ]
     return "\n".join(lines)

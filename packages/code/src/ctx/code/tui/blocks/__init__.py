@@ -25,6 +25,7 @@ from ctx.code.tui.blocks.base import (
 from ctx.code.tui.blocks.compaction import CompactionCard
 from ctx.code.tui.blocks.diff import DiffOutput
 from ctx.code.tui.blocks.recap import RecapCard
+from ctx.code.tui.blocks.share import ShareCard, ShareProgress
 from ctx.code.tui.blocks.tools import (
     ApplyPatchToolStatus,
     BashToolStatus,
@@ -66,6 +67,8 @@ __all__ = [
     "SearchResults",
     "SearchToolStatus",
     "Sections",
+    "ShareCard",
+    "ShareProgress",
     "ShellRun",
     "Thinking",
     "ToolGroup",

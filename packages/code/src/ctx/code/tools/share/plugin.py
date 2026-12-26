@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any
 
 from pydantic import BaseModel
@@ -18,6 +19,7 @@ from ctx.plugins.plugin import plugin
 
 from .pipeline import (
     CollectOptions,
+    ProgressUpdate,
     collect,
     grep_sessions,
     init_workspace,
@@ -72,7 +74,7 @@ class ShareService:
         thinking: str = "",
         parallel: int | None = None,
         provider_obj: Any = None,
-        on_progress: Callable[[str], None] | None = None,
+        on_progress: Callable[[ProgressUpdate], None] | None = None,
     ) -> Any:
         options = CollectOptions(
             workspace=self.config.workspace,
@@ -102,7 +104,7 @@ class ShareService:
         thinking: str = "",
         parallel: int | None = None,
         provider_obj: Any = None,
-        on_progress: Callable[[str], None] | None = None,
+        on_progress: Callable[[ProgressUpdate], None] | None = None,
     ) -> int:
         options = CollectOptions(
             workspace=self.config.workspace,
@@ -137,17 +139,44 @@ class ShareService:
         )
         return plan_upload(self.config.workspace, remote), config
 
-    def upload(self, *, dry_run: bool = False) -> str:
-        plan, config = self.plan()
+    def upload(
+        self, *, dry_run: bool = False, on_progress: Callable[[ProgressUpdate], None] | None = None
+    ) -> str:
+        from .hub import resolve_token
+
+        config = read_config(self.config.workspace)
+
+        def emit(detail: str, current: int = 0, total: int = 0) -> None:
+            if on_progress is None:
+                return
+            with suppress(Exception):
+                on_progress(
+                    ProgressUpdate(action="upload", current=current, total=total, detail=detail)
+                )
+
         if dry_run:
-            return summarize(plan)
+            remote = download_remote_manifest(config.repo, self.config.workspace)
+            return summarize(plan_upload(self.config.workspace, remote))
+        emit(f"fetching {config.repo}…")
+        remote = download_remote_manifest(config.repo, self.config.workspace)
+        plan = plan_upload(self.config.workspace, remote)
         if not plan.approved:
             return summarize(plan) + "\nnothing to upload."
-        remote = download_remote_manifest(config.repo, self.config.workspace)
+        if resolve_token() is None:
+            raise UploadUnavailableError(
+                "no Hugging Face token found; set HF_TOKEN or run `hf auth login` to upload"
+            )
+        emit(f"packing {len(plan.approved)} session(s)…")
         staging = stage_upload(
-            self.config.workspace, plan, remote, repo=config.repo, cwd=config.cwd
+            self.config.workspace,
+            plan,
+            remote,
+            repo=config.repo,
+            cwd=config.cwd,
+            on_progress=on_progress,
         )
-        upload_staged(config.repo, staging)
+        emit(f"uploading {config.repo}…", current=len(plan.approved), total=len(plan.approved))
+        upload_staged(config.repo, staging, on_progress=on_progress)
         return summarize(plan) + f"\nuploaded {len(plan.approved)} session(s) to {config.repo}."
 
 

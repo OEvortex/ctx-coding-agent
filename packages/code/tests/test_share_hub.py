@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import sqlite3
 import urllib.error
 import urllib.request
 from email.message import Message
@@ -137,13 +138,22 @@ def test_download_remote_manifest_handles_missing_and_present(
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    manifest_row = {"file": "a.jsonl", "source_hash": "s", "redacted_hash": "r"}
-    payload = json.dumps(manifest_row).encode("utf-8") + b"\n"
+    db = tmp_path / "remote.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE _manifest(file TEXT PRIMARY KEY, source_hash TEXT NOT NULL,"
+        " redacted_hash TEXT NOT NULL, redaction_key TEXT NOT NULL)"
+    )
+    conn.execute("INSERT INTO _manifest VALUES('a.jsonl', 's', 'r', 'k')")
+    conn.commit()
+    conn.close()
+    payload = db.read_bytes()
 
     monkeypatch.setattr(hub, "download_file", lambda repo, filename: payload)
     remote = upload.download_remote_manifest("org/dataset", workspace)
     assert list(remote) == ["a.jsonl"]
     assert remote["a.jsonl"].redacted_hash == "r"
+    assert (workspace / "remote.db").is_file()
     assert (workspace / "remote-manifest.jsonl").is_file()
 
     def missing(repo: str, filename: str) -> bytes:
@@ -181,3 +191,74 @@ def test_download_remote_manifest_names_a_rejected_token(
     monkeypatch.setattr(hub, "download_file", unauthorized)
     with pytest.raises(UploadUnavailableError, match="HF_TOKEN"):
         upload.download_remote_manifest("org/dataset", workspace)
+
+
+def test_stage_upload_builds_the_clean_ctx_agent_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ctx.code.tools.share.workspace import LocalEntry
+
+    workspace = tmp_path / "ws"
+    redacted = workspace / "redacted"
+    redacted.mkdir(parents=True)
+    session = redacted / "2026-12-26T09-00-00_abc123.jsonl"
+    rows = [
+        {"id": "m0", "type": "model_change", "model_id": "m", "provider": "p"},
+        {"id": "r0", "type": "runtime_checkpoint", "text": "internal noise"},
+        {
+            "id": "m1",
+            "type": "message",
+            "timestamp": "2026-12-26T09:00:00+00:00",
+            "message": {"role": "user", "content": "hello"},
+        },
+        {
+            "id": "m2",
+            "type": "message",
+            "timestamp": "2026-12-26T09:00:01+00:00",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "running"},
+                    {"type": "tool_call", "name": "bash", "arguments": {"command": "ls"}},
+                ],
+            },
+        },
+    ]
+    session.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+    plan = upload.UploadPlan(
+        approved=[
+            LocalEntry(
+                file=session.name,
+                source_file="",
+                source_hash="sh",
+                redaction_key="rk",
+                redacted_hash="rh",
+                entry_count=len(rows),
+                findings=0,
+                lines_with_findings=0,
+            )
+        ]
+    )
+
+    staging = upload.stage_upload(workspace, plan, {}, repo="org/ctx-agent", cwd="/proj")
+
+    assert not list((staging).glob("*.jsonl"))
+    db = staging / "ctx-agent.db"
+    assert db.is_file()
+    conn = sqlite3.connect(db)
+    sessions = conn.execute("SELECT id, model, provider, message_count FROM sessions").fetchall()
+    meta = dict(conn.execute("SELECT k, v FROM meta").fetchall())
+    messages = conn.execute(
+        "SELECT role, content, tool_calls FROM messages ORDER BY seq"
+    ).fetchall()
+    manifest = conn.execute("SELECT file, redacted_hash FROM _manifest").fetchall()
+    conn.close()
+    assert sessions == [("abc123", "m", "p", 2)]
+    assert meta["harness"] == "ctx-agent"
+    assert messages[0][0] == "user" and messages[0][1] == "hello"
+    assert messages[1][0] == "assistant"
+    assert messages[1][2] == 'bash({"command": "ls"})'
+    assert manifest == [(session.name, "rh")]
+    card = (staging / "README.md").read_text(encoding="utf-8")
+    assert "ctx-agent" in card
+    assert not any(word.lower() == "pi" for word in card.split())

@@ -465,7 +465,7 @@ async def review_session(
     provider_name: str = "",
     model_name: str = "",
     parallel: int = 1,
-    on_progress: Callable[[str], None] | None = None,
+    on_progress: Callable[[Any], None] | None = None,
 ) -> SessionReview:
     """Review every chunk of one session and aggregate the verdicts."""
     pieces = chunk_transcript(transcript)
@@ -480,11 +480,14 @@ async def review_session(
     completed = 0
     total_chunks = len(records)
 
-    def notify(text: str) -> None:
+    def notify(detail: str) -> None:
         if on_progress is None:
             return
+        from .pipeline import ProgressUpdate
+
+        update = ProgressUpdate(action="review", detail=detail)
         with suppress(Exception):
-            on_progress(text)
+            on_progress(update)
 
     if total_chunks:
         notify(f"{name} · {total_chunks} chunk(s)")

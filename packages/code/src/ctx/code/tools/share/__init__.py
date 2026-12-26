@@ -20,6 +20,7 @@ from __future__ import annotations
 from .pipeline import (
     CollectOptions,
     CollectStats,
+    ProgressUpdate,
     SessionSource,
     collect,
     grep_sessions,
@@ -79,6 +80,7 @@ __all__ = [
     "Finding",
     "LiteralSecret",
     "LocalEntry",
+    "ProgressUpdate",
     "RedactionResult",
     "Redactor",
     "RemoteEntry",
