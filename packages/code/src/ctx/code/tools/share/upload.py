@@ -6,8 +6,9 @@ unambiguously. Anything missing review data stops the whole upload rather than
 being quietly skipped, because a partial dataset is harder to reason about than
 a refused one.
 
-``huggingface_hub`` is imported lazily: the redaction and review stages work
-without it, and a user who never uploads should not need the dependency.
+Uploads use the Hub REST API directly (:mod:`.hub`), so no optional client
+package is needed; a token in ``HF_TOKEN`` (or the standard Hub token file)
+authenticates the commit.
 """
 
 from __future__ import annotations
@@ -16,7 +17,6 @@ import json
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 from .review import load_review, review_path
 from .trufflehog import load_report, report_path
@@ -37,7 +37,7 @@ STAGING_DIR = "_upload_staging"
 
 
 class UploadUnavailableError(RuntimeError):
-    """``huggingface_hub`` is not installed."""
+    """The upload could not run: no Hub token, or the Hub rejected the request."""
 
 
 @dataclass
@@ -105,17 +105,6 @@ def plan_upload(workspace: str | Path, remote: dict[str, RemoteEntry]) -> Upload
     return plan
 
 
-def _require_hub() -> Any:
-    from importlib import import_module
-
-    try:
-        return import_module("huggingface_hub")
-    except ImportError as exc:  # pragma: no cover - depends on the install
-        raise UploadUnavailableError(
-            "uploading needs the Hugging Face client: pip install huggingface-hub"
-        ) from exc
-
-
 def stage_upload(
     workspace: str | Path, plan: UploadPlan, remote: dict[str, RemoteEntry], *, repo: str, cwd: str
 ) -> Path:
@@ -144,31 +133,41 @@ def stage_upload(
 
 
 def upload_staged(repo: str, staging: str | Path, *, commit_message: str = "") -> None:
-    """Push the staging directory as one commit."""
-    hub = _require_hub()
-    message = commit_message or "pi-share-hf: upload approved sessions"
-    hub.HfApi().upload_folder(
-        repo_id=repo, repo_type="dataset", folder_path=str(staging), commit_message=message
-    )
+    """Push the staging directory as one commit through the Hub REST API."""
+    from . import hub
+
+    root = Path(staging)
+    files: dict[str, bytes] = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            files[path.relative_to(root).as_posix()] = path.read_bytes()
+    message = commit_message or "ctx-share: upload approved sessions"
+    try:
+        hub.commit_files(repo, files, summary=message)
+    except hub.HubError as exc:
+        raise UploadUnavailableError(str(exc)) from exc
 
 
 def download_remote_manifest(repo: str, workspace: str | Path) -> dict[str, RemoteEntry]:
     """Fetch the dataset's manifest, or an empty map when it does not exist yet."""
+    from urllib.error import HTTPError, URLError
+
+    from . import hub
     from .workspace import load_remote_manifest
 
     cache = workspace_path(workspace, "remote-manifest.jsonl")
     cache.parent.mkdir(parents=True, exist_ok=True)
     try:
-        hub = _require_hub()
-        path = hub.hf_hub_download(
-            repo_id=repo, filename=REMOTE_MANIFEST_FILE, repo_type="dataset"
-        )
-    except UploadUnavailableError:
-        raise
-    except Exception:  # noqa: BLE001 - a missing manifest is the normal first run
+        data = hub.download_file(repo, REMOTE_MANIFEST_FILE)
+    except HTTPError as exc:
+        if exc.code == 404:
+            cache.unlink(missing_ok=True)
+            return {}
+        raise UploadUnavailableError(f"remote manifest unavailable ({exc.code})") from exc
+    except (URLError, hub.HubError):
         cache.unlink(missing_ok=True)
         return {}
-    shutil.copyfile(path, cache)
+    cache.write_bytes(data)
     return load_remote_manifest(cache)
 
 

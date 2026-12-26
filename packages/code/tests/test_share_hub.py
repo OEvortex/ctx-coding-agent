@@ -1,0 +1,154 @@
+"""The Hub REST client and the upload stage that uses it (no huggingface_hub)."""
+
+from __future__ import annotations
+
+import base64
+import json
+import urllib.error
+import urllib.request
+from email.message import Message
+from pathlib import Path
+
+import pytest
+from ctx.code.tools.share import hub, upload
+from ctx.code.tools.share.upload import UploadUnavailableError
+
+
+class _Response:
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> _Response:
+        return self
+
+    def __exit__(self, *args: object) -> bool:
+        return False
+
+
+def _http_error(code: int, url: str = "https://huggingface.co") -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(url, code, "error", Message(), None)
+
+
+def test_commit_files_sends_base64_files_with_the_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HF_TOKEN", "hf_test_token")
+    calls: list[dict[str, object]] = []
+
+    def fake_request(method: str, url: str, **kwargs: object) -> bytes:
+        calls.append({"method": method, "url": url, **kwargs})
+        return b'{"commitOid": "abc123"}'
+
+    monkeypatch.setattr(hub, "_request", fake_request)
+    result = hub.commit_files("org/dataset", {"a.jsonl": b'{"x": 1}\n'}, summary="upload")
+    assert result == {"commitOid": "abc123"}
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["method"] == "POST"
+    assert call["url"] == "https://huggingface.co/api/datasets/org/dataset/commit/main"
+    assert call["token"] == "hf_test_token"
+    data = call["data"]
+    assert isinstance(data, bytes)
+    payload = json.loads(data)
+    assert payload["summary"] == "upload"
+    file_entry = payload["files"][0]
+    assert file_entry["path"] == "a.jsonl"
+    assert file_entry["encoding"] == "base64"
+    assert base64.b64decode(file_entry["content"]) == b'{"x": 1}\n'
+
+
+def test_commit_without_a_token_fails_clearly(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hub, "resolve_token", lambda: None)
+    with pytest.raises(hub.HubError, match="HF_TOKEN"):
+        hub.commit_files("org/dataset", {"a": b"1"}, summary="upload")
+
+
+def test_commit_creates_the_repo_when_the_endpoint_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(hub, "resolve_token", lambda: "hf_test_token")
+    calls: list[tuple[str, str]] = []
+
+    def fake_request(method: str, url: str, **kwargs: object) -> bytes:
+        calls.append((method, url))
+        if url.endswith("/commit/main") and len(calls) == 1:
+            raise _http_error(404, url)
+        if url.endswith("/api/repos/create"):
+            return b"{}"
+        return b'{"commitOid": "done"}'
+
+    monkeypatch.setattr(hub, "_request", fake_request)
+    result = hub.commit_files("org/dataset", {"a": b"1"}, summary="upload")
+    assert result == {"commitOid": "done"}
+    assert calls[1] == ("POST", "https://huggingface.co/api/repos/create")
+    assert calls[2][1].endswith("/commit/main")
+
+
+def test_download_file_targets_the_dataset_resolve_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, str]] = []
+
+    def fake_urlopen(request, timeout=0):
+        seen.append((request.get_method(), request.full_url))
+        return _Response(b"hello")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    assert hub.download_file("org/dataset", "remote-manifest.jsonl") == b"hello"
+    assert seen == [
+        ("GET", "https://huggingface.co/datasets/org/dataset/resolve/main/remote-manifest.jsonl")
+    ]
+
+
+def test_upload_staged_commits_every_file_in_the_staging_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staging = tmp_path / "staging"
+    (staging / "nested").mkdir(parents=True)
+    (staging / "README.md").write_text("# card", encoding="utf-8")
+    (staging / "nested" / "session.jsonl").write_text("{}\n", encoding="utf-8")
+    captured: dict[str, object] = {}
+
+    def fake_commit(repo: str, files: dict[str, bytes], **kwargs: object) -> dict[str, str]:
+        captured["repo"] = repo
+        captured["files"] = files
+        captured["kwargs"] = kwargs
+        return {}
+
+    monkeypatch.setattr(hub, "commit_files", fake_commit)
+    upload.upload_staged("org/dataset", staging, commit_message="my commit")
+    assert captured["repo"] == "org/dataset"
+    assert captured["files"] == {"README.md": b"# card", "nested/session.jsonl": b"{}\n"}
+    assert captured["kwargs"] == {"summary": "my commit"}
+
+
+def test_upload_staged_reports_hub_errors_as_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise hub.HubError("boom")
+
+    monkeypatch.setattr(hub, "commit_files", fail)
+    with pytest.raises(UploadUnavailableError, match="boom"):
+        upload.upload_staged("org/dataset", tmp_path)
+
+
+def test_download_remote_manifest_handles_missing_and_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    manifest_row = {"file": "a.jsonl", "source_hash": "s", "redacted_hash": "r"}
+    payload = json.dumps(manifest_row).encode("utf-8") + b"\n"
+
+    monkeypatch.setattr(hub, "download_file", lambda repo, filename: payload)
+    remote = upload.download_remote_manifest("org/dataset", workspace)
+    assert list(remote) == ["a.jsonl"]
+    assert remote["a.jsonl"].redacted_hash == "r"
+    assert (workspace / "remote-manifest.jsonl").is_file()
+
+    def missing(repo: str, filename: str) -> bytes:
+        raise _http_error(404)
+
+    monkeypatch.setattr(hub, "download_file", missing)
+    assert upload.download_remote_manifest("org/dataset", workspace) == {}
+    assert not (workspace / "remote-manifest.jsonl").exists()
