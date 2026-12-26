@@ -51,12 +51,13 @@ def test_commit_files_sends_base64_files_with_the_token(monkeypatch: pytest.Monk
     assert call["token"] == "hf_test_token"
     data = call["data"]
     assert isinstance(data, bytes)
-    payload = json.loads(data)
-    assert payload["summary"] == "upload"
-    file_entry = payload["files"][0]
+    entries = [json.loads(line) for line in data.decode("utf-8").splitlines() if line]
+    assert entries[0] == {"key": "header", "value": {"summary": "upload", "description": ""}}
+    file_entry = entries[1]["value"]
     assert file_entry["path"] == "a.jsonl"
     assert file_entry["encoding"] == "base64"
     assert base64.b64decode(file_entry["content"]) == b'{"x": 1}\n'
+    assert call["headers"] == {"Content-Type": "application/x-ndjson"}
 
 
 def test_commit_without_a_token_fails_clearly(monkeypatch: pytest.MonkeyPatch) -> None:

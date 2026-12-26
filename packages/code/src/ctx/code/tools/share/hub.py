@@ -89,27 +89,34 @@ def commit_files(
         raise HubError(
             "no Hugging Face token found; set HF_TOKEN or run `hf auth login` to upload"
         )
-    payload = {
-        "summary": summary,
-        "description": description,
-        "files": [
-            {
-                "path": path,
-                "content": base64.b64encode(content).decode("ascii"),
-                "encoding": "base64",
-            }
-            for path, content in files.items()
-        ],
-    }
-    body = json.dumps(payload).encode("utf-8")
+    lines = [
+        json.dumps({"key": "header", "value": {"summary": summary, "description": description}})
+    ]
+    for path, content in files.items():
+        lines.append(
+            json.dumps(
+                {
+                    "key": "file",
+                    "value": {
+                        "path": path,
+                        "content": base64.b64encode(content).decode("ascii"),
+                        "encoding": "base64",
+                    },
+                }
+            )
+        )
+    body = ("\n".join(lines) + "\n").encode("utf-8")
     url = f"{HUB_URL}/api/datasets/{repo}/commit/{revision}"
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/x-ndjson"}
     try:
         raw = _request("POST", url, token=token, data=body, headers=headers, timeout=300.0)
     except urllib.error.HTTPError as exc:
         if exc.code == 404 and create_repo:
             _create_repo(repo, token)
-            raw = _request("POST", url, token=token, data=body, headers=headers, timeout=300.0)
+            try:
+                raw = _request("POST", url, token=token, data=body, headers=headers, timeout=300.0)
+            except urllib.error.HTTPError as retry_exc:
+                raise HubError(_http_detail("commit failed", retry_exc)) from retry_exc
         else:
             raise HubError(_http_detail("commit failed", exc)) from exc
     except urllib.error.URLError as exc:
