@@ -59,7 +59,7 @@ from ctx.term import ansi, chrome, theme
 from ctx.term.canvas import Painter
 from ctx.term.composer import caret_visual, caret_window, prompt_row, render_rows, wrap_input
 from ctx.term.keys import KeyDecoder
-from ctx.term.menu import Menu
+from ctx.term.menu import Option, Picker
 from ctx.term.mouse import MouseRouter
 from ctx.term.terminal import Terminal
 
@@ -323,7 +323,7 @@ class VxApp(_CommandBase):
         self._approval_queue: list[dict[str, Any]] = []
         self._ask: dict[str, Any] | None = None
         self._menu: dict[str, Any] | None = None
-        self._menu_picker: Menu | None = None
+        self._menu_picker: Picker | None = None
         self._menu_picker_offset = 0
         self._menu_picker_origin = 0
         self._mouse_router = MouseRouter()
@@ -3575,13 +3575,37 @@ class VxApp(_CommandBase):
                     mode_view.selected = menu["selected"]
                     panel = mode_view.panel(cols)
                     if mode_view.modes:
-                        picker = Menu(
-                            items=list(mode_view.modes),
+                        options = [
+                            Option(
+                                label=mode.label,
+                                description=mode.detail,
+                                value=str(index),
+                                tag=mode.metadata,
+                                badge=mode.badge,
+                            )
+                            for index, mode in enumerate(mode_view.modes)
+                        ]
+                        picker = Picker(
+                            title="Permission mode",
+                            options=options,
                             selected=mode_view.selected,
-                            noun="Permission mode",
                             filterable=False,
                             max_rows=max(1, len(mode_view.modes)),
+                            close_on_select=False,
                         )
+
+                        def mode_move(option: Option | None, menu: dict[str, Any] = menu) -> None:
+                            if option is not None:
+                                menu["selected"] = int(option.value or 0)
+                            self._draw()
+
+                        def mode_select(option: Option, menu: dict[str, Any] = menu) -> None:
+                            menu["selected"] = int(option.value or 0)
+                            self._menu_choose_mode()
+                            self._draw()
+
+                        picker.on_move(mode_move)
+                        picker.on_select(mode_select)
                         picker.render(cols)
                         self._menu_picker = picker
                         header_rows = len(panel) - len(mode_view.modes)
@@ -3622,13 +3646,37 @@ class VxApp(_CommandBase):
                         effort_note = self._model_effort_note(menu, selected_item)
                 rows.append(chrome.rule(cols))
                 if view:
-                    picker = Menu(
-                        items=view,
+                    options = [
+                        Option(
+                            label=item.label,
+                            description=item.detail,
+                            value=str(index),
+                            tag=item.right(),
+                            badge=item.badge,
+                        )
+                        for index, item in enumerate(view)
+                    ]
+                    picker = Picker(
+                        title=menu.get("noun", "Models"),
+                        options=options,
                         selected=max(0, min(int(menu["selected"]), len(view) - 1)),
-                        noun=menu.get("noun", "Models"),
                         filterable=False,
                         max_rows=budget,
+                        close_on_select=False,
                     )
+
+                    def model_move(option: Option | None, menu: dict[str, Any] = menu) -> None:
+                        if option is not None:
+                            menu["selected"] = int(option.value or 0)
+                        self._draw()
+
+                    def model_select(option: Option, menu: dict[str, Any] = menu) -> None:
+                        menu["selected"] = int(option.value or 0)
+                        self._menu_choose()
+                        self._draw()
+
+                    picker.on_move(model_move)
+                    picker.on_select(model_select)
                     picker.render(cols)
                     self._menu_picker = picker
                     self._menu_picker_offset = len(rows)
@@ -3653,15 +3701,40 @@ class VxApp(_CommandBase):
             rows.append(chrome.rule(cols))
             query = str(menu.get("query") or "")
             if view:
-                picker = Menu(
-                    items=view,
+                options = [
+                    Option(
+                        label=item.label,
+                        description=item.detail,
+                        value=str(index),
+                        tag=item.right(),
+                        badge=item.badge,
+                    )
+                    for index, item in enumerate(view)
+                ]
+                picker = Picker(
+                    title=menu.get("noun", "Commands"),
+                    options=options,
                     selected=max(0, min(int(menu["selected"]), len(view) - 1)),
-                    query=query,
-                    noun=menu.get("noun", "Commands"),
                     filterable=False,
                     type_hint=menu.get("type_hint", False),
                     max_rows=menu_window,
+                    close_on_select=False,
                 )
+                if query and menu.get("filterable"):
+                    picker.set_query(query)
+
+                def on_move(option: Option | None, menu: dict[str, Any] = menu) -> None:
+                    if option is not None:
+                        menu["selected"] = int(option.value or 0)
+                    self._draw()
+
+                def on_select(option: Option, menu: dict[str, Any] = menu) -> None:
+                    menu["selected"] = int(option.value or 0)
+                    self._menu_choose()
+                    self._draw()
+
+                picker.on_move(on_move)
+                picker.on_select(on_select)
                 picker_rows = picker.render(cols)
                 self._menu_picker = picker
                 self._menu_picker_offset = len(rows)
@@ -3798,23 +3871,7 @@ class VxApp(_CommandBase):
 
             router.add(panel_x, 0, self._side_cols, area, panel_mouse, name="sidebar")
         if self._menu is not None and self._menu_picker is not None:
-            picker = self._menu_picker
-            origin = self._menu_picker_origin
-
-            def picker_mouse(event: Any) -> bool:
-                result = picker.handle_mouse(event, origin_row=origin)
-                menu = self._menu
-                if result is not None and menu is not None:
-                    menu["selected"] = picker.selected
-                    if result in ("choose", "toggle"):
-                        if menu.get("kind") == "mode":
-                            self._menu_choose_mode()
-                        else:
-                            self._menu_choose()
-                    self._draw()
-                return True
-
-            router.add(0, origin, main, picker.height, picker_mouse, name="menu")
+            self._menu_picker.mount(router, row=self._menu_picker_origin, cols=main)
 
     def _draw(self, *, force: bool = False) -> None:
         if self._batching:

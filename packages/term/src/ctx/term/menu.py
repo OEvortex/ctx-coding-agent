@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from ctx.term import ansi, fuzzy
 from ctx.term import theme as _theme
 from ctx.term.keys import MouseEvent, parse_mouse
+from ctx.term.mouse import MouseRouter
 
 #: How many inline rows a picker shows by default.
 MENU_MAX_ROWS = 6
@@ -571,3 +572,433 @@ class Menu:
             self.toggle(index)
             return "toggle"
         return "choose"
+
+
+# -- decorator-friendly picker ------------------------------------------------
+
+
+@dataclass
+class Option:
+    """One row in a :class:`Picker`, with a handler attached by decorator."""
+
+    label: str
+    description: str = ""
+    value: str = ""
+    tag: str = ""
+    badge: str = ""
+    group: str = ""
+    disabled: bool = False
+    handler: Callable[[Option], None] | None = field(default=None, repr=False, compare=False)
+
+
+class Picker:
+    """A small decorator-friendly wrapper around :class:`Menu`."""
+
+    def __init__(
+        self,
+        title: str = "Menu",
+        options: Sequence[Option] | None = None,
+        *,
+        selected: int = 0,
+        filterable: bool = True,
+        multi: bool = False,
+        max_rows: int = MENU_MAX_ROWS,
+        close_on_select: bool = True,
+        type_hint: bool = False,
+        dynamic: bool = False,
+        refresh_on_open: bool = True,
+    ) -> None:
+        self.title = title
+        self.options: list[Option] = list(options or [])
+        self.filterable = filterable
+        self.multi = multi
+        self.max_rows = max_rows
+        self.close_on_select = close_on_select
+        self.type_hint = type_hint
+        self.dynamic = dynamic
+        self.refresh_on_open = refresh_on_open
+        self.provider: Callable[[], Sequence[Option] | None] | None = None
+        self.closed = False
+        self._registered_options: list[Option] = []
+        self._on_select: Callable[[Option], None] | None = None
+        self._on_move: Callable[[Option | None], None] | None = None
+        self._on_close: Callable[[], None] | None = None
+        self._on_filter: Callable[[str, list[Option]], None] | None = None
+        self._on_open: Callable[[], None] | None = None
+        self._on_refresh: Callable[[list[Option]], None] | None = None
+        self._option_by_item: dict[int, Option] = {}
+        self._height = 0
+        self._origin = (0, 0)
+        self._menu = Menu(
+            noun=title, filterable=filterable, multi=multi, max_rows=max_rows, type_hint=type_hint
+        )
+        self._rebuild()
+        self.selected = selected
+
+    # -- decorators --------------------------------------------------------
+
+    def option(
+        self,
+        label: str,
+        description: str = "",
+        *,
+        value: str = "",
+        tag: str = "",
+        badge: str = "",
+        group: str = "",
+        disabled: bool = False,
+    ) -> Callable[[Callable[[Option], None]], Callable[[Option], None]]:
+        """Register one option and use the decorated function as its handler."""
+
+        def decorate(fn: Callable[[Option], None]) -> Callable[[Option], None]:
+            option = Option(
+                label=label,
+                description=description,
+                value=value,
+                tag=tag,
+                badge=badge,
+                group=group,
+                disabled=disabled,
+                handler=fn,
+            )
+            self._registered_options.append(option)
+            self.options.append(option)
+            self._rebuild()
+            return fn
+
+        return decorate
+
+    def on_select(self, fn: Callable[[Option], None]) -> Callable[[Option], None]:
+        self._on_select = fn
+        return fn
+
+    def on_move(self, fn: Callable[[Option | None], None]) -> Callable[[Option | None], None]:
+        self._on_move = fn
+        return fn
+
+    def on_close(self, fn: Callable[[], None]) -> Callable[[], None]:
+        self._on_close = fn
+        return fn
+
+    def on_filter(self, fn: Callable[[str, list[Option]], None]) -> Callable[..., None]:
+        self._on_filter = fn
+        return fn
+
+    def on_open(self, fn: Callable[[], None]) -> Callable[[], None]:
+        self._on_open = fn
+        return fn
+
+    def on_refresh(self, fn: Callable[[list[Option]], None]) -> Callable[[list[Option]], None]:
+        self._on_refresh = fn
+        return fn
+
+    # -- menu state --------------------------------------------------------
+
+    def _rebuild(self) -> None:
+        previous = self._menu.current() if hasattr(self, "_menu") else None
+        previous_key = previous.key() if previous is not None else None
+        previous_selected = self._menu.selected if hasattr(self, "_menu") else 0
+        previous_query = self._menu.query if hasattr(self, "_menu") else ""
+        chosen = list(self._menu.chosen_keys) if hasattr(self, "_menu") else []
+        groups: list[tuple[str, list[MenuItem]]] = []
+        group_index: dict[str, int] = {}
+        by_item: dict[int, Option] = {}
+        for option in self.options:
+            if option.group not in group_index:
+                group_index[option.group] = len(groups)
+                groups.append((option.group, []))
+            item = MenuItem(
+                label=option.label,
+                detail=option.description,
+                metadata=option.tag,
+                value=option.value or option.label,
+                badge=option.badge,
+            )
+            groups[group_index[option.group]][1].append(item)
+            by_item[id(item)] = option
+        if not groups:
+            groups = [("", [])]
+        self._menu = Menu(
+            groups=groups,
+            selected=previous_selected,
+            query=previous_query,
+            noun=self.title,
+            filterable=self.filterable,
+            max_rows=self.max_rows,
+            type_hint=self.type_hint,
+            multi=self.multi,
+            chosen_keys=chosen,
+        )
+        self._option_by_item = by_item
+        if previous_key is not None:
+            for index, item in enumerate(self._menu.filtered()):
+                if item.key() == previous_key:
+                    self._menu.selected = index
+                    break
+
+    @property
+    def selected(self) -> int:
+        return self._menu.selected
+
+    @selected.setter
+    def selected(self, index: int) -> None:
+        visible = self._menu.filtered()
+        self._menu.selected = max(0, min(int(index), len(visible) - 1)) if visible else 0
+
+    @property
+    def height(self) -> int:
+        return self._height
+
+    def _option_for_item(self, item: MenuItem | None) -> Option | None:
+        return self._option_by_item.get(id(item)) if item is not None else None
+
+    def current(self) -> Option | None:
+        return self._option_for_item(self._menu.current())
+
+    def filtered(self) -> list[Option]:
+        return [
+            option
+            for item in self._menu.filtered()
+            if (option := self._option_for_item(item)) is not None
+        ]
+
+    def chosen(self) -> list[Option]:
+        options = [
+            self._option_for_item(item) for item in self._menu.items if self._menu.is_chosen(item)
+        ]
+        return [option for option in options if option is not None]
+
+    def set_options(self, options: Sequence[Option]) -> None:
+        anchor = self.current()
+        anchor_key = (anchor.value or anchor.label) if anchor is not None else None
+        self.options = list(options)
+        self._rebuild()
+        if anchor_key is not None:
+            for index, option in enumerate(self.filtered()):
+                if (option.value or option.label) == anchor_key:
+                    self._menu.selected = index
+                    break
+
+    def set_query(self, query: str) -> None:
+        if query == self._menu.query:
+            return
+        self._menu.set_query(query)
+        if self._on_filter is not None:
+            self._on_filter(query, self.filtered())
+
+    def move(self, delta: int) -> bool:
+        visible = self._menu.filtered()
+        if not visible:
+            return False
+        count = len(visible)
+        position = max(0, min(self._menu.selected, count - 1))
+        start = position
+        for _ in range(count):
+            position = (position + delta) % count
+            option = self._option_for_item(visible[position])
+            if option is not None and not option.disabled:
+                break
+        else:
+            return False
+        moved = position != start
+        self._menu.selected = position
+        if moved:
+            self._notify_move()
+        return moved
+
+    def _notify_move(self) -> None:
+        if self._on_move is not None:
+            self._on_move(self.current())
+
+    def up(self) -> bool:
+        return self.move(-1)
+
+    def down(self) -> bool:
+        return self.move(1)
+
+    def choose(self, index: int | None = None) -> Option | None:
+        if index is not None:
+            self.selected = index
+        option = self.current()
+        if option is None or option.disabled:
+            return None
+        if self.multi:
+            self.toggle()
+            return option
+        if option.handler is not None:
+            option.handler(option)
+        if self._on_select is not None:
+            self._on_select(option)
+        if self.close_on_select:
+            self.close()
+        return option
+
+    def toggle(self, index: int | None = None) -> bool:
+        if index is not None:
+            self.selected = index
+        option = self.current()
+        if option is None or option.disabled:
+            return False
+        changed = self._menu.toggle()
+        if option.handler is not None:
+            option.handler(option)
+        if self._on_select is not None:
+            self._on_select(option)
+        return changed
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        if self._on_close is not None:
+            self._on_close()
+
+    def clear(self) -> None:
+        self.options = []
+        self._rebuild()
+
+    def refresh(self) -> Picker:
+        if self.provider is not None:
+            fresh = self.provider()
+            options = list(fresh or ()) + list(self._registered_options)
+            self.set_options(options)
+        if self._on_refresh is not None:
+            self._on_refresh(list(self.options))
+        return self
+
+    def open(self) -> Picker:
+        self.closed = False
+        if self.dynamic and self.refresh_on_open:
+            self.refresh()
+        if self._on_open is not None:
+            self._on_open()
+        return self
+
+    # -- input -------------------------------------------------------------
+
+    def key(self, key: str) -> str | None:
+        if key in ("esc", "ctrl+c"):
+            self.close()
+            return "close"
+        if key == "up":
+            return "moved" if self.move(-1) else None
+        if key == "down":
+            return "moved" if self.move(1) else None
+        if key in ("enter", "right"):
+            option = self.current()
+            if option is None or option.disabled:
+                return None
+            if self.multi:
+                self.toggle()
+                return "toggle"
+            return "choose" if self.choose() is not None else None
+        if self.multi and key == " ":
+            option = self.current()
+            if option is None or option.disabled:
+                return None
+            self.toggle()
+            return "toggle"
+        if key == "backspace" and self.filterable:
+            self.set_query(self._menu.query[:-1])
+            return "filter"
+        if len(key) == 1 and ord(key) >= 32 and self.filterable:
+            self.set_query(self._menu.query + key)
+            return "filter"
+        return None
+
+    def handle_mouse(
+        self, event: MouseEvent | str, *, origin_row: int = 0, origin_col: int = 0
+    ) -> str | None:
+        before = self._menu.selected
+        result = self._menu.handle_mouse(event, origin_row=origin_row, origin_col=origin_col)
+        if result is None:
+            return None
+        option = self.current()
+        if option is None or option.disabled:
+            self._menu.selected = before
+            return None
+        if result == "moved":
+            self._notify_move()
+            return "moved"
+        if result == "toggle":
+            if option.handler is not None:
+                option.handler(option)
+            if self._on_select is not None:
+                self._on_select(option)
+            return "toggle"
+        if result == "choose":
+            return "choose" if self.choose() is not None else None
+        return None
+
+    def mouse(self, event: MouseEvent | str) -> str | None:
+        return self.handle_mouse(event, origin_row=self._origin[0], origin_col=self._origin[1])
+
+    # -- painting ----------------------------------------------------------
+
+    def render(
+        self, cols: int, *, router: MouseRouter | None = None, row: int | None = None, col: int = 0
+    ) -> list[str]:
+        rows = self._menu.render(cols)
+        self._height = len(rows)
+        if row is not None:
+            self._origin = (row, col)
+        if router is not None and row is not None and rows:
+
+            def handler(event: MouseEvent) -> bool:
+                self.handle_mouse(event, origin_row=row, origin_col=col)
+                return True
+
+            router.add(col, row, cols, len(rows), handler, name=f"menu:{self.title}")
+        return rows
+
+    def mount(self, router: MouseRouter, *, row: int, cols: int, col: int = 0) -> object:
+        if self._height <= 0:
+            self.render(cols)
+
+        def handler(event: MouseEvent) -> bool:
+            self.handle_mouse(event, origin_row=row, origin_col=col)
+            return True
+
+        self._origin = (row, col)
+        region = router.add(col, row, cols, self._height, handler, name=f"menu:{self.title}")
+        self._height = max(self._height, 1)
+        return region
+
+
+def picker(
+    title: str = "Menu",
+    *,
+    filterable: bool = True,
+    multi: bool = False,
+    max_rows: int = MENU_MAX_ROWS,
+    close_on_select: bool = True,
+    type_hint: bool = False,
+    dynamic: bool = False,
+    refresh_on_open: bool = True,
+) -> Callable[[Callable[[], Sequence[Option] | None]], Picker]:
+    """Build a :class:`Picker` from a function returning initial options.
+
+    With ``dynamic=True`` the decorated function becomes a provider, called by
+    :meth:`Picker.open` (when ``refresh_on_open`` is set) and :meth:`Picker.refresh`.
+    """
+
+    def decorate(fn: Callable[[], Sequence[Option] | None]) -> Picker:
+        widget = Picker(
+            title=title,
+            filterable=filterable,
+            multi=multi,
+            max_rows=max_rows,
+            close_on_select=close_on_select,
+            type_hint=type_hint,
+            dynamic=dynamic,
+            refresh_on_open=refresh_on_open,
+        )
+        if dynamic:
+            widget.provider = fn
+        else:
+            result = fn()
+            if result is not None:
+                widget.set_options(list(result))
+        return widget
+
+    return decorate

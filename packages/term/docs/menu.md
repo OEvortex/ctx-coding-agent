@@ -179,3 +179,83 @@ result = picker.handle_mouse(event, origin_row=frame_y, origin_col=frame_x)
 list; a left click selects the row under the pointer and chooses or toggles it.
 Group headers, the header/blank rows and clicks past `cols` are ignored.
 `hit_row(row)` exposes the same mapping for hosts that draw their own frame.
+
+## Decorator picker
+
+For most menus, `menu.picker` and `Option` remove the boilerplate. The
+decorated function returns options, and `@picker.option` registers one option
+together with its handler:
+
+```python
+from ctx.term import menu
+
+@menu.picker("Commands", filterable=True)
+def commands():
+    return [
+        menu.Option("model", "choose the model", value="model", tag="Model"),
+        menu.Option("login", "sign in", value="login", tag="Account"),
+    ]
+
+@commands.option("provider", "scope the provider", value="provider", tag="Model")
+def _(option: menu.Option):
+    open_provider_picker()
+
+@commands.on_select
+def _(option: menu.Option):
+    ...
+```
+
+`Option` fields:
+
+```python
+menu.Option(
+    label,
+    description="",
+    value="",
+    tag="",
+    badge="",
+    group="",
+    disabled=False,
+)
+```
+
+`Picker` is also directly constructible (`Picker(title, options, selected=0,
+filterable=True, multi=False, max_rows=6, close_on_select=True)`). Callbacks use
+decorators: `on_select`, `on_move`, `on_close`, `on_filter`.
+
+Painting and mouse wiring are one call:
+
+```python
+rows = commands.render(cols, router=router, row=menu_y)
+```
+
+Without a router, `picker.mouse(event)` and `picker.key(key)` are available for
+manual routing. `picker.current()` returns the active `Option`,
+`picker.selected` is the filtered cursor index, `picker.height` is the rendered
+row count, and `picker.close()` / `picker.clear()` reset the menu.
+
+### Dynamic decorator pickers
+
+Pass `dynamic=True` when the options change every time the menu opens:
+
+```python
+@menu.picker("Models", dynamic=True, refresh_on_open=True)
+def models():
+    return current_model_options()
+
+@models.on_open
+def _():
+    ...
+
+@models.on_refresh
+def _(options: list[menu.Option]):
+    ...
+
+rows = models.open().render(cols, router=router, row=menu_y)
+```
+
+`open()` resets the closed state, refreshes the provider when
+`refresh_on_open=True`, runs `on_open`, and returns the picker. `refresh()`
+re-runs the provider and preserves the current selection by value/label;
+if that item disappeared, the cursor clamps to a valid option. Registered
+`@models.option(...)` entries stay present alongside provider results.

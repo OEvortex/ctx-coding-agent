@@ -20,6 +20,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   surfaces into a `ctx.term.mouse.MouseRouter` in z-order, so pointers over the
   transcript, terminal drawer, sidebar or menu reach the topmost surface under
   the cursor; menus no longer swallow events outside their own rectangle.
+  Pickers use the decorator-friendly `ctx.term.menu.Picker` API for rendering,
+  selection and callbacks, including model and permission-mode pickers.
 - **Serve the TUI in a browser** — `ctx --web [--port N]` runs the full TUI
   through `ctx.term.web`: a stdlib WebSocket server streams the app's frames
   to an xterm.js page and feeds keystrokes back, with one fresh app session
