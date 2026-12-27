@@ -10,6 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Breaking: mouse code moved out of `keys` into `mouse`.** `MouseEvent`, `parse_mouse`, `set_mouse_cell_size` and the SGR/urxvt/X10 report decoders now live in `ctx.term.mouse` (`mouse_from_sgr`, `mouse_from_urxvt`, `mouse_from_x10`); import them from there. `keys.KeyDecoder` still emits legacy `mouse:...` strings in string mode and `KeyEvent(kind="mouse")` in structured mode. `ClickChain` is now shared by the decoder and `MouseTracker` so click counting has one implementation.
 - Shared graphics color compositing and squared-distance helpers moved into `ctx.term.graphics.palette` (`composite`, `distance`) instead of being duplicated by the braille and quadrant renderers.
+- `parse_mouse_event` moved from `ctx.term.genui` to `ctx.term.mouse`, where mouse decoding lives. `ctx.term.graphics.blocks.has_truecolor` now delegates to `ansi.truecolor(env)` instead of keeping a second implementation, and the LaTeX environment-name sets live only in `ctx.term.latex.environments`.
 
 ### Added
 

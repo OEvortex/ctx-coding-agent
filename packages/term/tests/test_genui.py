@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import ctx.term as term
-from ctx.term import genui
+from ctx.term import genui, mouse
 from ctx.term.genui import functions as genui_functions
 
 STEPPER = (
@@ -544,15 +544,15 @@ b = Text(@FormatDate(@AddMonths("2026-12-20T15:56", 1), "datetime"))"""
 
 class TestMouse:
     def test_parse_mouse_event(self):
-        assert genui.parse_mouse_event("mouse:wheelup:10:5") == ("wheelup", 4, 9)
-        assert genui.parse_mouse_event("mouse:left:1:1") == ("left", 0, 0)
-        assert genui.parse_mouse_event("tab") is None
-        assert genui.parse_mouse_event("mouse:left:x:y") is None
+        assert mouse.parse_mouse_event("mouse:wheelup:10:5") == ("wheelup", 4, 9)
+        assert mouse.parse_mouse_event("mouse:left:1:1") == ("left", 0, 0)
+        assert mouse.parse_mouse_event("tab") is None
+        assert mouse.parse_mouse_event("mouse:left:x:y") is None
 
     def test_parse_mouse_event_handles_modifiers_click_chain_and_hover(self):
-        assert genui.parse_mouse_event("mouse:shift+double-left:10:5") == ("left", 4, 9)
-        assert genui.parse_mouse_event("mouse:ctrl+triple-right:10:5") == ("right", 4, 9)
-        assert genui.parse_mouse_event("mouse:hover:10:5") == ("hover", 4, 9)
+        assert mouse.parse_mouse_event("mouse:shift+double-left:10:5") == ("left", 4, 9)
+        assert mouse.parse_mouse_event("mouse:ctrl+triple-right:10:5") == ("right", 4, 9)
+        assert mouse.parse_mouse_event("mouse:hover:10:5") == ("hover", 4, 9)
 
     def test_hover_action_tracks_the_hovered_widget(self):
         ui = genui.GenUI(SAVINGS)

@@ -18,6 +18,7 @@ for event in tracker.handle(decoded_event, target=hit_test(x, y)):
 |---|---|
 | `MouseEvent(action, x, y, modifiers, clicks, button)` | One decoded report with 1-based `x`/`y`, 0-based `.col`/`.row`, and `.name` for the legacy `"mouse:..."` string. |
 | `parse_mouse(event)` | Parse a `"mouse:..."` string back into `MouseEvent`, or `None`. |
+| `parse_mouse_event(event)` | Parse a `"mouse:..."` string into `(action, row, col)`, or `None`. |
 | `set_mouse_cell_size((width, height))` | Convert opt-in SGR pixel coordinates back to cells; `Terminal(mouse_pixels=True)` sets this automatically. |
 | `mouse_from_sgr(seq)`, `mouse_from_urxvt(seq)`, `mouse_from_x10(raw)` | Wire decoders used by `KeyDecoder`. |
 

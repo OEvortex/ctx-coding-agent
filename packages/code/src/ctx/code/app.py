@@ -60,7 +60,7 @@ from ctx.term.canvas import Painter
 from ctx.term.composer import caret_visual, caret_window, prompt_row, render_rows, wrap_input
 from ctx.term.keys import KeyDecoder
 from ctx.term.menu import Option, Picker
-from ctx.term.mouse import MouseRouter
+from ctx.term.mouse import MouseRouter, parse_mouse_event
 from ctx.term.terminal import Terminal
 
 if TYPE_CHECKING:
@@ -857,9 +857,7 @@ class VxApp(_CommandBase):
                 self._draw()
 
     def _genui_mouse(self, key: str) -> bool:
-        from ctx.term import genui as _genui
-
-        parsed = _genui.parse_mouse_event(key)
+        parsed = parse_mouse_event(key)
         if parsed is None:
             return False
         action, row, col = parsed

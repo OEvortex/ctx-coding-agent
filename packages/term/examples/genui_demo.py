@@ -25,7 +25,8 @@ from dataclasses import dataclass, field
 
 from ctx.term import ansi, markdown, terminal
 from ctx.term import keys as keys_mod
-from ctx.term.genui import GenUI, extract_segments, parse_mouse_event
+from ctx.term.genui import GenUI, extract_segments
+from ctx.term.mouse import parse_mouse_event
 
 #: How long the reply takes to stream at ``--speed 1``.
 STREAM_SECONDS = 6.0

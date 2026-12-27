@@ -75,7 +75,7 @@ Layout of the package, in the order a program flows through it:
 from __future__ import annotations
 
 from .prompt import fence_prompt, system_prompt
-from .runtime import GenUI, parse_mouse_event, render
+from .runtime import GenUI, render
 from .segments import Segment, extract_segments
 from .validate import validate
 
@@ -84,7 +84,6 @@ __all__ = [
     "Segment",
     "extract_segments",
     "fence_prompt",
-    "parse_mouse_event",
     "render",
     "system_prompt",
     "validate",

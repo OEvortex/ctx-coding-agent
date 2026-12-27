@@ -21,7 +21,7 @@ it. Conventions used on those pages:
 | `ctx.term.terminal` | [terminal.md](terminal.md) | `Terminal`, `TerminalError`, `keyboard_protocol_supported`, `pointer_shapes_supported` |
 | `ctx.term.web` | [web.md](web.md) | `WebTerminal`, `WebServer`, `serve` |
 | `ctx.term.keys` | [keys.md](keys.md) | `KeyDecoder`, `KeyEvent`, `Bindings`, `parse_chord`, `bytes_for_chord`, `set_keyboard_protocol` |
-| `ctx.term.mouse` | [mouse.md](mouse.md) | `MouseEvent`, `parse_mouse`, `set_mouse_cell_size`, `MouseTracker`, `PointerEvent`, `MouseRouter`, `HitRegion`, `ClickChain`, `mouse_from_sgr`, `mouse_from_urxvt`, `mouse_from_x10` |
+| `ctx.term.mouse` | [mouse.md](mouse.md) | `MouseEvent`, `parse_mouse`, `parse_mouse_event`, `set_mouse_cell_size`, `MouseTracker`, `PointerEvent`, `MouseRouter`, `HitRegion`, `ClickChain`, `mouse_from_sgr`, `mouse_from_urxvt`, `mouse_from_x10` |
 | `ctx.term.clipboard` | [terminal.md](terminal.md#clipboard-clipboardpy) | `copy_text`, `read_text`, `read_image`, `capture_tool`, `paste_commands` |
 | `ctx.term.canvas` | [painting.md](painting.md) | `Painter`, `Layer`, `compose` |
 | `ctx.term.anim` | [anim.md](anim.md) | `FrameClock`, `Tween`, `Timeline`, `Spring`, `Oscillator`, easing functions |
@@ -32,7 +32,7 @@ it. Conventions used on those pages:
 | `ctx.term.fuzzy` | [text-and-layout.md](text-and-layout.md#fuzzy-fuzzypy) | `fuzzy_match`, `fuzzy_filter`, `NO_MATCH` |
 | `ctx.term.formatting` | [text-and-layout.md](text-and-layout.md#formatting-formattingpy) | `format_tokens`, `plain_line`, `duration`, `bytes`, `percent`, `relative_time`, `ordinal`, `plural`, `count`, `shorten_path`, `truncate_words` |
 | `ctx.term.composer` | [widgets.md](widgets.md) | `PROMPT`, `CONTINUATION`, `INDENT`, `wrap_input`, `caret_visual`, `caret_window`, `clamp_scroll`, `render_rows`, `prompt_row`, `Composer`, `Scroll` |
-| `ctx.term.menu` | [menu.md](menu.md) | `MENU_MAX_ROWS`, `MENU_LABEL_GAP`, `MENU_MIN_DESCRIPTION`, `MIN_LABEL`, `MenuItem`, `window`, `header`, `column_widths`, `rows`, `hint`, `Menu` |
+| `ctx.term.menu` | [menu.md](menu.md) | `MENU_MAX_ROWS`, `MENU_LABEL_GAP`, `MENU_MIN_DESCRIPTION`, `MIN_LABEL`, `MenuItem`, `window`, `header`, `column_widths`, `rows`, `hint`, `Menu`, `Option`, `Picker`, `picker` |
 | `ctx.term.viewport` | [widgets.md](widgets.md#viewport--block-transcript-viewportpy) | `Block`, `Fold`, `Spacing`, `Pinned`, `MakeFold`, `Viewport`, `Selection`, `Scroll` |
 | `ctx.term.chrome` | [chrome.md](chrome.md) | `rule`, `status_line`, `centered_pill`, `chip_row`, `input_block`, `frame`, `box`, `card`, `progress`, `spinner`, `SPINNER`, `tabs`, `Tree`, `Log`, `sparkline`, `digits` |
 | `ctx.term.table` | [table.md](table.md) | `render`, `STYLES` |

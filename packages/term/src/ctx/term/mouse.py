@@ -29,6 +29,7 @@ __all__ = [
     "mouse_from_urxvt",
     "mouse_from_x10",
     "parse_mouse",
+    "parse_mouse_event",
     "set_mouse_cell_size",
 ]
 
@@ -111,6 +112,18 @@ def parse_mouse(event: str) -> MouseEvent | None:
         return None
     button = base if base in PRESSES else None
     return MouseEvent(base, x, y, frozenset(modifiers), clicks, button=button)
+
+
+def parse_mouse_event(event: str) -> tuple[str, int, int] | None:
+    """``mouse:wheelup:10:5`` -> ``("wheelup", row, col)``, 0-based.
+
+    A double/triple click reports its base press action; ``hover`` stays
+    ``hover``. Returns ``None`` for anything that is not a mouse event.
+    """
+    parsed = parse_mouse(event)
+    if parsed is None:
+        return None
+    return parsed.action, parsed.row, parsed.col
 
 
 def _mouse_from_code(

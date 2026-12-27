@@ -19,8 +19,6 @@ red and magenta specks. Any terminal reporting ``COLORTERM=truecolor`` gets
 
 from __future__ import annotations
 
-import os
-
 from ctx.term import ansi
 from ctx.term.graphics import palette
 from ctx.term.graphics.png import RGBA, scale
@@ -39,10 +37,7 @@ MODE_TRUE = "true"
 
 def has_truecolor(env: dict[str, str] | None = None) -> bool:
     """True when the terminal accepts 24-bit SGR colours."""
-    environ = os.environ if env is None else env
-    if environ.get("COLORTERM", "").lower() in ("truecolor", "24bit"):
-        return True
-    return "direct" in environ.get("TERM", "").lower()
+    return ansi.truecolor(env)
 
 
 def box(width: int, height: int, max_cols: int, max_rows: int) -> tuple[int, int]:

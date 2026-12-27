@@ -78,9 +78,9 @@ def _xterm256(red: int, green: int, blue: int) -> int:
     return 16 + 36 * r + 6 * g + b if cube_error <= grey_error else 232 + grey
 
 
-def truecolor() -> bool:
+def truecolor(env: dict[str, str] | None = None) -> bool:
     """Whether the terminal takes 24-bit colour (``COLORTERM`` or a *direct* TERM)."""
-    environ = os.environ
+    environ = os.environ if env is None else env
     if environ.get("COLORTERM", "").strip().lower() in ("truecolor", "24bit"):
         return True
     return "direct" in environ.get("TERM", "").lower()

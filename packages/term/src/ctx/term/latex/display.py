@@ -27,6 +27,7 @@ from ctx.term import ansi
 
 from .boxes import Box, _centre, binomial_box, frac_box, hbox, sqrt_box, text_box
 from .convert import _convert_math_impl, _root_prefix
+from .environments import ARRAY_ENVS, CASES_ENVS, MATRIX_ENVS
 from .symbols import (
     ANSI_ITALIC,
     ANSI_RESET,
@@ -52,9 +53,6 @@ _ALIGN_SPLIT_RE = re.compile(r"(?<!\\)&", re.UNICODE)
 #: Leading ``[pos]`` / ``{cols}`` / ``{n}`` arguments some environments take.
 _ENV_ARGS_RE = re.compile(r"^(?:\s*\[[^\]]*\])?(?:\s*\{[^{}]*\})?")
 
-MATRIX_ENVS = {"matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix"}
-ARRAY_ENVS = {"array", "tabular", "longtable"}
-CASES_ENVS = {"cases", "dcases", "rcases", "scases", "lcases"}
 ALIGNED_ENVS = {
     "aligned",
     "align",
