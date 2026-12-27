@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **Pure-Python `mini_ts` outline parser replaces `tree-sitter`** — removed the
+  `tree-sitter` and `tree-sitter-language-pack` dependencies from `ctx-agent`
+  (~11 MB saved on disk, zero native deps). Added `ctx.code.tools.index.mini_ts`
+  with a `Node` tree outline parser, comment/string-aware brace and indent scope
+  tracking, support for 25+ languages, automatic language detection (extension,
+  shebang, content heuristics), and a runnable CLI that indexes a file or whole
+  directory to JSON. Python files continue to use stdlib `ast`.
 - **Mouse control for TUI pickers and overlapping surfaces** — the slash,
   history, model, mode and other pickers now route clicks and wheel movement
   through `ctx.term.menu.Menu`'s built-in hit testing. `VxApp` paints visible

@@ -11,36 +11,24 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from .mini_ts import Node, parse_outline
 from .specs import ALTERNATES, Spec, spec_for, spec_for_language, suffix_of
 
-# tree-sitter costs ~18 ms to import and is only needed for non-Python files, so the
-# grammar binding is loaded on first use instead of at import time. `TREE_SITTER` stays
-# readable at module level through __getattr__ below.
-_ts = None
-_get_language = None
-_ts_available: bool | None = None
+TREE_SITTER = False
 
 
-def _tree_sitter() -> bool:
-    """Whether a grammar backend is installed, importing it the first time it matters."""
-    global _ts, _get_language, _ts_available
-    if _ts_available is None:
-        try:
-            import tree_sitter
-            from tree_sitter_language_pack import get_language
-
-            _ts = tree_sitter
-            _get_language = get_language
-            _ts_available = True
-        except ImportError:  # pragma: no cover - the fallback path is tested on its own
-            _ts_available = False
-    return _ts_available
-
-
-def __getattr__(name: str):
-    if name == "TREE_SITTER":
-        return _tree_sitter()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+def _mini_to_items(nodes: list[Node]) -> list[Item]:
+    return [
+        Item(
+            kind=n.kind,
+            name=n.name,
+            start=n.start,
+            end=n.end,
+            signature=n.signature,
+            children=_mini_to_items(n.children),
+        )
+        for n in nodes
+    ]
 
 
 MAX_SIGNATURE = 96
@@ -384,7 +372,7 @@ def _parser(language: str):
 
 def index_source(text: str, path: str = "<text>", engine: str = "auto") -> Skeleton:
     """Index one file. Python goes through `ast` (exact, no dependency); other
-    languages go through their tree-sitter grammar, then a line-based outline."""
+    languages go through the pure-Python `mini_ts` outline parser."""
     spec = spec_for(path)
     total = text.count("\n") + 1
     full = estimate_tokens(text)
@@ -394,14 +382,10 @@ def index_source(text: str, path: str = "<text>", engine: str = "auto") -> Skele
         items = _python_ast(text, path)
         if items is not None:
             return Skeleton(path, "python", total, items, engine="ast", full_tokens=full)
-    if engine != "ast" and _tree_sitter():
-        source = text.encode("utf-8")
-        try:
-            tree = _parser(spec.language).parse(source)
-        except Exception:  # noqa: BLE001 - a grammar that cannot load falls back, never crashes
-            return _fallback(text, path, spec, total)
-        items, spec = _best_items(tree, spec, source, path)
-        return Skeleton(path, spec.language, total, items, engine="tree-sitter", full_tokens=full)
+    if engine != "ast":
+        items = _mini_to_items(parse_outline(text, spec.language))
+        if items:
+            return Skeleton(path, spec.language, total, items, engine="mini-ts", full_tokens=full)
     return _fallback(text, path, spec, total)
 
 

@@ -26,12 +26,12 @@ a `tools.<name>` namespace.
 ## Discovery helpers
 
 ```python
-api("read")                 # one tool's signature and description
-api("slack")                # a namespace's tools
+api("read")  # one tool's signature and description
+api("slack")  # a namespace's tools
 api({"query": "post message"})
-search("read")              # ranked catalog matches
-find_tool()                 # the whole catalog
-ALL_TOOLS                   # [{name, description}, ...]
+search("read")  # ranked catalog matches
+find_tool()  # the whole catalog
+ALL_TOOLS  # [{name, description}, ...]
 ```
 
 ## Errors
