@@ -174,7 +174,7 @@ result = picker.handle_mouse(event, origin_row=frame_y, origin_col=frame_x)
 # None      the event missed the menu
 ```
 
-`handle_mouse` accepts a decoded `ctx.term.keys.MouseEvent` or its
+`handle_mouse` accepts a decoded `ctx.term.mouse.MouseEvent` or its
 `"mouse:..."` string form. Wheel up/down move the cursor through the filtered
 list; a left click selects the row under the pointer and chooses or toggles it.
 Group headers, the header/blank rows and clicks past `cols` are ignored.

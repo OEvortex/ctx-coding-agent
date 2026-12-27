@@ -29,6 +29,7 @@ from typing import Any
 
 from ctx.term import ansi
 from ctx.term import theme as _theme
+from ctx.term.mouse import ClickChain, MouseEvent, mouse_from_sgr, mouse_from_urxvt, mouse_from_x10
 
 #: How long a lone ESC or a split UTF-8 prefix is held for the rest of its
 #: sequence before it is emitted on its own. Terminals deliver a sequence's
@@ -276,7 +277,7 @@ class KeyDecoder:
         self._wait_since: float | None = None
         self._structured = structured
         self._kitty = kitty
-        self._mouse_last: tuple[str, int, int, float, int] | None = None
+        self._mouse_clicks = ClickChain(clock=monotonic)
 
     def _kitty_on(self) -> bool:
         return _KEYBOARD_PROTOCOL if self._kitty is None else self._kitty
@@ -346,28 +347,7 @@ class KeyDecoder:
 
     def _mouse_name(self, event: MouseEvent) -> str:
         """The legacy string for a mouse report, with click chains tracked."""
-        if event.action in _MOUSE_PRESSES:
-            event = self._track_click(event)
-        return event.name
-
-    def _track_click(self, event: MouseEvent) -> MouseEvent:
-        now = monotonic()
-        last = self._mouse_last
-        count = 1
-        if (
-            last is not None
-            and last[0] == event.action
-            and abs(last[1] - event.x) <= _CLICK_SLOP
-            and abs(last[2] - event.y) <= _CLICK_SLOP
-            and now - last[3] <= _CLICK_INTERVAL
-        ):
-            count = min(3, last[4] + 1)
-        self._mouse_last = (event.action, event.x, event.y, now, count)
-        if count == 1:
-            return event
-        return MouseEvent(
-            event.action, event.x, event.y, event.modifiers, count, button=event.button
-        )
+        return self._mouse_clicks.track(event).name
 
     def _parse_one(self) -> tuple[str | KeyEvent | None, bool]:
         buf = self._buf
@@ -412,7 +392,7 @@ class KeyDecoder:
                         return None, False
                     raw = buf[3:6]
                     self._buf = buf[6:]
-                    mouse = _mouse_from_x10(raw)
+                    mouse = mouse_from_x10(raw)
                     if mouse is None:
                         return "csi:M", True
                     return self._mouse_name(mouse), True
@@ -432,11 +412,11 @@ class KeyDecoder:
                 if modified is not None:
                     return modified, True
                 if seq.startswith("<"):
-                    mouse = _mouse_from_sgr(seq)
+                    mouse = mouse_from_sgr(seq)
                     if mouse is not None:
                         return self._mouse_name(mouse), True
                     return f"csi:{seq}", True
-                mouse = _mouse_from_urxvt(seq)
+                mouse = mouse_from_urxvt(seq)
                 if mouse is not None:
                     return self._mouse_name(mouse), True
                 return _CSI_KEYS.get(seq, f"csi:{seq}"), True
@@ -509,148 +489,6 @@ class KeyDecoder:
             return None, False
         self._buf = buf[pos:]
         return text, True
-
-
-#: Mouse buttons as SGR reports them, by their low two bits.
-_MOUSE_BUTTONS = {0: "left", 1: "middle", 2: "right"}
-_MOUSE_PRESSES = frozenset({"left", "middle", "right", "back", "forward"})
-_MOUSE_WHEELS = ("wheelup", "wheeldown", "wheelleft", "wheelright")
-_MOUSE_ACTIONS = _MOUSE_PRESSES | {"click", "release", "move", "hover"} | set(_MOUSE_WHEELS)
-_MOUSE_MODIFIER_BITS = ((4, "shift"), (8, "alt"), (16, "ctrl"))
-#: Multi-click window and movement slop (cells).
-_CLICK_INTERVAL = 0.5
-_CLICK_SLOP = 1
-#: Cell pixel size when SGR pixel coordinates are active: (width, height).
-_mouse_cell_size: tuple[int, int] | None = None
-
-
-def set_mouse_cell_size(size: tuple[int, int] | None) -> None:
-    """Set the cell size used to convert SGR pixel coordinates back to cells."""
-    global _mouse_cell_size
-    if size is not None:
-        width, height = int(size[0]), int(size[1])
-        _mouse_cell_size = (width, height) if width > 0 and height > 0 else None
-    else:
-        _mouse_cell_size = None
-
-
-@dataclass(frozen=True)
-class MouseEvent:
-    """One decoded mouse report, independent of its wire encoding."""
-
-    action: str
-    x: int
-    y: int
-    modifiers: frozenset[str] = frozenset()
-    clicks: int = 1
-    button: str | None = None
-
-    @property
-    def col(self) -> int:
-        """0-based column."""
-        return self.x - 1
-
-    @property
-    def row(self) -> int:
-        """0-based row."""
-        return self.y - 1
-
-    @property
-    def name(self) -> str:
-        """The legacy string form: ``mouse:<action>:<x>:<y>``."""
-        base = self.action
-        if self.clicks >= 2:
-            base = f"{'double' if self.clicks == 2 else 'triple'}-{base}"
-        prefix = [name for name in ("shift", "alt", "ctrl") if name in self.modifiers]
-        return f"mouse:{'+'.join([*prefix, base])}:{self.x}:{self.y}"
-
-
-def parse_mouse(event: str) -> MouseEvent | None:
-    """Parse a ``mouse:...`` event string back into :class:`MouseEvent`."""
-    parts = event.split(":")
-    if len(parts) != 4 or parts[0] != "mouse":
-        return None
-    try:
-        x = int(parts[2])
-        y = int(parts[3])
-    except ValueError:
-        return None
-    tokens = parts[1].split("+")
-    base = tokens[-1]
-    modifiers = tokens[:-1]
-    if any(name not in ("shift", "alt", "ctrl") for name in modifiers):
-        return None
-    clicks = 1
-    for prefix, count in (("double-", 2), ("triple-", 3)):
-        if base.startswith(prefix) and base[len(prefix) :] in _MOUSE_PRESSES:
-            clicks, base = count, base[len(prefix) :]
-            break
-    if base not in _MOUSE_ACTIONS:
-        return None
-    button = base if base in _MOUSE_PRESSES else None
-    return MouseEvent(base, x, y, frozenset(modifiers), clicks, button=button)
-
-
-def _mouse_from_code(
-    code: int, x: int, y: int, *, release: bool, cells: bool = True
-) -> MouseEvent:
-    if cells and _mouse_cell_size is not None:
-        width, height = _mouse_cell_size
-        x = max(1, (x - 1) // width + 1)
-        y = max(1, (y - 1) // height + 1)
-    modifiers = frozenset(name for bit, name in _MOUSE_MODIFIER_BITS if code & bit)
-    low = code & 3
-    button: str | None = None
-    if code & 0x80:
-        action = "back" if low == 0 else "forward" if low == 1 else "click"
-        button = action if action in ("back", "forward") else None
-    elif code & 0x40:
-        action = _MOUSE_WHEELS[low]
-    elif code & 0x20:
-        if low == 3:
-            action = "hover"
-        else:
-            action = "move"
-            button = _MOUSE_BUTTONS.get(low)
-    elif release or low == 3:
-        action = "release"
-        button = _MOUSE_BUTTONS.get(low) if low != 3 else None
-    else:
-        action = _MOUSE_BUTTONS[low]
-        button = action
-    return MouseEvent(action, x, y, modifiers, 1, button)
-
-
-def _mouse_from_sgr(seq: str) -> MouseEvent | None:
-    if not seq.startswith("<") or not seq.endswith(("M", "m")):
-        return None
-    fields = seq[1:-1].split(";")
-    if len(fields) != 3:
-        return None
-    try:
-        code, x, y = (int(part) for part in fields)
-    except ValueError:
-        return None
-    return _mouse_from_code(code, x, y, release=seq.endswith("m"))
-
-
-def _mouse_from_urxvt(seq: str) -> MouseEvent | None:
-    if not seq.endswith(("M", "m")):
-        return None
-    fields = seq[:-1].split(";")
-    if len(fields) != 3 or not all(part.isdigit() for part in fields):
-        return None
-    code, x, y = (int(part) for part in fields)
-    return _mouse_from_code(code, x, y, release=seq.endswith("m"))
-
-
-def _mouse_from_x10(raw: bytes) -> MouseEvent | None:
-    if len(raw) != 3:
-        return None
-    code, x, y = (value - 32 for value in raw)
-    if code < 0 or x < 1 or y < 1:
-        return None
-    return _mouse_from_code(code, x, y, release=False, cells=False)
 
 
 def _match_csi(buf: bytes, *, allow_colon: bool = False) -> tuple[str, int] | None:

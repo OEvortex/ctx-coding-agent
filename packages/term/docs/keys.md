@@ -63,35 +63,13 @@ the same bytes; structured mode just keeps the fields a string cannot carry.
 
 ## Mouse reports
 
-`Terminal.enter()` requests modes `1000`/`1002`/`1003`/`1015`/`1006`. Mouse
-reports decode from all three wire encodings terminals choose between — SGR
-(`1006`, `CSI < b ; x ; y M/m`), urxvt (`1015`, `CSI b ; x ; y M/m`), and the
-X10 default (`CSI M` + three offset bytes) — into one flat string per event:
-
-```
-mouse:<action>:<x>:<y>          # 1-based cell coordinates
-```
-
-| Report | Event |
-|---|---|
-| press | `mouse:left:x:y`, `middle`, `right`, `back`, `forward` |
-| release | `mouse:release:x:y` |
-| drag / motion while a button is held | `mouse:move:x:y` |
-| motion with no button (any-event tracking) | `mouse:hover:x:y` |
-| wheel | `mouse:wheelup:x:y` / `wheeldown` / `wheelleft` / `wheelright` |
-
-Modifier bits (shift 4, alt 8, ctrl 16) prefix the action in chord order:
-`mouse:shift+ctrl+left:10:5`. A second/third press on the same button within
-0.5 s and one cell becomes `mouse:double-left:x:y` or
-`mouse:triple-left:x:y` (modifier prefixes compose). `keys.parse_mouse(event)`
-returns a `MouseEvent(action, x, y, modifiers, clicks, button)` with 0-based
-`.row`/`.col`; `KeyDecoder(structured=True)` still reports the same event as
-`KeyEvent(kind="mouse", name="mouse:...")`.
-
-With `Terminal(mouse_pixels=True)` the terminal may report 1016 pixel
-coordinates; `keys.set_mouse_cell_size((width, height))` tells the decoder
-how to convert them back (Terminal does this automatically after a successful
-cell-size probe). See [mouse.md](mouse.md) for the pointer routing helper.
+Mouse support lives in [`ctx.term.mouse`](mouse.md): decoding owns
+`MouseEvent`, `parse_mouse`, `set_mouse_cell_size`, the SGR/urxvt/X10 decoders,
+`ClickChain`, `MouseRouter` and `MouseTracker`. `KeyDecoder` still returns
+mouse reports as legacy `mouse:<action>:<x>:<y>` strings (or
+`KeyEvent(kind="mouse", name="mouse:...")` in structured mode); parse them
+with `mouse.parse_mouse(event)`. With `Terminal(mouse_pixels=True)`, the
+terminal sets the cell size through `mouse.set_mouse_cell_size` automatically.
 
 ## Turning the protocol on
 

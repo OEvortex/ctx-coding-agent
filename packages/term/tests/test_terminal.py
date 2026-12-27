@@ -974,7 +974,9 @@ class TestMousePixels:
             term.exit()
             assert decoder.feed(b"\x1b[<0;101;41M") == ["mouse:left:101:41"]
         finally:
-            keys.set_mouse_cell_size(None)
+            from ctx.term import mouse
+
+        mouse.set_mouse_cell_size(None)
 
     def test_pixel_mode_falls_back_when_probe_is_unanswered(self, monkeypatch):
         out = io.StringIO()

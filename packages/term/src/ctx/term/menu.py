@@ -19,8 +19,7 @@ from dataclasses import dataclass, field
 
 from ctx.term import ansi, fuzzy
 from ctx.term import theme as _theme
-from ctx.term.keys import MouseEvent, parse_mouse
-from ctx.term.mouse import MouseRouter
+from ctx.term.mouse import MouseEvent, MouseRouter, parse_mouse
 
 #: How many inline rows a picker shows by default.
 MENU_MAX_ROWS = 6
@@ -943,24 +942,26 @@ class Picker:
         if row is not None:
             self._origin = (row, col)
         if router is not None and row is not None and rows:
-
-            def handler(event: MouseEvent) -> bool:
-                self.handle_mouse(event, origin_row=row, origin_col=col)
-                return True
-
-            router.add(col, row, cols, len(rows), handler, name=f"menu:{self.title}")
+            router.add(
+                col, row, cols, len(rows), self._mouse_handler(row, col), name=f"menu:{self.title}"
+            )
         return rows
+
+    def _mouse_handler(self, row: int, col: int) -> Callable[[MouseEvent], bool]:
+        def handler(event: MouseEvent) -> bool:
+            self.handle_mouse(event, origin_row=row, origin_col=col)
+            return True
+
+        return handler
 
     def mount(self, router: MouseRouter, *, row: int, cols: int, col: int = 0) -> object:
         if self._height <= 0:
             self.render(cols)
 
-        def handler(event: MouseEvent) -> bool:
-            self.handle_mouse(event, origin_row=row, origin_col=col)
-            return True
-
         self._origin = (row, col)
-        region = router.add(col, row, cols, self._height, handler, name=f"menu:{self.title}")
+        region = router.add(
+            col, row, cols, self._height, self._mouse_handler(row, col), name=f"menu:{self.title}"
+        )
         self._height = max(self._height, 1)
         return region
 

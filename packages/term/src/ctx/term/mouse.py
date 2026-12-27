@@ -1,32 +1,220 @@
-"""Pointer routing: capture, drag detection, hover transitions and click chains.
+"""Pointer decoding and routing: reports, capture, hover, clicks and menus.
 
-Hosts own the geometry and hit-testing; this module owns the state rules a
-hover/drag/double-click UI needs on top of raw SGR reports:
+This module is the single home for mouse support in `ctx.term`. It owns:
 
-* a press captures its target, so drags keep reporting to the widget they
-  started on even when the pointer moves over another one;
-* movement below the drag threshold is not a drag (a click can wobble a cell);
-* crossing from one target to another emits ``leave`` then ``enter``;
-* presses in the same place within a time window form a double/triple-click
-  chain.
+* :class:`MouseEvent` and the SGR/X10/urxvt report decoders;
+* pixel-to-cell coordinate conversion for terminals with SGR pixel mode;
+* :class:`MouseRouter` / :class:`HitRegion` for overlapping paint-order hit tests;
+* :class:`MouseTracker` for capture, drag, hover and click chains;
+* :class:`ClickChain`, shared by the decoder and tracker.
 
-All state is plain Python. Feed parsed :class:`~ctx.term.keys.MouseEvent`
-objects (or the legacy event strings) together with the target your hit test
-resolved for the pointer position.
+All state is plain Python. Feed parsed :class:`MouseEvent` objects (or the
+legacy ``"mouse:..."`` strings) into routers and trackers.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import monotonic
 
-from ctx.term.keys import MouseEvent, parse_mouse
+__all__ = [
+    "ClickChain",
+    "HitRegion",
+    "MouseEvent",
+    "MouseRouter",
+    "MouseTracker",
+    "PointerEvent",
+    "mouse_from_sgr",
+    "mouse_from_urxvt",
+    "mouse_from_x10",
+    "parse_mouse",
+    "set_mouse_cell_size",
+]
 
-__all__ = ["HitRegion", "MouseRouter", "MouseTracker", "PointerEvent"]
-
-_PRESSES = frozenset({"left", "middle", "right", "back", "forward"})
+PRESSES = frozenset({"left", "middle", "right", "back", "forward"})
+#: Default double/triple-click window and movement slop (cells).
+CLICK_INTERVAL = 0.5
+CLICK_SLOP = 1
 _CLICKABLE = frozenset({"left", "middle", "right"})
+_WHEELS = ("wheelup", "wheeldown", "wheelleft", "wheelright")
+_ACTIONS = PRESSES | {"click", "release", "move", "hover"} | set(_WHEELS)
+_BUTTONS = {0: "left", 1: "middle", 2: "right"}
+_MODIFIER_BITS = ((4, "shift"), (8, "alt"), (16, "ctrl"))
+
+#: Cell pixel size when SGR pixel coordinates are active: (width, height).
+_mouse_cell_size: tuple[int, int] | None = None
+
+
+def set_mouse_cell_size(size: tuple[int, int] | None) -> None:
+    """Set the cell size used to convert SGR pixel coordinates back to cells."""
+    global _mouse_cell_size
+    if size is not None:
+        width, height = int(size[0]), int(size[1])
+        _mouse_cell_size = (width, height) if width > 0 and height > 0 else None
+    else:
+        _mouse_cell_size = None
+
+
+@dataclass(frozen=True)
+class MouseEvent:
+    """One decoded mouse report, independent of its wire encoding."""
+
+    action: str
+    x: int
+    y: int
+    modifiers: frozenset[str] = frozenset()
+    clicks: int = 1
+    button: str | None = None
+
+    @property
+    def col(self) -> int:
+        """0-based column."""
+        return self.x - 1
+
+    @property
+    def row(self) -> int:
+        """0-based row."""
+        return self.y - 1
+
+    @property
+    def name(self) -> str:
+        """The legacy string form: ``mouse:<action>:<x>:<y>``."""
+        base = self.action
+        if self.clicks >= 2:
+            base = f"{'double' if self.clicks == 2 else 'triple'}-{base}"
+        prefix = [name for name in ("shift", "alt", "ctrl") if name in self.modifiers]
+        return f"mouse:{'+'.join([*prefix, base])}:{self.x}:{self.y}"
+
+
+def parse_mouse(event: str) -> MouseEvent | None:
+    """Parse a ``mouse:...`` event string back into :class:`MouseEvent`."""
+    parts = event.split(":")
+    if len(parts) != 4 or parts[0] != "mouse":
+        return None
+    try:
+        x = int(parts[2])
+        y = int(parts[3])
+    except ValueError:
+        return None
+    tokens = parts[1].split("+")
+    base = tokens[-1]
+    modifiers = tokens[:-1]
+    if any(name not in ("shift", "alt", "ctrl") for name in modifiers):
+        return None
+    clicks = 1
+    for prefix, count in (("double-", 2), ("triple-", 3)):
+        if base.startswith(prefix) and base[len(prefix) :] in PRESSES:
+            clicks, base = count, base[len(prefix) :]
+            break
+    if base not in _ACTIONS:
+        return None
+    button = base if base in PRESSES else None
+    return MouseEvent(base, x, y, frozenset(modifiers), clicks, button=button)
+
+
+def _mouse_from_code(
+    code: int, x: int, y: int, *, release: bool, cells: bool = True
+) -> MouseEvent:
+    if cells and _mouse_cell_size is not None:
+        width, height = _mouse_cell_size
+        x = max(1, (x - 1) // width + 1)
+        y = max(1, (y - 1) // height + 1)
+    modifiers = frozenset(name for bit, name in _MODIFIER_BITS if code & bit)
+    low = code & 3
+    button: str | None = None
+    if code & 0x80:
+        action = "back" if low == 0 else "forward" if low == 1 else "click"
+        button = action if action in ("back", "forward") else None
+    elif code & 0x40:
+        action = _WHEELS[low]
+    elif code & 0x20:
+        if low == 3:
+            action = "hover"
+        else:
+            action = "move"
+            button = _BUTTONS.get(low)
+    elif release or low == 3:
+        action = "release"
+        button = _BUTTONS.get(low) if low != 3 else None
+    else:
+        action = _BUTTONS[low]
+        button = action
+    return MouseEvent(action, x, y, modifiers, 1, button)
+
+
+def mouse_from_sgr(seq: str) -> MouseEvent | None:
+    """Decode the parameter body of an SGR mouse report (``<b;x;yM``)."""
+    if not seq.startswith("<") or not seq.endswith(("M", "m")):
+        return None
+    fields = seq[1:-1].split(";")
+    if len(fields) != 3:
+        return None
+    try:
+        code, x, y = (int(part) for part in fields)
+    except ValueError:
+        return None
+    return _mouse_from_code(code, x, y, release=seq.endswith("m"))
+
+
+def mouse_from_urxvt(seq: str) -> MouseEvent | None:
+    """Decode a urxvt-style ``b;x;yM`` mouse report."""
+    if not seq.endswith(("M", "m")):
+        return None
+    fields = seq[:-1].split(";")
+    if len(fields) != 3 or not all(part.isdigit() for part in fields):
+        return None
+    code, x, y = (int(part) for part in fields)
+    return _mouse_from_code(code, x, y, release=seq.endswith("m"))
+
+
+def mouse_from_x10(raw: bytes) -> MouseEvent | None:
+    """Decode the three offset bytes after ``CSI M``."""
+    if len(raw) != 3:
+        return None
+    code, x, y = (value - 32 for value in raw)
+    if code < 0 or x < 1 or y < 1:
+        return None
+    return _mouse_from_code(code, x, y, release=False, cells=False)
+
+
+class ClickChain:
+    """Track repeated presses into a double/triple-click count."""
+
+    def __init__(
+        self, *, interval: float = 0.5, slop: int = 1, clock: Callable[[], float] | None = None
+    ) -> None:
+        self.interval = interval
+        self.slop = slop
+        self._clock = clock or monotonic
+        self._last: tuple[str, Hashable | None, int, int, float, int] | None = None
+
+    def reset(self) -> None:
+        self._last = None
+
+    def count(self, action: str, x: int, y: int, target: Hashable | None = None) -> int:
+        """Record a press and return its run length (1, 2 or 3)."""
+        now = self._clock()
+        last = self._last
+        count = 1
+        if (
+            last is not None
+            and last[0] == action
+            and last[1] == target
+            and abs(last[2] - x) <= self.slop
+            and abs(last[3] - y) <= self.slop
+            and now - last[4] <= self.interval
+        ):
+            count = min(3, last[5] + 1)
+        self._last = (action, target, x, y, now, count)
+        return count
+
+    def track(self, event: MouseEvent) -> MouseEvent:
+        """Return ``event`` with its click chain filled in for presses."""
+        if event.action not in PRESSES:
+            return event
+        count = self.count(event.action, event.x, event.y)
+        return event if count == 1 else replace(event, clicks=count)
 
 
 @dataclass(frozen=True)
@@ -118,8 +306,8 @@ class MouseTracker:
     def __init__(
         self,
         *,
-        click_interval: float = 0.5,
-        click_slop: int = 1,
+        click_interval: float = CLICK_INTERVAL,
+        click_slop: int = CLICK_SLOP,
         drag_threshold: int = 1,
         clock: Callable[[], float] | None = None,
     ) -> None:
@@ -127,13 +315,13 @@ class MouseTracker:
         self.click_slop = click_slop
         self.drag_threshold = max(0, int(drag_threshold))
         self._clock = clock or monotonic
+        self._clicks = ClickChain(interval=click_interval, slop=click_slop, clock=self._clock)
         self._hover: Hashable | None = None
         self._captured: Hashable | None = None
         self._captured_button: str | None = None
         self._press_at = (0, 0)
         self._press_event: MouseEvent | None = None
         self._dragging = False
-        self._last_click: tuple[str, Hashable | None, int, int, float, int] | None = None
 
     @property
     def captured(self) -> Hashable | None:
@@ -151,7 +339,7 @@ class MouseTracker:
         self._captured_button = None
         self._press_event = None
         self._dragging = False
-        self._last_click = None
+        self._clicks.reset()
 
     def handle(
         self, event: MouseEvent | str, target: Hashable | None = None
@@ -159,7 +347,7 @@ class MouseTracker:
         parsed = parse_mouse(event) if isinstance(event, str) else event
         if parsed is None:
             return []
-        if parsed.action in _PRESSES:
+        if parsed.action in PRESSES:
             return self._press(parsed, target)
         if parsed.action in ("move", "hover"):
             return self._move(parsed, target)
@@ -211,7 +399,7 @@ class MouseTracker:
             and press.action in _CLICKABLE
             and routed is not None
         ):
-            chain = self._count_click(press, routed)
+            chain = self._clicks.count(press.action, press.x, press.y, routed)
             events.append(PointerEvent("click", routed, press, chain=chain, button=press.action))
         self._hover = target
         return events
@@ -226,19 +414,3 @@ class MouseTracker:
             events.append(PointerEvent("enter", target, event))
         self._hover = target
         return events
-
-    def _count_click(self, press: MouseEvent, target: Hashable) -> int:
-        now = self._clock()
-        last = self._last_click
-        count = 1
-        if (
-            last is not None
-            and last[0] == press.action
-            and last[1] == target
-            and abs(last[2] - press.x) <= self.click_slop
-            and abs(last[3] - press.y) <= self.click_slop
-            and now - last[4] <= self.click_interval
-        ):
-            count = min(3, last[5] + 1)
-        self._last_click = (press.action, target, press.x, press.y, now, count)
-        return count

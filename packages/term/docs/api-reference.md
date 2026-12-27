@@ -20,8 +20,8 @@ it. Conventions used on those pages:
 |---|---|---|
 | `ctx.term.terminal` | [terminal.md](terminal.md) | `Terminal`, `TerminalError`, `keyboard_protocol_supported`, `pointer_shapes_supported` |
 | `ctx.term.web` | [web.md](web.md) | `WebTerminal`, `WebServer`, `serve` |
-| `ctx.term.keys` | [keys.md](keys.md) | `KeyDecoder`, `KeyEvent`, `MouseEvent`, `parse_mouse`, `Bindings`, `parse_chord`, `bytes_for_chord`, `set_keyboard_protocol`, `set_mouse_cell_size` |
-| `ctx.term.mouse` | [mouse.md](mouse.md) | `MouseTracker`, `PointerEvent` |
+| `ctx.term.keys` | [keys.md](keys.md) | `KeyDecoder`, `KeyEvent`, `Bindings`, `parse_chord`, `bytes_for_chord`, `set_keyboard_protocol` |
+| `ctx.term.mouse` | [mouse.md](mouse.md) | `MouseEvent`, `parse_mouse`, `set_mouse_cell_size`, `MouseTracker`, `PointerEvent`, `MouseRouter`, `HitRegion`, `ClickChain`, `mouse_from_sgr`, `mouse_from_urxvt`, `mouse_from_x10` |
 | `ctx.term.clipboard` | [terminal.md](terminal.md#clipboard-clipboardpy) | `copy_text`, `read_text`, `read_image`, `capture_tool`, `paste_commands` |
 | `ctx.term.canvas` | [painting.md](painting.md) | `Painter`, `Layer`, `compose` |
 | `ctx.term.anim` | [anim.md](anim.md) | `FrameClock`, `Tween`, `Timeline`, `Spring`, `Oscillator`, easing functions |

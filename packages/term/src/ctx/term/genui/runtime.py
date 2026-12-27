@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 
 from ctx.term import ansi
 from ctx.term import cache as _cache
+from ctx.term import mouse as _mouse
 from ctx.term import theme as _theme
 
 from .analysis import _collect_refs, _vars_of
@@ -32,14 +33,12 @@ logger = logging.getLogger(__name__)
 def parse_mouse_event(event: str) -> tuple[str, int, int] | None:
     """``mouse:wheelup:10:5`` -> ``("wheelup", row, col)``, 0-based.
 
-    Delegates to :func:`ctx.term.keys.parse_mouse`, so modifiers and click
+    Delegates to :func:`ctx.term.mouse.parse_mouse`, so modifiers and click
     chains parse the same way here. A double/triple click reports its base
     press action; ``hover`` stays ``hover``. Returns ``None`` for anything
     that is not a mouse event.
     """
-    from ctx.term import keys
-
-    parsed = keys.parse_mouse(event)
+    parsed = _mouse.parse_mouse(event)
     if parsed is None:
         return None
     return parsed.action, parsed.row, parsed.col

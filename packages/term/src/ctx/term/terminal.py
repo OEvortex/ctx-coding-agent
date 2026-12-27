@@ -831,9 +831,9 @@ class Terminal:
         self.write(self._exit_sequences())
         self._deactivate_keyboard_protocol()
         if self._pixel_mouse_active:
-            from ctx.term import keys
+            from ctx.term import mouse
 
-            keys.set_mouse_cell_size(None)
+            mouse.set_mouse_cell_size(None)
             self._pixel_mouse_active = False
         if replay is not None and not self.alternate_screen and self.write_scrollback(replay):
             self.write(_CURSOR_SHOW)
@@ -1002,9 +1002,9 @@ class Terminal:
         size = self._probe_cell_pixels()
         if size is None:
             return
-        from ctx.term import keys
+        from ctx.term import mouse
 
-        keys.set_mouse_cell_size(size)
+        mouse.set_mouse_cell_size(size)
         self._pixel_mouse_active = True
         self.write(_MOUSE_PIXELS_ON)
 

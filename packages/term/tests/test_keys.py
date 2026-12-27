@@ -3,6 +3,7 @@
 from typing import ClassVar
 
 import ctx.term.keys as keys
+import ctx.term.mouse as mouse
 import pytest
 from ctx.term.keys import KeyDecoder
 
@@ -615,26 +616,26 @@ class TestMouseProtocols:
     def test_click_chain_resets_after_the_interval_or_movement(self, clock):
         decoder = KeyDecoder()
         decoder.feed(b"\x1b[<0;10;5M")
-        clock[0] += keys._CLICK_INTERVAL + 0.01
+        clock[0] += mouse.CLICK_INTERVAL + 0.01
         assert decoder.feed(b"\x1b[<0;10;5M") == ["mouse:left:10:5"]
         clock[0] += 0.1
         assert decoder.feed(b"\x1b[<0;20;5M") == ["mouse:left:20:5"]
 
     def test_parse_mouse_exposes_modifiers_and_click_chain(self):
-        event = keys.parse_mouse("mouse:shift+ctrl+double-left:10:5")
+        event = mouse.parse_mouse("mouse:shift+ctrl+double-left:10:5")
         assert event is not None
         assert event.action == "left"
         assert event.modifiers == frozenset({"shift", "ctrl"})
         assert event.clicks == 2
         assert (event.col, event.row) == (9, 4)
         assert event.name == "mouse:shift+ctrl+double-left:10:5"
-        assert keys.parse_mouse("mouse:nope:1:1") is None
-        assert keys.parse_mouse("not-a-mouse") is None
+        assert mouse.parse_mouse("mouse:nope:1:1") is None
+        assert mouse.parse_mouse("not-a-mouse") is None
 
     def test_pixel_coordinates_convert_back_to_cells(self):
         try:
-            keys.set_mouse_cell_size((10, 20))
+            mouse.set_mouse_cell_size((10, 20))
             assert decode(b"\x1b[<0;101;41M") == ["mouse:left:11:3"]
         finally:
-            keys.set_mouse_cell_size(None)
+            mouse.set_mouse_cell_size(None)
         assert decode(b"\x1b[<0;101;41M") == ["mouse:left:101:41"]

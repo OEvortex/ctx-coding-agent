@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from ctx.term import ansi
 from ctx.term.graphics.blocks import ALPHA_MIN, MODE_256, MODE_TRUE, _bg, _fg
+from ctx.term.graphics.palette import composite as _composite
+from ctx.term.graphics.palette import distance as _distance
 from ctx.term.graphics.png import RGBA, scale
 
 #: Background the transparent subpixels are composited onto. This matches the
@@ -72,21 +74,6 @@ def fit(width: int, height: int, max_cols: int, max_rows: int) -> tuple[int, int
     """Cell box the quadrant layout fills."""
     px_w, px_h = box(width, height, max_cols, max_rows)
     return px_w // 2, px_h // 2
-
-
-def _composite(r: int, g: int, b: int, a: int, bg: tuple[int, int, int]) -> tuple[int, int, int]:
-    if a >= 255:
-        return r, g, b
-    t = a / 255
-    return (
-        round(r * t + bg[0] * (1 - t)),
-        round(g * t + bg[1] * (1 - t)),
-        round(b * t + bg[2] * (1 - t)),
-    )
-
-
-def _distance(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
-    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2
 
 
 #: Most fonts leave a hairline gap between quadrant glyphs, through which the

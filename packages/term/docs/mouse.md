@@ -1,21 +1,37 @@
-# Pointer routing: `mouse.MouseTracker`
+# Mouse: decoding, routing and pointer events
 
-Source: `mouse.py` in `packages/term/src/ctx/term/`. Raw reports and
-hit-testing belong to the host; this module owns the state rules a
-hover/drag/double-click UI needs on top of them.
+Source: `mouse.py` in `packages/term/src/ctx/term/`. This is the single home for
+mouse decoding and pointer state: raw SGR/urxvt/X10 reports, hit routing,
+capture, drag, hover and click chains.
 
 ```python
-from ctx.term import keys, mouse
+from ctx.term import mouse
 
 tracker = mouse.MouseTracker()
 for event in tracker.handle(decoded_event, target=hit_test(x, y)):
     ...
 ```
 
+## Decoding reports
+
+| Helper | Meaning |
+|---|---|
+| `MouseEvent(action, x, y, modifiers, clicks, button)` | One decoded report with 1-based `x`/`y`, 0-based `.col`/`.row`, and `.name` for the legacy `"mouse:..."` string. |
+| `parse_mouse(event)` | Parse a `"mouse:..."` string back into `MouseEvent`, or `None`. |
+| `set_mouse_cell_size((width, height))` | Convert opt-in SGR pixel coordinates back to cells; `Terminal(mouse_pixels=True)` sets this automatically. |
+| `mouse_from_sgr(seq)`, `mouse_from_urxvt(seq)`, `mouse_from_x10(raw)` | Wire decoders used by `KeyDecoder`. |
+
+Actions are `left`, `middle`, `right`, `back`, `forward`, `release`, `move`,
+`hover`, `click`, and `wheelup`/`wheeldown`/`wheelleft`/`wheelright`.
+Modifier prefixes compose in chord order (`mouse:shift+ctrl+left:10:5`), and
+repeated presses within `CLICK_INTERVAL` and `CLICK_SLOP` become
+`mouse:double-left` / `mouse:triple-left`. `ClickChain` holds that counter so
+the decoder and `MouseTracker` share one implementation.
+
 | Helper | Meaning |
 |---|---|
 | `MouseTracker(click_interval=0.5, click_slop=1, drag_threshold=1, clock=None)` | State machine keeping hover, capture and click-chain state. |
-| `handle(event, target=None)` | `event` is a `keys.MouseEvent` or a `"mouse:..."` string; `target` is the host's hit-test result for the pointer position. Returns a list of `PointerEvent`. |
+| `handle(event, target=None)` | `event` is a `mouse.MouseEvent` or a `"mouse:..."` string; `target` is the host's hit-test result for the pointer position. Returns a list of `PointerEvent`. |
 | `PointerEvent(kind, target, event, chain=1, button=None)` | One routed event. `kind` is `down`, `drag`, `up`, `click`, `hover`, `enter`, `leave` or `wheel`. |
 | `.hovered` / `.captured` / `.reset()` | Current hover target, captured drag target, and state reset. |
 
