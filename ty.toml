@@ -1,6 +1,6 @@
 # Requires ty >= 1.0: earlier releases ignore this file, and then every
 # ``ctx.term``/``ctx.code`` import resolves to nothing. Use ``uv run ty check .``
-# (ty is pinned in the dev group) rather than a system ``ty``.
+# (ty>=1.4 is in the dev group) rather than a system ``ty``.
 #
 # ``ctx`` is a shared namespace package (``pkgutil.extend_path``) spread
 # across the three workspace members, each contributing disjoint
@@ -9,11 +9,6 @@
 # ``ctx.term.canvas``) from packages/term/src. All three source roots
 # must be listed here: ty cannot rely on the editable installs in
 # ``.venv`` to resolve cross-package imports.
-[src]
-exclude = [
-    ".venv/",
-]
-
 [environment]
 extra-paths = [
     "packages/ctx/src",

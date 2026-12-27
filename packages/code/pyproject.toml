@@ -28,7 +28,3 @@ dependencies = [
 [project.scripts]
 ctx = "ctx.code.cli:main"
 vx = "ctx.code.cli:main"
-
-[tool.uv.sources]
-ctx-sdk = { workspace = true }
-ctx-term = { workspace = true }
