@@ -102,7 +102,7 @@ events):
 ```python
 from ctx.term import keys
 
-decoder = keys.KeyDecoder()
+decoder = keys.Decoder()
 events = decoder.feed(b"hi\x1b[A")  # ['h', 'i', 'up']
 ```
 

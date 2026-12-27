@@ -4,7 +4,7 @@ Source: `packages/term/src/ctx/term/chrome.py`. Every widget paints rows you
 can drop straight into a `canvas.Painter` frame: `tabs`, `Tree.rows` and
 `Log.rows` return a `list[str]`, `sparkline` returns one row, `digits` returns
 one or three. Each row is measured in cells by `ansi`, clipped with
-`ansi.clip_ellipsis` (so a wide glyph is never cut in half) and padded, so it
+`ansi.ellipsis` (so a wide glyph is never cut in half) and padded, so it
 is exactly `cols` cells -- nothing a caller paints here can wrap.
 
 Every sample below is real output at the width named in the caption; the rows

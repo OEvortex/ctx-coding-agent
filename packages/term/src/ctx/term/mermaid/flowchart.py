@@ -874,7 +874,7 @@ def _paint(
         edge = g.edges[hop.edge]
         if not edge.label or hop.edge in labels or hop.edge in lr_labels:
             continue
-        text = ansi.clip_ellipsis(edge.label, max(1, cols - 1))
+        text = ansi.ellipsis(edge.label, max(1, cols - 1))
         width = ansi.width(text)
         if td:
             pref = _label_start(hop.va, hop.vb, width)

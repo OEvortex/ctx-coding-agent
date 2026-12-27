@@ -464,7 +464,7 @@ def _clip_cached(text: str, limit: int) -> str:
     return result
 
 
-def clip_ellipsis(text: str, limit: int) -> str:
+def ellipsis(text: str, limit: int) -> str:
     """vx's trailing ellipsis projection: ``abc…`` inside ``limit`` cells.
 
     The mark is measured, not assumed: ``…`` is East-Asian-Ambiguous and costs
@@ -488,10 +488,10 @@ def _clip_ellipsis_cached(text: str, limit: int) -> str:
     return clip(text, limit - mark_cells) + mark
 
 
-def truncate_start(text: str, limit: int) -> str:
+def trim_start(text: str, limit: int) -> str:
     """The last ``limit`` cells of styled text, a leading ``…`` when it was cut.
 
-    The mirror of :func:`clip_ellipsis`: it keeps the *tail* so a file name or
+    The mirror of :func:`ellipsis`: it keeps the *tail* so a file name or
     a command's end stays visible instead of the path's root. The mark is
     measured, not assumed, and the cut lands on a glyph boundary -- a wide
     glyph is whole or absent, never halved. Styling (and a hyperlink) still
@@ -732,7 +732,7 @@ def _pad_cached(text: str, target: int) -> str:
     return text + " " * missing
 
 
-def fit_widths(widths: list[int], available: int, *, minimum: int = 3) -> list[int] | None:
+def fit(widths: list[int], available: int, *, minimum: int = 3) -> list[int] | None:
     """Shrink *widths* into *available* cells by leveling the widest down.
 
     The widest column loses cells first (the first such column on a
@@ -1241,7 +1241,7 @@ def _sgr_for_tag(name: str) -> str | None:
     return None
 
 
-def markup_to_ansi(text: str) -> str:
+def markup(text: str) -> str:
     """Convert ctx rich markup (``[dim]x[/dim]``) into ANSI escapes."""
     if "[" not in text:
         return text

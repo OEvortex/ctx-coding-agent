@@ -18,10 +18,10 @@ and painting.
 ## Pages
 
 - [api-reference.md](api-reference.md) — index of every public symbol, exception, and env var.
-- [terminal.md](terminal.md) — `Terminal`, `KeyDecoder`, clipboard.
+- [terminal.md](terminal.md) — `Terminal`, `Decoder`, clipboard.
 - [web.md](web.md) — serve a ctx.term TUI in a browser via `WebTerminal`, a stdlib WebSocket server, and xterm.js.
 - [keys.md](keys.md) — key events, chords and the kitty keyboard protocol, mouse reports.
-- [mouse.md](mouse.md) — `MouseTracker`: pointer capture, drag, hover and click chains.
+- [mouse.md](mouse.md) — `Tracker`: pointer capture, drag, hover and click chains.
 - [painting.md](painting.md) — `Painter`, cache, theme.
 - [anim.md](anim.md) — easing, tweens, timelines, springs, and the adaptive frame clock.
 - [text-and-layout.md](text-and-layout.md) — `ansi`, `layout`, `fuzzy`, `formatting`.
@@ -86,7 +86,7 @@ with tty:  # raw mode + alternate screen, restored on exit
 ```
 
 ```python
-decoder = term.keys.KeyDecoder()
+decoder = term.keys.Decoder()
 decoder.feed(b"hi\x1b[A")  # ['h', 'i', 'up']
 decoder.feed(b"\x03\x1bb")  # ['ctrl+c', 'alt+b']
 decoder.feed(b"\x1b[<64;10;5M")  # ['mouse:wheelup:10:5']

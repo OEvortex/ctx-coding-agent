@@ -30,8 +30,7 @@ menu.Option(label, description="", value="", tag="", badge="", group="", disable
 - `disabled` options are skipped by movement and selection.
 - `handler` is attached behind the scenes by `@picker.option`.
 
-Low-level row helpers are exported for custom renderers: `window`,
-`header`, `column_widths`, `list_rows`, `rows`, and `hint`. Constants are
+The row-layout helpers are private; hosts should render through `Picker`. Constants are
 `MENU_MAX_ROWS = 6`, `MENU_LABEL_GAP = 3`, `MENU_MIN_DESCRIPTION = 24`, and
 `MIN_LABEL = 14`.
 
@@ -98,7 +97,7 @@ result = picker.mouse(event)  # or router.dispatch(event)
 ```
 
 `mount` renders once if the picker has no height yet, then registers the
-picker's rectangle on the host's `MouseRouter`. `picker.height` is the rendered
+picker's rectangle on the host's `Router`. `picker.height` is the rendered
 row count, and `picker.current()` returns the active `Option` or `None`.
 `picker.selected` is the filtered cursor index.
 

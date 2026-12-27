@@ -202,7 +202,7 @@ def shorten_path(path: str, width: int, home: str | None = None) -> str:
     sep = "\\" if "\\" in text and "/" not in text else "/"
     segments = [segment for segment in text.split(sep) if segment]
     if not segments:
-        return ansi.clip_ellipsis(text, width)
+        return ansi.ellipsis(text, width)
     if len(segments) > 1:
         kept = [segments[-1]]
         for segment in reversed(segments[:-1]):
@@ -245,7 +245,7 @@ def truncate_words(text: str, width: int) -> str:
             break
     if kept:
         return kept + "…"
-    return ansi.clip_ellipsis(text.strip(), width)
+    return ansi.ellipsis(text.strip(), width)
 
 
 def _tail(text: str, cells: int) -> str:

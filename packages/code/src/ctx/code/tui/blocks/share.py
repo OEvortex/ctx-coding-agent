@@ -47,16 +47,16 @@ class ShareCard(Block):
         label_col = min(label_width + 2, max(14, inner // 2))
         body: list[str] = []
         for label, value, tone in self.items:
-            label_text = ansi.clip_ellipsis(label, max(1, label_col - 1))
+            label_text = ansi.ellipsis(label, max(1, label_col - 1))
             if value:
                 room = max(1, inner - label_col - 1)
-                value_text = ansi.clip_ellipsis(value, room)
+                value_text = ansi.ellipsis(value, room)
                 row = (
                     f"{ansi.pad(label_text, label_col)} "
                     f"{_tone_style(t, tone)}{value_text}{ansi.RESET}"
                 )
             else:
-                row = f"{_tone_style(t, tone)}{ansi.clip_ellipsis(label, inner)}{ansi.RESET}"
+                row = f"{_tone_style(t, tone)}{ansi.ellipsis(label, inner)}{ansi.RESET}"
             body.append(_inner(row, box))
         if not body:
             body = [_inner(f"{t.dim_style}nothing to show{ansi.RESET}", box)]
@@ -113,7 +113,7 @@ class ShareProgress(Block):
             lines.append(f"{t.dim_style}working…{ansi.RESET}")
         if self.detail:
             lines.append(
-                f"{t.system_notice_text_style}{ansi.clip_ellipsis(self.detail, inner)}{ansi.RESET}"
+                f"{t.system_notice_text_style}{ansi.ellipsis(self.detail, inner)}{ansi.RESET}"
             )
         elapsed = f"{max(0.0, time.monotonic() - self.started):.1f}s" if self.started else ""
         right = f"{self.current}/{self.total}" if self.total else ""

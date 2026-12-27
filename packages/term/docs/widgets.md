@@ -17,13 +17,13 @@ Constants: `PROMPT = "❯ "`, `CONTINUATION = "  "`, `INDENT = 2`.
 
 | Function | Returns |
 |---|---|
-| `wrap_input(text, cols, *, indent=2)` | `(start, end)` char ranges per visual row. Breaks at `\n` and at `cols - indent` cells. Always ≥ 1 row. |
-| `caret_visual(text, cursor, cols, *, indent=2)` | `(row, 0-based column)` of the caret. |
-| `caret_window(text, cursor, cols, max_rows, *, indent=2)` | `(total rows, caret row, first row keeping caret visible)`. |
-| `clamp_scroll(text, cols, max_rows, scroll, *, indent=2)` | Scroll offset clamped to `[0, total - max_rows]`. |
-| `prompt_row(label, cols)` | Dim label row for above the prompt, ellipsis-clipped. |
+| `wrap(text, cols, *, indent=2)` | `(start, end)` char ranges per visual row. Breaks at `\n` and at `cols - indent` cells. Always ≥ 1 row. |
+| `caret(text, cursor, cols, *, indent=2)` | `(row, 0-based column)` of the caret. |
+| `window(text, cursor, cols, max_rows, *, indent=2)` | `(total rows, caret row, first row keeping caret visible)`. |
+| `clamp(text, cols, max_rows, scroll, *, indent=2)` | Scroll offset clamped to `[0, total - max_rows]`. |
+| `prompt(label, cols)` | Dim label row for above the prompt, ellipsis-clipped. |
 
-### `render_rows(text, cursor, cols, max_rows, *, secret=False, scroll=None, prompt=PROMPT, continuation=CONTINUATION, indent=INDENT, scrollbar=False)`
+### `render(text, cursor, cols, max_rows, *, secret=False, scroll=None, prompt=PROMPT, continuation=CONTINUATION, indent=INDENT, scrollbar=False)`
 
 Returns `(rows, caret_row, caret_col)`. Always exactly `max_rows` rows,
 blank-padded. First row gets `prompt`, the rest `continuation`.
@@ -113,7 +113,7 @@ All scroll methods return the new offset and take optional
 neither. `by()` without dimensions pins an unbounded offset and clamps on
 the next render.
 
-`rows(cols, max_rows, *, secret=False, prompt=PROMPT, continuation=CONTINUATION, indent=INDENT, scrollbar=False)` renders with the composer's scroll state, updates `scroll` to what's actually shown, and remembers the view. Same negative-caret-row rule as `render_rows`.
+`rows(cols, max_rows, *, secret=False, prompt=PROMPT, continuation=CONTINUATION, indent=INDENT, scrollbar=False)` renders with the composer's scroll state, updates `scroll` to what's actually shown, and remembers the view. Same negative-caret-row rule as `render`.
 
 ## `menu` — picker (`menu.py`)
 
@@ -154,7 +154,7 @@ column into checkboxes. Full guide and renders: [menu.md](menu.md).
 | `chosen() -> list[Option]` | The ticked options in selection order. |
 | `choose(index=None) -> Option \| None` | Select or toggle the row, invoke callbacks, and close when configured. |
 | `render(cols)` | Pure row render for the filtered list; records `height`. `[]` when nothing matches. Type hint only shows while the query is empty. |
-| `mount(router, *, row, cols, col=0)` | Register the rendered rectangle on a `MouseRouter`. |
+| `mount(router, *, row, cols, col=0)` | Register the rendered rectangle on a `Router`. |
 | `key(key)` / `mouse(event)` | Route input and return a `Result` or `None`. |
 | `open()` / `refresh()` / `close()` / `clear()` | Dynamic-picker lifecycle and cleanup. |
 
@@ -408,19 +408,19 @@ words in here; you supply those.
 | Function | What it does |
 |---|---|
 | `rule(cols)` | `─` across the full width in `divider_style`, via `ansi.repeat` so cell count is right even in ambiguous-wide terminals. |
-| `status_line(*, cols, left, right="")` | Left text clipped (statusline style), right note dim and pinned right, padded to `cols`. If the note doesn't fit beside the left text, the note is dropped and the left side takes the whole row. |
-| `centered_pill(label, *, cols, uri=None)` | `" label "` in `tooltip_style`, centred, space-padded to full width. `uri` wraps it in OSC 8. Label clipped to `cols - 2` first. |
-| `chip_row(chips, *, cols, hint="", marker="⧉ ")` | Chips joined by two spaces, then the dim hint after three spaces. Two-space left inset, clipped to `cols`. |
-| `input_block(text, cursor, *, cols, max_rows, prompt=None, above=(), secret=False, scroll=None)` | Rule, optional prompt label, your `above` rows, composer. Returns `(rows, caret)` with caret inside the block, or `None` when a pinned scroll hides it. |
+| `status(*, cols, left, right="")` | Left text clipped (statusline style), right note dim and pinned right, padded to `cols`. If the note doesn't fit beside the left text, the note is dropped and the left side takes the whole row. |
+| `pill(label, *, cols, uri=None)` | `" label "` in `tooltip_style`, centred, space-padded to full width. `uri` wraps it in OSC 8. Label clipped to `cols - 2` first. |
+| `chips(chips, *, cols, hint="", marker="⧉ ")` | Chips joined by two spaces, then the dim hint after three spaces. Two-space left inset, clipped to `cols`. |
+| `input(text, cursor, *, cols, max_rows, prompt=None, above=(), secret=False, scroll=None)` | Rule, optional prompt label, your `above` rows, composer. Returns `(rows, caret)` with caret inside the block, or `None` when a pinned scroll hides it. |
 | `frame(head, foot, *, rows)` | Exactly `rows` rows: head clipped to make room for the foot, blank-filled between. Foot taller than `rows` gets its tail cut. |
-| `box(body, cols, *, title=None, right=None, style="round", theme=None)` | `body` rows inside a frame exactly `cols` cells wide. `title` and `right` share the top rule — title first, note pinned to the right end (`╭─ Plan ────── 2/3 ─╮`), either may be omitted and both are `ansi.clip_ellipsis`-clipped. `style` picks the corners: `round` (default), `heavy`, `ascii`, or `none` (drops the frame and returns the body alone). Borders paint in `divider_style`, the title bold (`tag_style`), the note dim. Below three columns it degrades to a rule, the clipped rows, and a rule. |
+| `box(body, cols, *, title=None, right=None, style="round", theme=None)` | `body` rows inside a frame exactly `cols` cells wide. `title` and `right` share the top rule — title first, note pinned to the right end (`╭─ Plan ────── 2/3 ─╮`), either may be omitted and both are `ansi.ellipsis`-clipped. `style` picks the corners: `round` (default), `heavy`, `ascii`, or `none` (drops the frame and returns the body alone). Borders paint in `divider_style`, the title bold (`tag_style`), the note dim. Below three columns it degrades to a rule, the clipped rows, and a rule. |
 | `card(body, cols, *, title=None, right=None, style="round", theme=None)` | A `box` with breathing room: one blank row inside each edge and a one-cell body inset. Extra rows, never extra width — still exactly `cols`. |
 | `progress(fraction, cols, *, filled="█", empty="░")` | A meter exactly `cols` cells wide (`████░░░░`). `fraction` is out of one and clamps to `0..1`; a NaN reads empty. Laid out with `ansi.repeat`, so a wide glyph still totals `cols`. |
 | `spinner(frame, *, reduced=None)` | `SPINNER[frame % len(SPINNER)]`, the ten-frame braille wheel. `reduced=True` holds the first frame still; `None` reads `theme.reduced_motion()` (`VX_REDUCED_MOTION`). |
 
 Constant: `SPINNER`, the ten braille frames (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`).
 
-Typical assembly: `chrome.frame(transcript, chrome.input_block(...)[0], rows=height)` into `canvas.Painter`.
+Typical assembly: `chrome.frame(transcript, chrome.input(...)[0], rows=height)` into `canvas.Painter`.
 
 ```python
 # ╭─ Checks ─────────────────────────── 2/2 ─╮

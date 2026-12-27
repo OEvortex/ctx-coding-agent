@@ -795,16 +795,16 @@ class HTMLView:
         sep_wide = f" {ansi.dim()}│{ansi.RESET} "
         sep_tight = f"{ansi.dim()}│{ansi.RESET}"
         avail_wide = width - ansi.width(sep_wide) * (columns - 1)
-        fit = ansi.fit_widths(widths, avail_wide, minimum=3)
+        fit = ansi.fit(widths, avail_wide, minimum=3)
         wrap = fit is None
         tight = False
         if wrap:
             if avail_wide >= columns:
-                fit = ansi.fit_widths(widths, avail_wide, minimum=1)
+                fit = ansi.fit(widths, avail_wide, minimum=1)
             else:
                 tight = True
                 avail = width - (columns - 1)
-                fit = ansi.fit_widths(widths, avail, minimum=1) if avail >= columns else None
+                fit = ansi.fit(widths, avail, minimum=1) if avail >= columns else None
         sep = sep_tight if tight else sep_wide
 
         header = next((i for i, row in enumerate(table_rows) if any(h for _, h, _ in row)), 0)

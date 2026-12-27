@@ -454,7 +454,7 @@ def _populate_tool_block_display(block: blocks.Block, display: str) -> None:
 
 
 def _strip_markup(text: str) -> str:
-    return ansi.strip_ansi(ansi.markup_to_ansi(str(text)))
+    return ansi.strip_ansi(ansi.markup(str(text)))
 
 
 def _tool_target(name: str, args: Any) -> str:

@@ -26,7 +26,7 @@ The pieces are layered so a host can import only what it paints with:
   window, three-column rows, and the decorator-friendly
   :class:`ctx.term.menu.Picker`.
 * :mod:`ctx.term.mouse` — mouse report decoding, click chains, and paint-order
-  hit routing through :class:`ctx.term.mouse.MouseRouter`.
+  hit routing through :class:`ctx.term.mouse.Router`.
 * :mod:`ctx.term.viewport` — a block viewport: the row cache, the scroll
   anchor, search and the visible window against a :class:`ctx.term.viewport.Block`
   protocol; the host supplies spacing, pinned blocks and the fold marker.

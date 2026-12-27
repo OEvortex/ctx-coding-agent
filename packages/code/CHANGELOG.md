@@ -17,7 +17,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Mouse control for TUI pickers and overlapping surfaces** — the slash,
   history, model, mode and other pickers now route clicks and wheel movement
   through `ctx.term.menu.Menu`'s built-in hit testing. `VxApp` paints visible
-  surfaces into a `ctx.term.mouse.MouseRouter` in z-order, so pointers over the
+  surfaces into a `ctx.term.mouse.Router` in z-order, so pointers over the
   transcript, terminal drawer, sidebar or menu reach the topmost surface under
   the cursor; menus no longer swallow events outside their own rectangle.
   Pickers use the decorator-friendly `ctx.term.menu.Picker` API for rendering,

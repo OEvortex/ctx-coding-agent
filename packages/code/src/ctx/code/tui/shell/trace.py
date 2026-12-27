@@ -251,10 +251,10 @@ def _events(
 def _event_line(kind: str, text: str, width: int) -> str:
     t = _theme.current()
     if kind == "out":
-        body = ansi.clip_ellipsis(text, max(1, width - 5))
+        body = ansi.ellipsis(text, max(1, width - 5))
         return f"   {t.dim_style}│{ansi.RESET} {t.statusline_style}{body}{ansi.RESET}"
     if kind == "call":
-        return f"   {t.tool_stderr_style}{ansi.clip_ellipsis(text, max(1, width - 3))}{ansi.RESET}"
+        return f"   {t.tool_stderr_style}{ansi.ellipsis(text, max(1, width - 3))}{ansi.RESET}"
     if kind == "ret":
         # `← read · 104 chars · 250 ms`: the cost right-aligned, so a column of calls can
         # be scanned for the expensive one.
@@ -267,7 +267,7 @@ def _event_line(kind: str, text: str, width: int) -> str:
         if gap < 1:
             return ansi.clip(f"   {text}", width)
         return left + " " * gap + right + " "
-    return f"   {ansi.clip_ellipsis(text, max(1, width - 3))}"
+    return f"   {ansi.ellipsis(text, max(1, width - 3))}"
 
 
 def _result_block(result: list[str], width: int, room: int) -> list[str]:
@@ -285,7 +285,7 @@ def _result_block(result: list[str], width: int, room: int) -> list[str]:
         if line.startswith("… "):
             rows.append(f"   {t.dim_style}{line}{ansi.RESET}")
             continue
-        text = ansi.clip_ellipsis(line, max(1, width - 3))
+        text = ansi.ellipsis(line, max(1, width - 3))
         rows.append(f"{t.swarm.accent}▌{ansi.RESET} {t.statusline_style}{text}{ansi.RESET}")
     return rows
 
@@ -293,7 +293,7 @@ def _result_block(result: list[str], width: int, room: int) -> list[str]:
 def _status_row(status: str, width: int) -> str:
     t = _theme.current()
     style = t.dim_style if status.startswith("✓") else t.red_style
-    return f"{style}{ansi.clip_ellipsis(status, width)}{ansi.RESET}"
+    return f"{style}{ansi.ellipsis(status, width)}{ansi.RESET}"
 
 
 __all__ = ["TraceView", "names_in", "render", "split"]

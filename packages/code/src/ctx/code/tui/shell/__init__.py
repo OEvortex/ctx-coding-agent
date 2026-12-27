@@ -36,7 +36,7 @@ STATE_WORD = {name: word for name, _glyph, word in STATES}
 
 
 def _short(text: str, width: int) -> str:
-    return ansi.clip_ellipsis(" ".join((text or "").split()), max(1, width))
+    return ansi.ellipsis(" ".join((text or "").split()), max(1, width))
 
 
 def _elapsed(seconds: float) -> str:
@@ -235,7 +235,7 @@ class ShellBoard:
             keys = "tab roster · ↑↓ scroll · f follow · k kill · ? keys"
         else:
             keys = "↑↓ select · ⏎ output · tab · k kill · f follow · ? keys · left close"
-        hint = f"{t.dim_style}{ansi.clip_ellipsis(keys, width)}{ansi.RESET}"
+        hint = f"{t.dim_style}{ansi.ellipsis(keys, width)}{ansi.RESET}"
         if self.open_job:
             tag = f"{t.swarm.accent}{ansi.BOLD}>{self.open_job}{ansi.RESET}"
             if ansi.width(tag) + 2 < width:
@@ -322,7 +322,7 @@ class ShellBoard:
         name = job.command or job.id
         room = max(6, width - ansi.width(lead) - ansi.width(meta) - 1)
         bold = ansi.BOLD if chosen else ""
-        row = f"{lead}{t.hint_style}{bold}{ansi.clip_ellipsis(name, room)}{ansi.RESET}"
+        row = f"{lead}{t.hint_style}{bold}{ansi.ellipsis(name, room)}{ansi.RESET}"
         row = ansi.pad(row, max(1, width - ansi.width(meta)))
         return [ansi.clip(f"{row}{meta}", width)]
 
@@ -382,7 +382,7 @@ class ShellBoard:
             shown.append("")
         rows.extend(
             f" {t.statusline_style if index < len(shown) - 1 else t.hint_style}"
-            f"{ansi.clip_ellipsis(line, max(1, width - 1))}{ansi.RESET}"
+            f"{ansi.ellipsis(line, max(1, width - 1))}{ansi.RESET}"
             for index, line in enumerate(shown)
         )
         return rows[: height + 1]

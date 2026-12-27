@@ -18,7 +18,7 @@ wants them is out of luck until the terminal runs the
 
 ```python
 @dataclass(frozen=True)
-class KeyEvent:
+class Event:
     name: str  # "enter", "up", "f5", "a", " "
     mods: frozenset[str] = frozenset()  # subset of {"ctrl", "alt", "shift"}
     kind: str = "key"  # key | text | paste | focus | mouse | unknown
@@ -38,9 +38,9 @@ class KeyEvent:
 | `"mouse"` | `mouse:wheelup:10:5` | `None` |
 | `"unknown"` | the legacy string it would have been, `csi:1;2Z` | `None` |
 
-``KeyEvent("a", frozenset({"shift"}), "text", "A")`` is *shift+a typed the
+``Event("a", frozenset({"shift"}), "text", "A")`` is *shift+a typed the
 letter A*: the chord is `shift+a`, the text a composer would insert is `A`.
-In legacy mode shift is folded into the character instead (`KeyEvent("A",
+In legacy mode shift is folded into the character instead (`Event("A",
 frozenset(), "text", "A")`), because a legacy terminal sends no shift bit for
 a letter. The protocol is what makes the two distinguishable.
 
@@ -50,33 +50,33 @@ flag. A host that debounces reads it; `chord` and `Bindings.lookup` ignore it,
 so a release resolves to the same row as its press.
 
 ```python
-decoder = keys.KeyDecoder(structured=True)  # list[KeyEvent] instead of list[str]
+decoder = keys.Decoder(structured=True)  # list[Event] instead of list[str]
 for event in decoder.feed(data):
     ...
 decoder.flush()  # the lone-ESC grace period expired
 ```
 
-`KeyDecoder(structured=False)` (the default) reports the legacy strings —
+`Decoder(structured=False)` (the default) reports the legacy strings —
 `"enter"`, `"ctrl+left"`, `"A"`, `"paste:…"` — with the semantics documented
-in [terminal.md](terminal.md#keyskeydecoder-keyspy119). The two modes decode
+in [terminal.md](terminal.md#keysdecoder-keyspy119). The two modes decode
 the same bytes; structured mode just keeps the fields a string cannot carry.
 
 ## Mouse reports
 
 Mouse support lives in [`ctx.term.mouse`](mouse.md): decoding owns
-`MouseEvent`, `parse_mouse`, `set_mouse_cell_size`, the SGR/urxvt/X10 decoders,
-`ClickChain`, `MouseRouter` and `MouseTracker`. `KeyDecoder` still returns
+`Event`, `parse`, `set_cell_size`, the SGR/urxvt/X10 decoders,
+`ClickChain`, `Router` and `Tracker`. `Decoder` still returns
 mouse reports as legacy `mouse:<action>:<x>:<y>` strings (or
-`KeyEvent(kind="mouse", name="mouse:...")` in structured mode); parse them
-with `mouse.parse_mouse(event)`. With `Terminal(mouse_pixels=True)`, the
-terminal sets the cell size through `mouse.set_mouse_cell_size` automatically.
+`Event(kind="mouse", name="mouse:...")` in structured mode); parse them
+with `mouse.parse(event)`. With `Terminal(mouse_pixels=True)`, the
+terminal sets the cell size through `mouse.set_cell_size` automatically.
 
 ## Turning the protocol on
 
 ```python
 term = terminal.Terminal(keyboard_protocol=True)  # opt-in, default False
 with term:
-    decoder = keys.KeyDecoder(structured=True)  # follows the terminal
+    decoder = keys.Decoder(structured=True)  # follows the terminal
 ```
 
 `enter()` pushes the enhancement flags and `exit()` pops them:
@@ -116,11 +116,11 @@ same question, and `VX_KEYBOARD_PROTOCOL` to overrule it.
 
 While the flags are up, `Terminal.enter()` calls
 `keys.set_keyboard_protocol(True)` and `exit()` calls it with `False`. That
-module flag is the capability the decoder, `parse_chord`, `bytes_for_chord`
+module flag is the capability the decoder, `parse`, `encode`
 and `Bindings` read. A host that manages the tty itself (its own raw mode, its
 own `\x1b[>31u`) can call `keys.set_keyboard_protocol(True)` directly; a
-decoder can also pin its own answer with `KeyDecoder(kitty=True)` or
-`KeyDecoder(kitty=False)`.
+decoder can also pin its own answer with `Decoder(kitty=True)` or
+`Decoder(kitty=False)`.
 
 ## What the decoder understands
 
@@ -136,7 +136,7 @@ CSI unicode-key-code[:shifted[:base]] ; modifiers[:event-type] ; text-as-codepoi
 |---|---|
 | `\x1b[13;2u` | `shift+enter` |
 | `\x1b[13;5u` | `ctrl+enter` |
-| `\x1b[97:65;2;65u` | `KeyEvent("a", {"shift"}, "text", "A")` — the shifted key and the text |
+| `\x1b[97:65;2;65u` | `Event("a", {"shift"}, "text", "A")` — the shifted key and the text |
 | `\x1b[49:33;2;33u` | `shift+1`, text `!` |
 | `\x1b[97;1;97u` | `a` (all keys reported, text attached) |
 | `\x1b[105;5u` | `ctrl+i`, which is now *not* `tab` |
@@ -165,7 +165,7 @@ presses.
 
 ## What becomes bindable
 
-`parse_chord` always answers with what the decoder reports for a chord's own
+`parse` always answers with what the decoder reports for a chord's own
 bytes, so it accepts a chord only when the terminal can really deliver it:
 
 | Chord | Legacy | Protocol on |
@@ -187,12 +187,12 @@ that is what you mean. `shift+1` names the physical key, and its `text` is
 
 ### The round-trip invariant
 
-Every chord the registry accepts is one the decoder reports: `parse_chord`
-encodes the written chord, feeds the bytes through a `KeyDecoder` in the same
+Every chord the registry accepts is one the decoder reports: `parse`
+encodes the written chord, feeds the bytes through a `Decoder` in the same
 mode and returns whatever comes out. `Bindings` keys rows on that answer, so a
 row can never print a chord that would not fire. `packages/term/tests/`
 asserts the whole cross-product of names and modifiers: accepted chords
-round-trip through `bytes_for_chord`, refused ones raise there too.
+round-trip through `encode`, refused ones raise there too.
 
 ## A host that binds `shift+enter` for newline and `ctrl+enter` for submit
 
@@ -201,7 +201,7 @@ from ctx.term import keys, terminal
 
 bindings = keys.Bindings(kitty=True).on("shift+enter", "newline").on("ctrl+enter", "submit")
 term = terminal.Terminal(keyboard_protocol=True)
-decoder = keys.KeyDecoder(structured=True)
+decoder = keys.Decoder(structured=True)
 
 draft = ""
 with term:

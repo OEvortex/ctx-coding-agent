@@ -10,13 +10,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Breaking: menus now use one public API.** `Menu` and `MenuItem` are private implementation details; use `Picker` and `Option`. `Option` uses `description` and `tag` (formerly detail and metadata), and picker callbacks use `Result`. `Picker.render(cols)` is now pure; call `picker.mount(router, row=..., cols=...)` to wire mouse routing.
 - **Breaking: stringly-typed APIs now use enums.** Picker results and actions, mouse actions and pointer kinds, render backends and color modes, shape and styling options, table styles, viewport alignment, layout direction/justify/align, and easing names are now `StrEnum` types; update callers and comparisons that used raw strings.
-- **Breaking: mouse code moved out of `keys` into `mouse`.** `MouseEvent`, `parse_mouse`, `set_mouse_cell_size` and the SGR/urxvt/X10 report decoders now live in `ctx.term.mouse` (`mouse_from_sgr`, `mouse_from_urxvt`, `mouse_from_x10`); import them from there. `keys.KeyDecoder` still emits legacy `mouse:...` strings in string mode and `KeyEvent(kind="mouse")` in structured mode. `ClickChain` is now shared by the decoder and `MouseTracker` so click counting has one implementation. The duplicate `parse_mouse_event` parser was removed; use `parse_mouse`. `MouseRouter.add()` and `HitRegion` use 0-based `col`/`row` names.
-- **Breaking: API renames and cleanup.** `Composer.take()` is now `Composer.split_at_cursor()`; `layout.overlay()` is now `layout.modal()`. `Terminal.size()` returns the `TerminalSize(rows, cols)` named tuple. `graphics.render()` raises `ValueError` for an unknown backend instead of falling back to blocks. `ansi.style` delegates to `theme.style`.
+- **Breaking: mouse code moved out of `keys` into `mouse`.** `mouse.Event`, `parse`, `set_cell_size` and the SGR/urxvt/X10 report decoders now live in `ctx.term.mouse` (`from_sgr`, `from_urxvt`, `from_x10`). `keys.Decoder` still emits legacy `mouse:...` strings in string mode and `keys.Event` in structured mode. `ClickChain` is shared by the decoder and `Tracker` so click counting has one implementation. The duplicate `parse_mouse_event` parser was removed; use `parse`. `Router.add()` and `Region` use 0-based `col`/`row` names.
+- **Breaking: public API names are shorter and module-qualified.** Mouse exports use `Event`, `Pointer`, `Router`, `Tracker`, `Region`, `parse`, `set_cell_size`, and `from_*`. Keys exports `Event`, `Decoder`, `parse`, `encode`, and `normalize`; fuzzy exports `match` and `filter`. `ansi` uses `ellipsis`, `trim_start`, `fit`, and `markup`; composer helpers use `wrap`, `caret`, `window`, `clamp`, `render`, and `prompt`; chrome helpers use `status`, `pill`, `chips`, and `input`; animation uses `resolve`. Menu row helpers are private, and menu results are `Result`.
+- **Breaking: API renames and cleanup.** `Composer.take()` is now `Composer.split_at_cursor()`; `layout.overlay()` is now `layout.modal()`, alongside `layout.row()` and `layout.column()`. `Terminal.size()` returns the `TerminalSize(rows, cols)` named tuple. `graphics.render()` raises `ValueError` for an unknown backend instead of falling back to blocks. `ansi.style` delegates to `theme.style`.
 - Shared graphics color compositing and squared-distance helpers moved into `ctx.term.graphics.palette` (`composite`, `distance`) instead of being duplicated by the braille and quadrant renderers. `ctx.term.graphics.blocks.has_truecolor` delegates to `ansi.truecolor(env)` instead of keeping a second implementation, and the LaTeX environment-name sets live only in `ctx.term.latex.environments`.
 
 ### Added
 
-- **Universal mouse control** — every mouse wire format (SGR 1006, urxvt 1015 and the X10/default 3-byte form) now decodes into one event model, with shift/alt/ctrl modifiers, hover (`1003` any-motion tracking), horizontal wheel, back/forward buttons, double/triple-click chains, and safe split-read/malformed recovery. `Terminal` requests `1000/1002/1003/1015/1006` (plus opt-in `1016` pixel coordinates with a cell-size probe), and the browser bridge emits the same mouse/paste modes. Kitty pointer shapes are available through `Terminal.set_pointer()` (OSC 22, capability-gated). A new `ctx.term.mouse` module provides `MouseTracker` for capture, drag thresholds, hover enter/leave and click chains. `Picker` hit-tests its rendered rows: `handle_mouse()` turns wheel reports into cursor movement and clicks into a selected/choose/toggle result using screen-origin offsets, so hosts do not duplicate picker geometry. `ctx.term.mouse.MouseRouter` adds paint-order hit routing: widgets register their painted rectangles and the topmost region under the pointer handles clicks and wheel reports, letting overlapping surfaces coexist instead of routing by fixed global priority. A decorator-friendly `menu.picker` / `Option` / `Picker` API wraps the same renderer and mouse handling: `@menu.picker(...)` turns a function into a picker, `@picker.option(...)` registers an option and handler, and `picker.mount(router, row=..., cols=...)` wires pointer routing after `render(cols)`. Dynamic pickers support `dynamic=True`/`refresh_on_open=True`, `picker.open()`, `picker.refresh()`, and `on_open`/`on_refresh` callbacks so provider-backed menus can update while preserving selection.
+- **Universal mouse control** — every mouse wire format (SGR 1006, urxvt 1015 and the X10/default 3-byte form) now decodes into one event model, with shift/alt/ctrl modifiers, hover (`1003` any-motion tracking), horizontal wheel, back/forward buttons, double/triple-click chains, and safe split-read/malformed recovery. `Terminal` requests `1000/1002/1003/1015/1006` (plus opt-in `1016` pixel coordinates with a cell-size probe), and the browser bridge emits the same mouse/paste modes. Kitty pointer shapes are available through `Terminal.set_pointer()` (OSC 22, capability-gated). A new `ctx.term.mouse` module provides `Tracker` for capture, drag thresholds, hover enter/leave and click chains. `Picker` hit-tests its rendered rows: `handle_mouse()` turns wheel reports into cursor movement and clicks into a selected/choose/toggle result using screen-origin offsets, so hosts do not duplicate picker geometry. `ctx.term.mouse.Router` adds paint-order hit routing: widgets register their painted rectangles and the topmost region under the pointer handles clicks and wheel reports, letting overlapping surfaces coexist instead of routing by fixed global priority. A decorator-friendly `menu.picker` / `Option` / `Picker` API wraps the same renderer and mouse handling: `@menu.picker(...)` turns a function into a picker, `@picker.option(...)` registers an option and handler, and `picker.mount(router, row=..., cols=...)` wires pointer routing after `render(cols)`. Dynamic pickers support `dynamic=True`/`refresh_on_open=True`, `picker.open()`, `picker.refresh()`, and `on_open`/`on_refresh` callbacks so provider-backed menus can update while preserving selection.
 
 - **Serve a TUI in the browser** — `ctx.term.web` adds `WebTerminal` (a
   `Terminal` drop-in whose screen is a browser), `WebServer`, and `serve()`.
@@ -119,8 +120,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `selected_text()`, reverse-video `highlight`), `Selection.for_rows` over
   plain painted rows, viewport `hit_test`, and `clipboard.read_text`.
 - **Keyboard protocol and bindings** — kitty keyboard protocol decode, push
-  and encoding (`set_keyboard_protocol`, `parse_chord`, `bytes_for_chord`,
-  `canonical`), structured `KeyEvent` with modifier sets and focus events,
+  and encoding (`set_keyboard_protocol`, `parse`, `encode`,
+  `canonical`), structured `Event` with modifier sets and focus events,
   and a `Bindings` registry that renders help rows.
 - **Layout** — `layout.split` supports `cells`, `percent` and `fill` tracks
   (percentages scale down rather than overflow), `layout.measure`, and
@@ -128,7 +129,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Menu** — grouped sections with non-selectable headers, checkbox
   multi-select (`toggle`/`chosen`), per-item badges and right-aligned hints,
   plus `update`/`set_items` refresh helpers that keep the cursor on its item.
-- **`ansi.center` and `ansi.truncate_start`** — cell-measured centring and
+- **`ansi.center` and `ansi.trim_start`** — cell-measured centring and
   keep-the-tail truncation that never splits a wide glyph and keeps open SGR
   state intact.
 - **Humanisers** — `formatting.duration`, `bytes`, `percent`,
@@ -282,7 +283,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or starting on box-drawing cells is treated as a frame and keeps its line.
 - **Dumb terminals stay clean** — `TERM=dumb` takes no alternate screen, sends
   no mouse/focus/paste/clear bytes and issues no ambiguity probe.
-- **Ellipsis width** — `clip_ellipsis` measures the ellipsis at its rendered
+- **Ellipsis width** — `ellipsis` measures the ellipsis at its rendered
   width, and streaming parse tolerates partial strings and trailing commas in
   list/call arguments.
 - **Blank rows, open styles and diff overflow** — a wide glyph in a one-cell

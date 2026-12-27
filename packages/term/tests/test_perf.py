@@ -223,8 +223,8 @@ BUDGETS = [
         120.0,
     ),
     (
-        "ansi.clip_ellipsis styled cell",
-        lambda: lambda: ansi.clip_ellipsis("\x1b[2ma table cell\x1b[0m", 12),
+        "ansi.ellipsis styled cell",
+        lambda: lambda: ansi.ellipsis("\x1b[2ma table cell\x1b[0m", 12),
         500,
         60.0,
     ),

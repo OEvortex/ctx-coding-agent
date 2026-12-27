@@ -16,7 +16,7 @@ Every easing maps progress `t` in `[0, 1]` to a float: `linear`,
 `smoothstep`, `quad_in`, `quad_out`, `quad_in_out`, `cubic_in`, `cubic_out`,
 `cubic_in_out`, `sine_in`, `sine_out`, `sine_in_out`, `back_out`,
 `bounce_out`, `elastic_out`. `EASINGS` maps their names to the callables, and
-`resolve_easing("cubic_out")` (or a callable, passed straight through) returns
+`resolve("cubic_out")` (or a callable, passed straight through) returns
 one — unknown names raise `ValueError`.
 
 `lerp(a, b, t)` interpolates scalars; `mix(a, b, t)` does scalars or equal-length

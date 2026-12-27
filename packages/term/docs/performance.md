@@ -141,7 +141,7 @@ Measured with the same command, on the same fixtures, by swapping only the
 | `ansi.sanitize_line` plain row | 4.4 µs | 0.2 µs |
 | `ansi.sanitize_line` styled row | 9.7 µs | 3.7 µs |
 | `ansi.width` x50 rows | 11.4 µs plain / 6.8 styled | 3.0 / 2.9 µs |
-| `ansi.clip_ellipsis` x1600 table cells | 744 µs | 259 µs |
+| `ansi.ellipsis` x1600 table cells | 744 µs | 259 µs |
 | `ansi.pad` x1600 table cells | 746 µs | 237 µs |
 | `ansi.width` x50 rows (after the width memo was folded in) | 11.4 / 6.8 µs | 3.0 / 2.9 µs |
 | canvas full 50x100 repaint | 19.8 µs | 17.1 µs |

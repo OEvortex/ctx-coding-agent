@@ -20,21 +20,21 @@ it. Conventions used on those pages:
 |---|---|---|
 | `ctx.term.terminal` | [terminal.md](terminal.md) | `Terminal`, `TerminalError`, `TerminalSize`, `keyboard_protocol_supported`, `pointer_shapes_supported` |
 | `ctx.term.web` | [web.md](web.md) | `WebTerminal`, `WebServer`, `serve` |
-| `ctx.term.keys` | [keys.md](keys.md) | `KeyDecoder`, `KeyEvent`, `Bindings`, `parse_chord`, `bytes_for_chord`, `set_keyboard_protocol` |
-| `ctx.term.mouse` | [mouse.md](mouse.md) | `MouseAction`, `PointerKind`, `MouseEvent`, `parse_mouse`, `set_mouse_cell_size`, `MouseTracker`, `PointerEvent`, `MouseRouter`, `HitRegion`, `ClickChain`, `mouse_from_sgr`, `mouse_from_urxvt`, `mouse_from_x10` |
+| `ctx.term.keys` | [keys.md](keys.md) | `Decoder`, `Event`, `Bindings`, `parse`, `encode`, `normalize`, `set_keyboard_protocol` |
+| `ctx.term.mouse` | [mouse.md](mouse.md) | `MouseAction`, `PointerKind`, `Event`, `parse`, `set_cell_size`, `Tracker`, `Pointer`, `Router`, `Region`, `ClickChain`, `from_sgr`, `from_urxvt`, `from_x10` |
 | `ctx.term.clipboard` | [terminal.md](terminal.md#clipboard-clipboardpy) | `copy_text`, `read_text`, `read_image`, `capture_tool`, `paste_commands` |
 | `ctx.term.canvas` | [painting.md](painting.md) | `Painter`, `Layer`, `compose` |
 | `ctx.term.anim` | [anim.md](anim.md) | `FrameClock`, `Tween`, `Timeline`, `Spring`, `Oscillator`, easing functions |
 | `ctx.term.cache` | [painting.md](painting.md#cache-cachepy) | `generation`, `bump_generation`, `Revisioned` |
 | `ctx.term.theme` | [painting.md](painting.md#theme) | `Theme`, `SyntaxPalette`, `SwarmPalette`, `VX_DARK`, `VX_LIGHT`, `current`, `style`, `apply_theme`, `apply_named`, `resolve_theme`, `list_themes`, `set_theme_source`, `make_theme`, `color_enabled`, `reduced_motion` |
-| `ctx.term.ansi` | [text-and-layout.md](text-and-layout.md) | `RESET`…`TAB_CELLS`, `style`, `dim`, `tag`, `strip_ansi`, `sanitize_text`, `sanitize_line`, `char_width`, `width`, `set_ambiguous`, `ambiguous`, `ambiguous_pinned`, `clip`, `clip_ellipsis`, `truncate_start`, `center`, `pad`, `repeat`, `fit_widths`, `wrap`, `hard_wrap`, `wrap_cached`, `hard_wrap_cached`, `mark_matches`, `osc8`, `link_at`, `markup_to_ansi`, `fg`, `bg`, `truecolor` |
+| `ctx.term.ansi` | [text-and-layout.md](text-and-layout.md) | `RESET`…`TAB_CELLS`, `style`, `dim`, `tag`, `strip_ansi`, `sanitize_text`, `sanitize_line`, `char_width`, `width`, `set_ambiguous`, `ambiguous`, `ambiguous_pinned`, `clip`, `ellipsis`, `trim_start`, `center`, `pad`, `repeat`, `fit`, `wrap`, `hard_wrap`, `wrap_cached`, `hard_wrap_cached`, `mark_matches`, `osc8`, `link_at`, `markup`, `fg`, `bg`, `truecolor` |
 | `ctx.term.layout` | [text-and-layout.md](text-and-layout.md#layout--flex-and-grid-in-cells) | `Rect`, `Item`, `row`, `column`, `flex`, `grid`, `grid_tracks`, `measure`, `split`, `modal` |
-| `ctx.term.fuzzy` | [text-and-layout.md](text-and-layout.md#fuzzy-fuzzypy) | `fuzzy_match`, `fuzzy_filter`, `NO_MATCH` |
+| `ctx.term.fuzzy` | [text-and-layout.md](text-and-layout.md#fuzzy-fuzzypy) | `match`, `filter`, `NO_MATCH` |
 | `ctx.term.formatting` | [text-and-layout.md](text-and-layout.md#formatting-formattingpy) | `format_tokens`, `plain_line`, `duration`, `bytes`, `percent`, `relative_time`, `ordinal`, `plural`, `count`, `shorten_path`, `truncate_words` |
-| `ctx.term.composer` | [widgets.md](widgets.md) | `PROMPT`, `CONTINUATION`, `INDENT`, `wrap_input`, `caret_visual`, `caret_window`, `clamp_scroll`, `render_rows`, `prompt_row`, `Composer`, `Scroll` |
-| `ctx.term.menu` | [menu.md](menu.md) | `MENU_MAX_ROWS`, `MENU_LABEL_GAP`, `MENU_MIN_DESCRIPTION`, `MIN_LABEL`, `window`, `header`, `column_widths`, `list_rows`, `rows`, `hint`, `Option`, `Picker`, `Result`, `picker` |
+| `ctx.term.composer` | [widgets.md](widgets.md) | `PROMPT`, `CONTINUATION`, `INDENT`, `wrap`, `caret`, `window`, `clamp`, `render`, `prompt`, `Composer`, `Scroll` |
+| `ctx.term.menu` | [menu.md](menu.md) | `MENU_MAX_ROWS`, `MENU_LABEL_GAP`, `MENU_MIN_DESCRIPTION`, `MIN_LABEL`, `Option`, `Picker`, `Result`, `picker` |
 | `ctx.term.viewport` | [widgets.md](widgets.md#viewport--block-transcript-viewportpy) | `Block`, `Fold`, `Spacing`, `Pinned`, `MakeFold`, `Viewport`, `Selection`, `Scroll` |
-| `ctx.term.chrome` | [chrome.md](chrome.md) | `rule`, `status_line`, `centered_pill`, `chip_row`, `input_block`, `frame`, `box`, `card`, `progress`, `spinner`, `SPINNER`, `tabs`, `Tree`, `Log`, `sparkline`, `digits` |
+| `ctx.term.chrome` | [chrome.md](chrome.md) | `rule`, `status`, `pill`, `chips`, `input`, `frame`, `box`, `card`, `progress`, `spinner`, `SPINNER`, `tabs`, `Tree`, `Log`, `sparkline`, `digits` |
 | `ctx.term.table` | [table.md](table.md) | `render`, `STYLES` |
 | `ctx.term.markdown` | [markdown.md](markdown.md) | `render`, `code_panel`, `highlight_line`, `register_language`, `unregister_language`, `languages`, `set_highlighter`, `pygments_highlighter`, `register_fence`, `unregister_fence`, `fence_renderers`, `Grammar`, `Highlighter`, `FenceRenderer`, `ImageRenderer`, `RULE_WIDTH` |
 | `ctx.term.diff` | [diff.md](diff.md) | `render`, `render_patch`, `render_rows`, `STYLES`, `DEFAULT_CONTEXT`, `ADDED_TINT`, `REMOVED_TINT` |

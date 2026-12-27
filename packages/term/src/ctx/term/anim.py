@@ -106,7 +106,7 @@ def elastic_out(t: float) -> float:
 
 
 class EasingName(StrEnum):
-    """Built-in easing names accepted by :func:`resolve_easing`."""
+    """Built-in easing names accepted by :func:`resolve`."""
 
     LINEAR = "linear"
     SMOOTHSTEP = "smoothstep"
@@ -142,7 +142,7 @@ EASINGS: dict[str, Easing] = {
 }
 
 
-def resolve_easing(easing: str | Easing | EasingName) -> Easing:
+def resolve(easing: str | Easing | EasingName) -> Easing:
     """A callable for a name in ``EASINGS``; callables pass through."""
     if isinstance(easing, str):
         try:
@@ -219,7 +219,7 @@ class Tween:
             progress %= 1.0
         elif progress >= 1.0:
             return _snap(self.end)
-        eased = resolve_easing(self.easing)(_clamp01(progress))
+        eased = resolve(self.easing)(_clamp01(progress))
         return mix(self.start, self.end, eased)
 
 
@@ -248,7 +248,7 @@ class Timeline:
         self._tracks[name] = _Keyframes(
             times=tuple(time_value for time_value, _ in ordered),
             values=tuple(_snap(value) for _, value in ordered),
-            easing=resolve_easing(easing),
+            easing=resolve(easing),
         )
 
     @property
@@ -329,7 +329,7 @@ class Oscillator:
             return self.lo
         u = (time / self.period + self.phase) % 1.0
         triangle = 1.0 - abs(2.0 * u - 1.0)
-        eased = resolve_easing(self.easing)(triangle)
+        eased = resolve(self.easing)(triangle)
         return lerp(self.lo, self.hi, eased)
 
 

@@ -25,7 +25,8 @@ from enum import StrEnum
 
 from ctx.term import ansi
 from ctx.term import theme as _theme
-from ctx.term.composer import prompt_row, render_rows
+from ctx.term.composer import prompt as composer_prompt
+from ctx.term.composer import render
 
 
 class BoxStyle(StrEnum):
@@ -68,7 +69,7 @@ def rule(cols: int) -> str:
     return f"{t.divider_style}{bar}{ansi.RESET}"
 
 
-def status_line(*, cols: int, left: str, right: str = "") -> str:
+def status(*, cols: int, left: str, right: str = "") -> str:
     """``left`` clipped into the width, ``right`` pinned to the right edge.
 
     The left side keeps whatever cells the right note leaves it; when the note
@@ -78,21 +79,21 @@ def status_line(*, cols: int, left: str, right: str = "") -> str:
     t = _theme.current()
     right_width = ansi.width(right)
     left_budget = cols - right_width - 1 if right and cols > right_width else cols
-    left_text = ansi.clip_ellipsis(left, max(0, left_budget))
+    left_text = ansi.ellipsis(left, max(0, left_budget))
     row = f"{t.statusline_style}{left_text}{ansi.RESET}"
     if right:
         pad = cols - ansi.width(left_text) - right_width
         if pad > 0:
             row += " " * pad + f"{t.dim_style}{right}{ansi.RESET}"
         else:
-            row = f"{t.statusline_style}{ansi.clip_ellipsis(left, cols)}{ansi.RESET}"
+            row = f"{t.statusline_style}{ansi.ellipsis(left, cols)}{ansi.RESET}"
     return ansi.pad(row, cols) if ansi.width(row) < cols else ansi.clip(row, cols)
 
 
-def centered_pill(label: str, *, cols: int, uri: str | None = None) -> str:
+def pill(label: str, *, cols: int, uri: str | None = None) -> str:
     """``label`` centred in a coloured pill, clickable when ``uri`` is set."""
     t = _theme.current()
-    label = ansi.clip_ellipsis(label, max(1, cols - 2))
+    label = ansi.ellipsis(label, max(1, cols - 2))
     text = f" {label} "
     left = max(0, (cols - ansi.width(text)) // 2)
     right = max(0, cols - ansi.width(text) - left)
@@ -102,15 +103,15 @@ def centered_pill(label: str, *, cols: int, uri: str | None = None) -> str:
     return " " * left + body + " " * right
 
 
-def chip_row(chips: Sequence[str], *, cols: int, hint: str = "", marker: str = "⧉ ") -> str:
+def chips(chips: Sequence[str], *, cols: int, hint: str = "", marker: str = "⧉ ") -> str:
     """A row of ``marker``-prefixed chips, with a dim ``hint`` after them."""
     t = _theme.current()
     text = "  ".join(f"{marker}{chip}" for chip in chips)
     body = f"{text}   {ansi.DIM_OFF}{hint}" if text and hint else text or hint
-    return ansi.clip_ellipsis(f"  {t.tag_style}{body}{ansi.RESET}", cols)
+    return ansi.ellipsis(f"  {t.tag_style}{body}{ansi.RESET}", cols)
 
 
-def input_block(
+def input(
     text: str,
     cursor: int,
     *,
@@ -130,9 +131,9 @@ def input_block(
     """
     rows = [rule(cols)]
     if prompt is not None:
-        rows.append(prompt_row(prompt, cols))
+        rows.append(composer_prompt(prompt, cols))
     rows.extend(above)
-    composer, caret_row, caret_col = render_rows(
+    composer, caret_row, caret_col = render(
         text, cursor, cols, max_rows, secret=secret, scroll=scroll
     )
     at = len(rows)
@@ -177,7 +178,7 @@ def box(
     ``title``/``right`` share the top rule, the title first and the note pinned
     to the right end (``╭─ Plan ────── 2/3 ─╮``); ``foot``/``foot_right`` do
     the same on the bottom one (``╰─ 3 files ────── 2/3 ─╯``). Every slot may
-    be omitted. All are clipped with :func:`ctx.term.ansi.clip_ellipsis`, so a
+    be omitted. All are clipped with :func:`ctx.term.ansi.ellipsis`, so a
     long name costs its own text and never pushes a corner off the row. Body
     rows are clipped and padded to the inner width, so every returned row is
     exactly ``cols`` cells -- including on a CJK title and at widths too narrow
@@ -276,12 +277,12 @@ def _edge_rule(
             # Two cells of note read as a bare ellipsis; the label is worth
             # more than that, so a share under three cells drops it.
             share = room // max(1, note_share)
-            note = "" if share < 3 else ansi.clip_ellipsis(note, share)
-            label = ansi.clip_ellipsis(label, max(0, room - ansi.width(note)))
+            note = "" if share < 3 else ansi.ellipsis(note, share)
+            label = ansi.ellipsis(label, max(0, room - ansi.width(note)))
     elif label:
-        label = ansi.clip_ellipsis(label, room)
+        label = ansi.ellipsis(label, room)
     else:
-        note = ansi.clip_ellipsis(note, room)
+        note = ansi.ellipsis(note, room)
     fill = max(0, room - ansi.width(label) - ansi.width(note))
     # ``tag_style`` is the bold foreground both built-ins and host palettes
     # already carry, so a passed-in theme styles its own title.
@@ -352,7 +353,7 @@ def tabs(
     note on the side they were dropped from, so ``+3  b  c  d  e  +2`` says
     three tabs before ``b`` and two after ``e``. The active tab is never
     scrolled out of view; a label longer than the strip is clipped with
-    :func:`ctx.term.ansi.clip_ellipsis`, and the overflow notes are dropped
+    :func:`ctx.term.ansi.ellipsis`, and the overflow notes are dropped
     before the active label loses cells.
 
     ``style`` is ``line`` (default: the label row plus a divider with a heavy
@@ -430,7 +431,7 @@ def _tab_row(
             used += gap
         shown = ansi.width(text)
         if used + shown > width:
-            text = ansi.clip_ellipsis(text, max(0, width - used))
+            text = ansi.ellipsis(text, max(0, width - used))
             shown = ansi.width(text)
         if i is None:
             chunks.append(f"{t.statusline_style}{text}{ansi.RESET}")
@@ -654,7 +655,7 @@ class Tree:
         """The visible tree as rows of exactly ``cols`` cells.
 
         A label wider than its row is clipped with
-        :func:`ctx.term.ansi.clip_ellipsis`, so the guide columns never lose
+        :func:`ctx.term.ansi.ellipsis`, so the guide columns never lose
         their alignment and a wide glyph is never halved. ``cursor`` styles
         one node's row with ``selected_completion_style``.
         """
@@ -676,7 +677,7 @@ class Tree:
             prefix = self._prefix(index, guides)
             fold = self._fold(index, guides, is_open)
             room = max(0, width - ansi.width(prefix) - ansi.width(fold))
-            label = ansi.clip_ellipsis(node.label, room)
+            label = ansi.ellipsis(node.label, room)
             row = ansi.pad(ansi.clip(prefix + fold + label, width), width)
             if cursor is not None and index == cursor:
                 row = f"{t.selected_completion_style}{row}{ansi.RESET}"

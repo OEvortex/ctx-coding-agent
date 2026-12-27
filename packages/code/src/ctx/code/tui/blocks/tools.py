@@ -153,7 +153,7 @@ class ToolRow(Block):
         # vx's tree rows carry no result mark: the phrase itself says how the
         # call went ("Exited 2 …", "Couldn't read …"), and the header's mark
         # already reports the group.
-        return ansi.clip_ellipsis(f"{t.dim_style}{lead}{ansi.RESET} {self.body()}", width)
+        return ansi.ellipsis(f"{t.dim_style}{lead}{ansi.RESET} {self.body()}", width)
 
     def couldnt(self, verb: str, target: str = "") -> str:
         """vx's phrase for a failed call that is not a command: "Couldn't read x"."""
@@ -216,7 +216,7 @@ def _tool_row(block: ToolRow, width: int, lead: str) -> str:
     """
     mark = block.mark()
     room = max(8, width - ansi.width(lead) - ansi.width(mark))
-    return f"{lead}{ansi.clip_ellipsis(block.body(), room)}{mark}"
+    return f"{lead}{ansi.ellipsis(block.body(), room)}{mark}"
 
 
 def _status_of(call: ToolRow) -> str:
@@ -328,7 +328,7 @@ def _group_header(calls: list[ToolRow], width: int) -> str:
         if ansi.width(line) <= width:
             return line
         kept -= 1
-    return ansi.clip_ellipsis(
+    return ansi.ellipsis(
         f"{t.user_card_marker_style}●{ansi.RESET}{t.dim_style} {parts[0]}{ansi.RESET}"
         f"{mark}{states}",
         width,
@@ -399,7 +399,7 @@ class TurnSummary(Block):
         parts = [part for part in (self.recap, formatting.duration(self.seconds)) if part]
         if not parts:
             return []
-        return [ansi.clip_ellipsis(f"  {t.dim_style}{' · '.join(parts)}{ansi.RESET}", width)]
+        return [ansi.ellipsis(f"  {t.dim_style}{' · '.join(parts)}{ansi.RESET}", width)]
 
 
 @dataclass
@@ -814,7 +814,7 @@ class SearchResults(Block):
                 parts.append(label if count else f"{t.dim_style}{label}{ansi.RESET}")
             out.append(f"  {' · '.join(parts)}")
         out.extend(self._hits(width, t))
-        return [ansi.clip_ellipsis(row, width) for row in out]
+        return [ansi.ellipsis(row, width) for row in out]
 
     def _hits(self, width: int, t: Any) -> list[str]:
         """The hits, one file at a time, under that file's own ruler."""

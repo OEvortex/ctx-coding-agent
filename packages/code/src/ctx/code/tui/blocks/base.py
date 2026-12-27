@@ -146,7 +146,7 @@ class UserTurn(Block):
         t = _theme.current()
         window = max(1, width - 2)
         lead = f"{t.user_card_marker_style}{USER_RAIL}{ansi.RESET} {ansi.BOLD}"
-        body = ansi.markup_to_ansi(self.text)
+        body = ansi.markup(self.text)
         out: list[str] = []
         for logical in body.replace("\r\n", "\n").split("\n"):
             for chunk in ansi.wrap(logical, window) if logical else [""]:
@@ -484,7 +484,7 @@ class Thinking(Block):
         if hidden:
             noun = "row" if hidden == 1 else "rows"
             out.append(
-                ansi.clip_ellipsis(f"{t.dim_style}└ ... ({hidden} more {noun}){ansi.RESET}", width)
+                ansi.ellipsis(f"{t.dim_style}└ ... ({hidden} more {noun}){ansi.RESET}", width)
             )
         return self._remember(width, out, budget)
 
@@ -503,7 +503,7 @@ class HistoryFold(Block):
     def rows(self, width: int) -> list[str]:
         t = _theme.current()
         label = f"↑ {self.dropped:,} earlier rows dropped · /settings → history"
-        return [f"  {t.dim_style}{ansi.clip_ellipsis(label, max(1, width - 2))}{ansi.RESET}"]
+        return [f"  {t.dim_style}{ansi.ellipsis(label, max(1, width - 2))}{ansi.RESET}"]
 
 
 @dataclass
@@ -533,7 +533,7 @@ class Notice(Block):
         glyph = _NOTICE_GLYPHS.get(self.tone, "*")
         gutter = f"{t.dim_style}│{ansi.RESET} "
         topic = f"{t.dim_style}{self.topic}:{ansi.RESET} " if self.topic else ""
-        body = ansi.markup_to_ansi(self.body) if self.body else ""
+        body = ansi.markup(self.body) if self.body else ""
         line = (
             f"{gutter}{label_style}{glyph}{ansi.RESET}  {topic}"
             f"{t.system_notice_text_style}{body}{ansi.RESET}"
@@ -574,7 +574,7 @@ class ShellRun(Block):
         prefix = "!!" if self.send_to_llm else "!"
         # The echo is one row by contract: a command longer than the terminal
         # must elide, never wrap the frame under the composer.
-        echo = ansi.clip_ellipsis(self.command, max(1, width - ansi.width(prefix) - 1))
+        echo = ansi.ellipsis(self.command, max(1, width - ansi.width(prefix) - 1))
         out = [f"{t.dim_style}{prefix}{ansi.RESET} {ansi.BOLD}{echo}{ansi.RESET}"]
         if not self.done:
             return out
@@ -625,21 +625,21 @@ class Sections(Block):
         if self.title:
             out.append(
                 f"{t.system_notice_label_style}"
-                f"{ansi.clip_ellipsis(self.title, max(1, width - 2))}{ansi.RESET}"
+                f"{ansi.ellipsis(self.title, max(1, width - 2))}{ansi.RESET}"
             )
         for name, rows in self.sections:
             if out:
                 out.append("")
-            out.append(f"{t.dim_style}  {ansi.clip_ellipsis(name, max(1, width - 2))}{ansi.RESET}")
+            out.append(f"{t.dim_style}  {ansi.ellipsis(name, max(1, width - 2))}{ansi.RESET}")
             label_width = max((ansi.width(label) for label, _ in rows), default=0)
             label_col = min(label_width + 2, max(12, width // 2))
             for label, row_detail in rows:
-                row = f"    {ansi.clip_ellipsis(label, max(1, label_col - 2))}"
+                row = f"    {ansi.ellipsis(label, max(1, label_col - 2))}"
                 if row_detail:
                     row = ansi.pad(row, 4 + label_col)
                     row += (
                         f"{t.dim_style}"
-                        f"{ansi.clip_ellipsis(row_detail, max(1, width - 4 - label_col))}"
+                        f"{ansi.ellipsis(row_detail, max(1, width - 4 - label_col))}"
                         f"{ansi.RESET}"
                     )
                 out.append(row)
@@ -647,7 +647,7 @@ class Sections(Block):
             if out:
                 out.append("")
             out.append(
-                f"{t.dim_style}  {ansi.clip_ellipsis(self.detail, max(1, width - 2))}{ansi.RESET}"
+                f"{t.dim_style}  {ansi.ellipsis(self.detail, max(1, width - 2))}{ansi.RESET}"
             )
         return out
 
@@ -751,7 +751,7 @@ class AskUser(Block):
             band = min(longest + 4, max(8, width - 6))
             detail_room = max(0, width - band - 8)
             for index, choice in enumerate(current.options):
-                detail = ansi.clip_ellipsis(choice.description, detail_room)
+                detail = ansi.ellipsis(choice.description, detail_room)
                 tail_rows = f"  {t.dim_style}{detail}{ansi.RESET}" if detail else ""
                 mark = ""
                 if current.multi:
@@ -766,7 +766,7 @@ class AskUser(Block):
                 else:
                     # Padded like the banded row, so every description starts
                     # in the same column.
-                    label = ansi.clip_ellipsis(choice.label, max(4, band - 3))
+                    label = ansi.ellipsis(choice.label, max(4, band - 3))
                     cell = ansi.pad(f"{index + 1}  {mark}{label}", band + len(mark))
                     out.append(
                         f"{t.dim_style}├{ansi.RESET} {t.dim_style}{cell}{ansi.RESET}{tail_rows}"
@@ -776,12 +776,12 @@ class AskUser(Block):
                     out.extend(self._preview_rows(choice.preview, width))
         # Everything after the open question is still to come.
         for item in self.items[self.at + 1 :] if not self.skipped else []:
-            pending = ansi.clip_ellipsis(item.question, max(8, width - 6))
+            pending = ansi.ellipsis(item.question, max(8, width - 6))
             out.append(f"{t.dim_style}├ · {pending}{ansi.RESET}")
         if self.waiting:
             draft = " ".join(self.draft.split())
             if draft:
-                typed = ansi.clip_ellipsis(draft, max(4, width - 8))
+                typed = ansi.ellipsis(draft, max(4, width - 8))
                 out.append(
                     f"{t.dim_style}├{ansi.RESET} {t.selected_completion_style}{typed}{ansi.RESET}"
                 )
@@ -792,7 +792,7 @@ class AskUser(Block):
                 hint = "enter sends your text · esc skips"
             else:
                 hint = _ask_hint(count)
-            out.append(f"{t.dim_style}└ {ansi.clip_ellipsis(hint, max(4, width - 2))}{ansi.RESET}")
+            out.append(f"{t.dim_style}└ {ansi.ellipsis(hint, max(4, width - 2))}{ansi.RESET}")
             return [ansi.clip(row, width) if row else "" for row in out]
         if self.skipped:
             answered = sum(1 for item in self.items if item.answer)
@@ -820,7 +820,7 @@ class AskUser(Block):
     def _answered_rows(self, item: AskItem, width: int) -> list[str]:
         t = _theme.current()
         if not item.answer:
-            skipped = ansi.clip_ellipsis(item.question, max(8, width - 6))
+            skipped = ansi.ellipsis(item.question, max(8, width - 6))
             return [f"{t.dim_style}├ ✗ {skipped}{ansi.RESET}"]
         # Only a ticked multi-select question reports its ticks: answering by
         # typing on the same question is a plain answer.
@@ -828,8 +828,8 @@ class AskUser(Block):
             names = ", ".join(
                 item.options[index].label for index in item.checked if index < len(item.options)
             )
-            head = ansi.clip_ellipsis(item.question, max(8, width // 2))
-            tail = ansi.clip_ellipsis(names or "none", max(8, width - ansi.width(head) - 8))
+            head = ansi.ellipsis(item.question, max(8, width // 2))
+            tail = ansi.ellipsis(names or "none", max(8, width - ansi.width(head) - 8))
             line = (
                 f"{t.dim_style}├{ansi.RESET} {t.green_style}✓{ansi.RESET} "
                 f"{t.dim_style}{head}{ansi.RESET}  {t.dim_style}→{ansi.RESET}  "
@@ -837,8 +837,8 @@ class AskUser(Block):
             )
             return [ansi.clip(line, width)]
         room = max(10, width - 6)
-        head = ansi.clip_ellipsis(item.question, max(8, room // 2))
-        tail = ansi.clip_ellipsis(item.answer, max(8, room - ansi.width(head) - 4))
+        head = ansi.ellipsis(item.question, max(8, room // 2))
+        tail = ansi.ellipsis(item.answer, max(8, room - ansi.width(head) - 4))
         line = (
             f"{t.dim_style}├{ansi.RESET} {t.green_style}✓{ansi.RESET} "
             f"{t.dim_style}{head}{ansi.RESET}  {t.dim_style}→{ansi.RESET}  "

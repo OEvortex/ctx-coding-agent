@@ -104,7 +104,7 @@ class TerminalPanel:
             if self.job.status == "running"
             else f"{scrolling} · esc close"
         )
-        body = [ansi.pad(ansi.clip_ellipsis(f" {line}", width - 2), width - 2) for line in shown]
+        body = [ansi.pad(ansi.ellipsis(f" {line}", width - 2), width - 2) for line in shown]
         return chrome.box(
             body, width, title=title, right=state, foot=keys, foot_right=counter, note_share=2
         )

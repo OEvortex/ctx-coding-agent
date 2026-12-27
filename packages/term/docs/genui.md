@@ -478,7 +478,7 @@ wizard needs no runtime support beyond `Steps` itself.
 |---|---|
 | `GenUI(source="")` | One program under construction (see below). |
 | `render(source, cols, *, streaming=False)` | Stateless one-shot paint. |
-| `mouse.parse_mouse(event)` | `mouse:wheelup:10:5` → `MouseEvent`, or `None`. Handles modifier prefixes, double/triple-click chains (as their base press) and `hover`. |
+| `mouse.parse(event)` | `mouse:wheelup:10:5` → `Event`, or `None`. Handles modifier prefixes, double/triple-click chains (as their base press) and `hover`. |
 | `extract_segments(text)` | Split a markdown reply into `Segment("text" \| "genui", text, closed)` around ```` ```genui ```` fences; an unclosed final fence is still streaming. |
 | `system_prompt(*, extra_rules=None)` | Full-program prompt (the model's whole reply is one program). Also shipped as a copy-paste file: [genui-prompt.md](genui-prompt.md). |
 | `fence_prompt()` | Snippet for hosts that let the model mix prose with ```` ```genui ```` blocks. |
@@ -509,7 +509,7 @@ while ui.handle_key(key):  # Tab/shift+tab cycle focus
 - `handle_key(key)` — one `ctx.term.keys` event; returns `True` if consumed. Arrows operate the focused widget (slider/stepper/rating step, choice selection, multiselect cursor), Tab cycles focusables, typing edits a focused `Input`/`TextArea` with a real cursor (`left`/`right`/`home`/`end`/`delete`/`ctrl+u`, `paste:<text>`), `enter` inserts a newline in a `TextArea` and cycles on an `Input`, `ctrl+z` undoes the last state change, Enter/Space activates. Unfocused keys return `False` so the host's composer keeps them.
 - `activate()` — run the focused widget's action.
 - `handle_mouse(action, row, col)` — one mouse report in the rendered
-  frame's coordinates (see `mouse.parse_mouse`): clicking focuses and
+  frame's coordinates (see `mouse.parse`): clicking focuses and
   applies the widget under the cell (sliders take their value from the
   column and drag while held, segmented/radio/select pick the clicked
   option, buttons/pressable/checkbox activate, inputs focus), `move`
@@ -609,7 +609,7 @@ three pieces:
 3. **Keys/mouse**: pick a focus gesture that does not steal the composer
    (e.g. a toggle key onto the latest finished interactive answer);
    while focused, route keys to `handle_key` and mouse reports (via
-   `mouse.parse_mouse`) to `handle_mouse` first, let unconsumed input
+   `mouse.parse`) to `handle_mouse` first, let unconsumed input
    fall through to the composer, and turn drained actions into effects:
    `@ToAssistant` submits the next turn, `@CopyToClipboard` notices,
    `@OpenUrl` opens the browser. Starting a new run should exit focus.

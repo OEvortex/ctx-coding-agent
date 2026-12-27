@@ -289,7 +289,7 @@ class GenUI:
         if not rows:
             rows = self._nothing_rows(streaming)
         if self.notice:
-            notice = ansi.clip_ellipsis(self.notice, width)
+            notice = ansi.ellipsis(self.notice, width)
             rows.append(f"{_theme.current().dim_style}{notice}{ansi.RESET}")
         self._render_key = cache_key
         self._render_cache = list(rows)
@@ -311,7 +311,7 @@ class GenUI:
             reason = "root rendered nothing"
         else:
             return []
-        note = ansi.clip_ellipsis(f"⚠ genui: {reason}", self._last_width)
+        note = ansi.ellipsis(f"⚠ genui: {reason}", self._last_width)
         return [f"{_theme.current().dim_style}{note}{ansi.RESET}"]
 
     @property
@@ -744,7 +744,7 @@ class GenUI:
 
         ``action`` is a ``ctx.term.keys`` mouse verb: ``left``/``middle``/
         ``right`` (press), ``release``, ``move``, ``hover``,
-        ``wheelup``/``wheeldown`` -- see :func:`ctx.term.mouse.parse_mouse`. Pressing
+        ``wheelup``/``wheeldown`` -- see :func:`ctx.term.mouse.parse`. Pressing
         a widget focuses it and applies it: sliders take their value from the
         column (and drag via ``move`` while held), segmented/radio/select pick
         the clicked option, buttons and checkboxes activate. Wheel over a

@@ -388,7 +388,7 @@ def main(argv: list[str] | None = None) -> int:
             pet = Still(image, sheet_path.stem)
         else:
             pet = Pet(Spritesheet(image))
-    decoder = keys.KeyDecoder()
+    decoder = keys.Decoder()
     painter = Painter()
 
     with Terminal() as term:

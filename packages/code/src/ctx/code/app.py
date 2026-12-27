@@ -57,10 +57,10 @@ from ctx.code.tui.terminal import TerminalDrawer
 from ctx.code.tui.viewport import Viewport
 from ctx.term import ansi, chrome, theme
 from ctx.term.canvas import Painter
-from ctx.term.composer import caret_visual, caret_window, prompt_row, render_rows, wrap_input
-from ctx.term.keys import KeyDecoder
+from ctx.term.composer import caret, window, prompt, render, wrap
+from ctx.term.keys import Decoder
 from ctx.term.menu import Option, Picker
-from ctx.term.mouse import MouseRouter, parse_mouse
+from ctx.term.mouse import Router, parse
 from ctx.term.terminal import Terminal
 
 if TYPE_CHECKING:
@@ -209,7 +209,7 @@ class VxApp(_CommandBase):
         with suppress(Exception):
             self.viewport.limit_history(prefs.history_rows())
         self.painter = painter or Painter()
-        self.decoder = KeyDecoder()
+        self.decoder = Decoder()
 
         # Composer
         self._input = ""
@@ -326,7 +326,7 @@ class VxApp(_CommandBase):
         self._menu_picker: Picker | None = None
         self._menu_picker_offset = 0
         self._menu_picker_origin = 0
-        self._mouse_router = MouseRouter()
+        self._mouse_router = Router()
         self._permissions_panel_scroll = 0
         self._prompt: dict[str, Any] | None = None
         self._activity: str = ""
@@ -857,7 +857,7 @@ class VxApp(_CommandBase):
                 self._draw()
 
     def _genui_mouse(self, key: str) -> bool:
-        parsed = parse_mouse(key)
+        parsed = parse(key)
         if parsed is None:
             return False
         action, row, col = parsed.action, parsed.row, parsed.col
@@ -1476,7 +1476,7 @@ class VxApp(_CommandBase):
     def _input_window(self) -> tuple[int, int, int] | None:
         """``(first row, visible rows, total rows)`` when the composer overflows."""
         _, cols = self.term.size()
-        total, _, follow = caret_window(self._input, self._cursor, cols, MAX_INPUT_LINES)
+        total, _, follow = window(self._input, self._cursor, cols, MAX_INPUT_LINES)
         if total <= MAX_INPUT_LINES:
             return None
         pinned = self._input_scroll
@@ -1493,8 +1493,8 @@ class VxApp(_CommandBase):
         if "\n" not in self._input:
             return False
         _, cols = self.term.size()
-        rows = wrap_input(self._input, cols)
-        row, col = caret_visual(self._input, self._cursor, cols)
+        rows = wrap(self._input, cols)
+        row, col = caret(self._input, self._cursor, cols)
         target = row + delta
         if target < 0 or target >= len(rows):
             return False
@@ -1511,7 +1511,7 @@ class VxApp(_CommandBase):
         """
         rows, cols = self.term.size()
         del rows
-        total, _, follow = caret_window(self._input, self._cursor, cols, MAX_INPUT_LINES)
+        total, _, follow = window(self._input, self._cursor, cols, MAX_INPUT_LINES)
         visible = max(1, min(MAX_INPUT_LINES, total))
         if total <= visible:
             return False
@@ -1803,9 +1803,9 @@ class VxApp(_CommandBase):
         # ctx's fuzzy matcher scores subsequence hits and word starts, so a
         # picker finds "/cmpct" or "ssion" the way a reader types them.
         with suppress(Exception):
-            from ctx.term.fuzzy import fuzzy_filter
+            from ctx.term.fuzzy import filter
 
-            return fuzzy_filter(items, query, lambda item: f"{item.label} {item.description}")
+            return filter(items, query, lambda item: f"{item.label} {item.description}")
         needle = query.lower()
         return [
             item
@@ -3506,7 +3506,7 @@ class VxApp(_CommandBase):
             return [chrome.rule(cols), *view.panel(cols)[:panel_rows], view.hint(cols)], None
 
         if self._searching:
-            search_rows, caret_row, caret_col = render_rows(
+            search_rows, caret_row, caret_col = render(
                 self._search, self._search_cursor, cols, 1, prompt=footer.SEARCH_PROMPT
             )
             caret = (1 + caret_row, caret_col) if 0 <= caret_row < len(search_rows) else None
@@ -3522,10 +3522,10 @@ class VxApp(_CommandBase):
             ], caret
 
         prompt = self._prompt
-        input_rows = max(1, min(MAX_INPUT_LINES, len(wrap_input(self._input, cols))))
+        input_rows = max(1, min(MAX_INPUT_LINES, len(wrap(self._input, cols))))
         pinned = self._input_scroll
         scroll = pinned[0] if pinned is not None and pinned[1] == self._cursor else None
-        composer, caret_row, caret_col = render_rows(
+        composer, caret_row, caret_col = render(
             self._input, self._cursor, cols, input_rows, secret=prompt is not None, scroll=scroll
         )
         rows: list[str] = []
@@ -3539,7 +3539,7 @@ class VxApp(_CommandBase):
             rows.append(self._steer_hint(cols))
         if prompt is not None:
             rows.append(chrome.rule(cols))
-            rows.append(prompt_row(str(prompt.get("label") or ""), cols))
+            rows.append(prompt(str(prompt.get("label") or ""), cols))
         else:
             rows.append(chrome.rule(cols))
         composer_at = len(rows)

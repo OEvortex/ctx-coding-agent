@@ -6,7 +6,7 @@ from typing import Any
 
 from ctx.term import menu
 from ctx.term.menu import Option, Picker, Result
-from ctx.term.mouse import MouseRouter
+from ctx.term.mouse import Router
 
 
 def _current_value(picker: Picker) -> str:
@@ -135,7 +135,7 @@ def test_render_with_router_handles_mouse_click_and_wheel():
     def _(option: Option) -> None:
         picked.append(option.value)
 
-    router = MouseRouter()
+    router = Router()
     rows = commands.render(60)
     commands.mount(router, row=10, cols=60)
     assert commands.height == len(rows)

@@ -184,9 +184,9 @@ diff --git a/packages/term/src/ctx/term/keys.py b/packages/term/src/ctx/term/key
 index 75a7b4d8..4df675be 100644
 --- a/packages/term/src/ctx/term/keys.py
 +++ b/packages/term/src/ctx/term/keys.py
-@@ -612,6 +612,8 @@ def _kitty_functional(seq: str) -> KeyEvent | None:
+@@ -612,6 +612,8 @@ def _kitty_functional(seq: str) -> Event | None:
 
- def _kitty_sequence(seq: str) -> KeyEvent | None:
+ def _kitty_sequence(seq: str) -> Event | None:
      \"\"\"A ``CSI`` parameter string in either kitty form, or None to fall back.\"\"\"
 +    if not seq:  # the matcher reports a malformed CSI as an empty parameter set
 +        return None
@@ -612,10 +612,10 @@ class Gallery:
             rows += canvas.compose(layers, width, len(base))
             rows += [
                 "",
-                chrome.status_line(cols=width, left="chrome.status_line", right="right note"),
-                chrome.chip_row(["tree", "log", "tabs"], cols=width, hint="chrome.chip_row"),
-                chrome.centered_pill(
-                    "chrome.centered_pill — clickable",
+                chrome.status(cols=width, left="chrome.status", right="right note"),
+                chrome.chips(["tree", "log", "tabs"], cols=width, hint="chrome.chips"),
+                chrome.pill(
+                    "chrome.pill — clickable",
                     cols=width,
                     uri="https://github.com/Oevortex/ctx-coding-agent",
                 ),
@@ -814,7 +814,7 @@ class Gallery:
         self.hidden = 0
         visible = self.body(cols, body_height)
         out = [
-            chrome.status_line(
+            chrome.status(
                 cols=cols,
                 left="ctx.term gallery",
                 right=f"{cols}x{rows} · alternate screen · mouse off",
@@ -982,7 +982,7 @@ class Gallery:
         name = PANES[self.index()][0]
         left = f"{HINTS[name]} · 1-9 0 / n p panes · q quits"
         right = "all rows" if self.hidden <= 0 else f"↓ {self.hidden} more"
-        return chrome.status_line(cols=cols, left=left, right=self._selection_status() or right)
+        return chrome.status(cols=cols, left=left, right=self._selection_status() or right)
 
     # -- key handling ------------------------------------------------------
 
@@ -1168,7 +1168,7 @@ def run_live(gallery: Gallery, term: Any = None) -> int:
         except terminal.TerminalError as exc:
             print(f"gallery: {exc}", file=sys.stderr)
             return 1
-    decoder = keys_mod.KeyDecoder()
+    decoder = keys_mod.Decoder()
     painted = time.monotonic()
     try:
         term.set_title("ctx.term gallery")

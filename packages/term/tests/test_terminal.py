@@ -840,7 +840,7 @@ class TestKeyboardProtocol:
         monkeypatch.setenv("TERM", "xterm-kitty")
         with _fake_tty(keyboard_protocol=True) as (term, _):
             term.enter()
-            decoder = keys.KeyDecoder(structured=True)
+            decoder = keys.Decoder(structured=True)
             (event,) = decoder.feed(b"\x1b[13;2u")
             assert event.chord == "shift+enter"
             assert keys.Bindings().on("shift+enter", "newline").lookup(event) == "newline"
@@ -971,7 +971,7 @@ class TestMousePixels:
         try:
             term._activate_mouse_pixels()
             assert "\x1b[?1016h" in out.getvalue()
-            decoder = keys.KeyDecoder()
+            decoder = keys.Decoder()
             assert decoder.feed(b"\x1b[<0;101;41M") == ["mouse:left:11:3"]
             assert "?1016l" in term._exit_sequences()
             term.exit()
@@ -979,7 +979,7 @@ class TestMousePixels:
         finally:
             from ctx.term import mouse
 
-        mouse.set_mouse_cell_size(None)
+        mouse.set_cell_size(None)
 
     def test_pixel_mode_falls_back_when_probe_is_unanswered(self, monkeypatch):
         out = io.StringIO()

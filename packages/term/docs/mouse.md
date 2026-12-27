@@ -7,7 +7,7 @@ capture, drag, hover and click chains.
 ```python
 from ctx.term import mouse
 
-tracker = mouse.MouseTracker()
+tracker = mouse.Tracker()
 for event in tracker.handle(decoded_event, target=hit_test(x, y)):
     ...
 ```
@@ -16,25 +16,25 @@ for event in tracker.handle(decoded_event, target=hit_test(x, y)):
 
 | Helper | Meaning |
 |---|---|
-| `MouseEvent(action, x, y, modifiers, clicks, button)` | One decoded report with 1-based `x`/`y`, 0-based `.col`/`.row`, and `.name` for the legacy `"mouse:..."` string. |
-| `parse_mouse(event)` | Parse a `"mouse:..."` string back into `MouseEvent`, or `None`. |
-| `set_mouse_cell_size((width, height))` | Convert opt-in SGR pixel coordinates back to cells; `Terminal(mouse_pixels=True)` sets this automatically. |
-| `mouse_from_sgr(seq)`, `mouse_from_urxvt(seq)`, `mouse_from_x10(raw)` | Wire decoders used by `KeyDecoder`. |
+| `Event(action, x, y, modifiers, clicks, button)` | One decoded report with 1-based `x`/`y`, 0-based `.col`/`.row`, and `.name` for the legacy `"mouse:..."` string. |
+| `parse(event)` | Parse a `"mouse:..."` string back into `Event`, or `None`. |
+| `set_cell_size((width, height))` | Convert opt-in SGR pixel coordinates back to cells; `Terminal(mouse_pixels=True)` sets this automatically. |
+| `from_sgr(seq)`, `from_urxvt(seq)`, `from_x10(raw)` | Wire decoders used by `Decoder`. |
 
-`MouseEvent.action` is a `MouseAction` string enum: `left`, `middle`, `right`,
+`Event.action` is a `MouseAction` string enum: `left`, `middle`, `right`,
 `back`, `forward`, `release`, `move`, `hover`, `click`, and
-`wheelup`/`wheeldown`/`wheelleft`/`wheelright`. `PointerEvent.kind` is a
+`wheelup`/`wheeldown`/`wheelleft`/`wheelright`. `Pointer.kind` is a
 `PointerKind` string enum.
 Modifier prefixes compose in chord order (`mouse:shift+ctrl+left:10:5`), and
 repeated presses within `CLICK_INTERVAL` and `CLICK_SLOP` become
 `mouse:double-left` / `mouse:triple-left`. `ClickChain` holds that counter so
-the decoder and `MouseTracker` share one implementation.
+the decoder and `Tracker` share one implementation.
 
 | Helper | Meaning |
 |---|---|
-| `MouseTracker(click_interval=0.5, click_slop=1, drag_threshold=1, clock=None)` | State machine keeping hover, capture and click-chain state. |
-| `handle(event, target=None)` | `event` is a `mouse.MouseEvent` or a `"mouse:..."` string; `target` is the host's hit-test result for the pointer position. Returns a list of `PointerEvent`. |
-| `PointerEvent(kind, target, event, chain=1, button=None)` | One routed event. `kind` is `down`, `drag`, `up`, `click`, `hover`, `enter`, `leave` or `wheel`. |
+| `Tracker(click_interval=0.5, click_slop=1, drag_threshold=1, clock=None)` | State machine keeping hover, capture and click-chain state. |
+| `handle(event, target=None)` | `event` is a `mouse.Event` or a `"mouse:..."` string; `target` is the host's hit-test result for the pointer position. Returns a list of `Pointer`. |
+| `Pointer(kind, target, event, chain=1, button=None)` | One routed event. `kind` is `down`, `drag`, `up`, `click`, `hover`, `enter`, `leave` or `wheel`. |
 | `.hovered` / `.captured` / `.reset()` | Current hover target, captured drag target, and state reset. |
 
 Rules:
@@ -54,13 +54,13 @@ This gives a host the same interactive semantics Textual's widget tree gives
 its widgets (capture, drag, hover, click chains) without the toolkit owning a
 DOM; the host decides what a target is.
 
-## Hit routing: `mouse.MouseRouter`
+## Hit routing: `mouse.Router`
 
-A pointer event belongs to the topmost painted rectangle under it. `MouseRouter`
+A pointer event belongs to the topmost painted rectangle under it. `Router`
 holds the current frame's regions in paint order and routes a report there:
 
 ```python
-router = MouseRouter()
+router = Router()
 
 # while painting a frame
 router.clear()
@@ -71,7 +71,7 @@ router.add(
     col=menu_x, row=menu_y, width=menu_w, height=menu.height, handler=picker_mouse, name="menu"
 )
 
-router.dispatch(event)  # event is a MouseEvent or a "mouse:..." string
+router.dispatch(event)  # event is a Event or a "mouse:..." string
 ```
 
 - Regions are 0-based screen rectangles given as `col`, `row`, `width`, and

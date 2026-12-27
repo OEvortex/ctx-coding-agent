@@ -224,7 +224,7 @@ class SwarmBoard:
             keys = "tab roster · ↑↓ scroll · f follow · v panel · ⏎ member · ? keys"
         else:
             keys = "↑↓ select · ⏎ member · tab feed · v panel · 1-9 channel · ? keys · left close"
-        hint = f"{t.dim_style}{ansi.clip_ellipsis(keys, width)}{ansi.RESET}"
+        hint = f"{t.dim_style}{ansi.ellipsis(keys, width)}{ansi.RESET}"
         if self.open_member:
             tag = f"{self._person(self.open_member)}viewing @{self.open_member}{ansi.RESET}"
             if ansi.width(tag) + 2 < width:
@@ -362,7 +362,7 @@ class SwarmBoard:
         numbers = self._numbers(member)
         room = width - ansi.width(lead) - 3 - ansi.width(numbers) - 1
         first = f"{lead} {style}{glyph}{ansi.RESET} "
-        first += ansi.clip_ellipsis(name, max(4, room))
+        first += ansi.ellipsis(name, max(4, room))
         first = ansi.pad(first, max(1, width - ansi.width(numbers))) + numbers
         if compact:
             room_now = width - ansi.width(first) - 3
@@ -370,14 +370,14 @@ class SwarmBoard:
                 return [
                     ansi.clip(
                         f"{first}{t.dim_style} · "
-                        f"{ansi.clip_ellipsis(member.activity, room_now)}{ansi.RESET}",
+                        f"{ansi.ellipsis(member.activity, room_now)}{ansi.RESET}",
                         width,
                     )
                 ]
             return [ansi.clip(first, width)]
         pad = f"{bar}{indent}   "
         counters = self._counters(member)
-        where = ansi.clip_ellipsis(
+        where = ansi.ellipsis(
             self._where_line(member), max(6, width - ansi.width(pad) - ansi.width(counters) - 1)
         )
         second = ansi.pad(
@@ -412,20 +412,20 @@ class SwarmBoard:
         running = member.running
         activity = member.activity or "—"
         if member.state in ("waiting", "stopped", "killed"):
-            return f"{t.dim_style}{ansi.clip_ellipsis(activity, max(4, width))}{ansi.RESET}"
+            return f"{t.dim_style}{ansi.ellipsis(activity, max(4, width))}{ansi.RESET}"
         if member.state == "blocked":
             blocked = t.swarm.blocked
-            return f"{blocked}{ansi.clip_ellipsis(activity, max(4, width))}{ansi.RESET}"
+            return f"{blocked}{ansi.ellipsis(activity, max(4, width))}{ansi.RESET}"
         if running is None:
-            return f"{t.statusline_style}{ansi.clip_ellipsis(activity, max(4, width))}{ansi.RESET}"
+            return f"{t.statusline_style}{ansi.ellipsis(activity, max(4, width))}{ansi.RESET}"
         head = f"{t.swarm.working}{spinner(self.now)}{ansi.RESET} "
         tail = duration(running.secs)
         room = max(4, width - ansi.width(head) - ansi.width(tail) - 1)
-        label = ansi.clip_ellipsis(running.label or "tool", 12)
+        label = ansi.ellipsis(running.label or "tool", 12)
         lead = f"{tool_style(running.label)}{tool_glyph(running.label)}{ansi.RESET} "
         lead += f"{t.hint_style}{label}{ansi.RESET} "
         rest = max(0, room - ansi.width(lead))
-        body = lead + f"{t.statusline_style}{ansi.clip_ellipsis(running.detail, rest)}{ansi.RESET}"
+        body = lead + f"{t.statusline_style}{ansi.ellipsis(running.detail, rest)}{ansi.RESET}"
         row = f"{head}{body}"
         if tail and ansi.width(row) + ansi.width(tail) + 1 <= width:
             row = ansi.pad(row, width - ansi.width(tail)) + f"{t.swarm.clock}{tail}{ansi.RESET}"
@@ -507,7 +507,7 @@ class SwarmBoard:
             right = f"{t.dim_style}+{hidden} older{ansi.RESET}"
         elif self.channel != "all" and self.channel in self.view.channels:
             topic = self.view.channels[self.channel]
-            right = f"{t.dim_style}{ansi.clip_ellipsis(topic, max(0, width // 2))}{ansi.RESET}"
+            right = f"{t.dim_style}{ansi.ellipsis(topic, max(0, width // 2))}{ansi.RESET}"
         else:
             word = "entries" if self.panel == "activity" else "posts"
             right = f"{t.dim_style}{count} {word}{ansi.RESET}"
@@ -524,7 +524,7 @@ class SwarmBoard:
         if width >= 78 and event.clock:
             lead += f"{t.swarm.clock}{event.clock:>8}{ansi.RESET} "
         if author and width >= 64 and event.agent:
-            who = ansi.clip_ellipsis("@" + event.agent, 10)
+            who = ansi.ellipsis("@" + event.agent, 10)
             lead += f"{self._person(event.agent)}{ansi.pad(who, 11)}{ansi.RESET}"
         if event.kind == "say":
             glyph, label = "▤", "board"
@@ -535,7 +535,7 @@ class SwarmBoard:
             glyph_style = tool_style(event.label)
         lead += (
             f"{glyph_style}{glyph}{ansi.RESET} "
-            f"{t.hint_style}{ansi.pad(ansi.clip_ellipsis(label, 7), 7)}{ansi.RESET}"
+            f"{t.hint_style}{ansi.pad(ansi.ellipsis(label, 7), 7)}{ansi.RESET}"
         )
         tail = ""
         if event.kind == "say":
@@ -555,7 +555,7 @@ class SwarmBoard:
         room = max(4, width - ansi.width(lead) - ansi.width(tail) - 1)
         text = _styled(event.detail) if event.kind == "say" else event.detail
         body_style = t.hint_style if newest else t.statusline_style
-        body = f"{body_style}{ansi.clip_ellipsis(text, room)}{ansi.RESET}"
+        body = f"{body_style}{ansi.ellipsis(text, room)}{ansi.RESET}"
         row = f"{lead}{body}"
         if tail and ansi.width(row) + ansi.width(tail) + 1 <= width:
             row = ansi.pad(row, width - ansi.width(tail)) + tail
@@ -628,7 +628,7 @@ class SwarmBoard:
             rows.append(
                 ansi.clip(
                     f" {when}{seq} {area}{t.statusline_style}"
-                    f"{ansi.clip_ellipsis(_styled(post.text), room_text)}{ansi.RESET}",
+                    f"{ansi.ellipsis(_styled(post.text), room_text)}{ansi.RESET}",
                     width,
                 )
             )

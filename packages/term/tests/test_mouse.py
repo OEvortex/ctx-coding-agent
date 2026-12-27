@@ -1,8 +1,8 @@
-"""MouseTracker: capture, drag threshold, hover transitions and click chains."""
+"""Tracker: capture, drag threshold, hover transitions and click chains."""
 
 from __future__ import annotations
 
-from ctx.term.mouse import MouseAction, MouseTracker, PointerKind, parse_mouse
+from ctx.term.mouse import MouseAction, PointerKind, Tracker, parse
 
 
 def _kinds(events):
@@ -10,11 +10,11 @@ def _kinds(events):
 
 
 def test_hover_emits_enter_leave_and_hover():
-    tracker = MouseTracker()
+    tracker = Tracker()
     first = tracker.handle("mouse:hover:5:3", "a")
     assert _kinds(first) == ["enter", "hover"]
     assert isinstance(first[0].kind, PointerKind)
-    decoded = parse_mouse("mouse:hover:5:3")
+    decoded = parse("mouse:hover:5:3")
     assert decoded is not None and isinstance(decoded.action, MouseAction)
     assert first[0].target == "a"
     again = tracker.handle("mouse:hover:5:3", "a")
@@ -26,7 +26,7 @@ def test_hover_emits_enter_leave_and_hover():
 
 
 def test_press_captures_and_drag_retargets_to_the_captured_widget():
-    tracker = MouseTracker()
+    tracker = Tracker()
     tracker.handle("mouse:left:5:3", "a")
     assert tracker.captured == "a"
     dragged = tracker.handle("mouse:move:8:3", "b")
@@ -42,7 +42,7 @@ def test_press_captures_and_drag_retargets_to_the_captured_widget():
 
 
 def test_move_below_the_drag_threshold_is_not_a_drag():
-    tracker = MouseTracker(drag_threshold=2)
+    tracker = Tracker(drag_threshold=2)
     tracker.handle("mouse:left:5:3", "a")
     assert tracker.handle("mouse:move:6:3", "b") == []
     dragged = tracker.handle("mouse:move:7:3", "b")
@@ -51,7 +51,7 @@ def test_move_below_the_drag_threshold_is_not_a_drag():
 
 def test_release_without_drag_emits_click_chain():
     now = [1000.0]
-    tracker = MouseTracker(clock=lambda: now[0])
+    tracker = Tracker(clock=lambda: now[0])
     tracker.handle("mouse:left:5:3", "a")
     click = tracker.handle("mouse:release:5:3", "a")
     assert _kinds(click) == ["up", "click"]
@@ -68,7 +68,7 @@ def test_release_without_drag_emits_click_chain():
 
 def test_click_chain_is_per_target_and_button():
     now = [1000.0]
-    tracker = MouseTracker(clock=lambda: now[0])
+    tracker = Tracker(clock=lambda: now[0])
     tracker.handle("mouse:left:5:3", "a")
     tracker.handle("mouse:release:5:3", "a")
     now[0] += 0.1
@@ -78,7 +78,7 @@ def test_click_chain_is_per_target_and_button():
 
 
 def test_wheel_is_reported_with_the_hovered_target():
-    tracker = MouseTracker()
+    tracker = Tracker()
     (wheel,) = tracker.handle("mouse:wheelup:5:3", "panel")
     assert wheel.kind == "wheel"
     assert wheel.target == "panel"
@@ -87,9 +87,9 @@ def test_wheel_is_reported_with_the_hovered_target():
 
 
 def test_router_routes_to_topmost_region():
-    from ctx.term.mouse import MouseRouter
+    from ctx.term.mouse import Router
 
-    router = MouseRouter()
+    router = Router()
     hits: list[tuple[str, str]] = []
     router.add(0, 0, 10, 5, lambda e: hits.append(("base", e.name)) or True, name="base")
     router.add(2, 1, 3, 2, lambda e: hits.append(("top", e.name)) or True, name="top")
@@ -103,9 +103,9 @@ def test_router_routes_to_topmost_region():
 
 
 def test_router_falls_through_falsy_handlers():
-    from ctx.term.mouse import MouseRouter
+    from ctx.term.mouse import Router
 
-    router = MouseRouter()
+    router = Router()
     hits: list[str] = []
     router.add(0, 0, 10, 5, lambda e: hits.append("base") or True, name="base")
     router.add(0, 0, 10, 5, lambda e: hits.append("top") or False, name="top")
@@ -114,9 +114,9 @@ def test_router_falls_through_falsy_handlers():
 
 
 def test_router_clears_between_frames():
-    from ctx.term.mouse import MouseRouter
+    from ctx.term.mouse import Router
 
-    router = MouseRouter()
+    router = Router()
     router.add(0, 0, 4, 4, lambda e: True)
     router.clear()
     assert router.regions == ()
@@ -124,8 +124,8 @@ def test_router_clears_between_frames():
 
 
 def test_router_ignores_non_mouse_events():
-    from ctx.term.mouse import MouseRouter
+    from ctx.term.mouse import Router
 
-    router = MouseRouter()
+    router = Router()
     router.add(0, 0, 4, 4, lambda e: True)
     assert router.dispatch("enter") is None

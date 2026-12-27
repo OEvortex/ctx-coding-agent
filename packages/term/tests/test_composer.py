@@ -3,46 +3,39 @@
 from __future__ import annotations
 
 from ctx.term import ansi
-from ctx.term.composer import (
-    Composer,
-    caret_visual,
-    caret_window,
-    clamp_scroll,
-    render_rows,
-    wrap_input,
-)
+from ctx.term.composer import Composer, caret, clamp, render, window, wrap
 
 
 class TestWrapInput:
     def test_short_text_one_row(self):
-        assert wrap_input("hello", 20) == [(0, 5)]
+        assert wrap("hello", 20) == [(0, 5)]
 
     def test_newline_splits(self):
-        assert wrap_input("ab\ncd", 20) == [(0, 2), (3, 5)]
+        assert wrap("ab\ncd", 20) == [(0, 2), (3, 5)]
 
     def test_wraps_at_width(self):
         # usable = cols - indent = 4
-        assert wrap_input("aaaabbbb", 6) == [(0, 4), (4, 8)]
+        assert wrap("aaaabbbb", 6) == [(0, 4), (4, 8)]
 
     def test_custom_indent_widens_the_usable_area(self):
-        assert wrap_input("aaaabbbb", 10, indent=0) == [(0, 8)]
+        assert wrap("aaaabbbb", 10, indent=0) == [(0, 8)]
 
     def test_zwj_family_stays_on_one_row(self):
         family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
         assert ansi.width(family) == 2
         # usable = 4: the cluster takes two cells, not five code points.
-        assert wrap_input(family, 6) == [(0, 5)]
+        assert wrap(family, 6) == [(0, 5)]
 
     def test_vs16_heart_is_two_cells(self):
-        assert wrap_input("\u2764\ufe0f", 6) == [(0, 2)]
-        assert wrap_input("abc\u2764\ufe0f", 6) == [(0, 3), (3, 5)]
+        assert wrap("\u2764\ufe0f", 6) == [(0, 2)]
+        assert wrap("abc\u2764\ufe0f", 6) == [(0, 3), (3, 5)]
 
     def test_skin_tone_modifier_rides_the_base(self):
-        assert wrap_input("\U0001f44d\U0001f3fd", 6) == [(0, 2)]
-        assert wrap_input("ab\U0001f44d\U0001f3fdcd", 6) == [(0, 4), (4, 6)]
+        assert wrap("\U0001f44d\U0001f3fd", 6) == [(0, 2)]
+        assert wrap("ab\U0001f44d\U0001f3fdcd", 6) == [(0, 4), (4, 6)]
 
     def test_flag_grapheme_is_one_cluster(self):
-        assert wrap_input("\U0001f1ef\U0001f1f5", 6) == [(0, 2)]
+        assert wrap("\U0001f1ef\U0001f1f5", 6) == [(0, 2)]
 
     def test_caret_agrees_with_render_rows_for_graphemes(self):
         for text, cols in (
@@ -52,61 +45,61 @@ class TestWrapInput:
             ("\U0001f1ef\U0001f1f5x", 5),
         ):
             for cursor in range(len(text) + 1):
-                row, col = caret_visual(text, cursor, cols)
-                rows, caret_row, caret_col = render_rows(text, cursor, cols, 3)
+                row, col = caret(text, cursor, cols)
+                rows, caret_row, caret_col = render(text, cursor, cols, 3)
                 assert (row, col) == (caret_row, caret_col)
                 assert ansi.width(ansi.strip_ansi(rows[row])) <= cols
 
 
 class TestCursorVisual:
     def test_start_of_text(self):
-        assert caret_visual("hi", 0, 20) == (0, 2)
+        assert caret("hi", 0, 20) == (0, 2)
 
     def test_after_chars(self):
-        assert caret_visual("hi", 2, 20) == (0, 4)
+        assert caret("hi", 2, 20) == (0, 4)
 
     def test_second_row(self):
-        row, _col = caret_visual("ab\ncd", 4, 20)
+        row, _col = caret("ab\ncd", 4, 20)
         assert row == 1
 
 
 class TestComposerWindow:
     def test_fits_returns_zero_scroll(self):
-        total, _caret, first = caret_window("hi", 1, 20, 3)
+        total, _caret, first = window("hi", 1, 20, 3)
         assert (total, _caret, first) == (1, 0, 0)
 
     def test_overflow_scrolls_to_caret(self):
         text = "\n".join("x" for _ in range(10))
-        total, _caret, first = caret_window(text, len(text) - 1, 20, 3)
+        total, _caret, first = window(text, len(text) - 1, 20, 3)
         assert total == 10
         assert first > 0
 
 
 class TestComposerRows:
     def test_single_row(self):
-        rows, caret_row, caret_col = render_rows("hi", 2, 20, 1)
+        rows, caret_row, caret_col = render("hi", 2, 20, 1)
         assert rows == ["❯ hi"]
         assert (caret_row, caret_col) == (0, 4)
 
     def test_custom_prompt(self):
-        rows, caret_row, caret_col = render_rows("hi", 2, 20, 1, prompt="⌕ ")
+        rows, caret_row, caret_col = render("hi", 2, 20, 1, prompt="⌕ ")
         assert rows[0].startswith("⌕ ")
         assert (caret_row, caret_col) == (0, 4)
 
     def test_secret_masks_but_keeps_the_caret(self):
-        rows, _caret_row, caret_col = render_rows("hunter2", 7, 20, 1, secret=True)
+        rows, _caret_row, caret_col = render("hunter2", 7, 20, 1, secret=True)
         assert "•" * 7 in rows[0]
         assert "hunter2" not in rows[0]
         assert caret_col == 9
 
     def test_scroll_pins_the_window_and_hides_a_far_caret(self):
         text = "\n".join("x" for _ in range(10))
-        rows, caret_row, _caret_col = render_rows(text, 0, 20, 3, scroll=7)
+        rows, caret_row, _caret_col = render(text, 0, 20, 3, scroll=7)
         assert len(rows) == 3
         assert caret_row < 0  # the caret is above the pinned window
 
     def test_fills_the_row_budget(self):
-        rows, _row, _col = render_rows("hi", 2, 20, 3)
+        rows, _row, _col = render("hi", 2, 20, 3)
         assert len(rows) == 3
         assert rows[1] == "" and rows[2] == ""
 
@@ -251,8 +244,8 @@ class TestComposerScrolling:
 
     def test_clamp_scroll_function(self):
         text = "\n".join("x" for _ in range(4))
-        assert clamp_scroll(text, 20, 2, 99) == 2
-        assert clamp_scroll(text, 20, 2, -1) == 0
+        assert clamp(text, 20, 2, 99) == 2
+        assert clamp(text, 20, 2, -1) == 0
 
     def test_scrollbar_marks_hidden_rows(self):
         c = _ten_lines()

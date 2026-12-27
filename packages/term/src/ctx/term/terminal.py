@@ -840,7 +840,7 @@ class Terminal:
         if self._pixel_mouse_active:
             from ctx.term import mouse
 
-            mouse.set_mouse_cell_size(None)
+            mouse.set_cell_size(None)
             self._pixel_mouse_active = False
         if replay is not None and not self.alternate_screen and self.write_scrollback(replay):
             self.write(_CURSOR_SHOW)
@@ -1011,7 +1011,7 @@ class Terminal:
             return
         from ctx.term import mouse
 
-        mouse.set_mouse_cell_size(size)
+        mouse.set_cell_size(size)
         self._pixel_mouse_active = True
         self.write(_MOUSE_PIXELS_ON)
 

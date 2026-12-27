@@ -97,7 +97,7 @@ class CompactionCard(RecapCard):
         started = {num for num, _title in self.sections_started}
         out: list[str] = []
         for num, title in self.sections:
-            label = ansi.clip_ellipsis(f"{num}. {title}", inner)
+            label = ansi.ellipsis(f"{num}. {title}", inner)
             if num in started:
                 out.append(f"{t.tag_style}✓{ansi.RESET} {ansi.BOLD}{label}{ansi.RESET}")
             else:

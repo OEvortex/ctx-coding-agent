@@ -4,7 +4,7 @@ import re
 from typing import ClassVar
 
 from ctx.code.tui import footer
-from ctx.term.composer import caret_visual, caret_window, render_rows, wrap_input
+from ctx.term.composer import caret, render, window, wrap
 from ctx.term.menu import Option
 
 _STRIP = re.compile(r"\x1b\[[0-9;]*m")
@@ -16,41 +16,41 @@ def plain(text: str) -> str:
 
 class TestWrapInput:
     def test_short_text_one_row(self):
-        rows = wrap_input("hello", 20)
+        rows = wrap("hello", 20)
         assert rows == [(0, 5)]
 
     def test_newline_splits(self):
-        rows = wrap_input("ab\ncd", 20)
+        rows = wrap("ab\ncd", 20)
         assert rows == [(0, 2), (3, 5)]
 
     def test_wraps_at_width(self):
-        rows = wrap_input("aaaabbbb", 6)  # usable = cols - 2 = 4
+        rows = wrap("aaaabbbb", 6)  # usable = cols - 2 = 4
         assert len(rows) == 2
         assert rows == [(0, 4), (4, 8)]
 
 
 class TestCursorVisual:
     def test_start_of_text(self):
-        row, col = caret_visual("hi", 0, 20)
+        row, col = caret("hi", 0, 20)
         assert (row, col) == (0, 2)
 
     def test_after_chars(self):
-        row, col = caret_visual("hi", 2, 20)
+        row, col = caret("hi", 2, 20)
         assert (row, col) == (0, 4)
 
     def test_second_row(self):
-        row, _col = caret_visual("ab\ncd", 4, 20)
+        row, _col = caret("ab\ncd", 4, 20)
         assert row == 1
 
 
 class TestComposerWindow:
     def test_fits_returns_zero_scroll(self):
-        total, _caret, first = caret_window("hi", 1, 20, 3)
+        total, _caret, first = window("hi", 1, 20, 3)
         assert (total, _caret, first) == (1, 0, 0)
 
     def test_overflow_scrolls_to_caret(self):
         text = "\n".join("x" for _ in range(10))
-        total, _caret, first = caret_window(text, len(text) - 1, 20, 3)
+        total, _caret, first = window(text, len(text) - 1, 20, 3)
         assert total == 10
         assert first > 0
 
@@ -393,7 +393,7 @@ class TestHintRow:
         assert "new lines" not in plain(row)
 
     def test_custom_composer_prompt(self):
-        rows, caret_row, caret_col = render_rows("hi", 2, 20, 1, prompt="⌕ ")
+        rows, caret_row, caret_col = render("hi", 2, 20, 1, prompt="⌕ ")
         assert rows[0].startswith("⌕ ")
         assert (caret_row, caret_col) == (0, 4)
 

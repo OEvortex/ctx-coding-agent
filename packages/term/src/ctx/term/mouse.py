@@ -2,13 +2,13 @@
 
 This module is the single home for mouse support in `ctx.term`. It owns:
 
-* :class:`MouseEvent` and the SGR/X10/urxvt report decoders;
+* :class:`Event` and the SGR/X10/urxvt report decoders;
 * pixel-to-cell coordinate conversion for terminals with SGR pixel mode;
-* :class:`MouseRouter` / :class:`HitRegion` for overlapping paint-order hit tests;
-* :class:`MouseTracker` for capture, drag, hover and click chains;
+* :class:`Router` / :class:`Region` for overlapping paint-order hit tests;
+* :class:`Tracker` for capture, drag, hover and click chains;
 * :class:`ClickChain`, shared by the decoder and tracker.
 
-All state is plain Python. Feed parsed :class:`MouseEvent` objects (or the
+All state is plain Python. Feed parsed :class:`Event` objects (or the
 legacy ``"mouse:..."`` strings) into routers and trackers.
 """
 
@@ -21,18 +21,18 @@ from time import monotonic
 
 __all__ = [
     "ClickChain",
-    "HitRegion",
+    "Event",
     "MouseAction",
-    "MouseEvent",
-    "MouseRouter",
-    "MouseTracker",
-    "PointerEvent",
+    "Pointer",
     "PointerKind",
-    "mouse_from_sgr",
-    "mouse_from_urxvt",
-    "mouse_from_x10",
-    "parse_mouse",
-    "set_mouse_cell_size",
+    "Region",
+    "Router",
+    "Tracker",
+    "from_sgr",
+    "from_urxvt",
+    "from_x10",
+    "parse",
+    "set_cell_size",
 ]
 
 
@@ -81,7 +81,7 @@ _MODIFIER_BITS = ((4, "shift"), (8, "alt"), (16, "ctrl"))
 _mouse_cell_size: tuple[int, int] | None = None
 
 
-def set_mouse_cell_size(size: tuple[int, int] | None) -> None:
+def set_cell_size(size: tuple[int, int] | None) -> None:
     """Set the cell size used to convert SGR pixel coordinates back to cells."""
     global _mouse_cell_size
     if size is not None:
@@ -92,7 +92,7 @@ def set_mouse_cell_size(size: tuple[int, int] | None) -> None:
 
 
 @dataclass(frozen=True)
-class MouseEvent:
+class Event:
     """One decoded mouse report, independent of its wire encoding."""
 
     action: MouseAction
@@ -122,8 +122,8 @@ class MouseEvent:
         return f"mouse:{'+'.join([*prefix, base])}:{self.x}:{self.y}"
 
 
-def parse_mouse(event: str) -> MouseEvent | None:
-    """Parse a ``mouse:...`` event string back into :class:`MouseEvent`."""
+def parse(event: str) -> Event | None:
+    """Parse a ``mouse:...`` event string back into :class:`Event`."""
     parts = event.split(":")
     if len(parts) != 4 or parts[0] != "mouse":
         return None
@@ -145,12 +145,10 @@ def parse_mouse(event: str) -> MouseEvent | None:
     if base not in _ACTIONS:
         return None
     button = base if base in PRESSES else None
-    return MouseEvent(MouseAction(base), x, y, frozenset(modifiers), clicks, button=button)
+    return Event(MouseAction(base), x, y, frozenset(modifiers), clicks, button=button)
 
 
-def _mouse_from_code(
-    code: int, x: int, y: int, *, release: bool, cells: bool = True
-) -> MouseEvent:
+def _mouse_from_code(code: int, x: int, y: int, *, release: bool, cells: bool = True) -> Event:
     if cells and _mouse_cell_size is not None:
         width, height = _mouse_cell_size
         x = max(1, (x - 1) // width + 1)
@@ -181,10 +179,10 @@ def _mouse_from_code(
     else:
         action = MouseAction(_BUTTONS[low])
         button = action
-    return MouseEvent(action, x, y, modifiers, 1, button)
+    return Event(action, x, y, modifiers, 1, button)
 
 
-def mouse_from_sgr(seq: str) -> MouseEvent | None:
+def from_sgr(seq: str) -> Event | None:
     """Decode the parameter body of an SGR mouse report (``<b;x;yM``)."""
     if not seq.startswith("<") or not seq.endswith(("M", "m")):
         return None
@@ -198,7 +196,7 @@ def mouse_from_sgr(seq: str) -> MouseEvent | None:
     return _mouse_from_code(code, x, y, release=seq.endswith("m"))
 
 
-def mouse_from_urxvt(seq: str) -> MouseEvent | None:
+def from_urxvt(seq: str) -> Event | None:
     """Decode a urxvt-style ``b;x;yM`` mouse report."""
     if not seq.endswith(("M", "m")):
         return None
@@ -209,7 +207,7 @@ def mouse_from_urxvt(seq: str) -> MouseEvent | None:
     return _mouse_from_code(code, x, y, release=seq.endswith("m"))
 
 
-def mouse_from_x10(raw: bytes) -> MouseEvent | None:
+def from_x10(raw: bytes) -> Event | None:
     """Decode the three offset bytes after ``CSI M``."""
     if len(raw) != 3:
         return None
@@ -250,7 +248,7 @@ class ClickChain:
         self._last = (action, target, x, y, now, count)
         return count
 
-    def track(self, event: MouseEvent) -> MouseEvent:
+    def track(self, event: Event) -> Event:
         """Return ``event`` with its click chain filled in for presses."""
         if event.action not in PRESSES:
             return event
@@ -259,7 +257,7 @@ class ClickChain:
 
 
 @dataclass(frozen=True)
-class PointerEvent:
+class Pointer:
     """One routed pointer event.
 
     ``kind`` is one of ``down``, ``drag``, ``up``, ``click``, ``hover``,
@@ -270,16 +268,16 @@ class PointerEvent:
 
     kind: PointerKind
     target: Hashable | None
-    event: MouseEvent
+    event: Event
     chain: int = 1
     button: str | None = None
 
 
-MouseHandler = Callable[[MouseEvent], object]
+MouseHandler = Callable[[Event], object]
 
 
 @dataclass(frozen=True)
-class HitRegion:
+class Region:
     """A rectangular pointer target in 0-based terminal cells."""
 
     col: int
@@ -293,7 +291,7 @@ class HitRegion:
         return self.col <= col < self.col + self.width and self.row <= row < self.row + self.height
 
 
-class MouseRouter:
+class Router:
     """Paint-order hit routing for overlapping widgets.
 
     The host clears and registers regions while painting a frame. A pointer
@@ -303,32 +301,32 @@ class MouseRouter:
     """
 
     def __init__(self) -> None:
-        self._regions: list[HitRegion] = []
+        self._regions: list[Region] = []
 
     def clear(self) -> None:
         self._regions.clear()
 
     def add(
         self, col: int, row: int, width: int, height: int, handler: MouseHandler, *, name: str = ""
-    ) -> HitRegion:
+    ) -> Region:
         if width <= 0 or height <= 0:
-            return HitRegion(col, row, 0, 0, handler, name)
-        region = HitRegion(col, row, width, height, handler, name)
+            return Region(col, row, 0, 0, handler, name)
+        region = Region(col, row, width, height, handler, name)
         self._regions.append(region)
         return region
 
     @property
-    def regions(self) -> tuple[HitRegion, ...]:
+    def regions(self) -> tuple[Region, ...]:
         return tuple(self._regions)
 
-    def hit(self, col: int, row: int) -> HitRegion | None:
+    def hit(self, col: int, row: int) -> Region | None:
         for region in reversed(self._regions):
             if region.contains(col, row):
                 return region
         return None
 
-    def dispatch(self, event: MouseEvent | str) -> object | None:
-        parsed = parse_mouse(event) if isinstance(event, str) else event
+    def dispatch(self, event: Event | str) -> object | None:
+        parsed = parse(event) if isinstance(event, str) else event
         if parsed is None:
             return None
         col, row = parsed.col, parsed.row
@@ -341,7 +339,7 @@ class MouseRouter:
         return None
 
 
-class MouseTracker:
+class Tracker:
     """Turn raw mouse reports plus hit-tested targets into pointer events."""
 
     def __init__(
@@ -361,7 +359,7 @@ class MouseTracker:
         self._captured: Hashable | None = None
         self._captured_button: str | None = None
         self._press_at = (0, 0)
-        self._press_event: MouseEvent | None = None
+        self._press_event: Event | None = None
         self._dragging = False
 
     @property
@@ -382,10 +380,8 @@ class MouseTracker:
         self._dragging = False
         self._clicks.reset()
 
-    def handle(
-        self, event: MouseEvent | str, target: Hashable | None = None
-    ) -> list[PointerEvent]:
-        parsed = parse_mouse(event) if isinstance(event, str) else event
+    def handle(self, event: Event | str, target: Hashable | None = None) -> list[Pointer]:
+        parsed = parse(event) if isinstance(event, str) else event
         if parsed is None:
             return []
         if parsed.action in PRESSES:
@@ -395,22 +391,22 @@ class MouseTracker:
         if parsed.action == "release":
             return self._release(parsed, target)
         if parsed.action.startswith("wheel"):
-            return [PointerEvent(PointerKind.WHEEL, target, parsed)]
+            return [Pointer(PointerKind.WHEEL, target, parsed)]
         return []
 
     # -- internals ---------------------------------------------------------
 
-    def _press(self, event: MouseEvent, target: Hashable | None) -> list[PointerEvent]:
+    def _press(self, event: Event, target: Hashable | None) -> list[Pointer]:
         self._captured = target
         self._captured_button = event.action
         self._press_at = (event.x, event.y)
         self._press_event = event
         self._dragging = False
         events = self._hover_transition(event, target)
-        events.append(PointerEvent(PointerKind.DOWN, target, event, button=event.action))
+        events.append(Pointer(PointerKind.DOWN, target, event, button=event.action))
         return events
 
-    def _move(self, event: MouseEvent, target: Hashable | None) -> list[PointerEvent]:
+    def _move(self, event: Event, target: Hashable | None) -> list[Pointer]:
         if self._captured is not None:
             dx = abs(event.x - self._press_at[0])
             dy = abs(event.y - self._press_at[1])
@@ -418,16 +414,14 @@ class MouseTracker:
                 self._dragging = True
             if self._dragging:
                 return [
-                    PointerEvent(
-                        PointerKind.DRAG, self._captured, event, button=self._captured_button
-                    )
+                    Pointer(PointerKind.DRAG, self._captured, event, button=self._captured_button)
                 ]
             return []
         events = self._hover_transition(event, target)
-        events.append(PointerEvent(PointerKind.HOVER, target, event))
+        events.append(Pointer(PointerKind.HOVER, target, event))
         return events
 
-    def _release(self, event: MouseEvent, target: Hashable | None) -> list[PointerEvent]:
+    def _release(self, event: Event, target: Hashable | None) -> list[Pointer]:
         captured = self._captured
         press = self._press_event
         was_drag = self._dragging
@@ -437,7 +431,7 @@ class MouseTracker:
         self._press_event = None
         self._dragging = False
         routed = captured if captured is not None else target
-        events = [PointerEvent(PointerKind.UP, routed, event, button=button)]
+        events = [Pointer(PointerKind.UP, routed, event, button=button)]
         if (
             not was_drag
             and press is not None
@@ -446,18 +440,18 @@ class MouseTracker:
         ):
             chain = self._clicks.count(press.action, press.x, press.y, routed)
             events.append(
-                PointerEvent(PointerKind.CLICK, routed, press, chain=chain, button=press.action)
+                Pointer(PointerKind.CLICK, routed, press, chain=chain, button=press.action)
             )
         self._hover = target
         return events
 
-    def _hover_transition(self, event: MouseEvent, target: Hashable | None) -> list[PointerEvent]:
+    def _hover_transition(self, event: Event, target: Hashable | None) -> list[Pointer]:
         if target == self._hover:
             return []
-        events: list[PointerEvent] = []
+        events: list[Pointer] = []
         if self._hover is not None:
-            events.append(PointerEvent(PointerKind.LEAVE, self._hover, event))
+            events.append(Pointer(PointerKind.LEAVE, self._hover, event))
         if target is not None:
-            events.append(PointerEvent(PointerKind.ENTER, target, event))
+            events.append(Pointer(PointerKind.ENTER, target, event))
         self._hover = target
         return events

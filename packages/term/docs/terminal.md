@@ -11,7 +11,7 @@ from ctx.term import terminal, keys, clipboard
 | Module | Symbols |
 |---|---|
 | `ctx.term.terminal` | `TerminalError`, `Terminal` |
-| `ctx.term.keys` | `KeyDecoder`, `KeyEvent`, `Bindings`, `parse_chord` |
+| `ctx.term.keys` | `Decoder`, `Event`, `Bindings`, `parse` |
 | `ctx.term.clipboard` | `copy_text`, `read_text`, `read_image`, `capture_tool`, `paste_commands` |
 
 ## `terminal.Terminal`
@@ -35,7 +35,7 @@ Context manager: `__enter__` calls `enter()`, `__exit__` calls `exit()`.
 | `alternate_screen` | `True` | `True` owns the whole screen (1049). `False` paints **inline**: no screen switch, the cursor is never hidden, autowrap stays on, so rows land in the terminal's own scrollback and survive exit. |
 | `mouse` | `True` | `enter()` turns on button/drag/hover/wheel reporting (`1000`/`1002`/`1003`/`1015`/`1006`) and `exit()` restores it. `False` leaves the terminal's native drag-select alone and emits no mouse sequence at all. |
 | `mouse_pixels` | `False` | Opt into SGR pixel reporting (`1016`): `enter()` asks the terminal for its cell pixel size, converts pixel reports back to cells, and falls back to cell reporting when the terminal does not answer. |
-| `focus_events` | `False` | `enter()` asks for focus in/out reports (1004); `KeyDecoder` reports them as `focus:in` / `focus:out`. |
+| `focus_events` | `False` | `enter()` asks for focus in/out reports (1004); `Decoder` reports them as `focus:in` / `focus:out`. |
 | `keyboard_protocol` | `False` | `enter()` pushes the kitty keyboard protocol's enhancement flags (`CSI > 31 u`) and `exit()` pops them (`CSI < u`), so `shift+enter`, `ctrl+enter`, `shift+<letter>`, `f13` and key release events decode. Silent on a terminal that does not advertise the protocol, on `TERM=dumb` and on a non-tty. See [keys.md](keys.md). |
 
 The options are read by `enter()`/`exit()`; set them before `enter()`.
@@ -243,7 +243,7 @@ term.enter()
 rows: list[str] = []
 try:
     while not term.eof:
-        term.read_available()  # hand the bytes to keys.KeyDecoder
+        term.read_available()  # hand the bytes to keys.Decoder
         repaint = f"\x1b[{len(rows)}A" if rows else ""  # cursor back to the top
         rows = paint(cols=term.size()[1])  # your frame; do not pad rows
         term.write(repaint + "\r" + "\r\n".join(rows))
@@ -292,12 +292,12 @@ finally:
 - **No resize handling in inline mode.** The replay uses the width at exit
   time; a host that tracks resizes should keep rows from its own last paint.
 
-## `keys.KeyDecoder` (`keys.py:119`)
+## `keys.Decoder` (`keys.py:119`)
 
 Feed bytes, get events out. Two methods, no other public surface.
 
 ```python
-d = keys.KeyDecoder()
+d = keys.Decoder()
 d.feed(b"hi\x1b[A")  # ['h', 'i', 'up']
 d.feed(b"\x03")  # ['ctrl+c']
 d.feed(b"\x1b[200~a\nb\x1b[201~")  # ['paste:a\nb']
@@ -314,7 +314,7 @@ What gets held: a lone `ESC` and an incomplete UTF-8 character, for up to
 100 ms. An incomplete CSI/SS3 sequence is different — it waits for its
 final byte and `flush()` won't expire it.
 
-`KeyDecoder(kitty=True)` — or the process flag `keys.set_keyboard_protocol`,
+`Decoder(kitty=True)` — or the process flag `keys.set_keyboard_protocol`,
 which `Terminal(keyboard_protocol=True)` maintains — adds the kitty keyboard
 protocol's `CSI u` form on top of everything below; see [keys.md](keys.md) for
 its sequences, its release/repeat event type, and the chords it makes

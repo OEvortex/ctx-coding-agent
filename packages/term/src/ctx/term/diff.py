@@ -737,7 +737,7 @@ def _bold() -> str:
 def _label(path: str, cols: int, palette: Mapping[str, str]) -> str:
     """``  ± path``: the one-row header the unified style paints."""
     muted, reset = palette["muted"], palette["reset"]
-    return ansi.clip_ellipsis(f"  {muted}± {reset}{_bold()}{_display_path(path)}{reset}", cols)
+    return ansi.ellipsis(f"  {muted}± {reset}{_bold()}{_display_path(path)}{reset}", cols)
 
 
 def _ruled_label(path: str, cols: int, palette: Mapping[str, str]) -> str:
@@ -745,7 +745,7 @@ def _ruled_label(path: str, cols: int, palette: Mapping[str, str]) -> str:
     muted, reset = palette["muted"], palette["reset"]
     prefix = f"  {muted}── ± {reset}{_bold()}{_display_path(path)}{reset}"
     fill = max(0, cols - ansi.width(prefix) - 1)
-    return ansi.clip_ellipsis(f"{prefix} {muted}{ansi.repeat('─', fill)}{reset}", cols)
+    return ansi.ellipsis(f"{prefix} {muted}{ansi.repeat('─', fill)}{reset}", cols)
 
 
 def _gutter_width(rows: Sequence[_Row]) -> int:
@@ -796,14 +796,14 @@ def _fold_text(count: int) -> str:
 def _fold_label(count: int, gutter: int, cols: int, palette: Mapping[str, str]) -> str:
     """``··· N unchanged lines``, aligned under the unified gutter."""
     text = f"{palette['muted']}  {' ' * gutter}   {_fold_text(count)}{palette['reset']}"
-    return ansi.clip_ellipsis(text, cols)
+    return ansi.ellipsis(text, cols)
 
 
 def _gutter_fold(count: int, gutter: int, cols: int, palette: Mapping[str, str]) -> str:
     """A fold row in the shapes that keep a gutter: dots stand in for the number."""
     dots = "·" * min(3, gutter)
     text = f"{palette['muted']}  {dots.rjust(gutter)} │ {_count_text(count)}{palette['reset']}"
-    return ansi.clip_ellipsis(text, cols)
+    return ansi.ellipsis(text, cols)
 
 
 def _boxed_fold(
@@ -811,14 +811,14 @@ def _boxed_fold(
 ) -> str:
     """A fold row inside a card, its dots standing in for the number column."""
     message = f" {'·' * min(3, gutter)} │ {_count_text(count)}"
-    message = ansi.clip_ellipsis(message, inner)
+    message = ansi.ellipsis(message, inner)
     pad = " " * max(0, inner - ansi.width(message))
     return f"  {border}│{message}{pad}│{palette['reset']}"
 
 
 def _centred_fold(text: str, cols: int, muted: str, palette: Mapping[str, str]) -> str:
     """A fold row across the full width, for the side-by-side shape."""
-    text = ansi.clip_ellipsis(text, max(1, cols - 2))
+    text = ansi.ellipsis(text, max(1, cols - 2))
     return f"  {muted}{text.center(max(1, cols - 2))}{palette['reset']}"
 
 
@@ -921,7 +921,7 @@ def _look(row: _Row, palette: Mapping[str, str]) -> tuple[str, str, str]:
 
 def _binary_label(path: str, cols: int, palette: Mapping[str, str]) -> str:
     where = f"± {_display_path(path)} · " if path else ""
-    return ansi.clip_ellipsis(f"  {palette['muted']}{where}binary{palette['reset']}", cols)
+    return ansi.ellipsis(f"  {palette['muted']}{where}binary{palette['reset']}", cols)
 
 
 # -- emphasis ----------------------------------------------------------------
@@ -1088,7 +1088,7 @@ def _card(section: _Section, cols: int, palette: Mapping[str, str], emphasis: bo
         title = f" ± {_display_path(section.path)} "
         fill = max(0, inner - ansi.width(title) - 1)
         out.append(
-            ansi.clip_ellipsis(
+            ansi.ellipsis(
                 f"  {muted}╭─{palette['reset']}{_bold()}{title}{palette['reset']}"
                 f"{muted}{ansi.repeat('─', fill)}╮{palette['reset']}",
                 cols,

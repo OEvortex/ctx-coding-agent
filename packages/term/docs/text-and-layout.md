@@ -66,21 +66,21 @@ results are cached, and pinning clears that cache).
 | Function | What it does |
 |---|---|
 | `clip(text, limit)` | At most `limit` cells, cut on a unit boundary — never splits a wide glyph, a tab stop, or a ZWJ sequence. If the cut lands inside a style or OSC 8 link, the closer is appended so the rest of the string can't restyle whatever follows. `limit <= 0` → `""`. |
-| `clip_ellipsis(text, limit)` | Fits → unchanged. `limit == 1` → `"…"`. Otherwise `clip(text, limit-1) + "…"`. |
-| `truncate_start(text, limit)` | The mirror of `clip_ellipsis`: the last `limit` cells with a leading `…`, so a path keeps its file name. Styling or a hyperlink open at the cut is re-opened on the tail. Fits → unchanged; a limit too narrow for the mark → `""`. |
+| `ellipsis(text, limit)` | Fits → unchanged. `limit == 1` → `"…"`. Otherwise `clip(text, limit-1) + "…"`. |
+| `trim_start(text, limit)` | The mirror of `ellipsis`: the last `limit` cells with a leading `…`, so a path keeps its file name. Styling or a hyperlink open at the cut is re-opened on the tail. Fits → unchanged; a limit too narrow for the mark → `""`. |
 | `center(text, width)` | Leading spaces so `text` sits in the middle of `width` cells; the trailing cells are the caller's to fill. Text wider than `width` is trimmed, never overflowed. |
 | `pad(text, target)` | Spaces to `target` cells. Never clips. |
 | `repeat(ch, cells)` | Fill `cells` cells with `ch`: `cells // char_width(ch)` copies plus spaces for the remainder. Use this for rules, not `"─" * cols`. |
-| `fit_widths(widths, available, *, minimum=3)` | Shrink columns into `available` cells, widest first. Floors are `min(minimum, width)`; empty columns count as 1. Returns widths, `[]` for none, or `None` when the floors don't fit. |
+| `fit(widths, available, *, minimum=3)` | Shrink columns into `available` cells, widest first. Floors are `min(minimum, width)`; empty columns count as 1. Returns widths, `[]` for none, or `None` when the floors don't fit. |
 
 ```python
 ansi.clip("\x1b[1mhello world\x1b[0m", 5)  # '\x1b[1mhello\x1b[0m'
-ansi.clip_ellipsis("hello world", 8)  # 'hello w…'
-ansi.truncate_start("src/ctx/term/ansi.py", 12)  # '…erm/ansi.py'
+ansi.ellipsis("hello world", 8)  # 'hello w…'
+ansi.trim_start("src/ctx/term/ansi.py", 12)  # '…erm/ansi.py'
 ansi.center("hi", 6)  # '  hi'
 ansi.repeat("─", 10)  # 10 glyphs narrow, 5 glyphs + 5 spaces wide-ambiguous
-ansi.fit_widths([20, 5, 5], 20)  # [10, 5, 5]
-ansi.fit_widths([20, 5], 5)  # None (floors 3+3 > 5)
+ansi.fit([20, 5, 5], 20)  # [10, 5, 5]
+ansi.fit([20, 5], 5)  # None (floors 3+3 > 5)
 ```
 
 ### Wrapping
@@ -106,7 +106,7 @@ ansi.fit_widths([20, 5], 5)  # None (floors 3+3 > 5)
   character spans (indices into the escape-stripped text) with SGR 27
   off-switches, so colours around the match survive.
 
-### `markup_to_ansi(text)` (`ansi.py:826`)
+### `markup(text)` (`ansi.py:826`)
 
 `[dim]x[/dim]` → ANSI. Attributes: `bold dim italic underline blink
 reverse strike`. Named colours all collapse to the theme's `dim_style`
@@ -308,7 +308,7 @@ composition does at the edges, and for `opaque=False`.
 
 Subsequence matching ported from pi-mono, scores flipped so higher wins.
 
-`fuzzy_match(query, text) -> (score, positions)`. Case-insensitive.
+`match(query, text) -> (score, positions)`. Case-insensitive.
 Empty query → `(1.0, [])`. Not a subsequence → `(0.0, ())` (`NO_MATCH`).
 A contiguous substring is tried first — greedy walking anchors
 `"claude-opus-5"` on the `c` in *anthropic* and never reaches the real
@@ -320,10 +320,10 @@ pays +100, where token edges are only whitespace, `/`, `:` — a `-`/`.`/
 `"claude-opus-5-fast"` gets no bonus.
 
 ```python
-fuzzy.fuzzy_match("opus", "anthropic/claude-opus-5")  # (32.6, (17, 18, 19, 20))
+fuzzy.match("opus", "anthropic/claude-opus-5")  # (32.6, (17, 18, 19, 20))
 ```
 
-`fuzzy_filter(items, query, get_text)` splits the query on whitespace
+`filter(items, query, get_text)` splits the query on whitespace
 and `/`, every token must match, scores sum, sort is descending with
 ties keeping input order. Empty query → `list(items)` unchanged.
 

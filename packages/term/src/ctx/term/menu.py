@@ -20,7 +20,7 @@ from enum import StrEnum
 
 from ctx.term import ansi, fuzzy
 from ctx.term import theme as _theme
-from ctx.term.mouse import MouseEvent, MouseRouter, parse_mouse
+from ctx.term.mouse import Event, Router, parse
 
 
 class Result(StrEnum):
@@ -75,14 +75,14 @@ class _MenuItem:
         return self.hint or self.metadata
 
 
-def window(count: int, selected: int, max_rows: int) -> tuple[int, int]:
+def _window(count: int, selected: int, max_rows: int) -> tuple[int, int]:
     """``(start, end)`` of the visible window, scrolled in the edge style."""
     rows = max(1, min(max_rows, count))
     start = max(0, min(selected - rows + 1, count - rows))
     return start, start + rows
 
 
-def header(
+def _header(
     *, noun: str, count: int, start: int, end: int, cols: int, type_hint: bool = False
 ) -> str:
     """A ``Results N`` header with the window range pushed right."""
@@ -96,14 +96,16 @@ def header(
     if right_width and content_width > right_width + 2:
         left_budget = content_width - right_width - 2
         row = ansi.pad(
-            f"{t.dim_style}{ansi.clip_ellipsis(left, left_budget)}{ansi.RESET}",
+            f"{t.dim_style}{ansi.ellipsis(left, left_budget)}{ansi.RESET}",
             content_width - right_width,
         )
         return row + f"{t.dim_style}{right}{ansi.RESET}"
-    return f"{t.dim_style}{ansi.clip_ellipsis(left, content_width)}{ansi.RESET}"
+    return f"{t.dim_style}{ansi.ellipsis(left, content_width)}{ansi.RESET}"
 
 
-def column_widths(available: int, max_label: int, max_meta: int, reserved: int) -> tuple[int, int]:
+def _column_widths(
+    available: int, max_label: int, max_meta: int, reserved: int
+) -> tuple[int, int]:
     """Label and metadata column widths for ``available`` cells.
 
     The name goes first: it may take every cell it needs, the facts keep at most
@@ -122,10 +124,10 @@ def _mark(item: _MenuItem, chosen: Callable[[_MenuItem], bool] | None, cells: in
     if cells <= 0:
         return ""
     mark = MENU_CHOSEN_MARK if chosen is not None and chosen(item) else item.badge
-    return ansi.pad(ansi.clip_ellipsis(mark, cells), cells) if mark else " " * cells
+    return ansi.pad(ansi.ellipsis(mark, cells), cells) if mark else " " * cells
 
 
-def list_rows(
+def _list_rows(
     *,
     cols: int,
     entries: Sequence[tuple[str | None, _MenuItem | None]],
@@ -144,7 +146,7 @@ def list_rows(
     long labels, details and headers clip with ellipses. ``chosen`` marks the
     multi-select column.
     """
-    return _list_rows(
+    return _list_rows_with_map(
         cols=cols,
         entries=entries,
         selected=selected,
@@ -155,7 +157,7 @@ def list_rows(
     )[0]
 
 
-def _list_rows(
+def _list_rows_with_map(
     *,
     cols: int,
     entries: Sequence[tuple[str | None, _MenuItem | None]],
@@ -210,7 +212,7 @@ def _list_rows(
     description_start = min(content_width, indent + label_col + MENU_LABEL_GAP)
     metadata_start = content_width - metadata_col
 
-    title = header(
+    title = _header(
         noun=noun,
         count=count,
         start=first,
@@ -223,7 +225,7 @@ def _list_rows(
     for entry_index in range(start, end):
         name, item = entries[entry_index]
         if item is None:
-            title = ansi.clip_ellipsis(name or "", max(1, content_width - indent))
+            title = ansi.ellipsis(name or "", max(1, content_width - indent))
             row = f"{t.tag_style}{' ' * indent}{title}{ansi.RESET}"
             out.append(ansi.clip(ansi.pad(row, cols), cols))
             continue
@@ -231,7 +233,7 @@ def _list_rows(
         label = labels[id(item)]
         label_width = ansi.width(label)
         style = t.selected_completion_style if item is selected else t.dim_style
-        row = f"{style}{' ' * indent}{ansi.clip_ellipsis(label, max(1, content_width - indent))}"
+        row = f"{style}{' ' * indent}{ansi.ellipsis(label, max(1, content_width - indent))}"
         gap = max(description_start, indent + max(label_col, label_width) + MENU_LABEL_GAP)
         right = item.right()
         metadata_fits = (
@@ -250,7 +252,7 @@ def _list_rows(
         )
         row = ansi.pad(row, min(content_width, description_start))
         if item.detail and description_width > 0:
-            row += f"{t.dim_style}{ansi.clip_ellipsis(item.detail, description_width)}{ansi.RESET}"
+            row += f"{t.dim_style}{ansi.ellipsis(item.detail, description_width)}{ansi.RESET}"
         if show_metadata:
             row = ansi.pad(row, metadata_start)
             row += f"{t.dim_style}{ansi.clip(right, metadata_col)}{ansi.RESET}"
@@ -258,7 +260,7 @@ def _list_rows(
     return out, hits
 
 
-def rows(
+def _rows(
     *,
     cols: int,
     items: Sequence[_MenuItem],
@@ -277,7 +279,7 @@ def rows(
         return []
     selected = max(0, min(selected, len(items) - 1))
     entries: list[tuple[str | None, _MenuItem | None]] = [(None, item) for item in items]
-    return list_rows(
+    return _list_rows(
         cols=cols,
         entries=entries,
         selected=items[selected],
@@ -287,7 +289,7 @@ def rows(
     )
 
 
-def hint(*, cols: int, variants: Sequence[str]) -> str:
+def _hint(*, cols: int, variants: Sequence[str]) -> str:
     """The widest hint variant that fits ``cols``, else the shortest."""
     t = _theme.current()
     chosen = variants[-1] if variants else ""
@@ -378,9 +380,7 @@ class _Menu:
                 out.extend(members)
             else:
                 out.extend(
-                    fuzzy.fuzzy_filter(
-                        members, self.query, lambda item: f"{item.label} {item.detail}"
-                    )
+                    fuzzy.filter(members, self.query, lambda item: f"{item.label} {item.detail}")
                 )
         return out
 
@@ -532,7 +532,7 @@ class _Menu:
             self.height = 0
             return []
         noun = f"{self.noun} · {self.query}" if self.query else self.noun
-        rows, hits = _list_rows(
+        rows, hits = _list_rows_with_map(
             cols=cols,
             entries=entries,
             selected=self.current(),
@@ -551,7 +551,7 @@ class _Menu:
         return self._hit_rows.get(row)
 
     def handle_mouse(
-        self, event: MouseEvent | str, *, origin_row: int = 0, origin_col: int = 0
+        self, event: Event | str, *, origin_row: int = 0, origin_col: int = 0
     ) -> str | None:
         """Apply one mouse report to the picker.
 
@@ -561,7 +561,7 @@ class _Menu:
         picked a row, ``"toggle"`` for a multi-select click, ``"moved"`` when the
         wheel moved the cursor, and ``None`` when the event missed.
         """
-        parsed = parse_mouse(event) if isinstance(event, str) else event
+        parsed = parse(event) if isinstance(event, str) else event
         if parsed is None:
             return None
         if parsed.action in ("wheelup", "wheeldown"):
@@ -922,7 +922,7 @@ class Picker:
         return None
 
     def handle_mouse(
-        self, event: MouseEvent | str, *, origin_row: int = 0, origin_col: int = 0
+        self, event: Event | str, *, origin_row: int = 0, origin_col: int = 0
     ) -> Result | None:
         before = self._menu.selected
         result = self._menu.handle_mouse(event, origin_row=origin_row, origin_col=origin_col)
@@ -945,7 +945,7 @@ class Picker:
             return Result.CHOOSE if self.choose() is not None else None
         return None
 
-    def mouse(self, event: MouseEvent | str) -> Result | None:
+    def mouse(self, event: Event | str) -> Result | None:
         return self.handle_mouse(event, origin_row=self._origin[0], origin_col=self._origin[1])
 
     # -- painting ----------------------------------------------------------
@@ -955,14 +955,14 @@ class Picker:
         self._height = len(rows)
         return rows
 
-    def _mouse_handler(self, row: int, col: int) -> Callable[[MouseEvent], bool]:
-        def handler(event: MouseEvent) -> bool:
+    def _mouse_handler(self, row: int, col: int) -> Callable[[Event], bool]:
+        def handler(event: Event) -> bool:
             self.handle_mouse(event, origin_row=row, origin_col=col)
             return True
 
         return handler
 
-    def mount(self, router: MouseRouter, *, row: int, cols: int, col: int = 0) -> object:
+    def mount(self, router: Router, *, row: int, cols: int, col: int = 0) -> object:
         if self._height <= 0:
             self.render(cols)
 

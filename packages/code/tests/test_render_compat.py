@@ -56,7 +56,7 @@ class TestColorFallback:
         monkeypatch.setenv("NO_COLOR", "")
         theme.apply_theme(theme.VX_DARK)
         try:
-            out = ansi.markup_to_ansi("[dim]quiet[/dim] text")
+            out = ansi.markup("[dim]quiet[/dim] text")
             assert "[dim]" not in out
             assert "quiet" in out
             assert "\x1b[" in out  # colors on: dim still emits SGR

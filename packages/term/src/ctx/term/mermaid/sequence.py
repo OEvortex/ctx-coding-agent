@@ -290,7 +290,7 @@ def _box(grid: Grid, x: int, y: int, label: str, width: int) -> None:
     grid.put_run(y + 2, x + 1, x + w - 2, "─")
     grid.put(x, y + 1, "│")
     grid.put(x + w - 1, y + 1, "│")
-    text = ansi.clip_ellipsis(label, w - 2)
+    text = ansi.ellipsis(label, w - 2)
     grid.put_text(x + 1 + max(0, (w - 2 - ansi.width(text)) // 2), y + 1, text)
 
 

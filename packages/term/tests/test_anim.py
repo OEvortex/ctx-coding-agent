@@ -26,16 +26,16 @@ class TestEasing:
             assert fn(1.0) == pytest.approx(1.0), name
 
     def test_resolve_by_name_and_callable(self):
-        assert anim.resolve_easing("cubic_out") is anim.cubic_out
+        assert anim.resolve("cubic_out") is anim.cubic_out
 
         def easing(t: float) -> float:
             return t
 
-        assert anim.resolve_easing(easing) is easing
+        assert anim.resolve(easing) is easing
 
     def test_unknown_name_raises(self):
         with pytest.raises(ValueError):
-            anim.resolve_easing("wobble")
+            anim.resolve("wobble")
 
     def test_lerp_and_mix(self):
         assert anim.lerp(2.0, 4.0, 0.25) == pytest.approx(2.5)

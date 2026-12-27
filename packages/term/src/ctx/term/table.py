@@ -232,7 +232,7 @@ def _cell_lines(text: str, width: int, wrap: bool) -> list[str]:
     empty line (a CJK glyph in a one-cell column) is cut, with ``…``.
     """
     if not wrap:
-        return [ansi.clip_ellipsis(" ".join(text.split("\n")), width)]
+        return [ansi.ellipsis(" ".join(text.split("\n")), width)]
     lines: list[str] = []
     for hard in text.split("\n"):
         if ansi.width(hard) <= width:
@@ -249,14 +249,14 @@ def _cell_lines(text: str, width: int, wrap: bool) -> list[str]:
             while line.endswith("\u200d") and index + 1 < len(wrapped):
                 index += 1
                 line += wrapped[index]
-            lines.append(ansi.clip_ellipsis(line, width))
+            lines.append(ansi.ellipsis(line, width))
             index += 1
     return lines or [""]
 
 
 def _padded(text: str, width: int, align: str, color: str) -> str:
     """``text`` cut or padded to exactly ``width`` cells, aligned and styled."""
-    body = ansi.clip_ellipsis(text, width)
+    body = ansi.ellipsis(text, width)
     gap = width - ansi.width(body)
     if gap > 0:
         left = 0 if align == "l" else gap if align == "r" else gap // 2

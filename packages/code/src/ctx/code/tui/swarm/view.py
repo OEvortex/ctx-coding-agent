@@ -107,7 +107,7 @@ class Ask:
         return ("approve", "allow", "deny")[max(0, min(2, self.selected))]
 
     def target_line(self, width: int) -> str:
-        return ansi.clip_ellipsis(self.target or self.label, max(8, width))
+        return ansi.ellipsis(self.target or self.label, max(8, width))
 
 
 @dataclass

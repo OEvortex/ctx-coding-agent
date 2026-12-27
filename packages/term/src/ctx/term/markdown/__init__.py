@@ -625,7 +625,7 @@ def _image_rows(src: str, alt: str, width: int, images: object) -> list[str]:
     nothing at all, or ``None`` for the built-in dim placeholder.
     """
     if images is None:
-        return [ansi.clip_ellipsis(_image_placeholder(alt, src), max(1, width))]
+        return [ansi.ellipsis(_image_placeholder(alt, src), max(1, width))]
     if isinstance(images, str):
         return []
     return list(cast(ImageRenderer, images)(src, alt, width))
