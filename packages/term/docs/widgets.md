@@ -155,7 +155,7 @@ column into checkboxes. Full guide and renders: [menu.md](menu.md).
 | `choose(index=None) -> Option \| None` | Select or toggle the row, invoke callbacks, and close when configured. |
 | `render(cols)` | Pure row render for the filtered list; records `height`. `[]` when nothing matches. Type hint only shows while the query is empty. |
 | `mount(router, *, row, cols, col=0)` | Register the rendered rectangle on a `MouseRouter`. |
-| `key(key)` / `mouse(event)` | Route input and return a `PickerResult` or `None`. |
+| `key(key)` / `mouse(event)` | Route input and return a `Result` or `None`. |
 | `open()` / `refresh()` / `close()` / `clear()` | Dynamic-picker lifecycle and cleanup. |
 
 ## `viewport` — block transcript (`viewport.py`)

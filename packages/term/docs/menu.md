@@ -79,7 +79,7 @@ removed by `set_options` or `clear` drops out of `chosen()`.
 
 `picker.key(key)` handles `up`/`down`, `enter`/`right`, space in multi-select
 mode, `backspace`, single-character filtering, and `esc`/`ctrl+c`. It returns
-a `PickerResult` string enum (`MOVED`, `CHOOSE`, `TOGGLE`, `CLOSE`, `FILTER`)
+a `Result` string enum (`MOVED`, `CHOOSE`, `TOGGLE`, `CLOSE`, `FILTER`)
 or `None`. `picker.mouse(event)` and `picker.handle_mouse(event, origin_row=,
 origin_col=)` return the same result type.
 
@@ -91,9 +91,9 @@ height, but does not mutate the router. Wire mouse handling explicitly with
 rows = picker.render(cols)
 picker.mount(router, row=menu_y, cols=cols)
 result = picker.mouse(event)  # or router.dispatch(event)
-# PickerResult.CHOOSE   a click picked a row (picker.selected is on it)
-# PickerResult.TOGGLE   a click ticked/un-ticked a multi-select row
-# PickerResult.MOVED    the wheel moved the cursor
+# Result.CHOOSE   a click picked a row (picker.selected is on it)
+# Result.TOGGLE   a click ticked/un-ticked a multi-select row
+# Result.MOVED    the wheel moved the cursor
 # None                  the event missed the picker or the option was disabled
 ```
 

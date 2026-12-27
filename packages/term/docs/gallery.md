@@ -4,7 +4,7 @@
 eleven panes -- one per module -- and a tab strip to switch between them. It
 paints itself with the library it demonstrates: the strip is `chrome.tabs`, a
 pane with columns is `ctx.term.layout.split`, and the chrome pane floats a
-card over its body with `layout.modal_layers` and `ctx.term.canvas.compose`.
+card over its body with `layout.modal` and `ctx.term.canvas.compose`.
 
 Everything below is the demo's own output, captured with `--capture` -- not a
 mock-up.
@@ -69,13 +69,13 @@ and `esc` only stops quitting while a markdown selection is live.
 | 2 | `mermaid` | `ctx.term.mermaid` (`render`), the `mermaid` fence hook in `ctx.term.markdown` |
 | 3 | `diff` | `ctx.term.diff` (`render` card and unified, `render_patch` split) |
 | 4 | `table` | `ctx.term.table` (wrap on/off, shrink) |
-| 5 | `chrome` | `ctx.term.chrome` (`box`, `card`, `progress`, `spinner`, `tabs`, `status_line`, `chip_row`, `centered_pill`), `layout.modal_layers`, `canvas.compose` |
+| 5 | `chrome` | `ctx.term.chrome` (`box`, `card`, `progress`, `spinner`, `tabs`, `status_line`, `chip_row`, `centered_pill`), `layout.modal`, `canvas.compose` |
 | 6 | `numbers` | `ctx.term.formatting`, `chrome.sparkline`, `chrome.digits`, `ctx.term.table` |
 | 7 | `menu` | `ctx.term.menu` |
 | 8 | `genui` | `ctx.term.genui` |
 | 9 | `graphics` | `ctx.term.graphics` (blocks, png) |
 | 10 | `files` | `chrome.Tree`, `chrome.box`, `layout.split` |
-| 11 | `stream` | `chrome.Log`, `chrome.sparkline`, `chrome.digits`, `layout.split`, `layout.modal_layers` + `canvas.compose` |
+| 11 | `stream` | `chrome.Log`, `chrome.sparkline`, `chrome.digits`, `layout.split`, `layout.modal` + `canvas.compose` |
 | -- | the frame | `chrome.tabs` strip, `chrome.status_line` header and footer |
 
 ## Frames
@@ -296,7 +296,7 @@ columns shrink in proportion, cells wrap · 1-9 0 / n p panes · q quits        
 
 `ctx.term.chrome`: `box`, `card`, `progress`, `spinner`, `tabs`,
 `status_line`, `chip_row` and `centered_pill`. The card is floated over the
-body with `ctx.term.layout.modal_layers` and `ctx.term.canvas.compose` instead of
+body with `ctx.term.layout.modal` and `ctx.term.canvas.compose` instead of
 splicing rows, and the spinner advances on the host's clock.
 
 ```text
@@ -313,7 +313,7 @@ ctx.term gallery                                               100x40 · alterna
                                                         │ outline    card    split                 │
 ╭─ chrome.card ────────────────────────────── inset ─╮  ╰──────────────────────────────────────────╯
 │                                                    │                                              
-│ 1,565 tests green in packages/term                 │  — layout.modal_layers → canvas.compose      
+│ 1,565 tests green in packages/term                 │  — layout.modal → canvas.compose      
 │ card() adds room box() leaves out                  │  ············································
 │                                                    │  ··╭─ canvas.compose ───────────────╮········
 ╰─ one blank row each edge ──────────────────────────╯  ··│                                │········

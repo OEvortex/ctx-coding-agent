@@ -95,7 +95,7 @@ decoder.feed(b"\x1b[<64;10;5M")  # ['mouse:wheelup:10:5']
 Layout, widgets, and renderers need no terminal:
 
 ```python
-term.layout.flex_row([2, term.layout.Item(2, grow=1)], 10, gap=1)
+term.layout.row([2, term.layout.Item(2, grow=1)], 10, gap=1)
 # [Rect(x=0, y=0, width=2, height=1), Rect(x=3, y=0, width=7, height=1)]
 
 picker = term.menu.Picker("Models", [term.menu.Option("model-a"), term.menu.Option("model-b")])

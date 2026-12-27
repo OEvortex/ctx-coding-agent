@@ -122,11 +122,11 @@ the tag regex has no `=` arm.
 ## `layout` — flex and grid in cells
 
 Geometry only. You get `Rect`s, you paint into them yourself. `layout.py:28`
-exports `Item`, `Rect`, `flex`, `flex_column`, `flex_row`, `grid`,
+exports `Item`, `Rect`, `flex`, `column`, `row`, `grid`,
 `grid_tracks`.
 
 ```python
-layout.flex_row([2, layout.Item(2, grow=1)], 10, gap=1)
+layout.row([2, layout.Item(2, grow=1)], 10, gap=1)
 # [Rect(x=0, y=0, width=2, height=1), Rect(x=3, y=0, width=7, height=1)]
 layout.grid_tracks("10ch 1fr 2fr", 40)  # [10, 10, 20]
 ```
@@ -144,7 +144,7 @@ sides, clamped at 0.
 | `grow` | `0.0` | Free space shared in this proportion. |
 | `shrink` | `1.0` | Shrink weight is `shrink × base size`. |
 | `basis` | `None` | Flex base; `None` means width (row) or height (column). |
-| `min_width` | `0` | Floor on the **main axis, both directions**. In a column it floors the height — `flex_column([Item(height=1, min_width=3), Item(height=5)], 10, height=4)` gives the first item height 3. |
+| `min_width` | `0` | Floor on the **main axis, both directions**. In a column it floors the height — `column([Item(height=1, min_width=3), Item(height=5)], 10, height=4)` gives the first item height 3. |
 | `max_width` | `None` | Horizontal only. Column heights are unbounded. |
 | `order` | `0` | Placement order. Rects still come back in input order. |
 | `col_start`, `col_end`, `row_start`, `row_end` | `None` | 1-based grid lines. Span is `end − start` when both set. |
@@ -153,26 +153,26 @@ sides, clamped at 0.
 Plain ints work anywhere an `Item` does, and convert to
 `Item(width=int, height=1)`. In a row that's the item's width. In a
 column it's the cross-axis width (invisible under the default `stretch`)
-with height 1 — `flex_column([2, 3], 10, gap=1)` gives two height-1
+with height 1 — `column([2, 3], 10, gap=1)` gives two height-1
 full-width rects. Use `Item(height=…)` for columns.
 
 ### Flex
 
 ```python
-flex_row(items, width, *, gap=0, row_gap=None, justify="flex-start",
+row(items, width, *, gap=0, row_gap=None, justify="flex-start",
          align="stretch", wrap=False) -> list[Rect]
-flex_column(items, width, *, height=None, gap=0, justify="flex-start",
+column(items, width, *, height=None, gap=0, justify="flex-start",
             align="stretch") -> list[Rect]
 flex(items, width, height=None, *, direction="row", gap=0, row_gap=None,
      column_gap=None, justify="flex-start", align="stretch", wrap=False) -> list[Rect]
 ```
 
-- `flex_row`: left to right in `width`. `wrap=True` sends overflowing
+- `row`: left to right in `width`. `wrap=True` sends overflowing
   items (measured at basis size, before grow/shrink) to a new line,
   `row_gap` rows apart (`row_gap=None` → use `gap`). Line height is the
   tallest item on it; `stretch` (the default `align`) makes every item
   that tall.
-- `flex_column`: top to bottom, `width` wide. `height=None` → exactly as
+- `column`: top to bottom, `width` wide. `height=None` → exactly as
   tall as the items plus gaps. `align` is horizontal here.
 - `flex`: `direction` is `row`, `row-reverse`, `column`, or
   `column-reverse`. Anything else raises `ValueError`. Reversals return
@@ -264,7 +264,7 @@ the 10 left over; below that there is nothing to share, the fixed track is
 clipped to the window, and every track still starts inside the frame. No
 width ever sums past 80/40/20/1.
 
-### `modal_layers(base, modal, *, cols=None, rows=None, x=None, y=None, width=None, height=None, opaque=True) -> list[Layer]` (`layout.py:833`)
+### `modal(base, modal, *, cols=None, rows=None, x=None, y=None, width=None, height=None, opaque=True) -> list[Layer]` (`layout.py:833`)
 
 The `canvas.compose` input for a modal over a full-screen base: the base as a
 layer at `0,0` the size of the frame, the modal centred on it (anchored to
@@ -287,7 +287,7 @@ modal = [
     "│  [y] yes   [n] no  │",
     "╰────────────────────╯",
 ]
-print("\n".join(canvas.compose(layout.modal_layers(base, modal))))
+print("\n".join(canvas.compose(layout.modal(base, modal))))
 ```
 
 ```text

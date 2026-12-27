@@ -13,7 +13,7 @@ tool output.
 
 The frame itself is built from the library it shows: the tab strip is
 ``chrome.tabs``, a pane with columns is laid out by ``layout.split``, and the
-chrome pane floats a card over a body with ``layout.modal_layers`` and
+chrome pane floats a card over a body with ``layout.modal`` and
 ``canvas.compose`` rather than splicing rows.
 
     uv run python packages/term/examples/gallery.py
@@ -600,7 +600,7 @@ class Gallery:
                 self._caption("style='box' adds a frame"),
                 *chrome.tabs(["outline", "card", "split"], 0, width, style="box"),
                 "",
-                self._caption("layout.modal_layers → canvas.compose"),
+                self._caption("layout.modal → canvas.compose"),
             ]
             base = [f"{t.dim_style}{'·' * max(1, width)}{ansi.RESET}" for _ in range(5)]
             modal = chrome.card(
@@ -608,7 +608,7 @@ class Gallery:
                 max(12, min(width - 6, 34)),
                 title="canvas.compose",
             )
-            layers = layout.modal_layers(base, modal, x=2, y=1)
+            layers = layout.modal(base, modal, x=2, y=1)
             rows += canvas.compose(layers, width, len(base))
             rows += [
                 "",
@@ -729,7 +729,7 @@ class Gallery:
         badge = chrome.box(
             [f"{t.tag_style}⏸ frozen{ansi.RESET}", "PgDn to follow"], 16, title="follow"
         )
-        layers = layout.modal_layers(rows, badge, x=max(0, cols - 18), y=1)
+        layers = layout.modal(rows, badge, x=max(0, cols - 18), y=1)
         return canvas.compose(layers, cols, len(rows))
 
     def log_view(self) -> chrome.Log:

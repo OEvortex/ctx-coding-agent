@@ -520,7 +520,7 @@ class HTMLView:
                         shrink=record.style.flex_shrink,
                     )
                 )
-            rects = layout.flex_column(
+            rects = layout.column(
                 items,
                 width,
                 gap=container.row_gap,
@@ -564,7 +564,7 @@ class HTMLView:
         # degenerate case wraps instead of overflowing the caller's width.
         min_total = sum(max(1, record.style.min_width or 1) for record in seq)
         min_total += max(0, len(seq) - 1) * (container.col_gap or 0)
-        rects = layout.flex_row(
+        rects = layout.row(
             items,
             width,
             gap=container.col_gap,

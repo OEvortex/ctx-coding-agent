@@ -28,11 +28,11 @@ it. Conventions used on those pages:
 | `ctx.term.cache` | [painting.md](painting.md#cache-cachepy) | `generation`, `bump_generation`, `Revisioned` |
 | `ctx.term.theme` | [painting.md](painting.md#theme) | `Theme`, `SyntaxPalette`, `SwarmPalette`, `VX_DARK`, `VX_LIGHT`, `current`, `style`, `apply_theme`, `apply_named`, `resolve_theme`, `list_themes`, `set_theme_source`, `make_theme`, `color_enabled`, `reduced_motion` |
 | `ctx.term.ansi` | [text-and-layout.md](text-and-layout.md) | `RESET`…`TAB_CELLS`, `style`, `dim`, `tag`, `strip_ansi`, `sanitize_text`, `sanitize_line`, `char_width`, `width`, `set_ambiguous`, `ambiguous`, `ambiguous_pinned`, `clip`, `clip_ellipsis`, `truncate_start`, `center`, `pad`, `repeat`, `fit_widths`, `wrap`, `hard_wrap`, `wrap_cached`, `hard_wrap_cached`, `mark_matches`, `osc8`, `link_at`, `markup_to_ansi`, `fg`, `bg`, `truecolor` |
-| `ctx.term.layout` | [text-and-layout.md](text-and-layout.md#layout--flex-and-grid-in-cells) | `Rect`, `Item`, `flex_row`, `flex_column`, `flex`, `grid`, `grid_tracks`, `measure`, `split`, `modal_layers` |
+| `ctx.term.layout` | [text-and-layout.md](text-and-layout.md#layout--flex-and-grid-in-cells) | `Rect`, `Item`, `row`, `column`, `flex`, `grid`, `grid_tracks`, `measure`, `split`, `modal` |
 | `ctx.term.fuzzy` | [text-and-layout.md](text-and-layout.md#fuzzy-fuzzypy) | `fuzzy_match`, `fuzzy_filter`, `NO_MATCH` |
 | `ctx.term.formatting` | [text-and-layout.md](text-and-layout.md#formatting-formattingpy) | `format_tokens`, `plain_line`, `duration`, `bytes`, `percent`, `relative_time`, `ordinal`, `plural`, `count`, `shorten_path`, `truncate_words` |
 | `ctx.term.composer` | [widgets.md](widgets.md) | `PROMPT`, `CONTINUATION`, `INDENT`, `wrap_input`, `caret_visual`, `caret_window`, `clamp_scroll`, `render_rows`, `prompt_row`, `Composer`, `Scroll` |
-| `ctx.term.menu` | [menu.md](menu.md) | `MENU_MAX_ROWS`, `MENU_LABEL_GAP`, `MENU_MIN_DESCRIPTION`, `MIN_LABEL`, `window`, `header`, `column_widths`, `list_rows`, `rows`, `hint`, `Option`, `Picker`, `PickerResult`, `picker` |
+| `ctx.term.menu` | [menu.md](menu.md) | `MENU_MAX_ROWS`, `MENU_LABEL_GAP`, `MENU_MIN_DESCRIPTION`, `MIN_LABEL`, `window`, `header`, `column_widths`, `list_rows`, `rows`, `hint`, `Option`, `Picker`, `Result`, `picker` |
 | `ctx.term.viewport` | [widgets.md](widgets.md#viewport--block-transcript-viewportpy) | `Block`, `Fold`, `Spacing`, `Pinned`, `MakeFold`, `Viewport`, `Selection`, `Scroll` |
 | `ctx.term.chrome` | [chrome.md](chrome.md) | `rule`, `status_line`, `centered_pill`, `chip_row`, `input_block`, `frame`, `box`, `card`, `progress`, `spinner`, `SPINNER`, `tabs`, `Tree`, `Log`, `sparkline`, `digits` |
 | `ctx.term.table` | [table.md](table.md) | `render`, `STYLES` |

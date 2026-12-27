@@ -4,74 +4,63 @@ from __future__ import annotations
 
 import pytest
 from ctx.term import canvas
-from ctx.term.layout import (
-    Item,
-    Rect,
-    flex,
-    flex_column,
-    flex_row,
-    grid,
-    grid_tracks,
-    measure,
-    modal_layers,
-    split,
-)
+from ctx.term.layout import Item, Rect, column, flex, grid, grid_tracks, measure, modal, row, split
 
 
 class TestFlexRow:
     def test_ints_are_widths(self):
-        assert flex_row([2, 3], 10, gap=1) == [Rect(0, 0, 2, 1), Rect(3, 0, 3, 1)]
+        assert row([2, 3], 10, gap=1) == [Rect(0, 0, 2, 1), Rect(3, 0, 3, 1)]
 
     def test_grow_absorbs_leftover(self):
-        rects = flex_row([Item(2, 1), Item(2, 1, grow=1)], 10, gap=1)
+        rects = row([Item(2, 1), Item(2, 1, grow=1)], 10, gap=1)
         assert rects == [Rect(0, 0, 2, 1), Rect(3, 0, 7, 1)]
 
     def test_grow_respects_max_width(self):
-        rects = flex_row([Item(2, 1, grow=1, max_width=4), Item(2, 1)], 10)
+        rects = row([Item(2, 1, grow=1, max_width=4), Item(2, 1)], 10)
         assert rects[0].width == 4
         assert rects[1].width == 2
 
     def test_shrink_is_weighted_and_floored(self):
-        rects = flex_row([Item(8, 1), Item(8, 1, min_width=6)], 10)
+        rects = row([Item(8, 1), Item(8, 1, min_width=6)], 10)
         assert [r.width for r in rects] == [4, 6]
         assert rects[1].x == 4
 
     def test_justify_modes(self):
         items = [2, 2, 2]
-        assert [r.x for r in flex_row(items, 10)] == [0, 2, 4]
-        assert [r.x for r in flex_row(items, 10, justify="flex-end")] == [4, 6, 8]
-        assert [r.x for r in flex_row(items, 10, justify="center")] == [2, 4, 6]
-        assert [r.x for r in flex_row(items, 10, justify="space-between")] == [0, 4, 8]
-        assert [r.x for r in flex_row(items, 10, justify="space-evenly")] == [1, 4, 7]
+        assert [r.x for r in row(items, 10)] == [0, 2, 4]
+        assert [r.x for r in row(items, 10, justify="flex-end")] == [4, 6, 8]
+        assert [r.x for r in row(items, 10, justify="center")] == [2, 4, 6]
+        assert [r.x for r in row(items, 10, justify="space-between")] == [0, 4, 8]
+        assert [r.x for r in row(items, 10, justify="space-evenly")] == [1, 4, 7]
 
     def test_wrap_lines_and_row_gap(self):
-        rects = flex_row([4, 4, 4], 10, gap=1, wrap=True)
+        rects = row([4, 4, 4], 10, gap=1, wrap=True)
         assert rects == [Rect(0, 0, 4, 1), Rect(5, 0, 4, 1), Rect(0, 2, 4, 1)]
 
     def test_align_within_line(self):
-        rects = flex_row([Item(2, 1), Item(2, 3)], 10, align="flex-end")
+        rects = row([Item(2, 1), Item(2, 3)], 10, align="flex-end")
         assert (rects[0].y, rects[0].height) == (2, 1)
         assert (rects[1].y, rects[1].height) == (0, 3)
-        stretched = flex_row([Item(2, 1), Item(2, 3)], 10)
+        stretched = row([Item(2, 1), Item(2, 3)], 10)
         assert stretched[0].height == 3
 
     def test_order_places_but_returns_input_order(self):
-        rects = flex_row([Item(2, 1, order=2), Item(3, 1, order=1)], 10)
+        rects = row([Item(2, 1, order=2), Item(3, 1, order=1)], 10)
         assert rects[0].x == 3 and rects[1].x == 0
 
     def test_empty(self):
-        assert flex_row([], 10) == []
+        assert row([], 10) == []
 
 
 class TestFlexColumn:
     def test_stacks_with_gap(self):
-        assert flex_column([Item(3, 1), Item(5, 2)], 10, gap=1) == [
+        assert column([Item(3, 1), Item(5, 2)], 10, gap=1) == [
             Rect(0, 0, 10, 1),
             Rect(0, 2, 10, 2),
         ]
 
     def test_fixed_height_justify_and_align(self):
-        rects = flex_column(
+        rects = column(
             [Item(2, 1), Item(4, 1)], 10, height=10, gap=1, justify="flex-end", align="center"
         )
         assert [r.y for r in rects] == [7, 9]
@@ -204,7 +193,7 @@ class TestSplit:
 class TestOverlay:
     def test_a_modal_is_centred(self):
         base = ["x" * 20 for _ in range(6)]
-        layers = modal_layers(base, ["┌──┐", "│ok│", "└──┘"])
+        layers = modal(base, ["┌──┐", "│ok│", "└──┘"])
         frame = canvas.compose(layers)
         assert [rect for rect in (layer.y for layer in layers)] == [0, 1]
         assert frame[0] == "x" * 20
@@ -213,14 +202,14 @@ class TestOverlay:
         assert frame[5] == "x" * 20
 
     def test_placement_can_be_given(self):
-        layers = modal_layers(["a" * 10], ["[]"], x=0, y=0)
+        layers = modal(["a" * 10], ["[]"], x=0, y=0)
         assert canvas.compose(layers) == ["[]aaaaaaaa"]
 
     def test_a_modal_bigger_than_the_base_keeps_its_top_left(self):
-        layers = modal_layers(["ab"], ["@@@@@@", "@@@@@@"], cols=4, rows=1)
+        layers = modal(["ab"], ["@@@@@@", "@@@@@@"], cols=4, rows=1)
         assert canvas.compose(layers, 4, 1) == ["@@@@"]
         assert (layers[1].x, layers[1].y) == (0, 0)
 
     def test_a_transparent_overlay_leaves_the_base_visible(self):
-        layers = modal_layers(["abcdefgh"], ["  ──  "], opaque=False)
+        layers = modal(["abcdefgh"], ["  ──  "], opaque=False)
         assert canvas.compose(layers) == ["abc──fgh"]

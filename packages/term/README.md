@@ -113,7 +113,7 @@ from ctx.term import html, layout, menu
 
 rows = html.render("<p>Hello <b>world</b></p>", 80)
 
-rects = layout.flex_row([2, layout.Item(2, grow=1)], 10, gap=1)
+rects = layout.row([2, layout.Item(2, grow=1)], 10, gap=1)
 # [Rect(x=0, y=0, width=2, height=1), Rect(x=3, y=0, width=7, height=1)]
 
 picker = menu.Picker("Models", [menu.Option("model-a"), menu.Option("model-b")])

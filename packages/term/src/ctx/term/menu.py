@@ -23,7 +23,7 @@ from ctx.term import theme as _theme
 from ctx.term.mouse import MouseEvent, MouseRouter, parse_mouse
 
 
-class PickerResult(StrEnum):
+class Result(StrEnum):
     """What a key or mouse event did to a picker."""
 
     MOVED = "moved"
@@ -891,39 +891,39 @@ class Picker:
 
     # -- input -------------------------------------------------------------
 
-    def key(self, key: str) -> PickerResult | None:
+    def key(self, key: str) -> Result | None:
         if key in ("esc", "ctrl+c"):
             self.close()
-            return PickerResult.CLOSE
+            return Result.CLOSE
         if key == "up":
-            return PickerResult.MOVED if self.move(-1) else None
+            return Result.MOVED if self.move(-1) else None
         if key == "down":
-            return PickerResult.MOVED if self.move(1) else None
+            return Result.MOVED if self.move(1) else None
         if key in ("enter", "right"):
             option = self.current()
             if option is None or option.disabled:
                 return None
             if self.multi:
                 self.toggle()
-                return PickerResult.TOGGLE
-            return PickerResult.CHOOSE if self.choose() is not None else None
+                return Result.TOGGLE
+            return Result.CHOOSE if self.choose() is not None else None
         if self.multi and key == " ":
             option = self.current()
             if option is None or option.disabled:
                 return None
             self.toggle()
-            return PickerResult.TOGGLE
+            return Result.TOGGLE
         if key == "backspace" and self.filterable:
             self.set_query(self._menu.query[:-1])
-            return PickerResult.FILTER
+            return Result.FILTER
         if len(key) == 1 and ord(key) >= 32 and self.filterable:
             self.set_query(self._menu.query + key)
-            return PickerResult.FILTER
+            return Result.FILTER
         return None
 
     def handle_mouse(
         self, event: MouseEvent | str, *, origin_row: int = 0, origin_col: int = 0
-    ) -> PickerResult | None:
+    ) -> Result | None:
         before = self._menu.selected
         result = self._menu.handle_mouse(event, origin_row=origin_row, origin_col=origin_col)
         if result is None:
@@ -934,18 +934,18 @@ class Picker:
             return None
         if result == "moved":
             self._notify_move()
-            return PickerResult.MOVED
+            return Result.MOVED
         if result == "toggle":
             if option.handler is not None:
                 option.handler(option)
             if self._on_select is not None:
                 self._on_select(option)
-            return PickerResult.TOGGLE
+            return Result.TOGGLE
         if result == "choose":
-            return PickerResult.CHOOSE if self.choose() is not None else None
+            return Result.CHOOSE if self.choose() is not None else None
         return None
 
-    def mouse(self, event: MouseEvent | str) -> PickerResult | None:
+    def mouse(self, event: MouseEvent | str) -> Result | None:
         return self.handle_mouse(event, origin_row=self._origin[0], origin_col=self._origin[1])
 
     # -- painting ----------------------------------------------------------

@@ -7,7 +7,7 @@ the rectangle it was given, e.g. with :mod:`ctx.term.canvas`.
 Sizes are terminal cells. An item is an :class:`Item` (plain ints are accepted
 wherever an item is: their main-axis size for flex, their width for grid):
 
->>> flex_row([Item(2), Item(2, grow=1)], 10, gap=1)  # doctest: +SKIP
+>>> row([Item(2), Item(2, grow=1)], 10, gap=1)  # doctest: +SKIP
 [Rect(x=0, y=0, width=2, height=1), Rect(x=3, y=0, width=7, height=1)]
 
 Flex distribution follows CSS closely enough for a terminal: basis grows or
@@ -40,13 +40,13 @@ __all__ = [
     "Justify",
     "Rect",
     "Track",
+    "column",
     "flex",
-    "flex_column",
-    "flex_row",
     "grid",
     "grid_tracks",
     "measure",
-    "modal_layers",
+    "modal",
+    "row",
     "split",
 ]
 
@@ -308,7 +308,7 @@ def _align_offset(align: str, line_cross: int, cross: int) -> int:
 # -- flex ---------------------------------------------------------------------
 
 
-def flex_row(
+def row(
     items: Sequence[Item | int],
     width: int,
     *,
@@ -364,7 +364,7 @@ def flex_row(
     return rects
 
 
-def flex_column(
+def column(
     items: Sequence[Item | int],
     width: int,
     *,
@@ -423,15 +423,13 @@ def flex(
     seq = list(items)
     if d in ("row", "row-reverse"):
         ordered = list(reversed(seq)) if d == "row-reverse" else seq
-        rects = flex_row(
+        rects = row(
             ordered, width, gap=col_gap, row_gap=row_gap_v, justify=justify, align=align, wrap=wrap
         )
         return list(reversed(rects)) if d == "row-reverse" else rects
     if d in ("column", "column-reverse"):
         ordered = list(reversed(seq)) if d == "column-reverse" else seq
-        rects = flex_column(
-            ordered, width, height=height, gap=row_gap_v, justify=justify, align=align
-        )
+        rects = column(ordered, width, height=height, gap=row_gap_v, justify=justify, align=align)
         return list(reversed(rects)) if d == "column-reverse" else rects
     raise ValueError(f"unknown flex direction: {direction!r}")
 
@@ -857,7 +855,7 @@ def split(
     return out
 
 
-def modal_layers(
+def modal(
     base: Sequence[str],
     modal: Sequence[str],
     *,
@@ -877,7 +875,7 @@ def modal_layers(
     to place it yourself. ``width``/``height`` default to the modal's natural
     size, :func:`measure` of its widest row and its row count.
 
-    >>> layers = modal_layers(["background"], ["┌──┐", "│ok│", "└──┘"])
+    >>> layers = modal(["background"], ["┌──┐", "│ok│", "└──┘"])
     >>> len(canvas.compose(layers)), len(canvas.compose(layers)[0])
     (3, 10)
     """
