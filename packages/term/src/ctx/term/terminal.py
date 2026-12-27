@@ -26,6 +26,8 @@ import unicodedata
 from collections.abc import Sequence
 from typing import Any, NamedTuple, Protocol
 
+from ctx.term.escapes import Escape
+
 try:
     import termios
     import tty
@@ -38,39 +40,39 @@ except ImportError:  # non-POSIX (e.g. Windows): the TUI cannot run
 #: scroll the transcript, and shift+drag remains the terminal's own
 #: drag-select escape hatch. ``1002`` is kept as the drag fallback for
 #: terminals that ignore the newer modes; unknown private modes are ignored.
-_MOUSE_ON = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h"
-_MOUSE_OFF = "\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l"
+_MOUSE_ON = Escape.MOUSE_ON
+_MOUSE_OFF = Escape.MOUSE_OFF
 #: SGR pixel coordinates (opt-in, needs the cell pixel size to convert back).
-_MOUSE_PIXELS_ON = "\x1b[?1016h"
-_MOUSE_PIXELS_OFF = "\x1b[?1016l"
+_MOUSE_PIXELS_ON = Escape.MOUSE_PIXELS_ON
+_MOUSE_PIXELS_OFF = Escape.MOUSE_PIXELS_OFF
 
 #: Autowrap off for the session: every frame writes rows padded to the full
 #: width, and on a terminal with wrapping still on, the last cell of such a row
 #: leaves the cursor in the pending-wrap state. A GPU-rendered terminal that
 #: resolves that state by scrolling turns a repaint into a scroll.
-_NO_WRAP_OFF = "\x1b[?7l"
-_NO_WRAP_ON = "\x1b[?7h"
+_NO_WRAP_OFF = Escape.WRAP_OFF
+_NO_WRAP_ON = Escape.WRAP_ON
 
 #: The individual pieces the enter/exit sequences are built from, so a host
 #: can ask for any subset (see the ``Terminal`` options).
-_SCREEN_ON = "\x1b[?1049h"
-_SCREEN_OFF = "\x1b[?1049l"
-_CURSOR_HIDE = "\x1b[?25l"
-_CURSOR_SHOW = "\x1b[?25h"
-_PASTE_ON = "\x1b[?2004h"
-_PASTE_OFF = "\x1b[?2004l"
+_SCREEN_ON = Escape.ALT_SCREEN_ON
+_SCREEN_OFF = Escape.ALT_SCREEN_OFF
+_CURSOR_HIDE = Escape.CURSOR_HIDE
+_CURSOR_SHOW = Escape.CURSOR_SHOW
+_PASTE_ON = Escape.PASTE_ON
+_PASTE_OFF = Escape.PASTE_OFF
 #: Focus reports: ``ESC [ I`` in, ``ESC [ O`` out. Emitted only on request;
 #: decoding them stays in ``keys.py``.
-_FOCUS_ON = "\x1b[?1004h"
-_FOCUS_OFF = "\x1b[?1004l"
+_FOCUS_ON = Escape.FOCUS_ON
+_FOCUS_OFF = Escape.FOCUS_OFF
 
 #: Kitty keyboard protocol: push the enhancement flags on enter, pop them on
 #: exit. The flags are disambiguate (1), report event types (2), report
 #: alternate keys (4), report all keys (8), report associated text (16); a
 #: terminal ignores bits it does not implement.
 _KEYBOARD_FLAGS = 1 | 2 | 4 | 8 | 16
-_KEYBOARD_PUSH = "\x1b[>{}u"
-_KEYBOARD_POP = "\x1b[<u"
+_KEYBOARD_PUSH = Escape.KEYBOARD_PUSH
+_KEYBOARD_POP = Escape.KEYBOARD_POP
 #: ``TERM`` substrings and ``TERM_PROGRAM`` values that implement the protocol.
 _KEYBOARD_TERMS = ("kitty", "wezterm", "foot", "ghostty", "alacritty", "contour", "rio")
 _KEYBOARD_PROGRAMS = frozenset({"kitty", "wezterm", "ghostty", "iterm.app", "rio", "warp"})
@@ -81,18 +83,18 @@ _ALTERNATE_SCREEN_OFF = _MOUSE_OFF + _PASTE_OFF + _CURSOR_SHOW + _NO_WRAP_ON + _
 
 #: Window/tab title (OSC 0). An empty title is the documented "back to the
 #: default", which is what exit writes.
-_TITLE_SET = "\x1b]0;{}\x07"
-_TITLE_CLEAR = "\x1b]0;\x07"
+_TITLE_SET = Escape.TITLE_SET
+_TITLE_CLEAR = Escape.TITLE_CLEAR
 #: Taskbar/tab progress (OSC 9;4, the ConEmu extension Windows Terminal, VTE,
 #: kitty and WezTerm adopted). State 1 is a normal determinate bar, state 0
 #: hides it again.
-_OSC_PROGRESS_SET = "\x1b]9;4;1;{}\x07"
-_OSC_PROGRESS_CLEAR = "\x1b]9;4;0\x07"
+_OSC_PROGRESS_SET = Escape.PROGRESS_SET
+_OSC_PROGRESS_CLEAR = Escape.PROGRESS_CLEAR
 #: Desktop notification: OSC 9 takes one line (iTerm2, kitty, WezTerm,
 #: Windows Terminal, ConEmu); OSC 777 takes ``notify;<title>;<body>``
 #: (rxvt-unicode, foot).
-_NOTIFY_OSC9 = "\x1b]9;{}\x07"
-_NOTIFY_OSC777 = "\x1b]777;notify;{};{}\x07"
+_NOTIFY_OSC9 = Escape.NOTIFY_OSC9
+_NOTIFY_OSC777 = Escape.NOTIFY_OSC777
 
 #: Terminals that do not interpret OSC 0 as a window title: they would print
 #: or ignore the bytes, so :meth:`Terminal.set_title` stays silent there.
@@ -109,8 +111,8 @@ _NOTIFY_OSC777_TERMS = ("rxvt", "foot")
 _VTE_PROGRESS_VERSION = 6800
 #: Kitty pointer-shape protocol (OSC 22). Best effort: terminals that do not
 #: implement it ignore the sequence, and terminals that do get a real pointer.
-_POINTER_SET = "\x1b]22;{}\x07"
-_POINTER_RESET = "\x1b]22;default\x07"
+_POINTER_SET = Escape.POINTER_SET
+_POINTER_RESET = Escape.POINTER_RESET
 _POINTER_TERMS = ("kitty", "wezterm", "ghostty", "foot", "contour")
 _POINTER_PROGRAMS = frozenset({"kitty", "wezterm", "ghostty"})
 _POINTER_SHAPES = frozenset(
@@ -150,14 +152,14 @@ _POINTER_SHAPES = frozenset(
     }
 )
 #: Cell pixel size Query: ``CSI 16 t``; the reply is ``CSI 6 ; h ; w t``.
-_CELL_SIZE_QUERY = "\x1b[16t"
+_CELL_SIZE_QUERY = Escape.CELL_SIZE_QUERY
 _CELL_SIZE_RE = re.compile(rb"\x1b\[6;(\d+);(\d+)t")
 #: Unicode categories dropped from a label before it goes into an escape:
 #: controls (a BEL would end the OSC early), surrogates, line/paragraph breaks.
 _CONTROL_CATEGORIES = frozenset({"Cc", "Cs", "Zl", "Zp"})
 
 #: Device Status Report: the terminal answers with its cursor position.
-_CPR_QUERY = "\x1b[6n"
+_CPR_QUERY = Escape.CPR_QUERY
 #: ``ESC [ row ; col R`` (DECXCPR may repeat the ``?`` prefix).
 _CPR_RE = re.compile(rb"\x1b\[\??(\d+);(\d+)R")
 #: The glyph the probe measures. Ambiguous-width is exactly what makes it 1 or 2.
@@ -774,7 +776,7 @@ class Terminal:
         parts.append(self._keyboard_push())
         if self.alternate_screen:
             parts.append(_NO_WRAP_OFF)
-            parts.append("\x1b[2J\x1b[H")
+            parts.append(Escape.CLEAR_AND_HOME)
         return "".join(parts)
 
     def _keyboard_push(self) -> str:
@@ -954,7 +956,7 @@ class Terminal:
             text = ansi.clip(row, width) if width > 0 else ""
             out.append("\r" + (text if escapes else ansi.strip_ansi(text)) + "\r\n")
         if escapes:
-            out.append("\x1b[0m")
+            out.append(Escape.RESET)
         self.write("".join(out))
         return True
 

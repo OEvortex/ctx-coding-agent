@@ -12,14 +12,15 @@ import unicodedata
 from functools import lru_cache
 
 from ctx.term import theme as _theme
+from ctx.term.escapes import Escape
 
-RESET = "\x1b[0m"
-BOLD = "\x1b[1m"
-DIM_OFF = "\x1b[22m"
-ITALIC = "\x1b[3m"
-ITALIC_OFF = "\x1b[23m"
-UNDERLINE = "\x1b[4m"
-UNDERLINE_OFF = "\x1b[24m"
+RESET = Escape.RESET
+BOLD = Escape.BOLD
+DIM_OFF = Escape.DIM_OFF
+ITALIC = Escape.ITALIC
+ITALIC_OFF = Escape.ITALIC_OFF
+UNDERLINE = Escape.UNDERLINE
+UNDERLINE_OFF = Escape.UNDERLINE_OFF
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]")
 _OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
@@ -96,10 +97,10 @@ def fg(color: str, *, bold: bool = False) -> str:
     rgb = _rgb(color)
     if rgb is None:
         return BOLD if bold else ""
-    prefix = "\x1b[1;" if bold else "\x1b["
+    mode = "1;" if bold else ""
     if truecolor():
-        return f"{prefix}38;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
-    return f"{prefix}38;5;{_xterm256(*rgb)}m"
+        return Escape.SGR.format(f"{mode}38;2;{rgb[0]};{rgb[1]};{rgb[2]}")
+    return Escape.SGR.format(f"{mode}38;5;{_xterm256(*rgb)}")
 
 
 def bg(color: str) -> str:
@@ -108,15 +109,15 @@ def bg(color: str) -> str:
     if rgb is None:
         return ""
     if truecolor():
-        return f"\x1b[48;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
-    return f"\x1b[48;5;{_xterm256(*rgb)}m"
+        return Escape.BG_TRUE.format(*rgb)
+    return Escape.BG_256.format(_xterm256(*rgb))
 
 
 # -- widths ------------------------------------------------------------------
 
 
 def strip_ansi(text: str) -> str:
-    if "\x1b" not in text:
+    if Escape.ESC not in text:
         return text
     return _strip_ansi_cached(text)
 
@@ -146,7 +147,7 @@ def sanitize_text(text: str) -> str:
     :func:`sanitize_line` instead when the result must be exactly one row.
     Text without a control character or ``ESC`` is returned unchanged.
     """
-    if "\x1b" not in text:
+    if Escape.ESC not in text:
         # No escapes to weigh: clean text is returned as it is, and a string
         # with a control character is scrubbed by one table-driven pass.
         return text if text.isprintable() else text.translate(_CONTROL_TABLE)
@@ -157,7 +158,7 @@ def sanitize_text(text: str) -> str:
         # Everything up to the next escape is copied at C speed: a styled row
         # is mostly text between a handful of sequences, and walking it one
         # character at a time was most of this function's cost.
-        end = text.find("\x1b", i)
+        end = text.find(Escape.ESC, i)
         if end < 0:
             end = n
         if end > i:
@@ -166,7 +167,7 @@ def sanitize_text(text: str) -> str:
         i = end
         if i >= n:
             break
-        if text.startswith("\x1b]", i):
+        if text.startswith(Escape.OSC, i):
             # Only ``ESC ]`` opens an OSC string; testing the second byte
             # first keeps the common SGR row off the slower of the two
             # regexes.
@@ -339,7 +340,7 @@ def width(text: str) -> int:
         # (which is what makes it printable), so one cell per character. Its
         # answer cannot depend on the width policy either.
         return len(text)
-    plain = text if "\x1b" not in text else strip_ansi(text)
+    plain = text if Escape.ESC not in text else strip_ansi(text)
     if plain.isascii() and plain.isprintable() and "\t" not in plain:
         return len(plain)
     total = 0
@@ -403,7 +404,7 @@ def clip(text: str, limit: int) -> str:
 @lru_cache(maxsize=8192)
 def _clip_cached(text: str, limit: int) -> str:
     """``clip`` memoized: a streamed table or diff clips the same cells again."""
-    if "\x1b" not in text and "\t" not in text and text.isascii() and text.isprintable():
+    if Escape.ESC not in text and "\t" not in text and text.isascii() and text.isprintable():
         return text if len(text) <= limit else text[:limit]
     if width(text) <= limit:
         # A row that already fits -- the common case when painting -- costs one
@@ -419,7 +420,7 @@ def _clip_cached(text: str, limit: int) -> str:
     n = len(text)
     while i < n:
         ch = text[i]
-        if ch == "\x1b":
+        if ch == Escape.ESC:
             m = _OSC_RE.match(text, i)
             if m:
                 seq = m.group(0)
@@ -458,7 +459,7 @@ def _clip_cached(text: str, limit: int) -> str:
         i += 1
     result = "".join(out)
     if in_link:
-        result += "\x1b]8;;\x1b\\"
+        result += Escape.HYPERLINK_CLOSE
     if styled:
         result += RESET
     return result
@@ -543,7 +544,7 @@ def _suffix_cells(text: str, cells: int) -> str:
     n = len(text)
     while i < n:
         ch = text[i]
-        if ch == "\x1b":
+        if ch == Escape.ESC:
             m = _OSC_RE.match(text, i)
             if m:
                 seq = m.group(0)
@@ -596,22 +597,22 @@ def _suffix_cells(text: str, cells: int) -> str:
     for piece, _cw in tokens[:cut]:
         if piece == RESET:
             replay.clear()
-        elif piece.startswith("\x1b]8;;"):
+        elif piece.startswith(Escape.HYPERLINK_PREFIX):
             body = piece[2:-1] if piece.endswith("\x07") else piece[2:-2]
             link_at_cut = piece if body[3:] else ""
-        elif piece.startswith("\x1b") and piece.endswith("m"):
+        elif piece.startswith(Escape.ESC) and piece.endswith("m"):
             replay.append(piece)
     head = (link_at_cut if link_at_cut else "") + "".join(replay)
     body = head + "".join(piece for piece, _cw in tokens[cut:])
     if link_open:
-        body += "\x1b]8;;\x1b\\"
+        body += Escape.HYPERLINK_CLOSE
     if active:
         body += RESET
     return body
 
 
-REVERSE = "\x1b[7m"
-REVERSE_OFF = "\x1b[27m"
+REVERSE = Escape.REVERSE
+REVERSE_OFF = Escape.REVERSE_OFF
 
 
 def mark_matches(text: str, spans: list[tuple[int, int]]) -> str:
@@ -644,7 +645,7 @@ def mark_matches(text: str, spans: list[tuple[int, int]]) -> str:
     for code in events.get(0, ()):
         out.append(code)
     while i < len(text):
-        if text[i] == "\x1b":
+        if text[i] == Escape.ESC:
             match = _ANSI_RE.match(text, i) or _OSC_RE.match(text, i)
             if match:
                 out.append(match.group(0))
@@ -660,10 +661,10 @@ def mark_matches(text: str, spans: list[tuple[int, int]]) -> str:
 
 def osc8(url: str, text: str) -> str:
     """Wrap ``text`` in an OSC 8 hyperlink so terminals can open it directly."""
-    safe = "".join(ch for ch in str(url).strip() if ch.isprintable() and ch not in "\x1b\\")
+    safe = "".join(ch for ch in str(url).strip() if ch.isprintable() and ch not in Escape.ST)
     if not safe:
         return text
-    return f"\x1b]8;;{safe}\x1b\\{text}\x1b]8;;\x1b\\"
+    return f"{Escape.HYPERLINK_OPEN.format(safe)}{text}{Escape.HYPERLINK_CLOSE}"
 
 
 def link_at(text: str, col: int) -> str | None:
@@ -674,7 +675,7 @@ def link_at(text: str, col: int) -> str | None:
     cell = 0
     i = 0
     while i < len(text):
-        if text[i] == "\x1b":
+        if text[i] == Escape.ESC:
             match = _OSC_RE.match(text, i)
             if match:
                 raw = match.group(0)
@@ -922,7 +923,7 @@ def _wrap_rich(
             # cells here because this is where the row actually breaks.
             word_previous, word_joined = 1, False
             for piece in word:
-                if piece.startswith("\x1b"):
+                if piece.startswith(Escape.ESC):
                     cur.append(piece)
                     continue
                 for unit in piece:
@@ -961,7 +962,7 @@ def _wrap_rich(
     n = len(paragraph)
     while i < n:
         ch = paragraph[i]
-        if ch == "\x1b":
+        if ch == Escape.ESC:
             m = _ANSI_RE.match(paragraph, i) or _OSC_RE.match(paragraph, i)
             if m:
                 seq = m.group(0)
@@ -1043,7 +1044,7 @@ def _wrap_state(text: str, limit: int) -> tuple[tuple[str, ...], tuple | None]:
 
 def _ends_mid_escape(text: str) -> bool:
     """Whether *text* ends inside an escape sequence."""
-    at = text.rfind("\x1b")
+    at = text.rfind(Escape.ESC)
     if at < 0:
         return False
     return _ANSI_RE.match(text, at) is None and _OSC_RE.match(text, at) is None
@@ -1075,7 +1076,7 @@ def hard_wrap(text: str, limit: int) -> list[str]:
     n = len(text)
     while i < n:
         ch = text[i]
-        if ch == "\x1b":
+        if ch == Escape.ESC:
             m = _ANSI_RE.match(text, i) or _OSC_RE.match(text, i)
             if m:
                 seq = m.group(0)
@@ -1231,13 +1232,13 @@ def _sgr_for_tag(name: str) -> str | None:
     # the theme's muted slots so tool output keeps vx's look. An explicit hex
     # is the caller saying they want that colour, so it stays.
     if name == "term-code":
-        return _t().inline_code_open.strip("\x1b[m")
+        return _t().inline_code_open.strip(Escape.RESET_SHORT)
     if name in _ATTRS:
         return str(_ATTRS[name])
     if name in _COLORS:
-        return _t().dim_style.strip("\x1b[m")
+        return _t().dim_style.strip(Escape.RESET_SHORT)
     if name.startswith("#"):
-        return fg(name).strip("\x1b[m") or None
+        return fg(name).strip(Escape.RESET_SHORT) or None
     return None
 
 
@@ -1287,12 +1288,12 @@ def markup(text: str) -> str:
             if not new:
                 out.append(RESET)
             elif set(old) <= set(new):
-                out.append(f"\x1b[{';'.join(new)}m")
+                out.append(Escape.SGR.format(";".join(new)))
             else:
                 # A tag closed while inner ones stayed open. The remaining
                 # codes cannot turn the dropped attribute off -- ``1m`` does
                 # not stop ``31m`` -- so reset first, then reapply them.
-                out.append(RESET + f"\x1b[{';'.join(new)}m")
+                out.append(RESET + Escape.SGR.format(";".join(new)))
             current = ";".join(new)
         pos = m.end()
     if pos < len(text):

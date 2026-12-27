@@ -20,11 +20,12 @@ from __future__ import annotations
 
 import base64
 
+from ctx.term.escapes import Escape
 from ctx.term.graphics import palette
 from ctx.term.graphics.png import RGBA, encode
 
 _ALPHA_MIN = 32
-_ST = "\x1b\\"
+_ST = Escape.ST
 
 
 # -- sixel -------------------------------------------------------------------
@@ -71,7 +72,7 @@ def sixel(pixels: RGBA, *, transparent: bool = True, _limit: int = 256) -> str:
     if not used:
         return ""
 
-    out: list[str] = ["\x1bP0;1;0q" if transparent else "\x1bP0;0;0q"]
+    out: list[str] = [Escape.SIXEL_TRANSPARENT if transparent else Escape.SIXEL_OPAQUE]
     out.append(f'"1;1;{width};{height}')
     for index in used:
         r, g, b = palette.as_percent(index)
@@ -115,7 +116,9 @@ def _kitty_send(payload: str, *, control: str, chunk: int = 3072) -> str:
     for i, piece in enumerate(pieces):
         more = 1 if i < len(pieces) - 1 else 0
         sep = (
-            f"\x1b_G{control},m={more};{piece}{_ST}" if piece else f"\x1b_G{control},m={more}{_ST}"
+            f"{Escape.KITTY_GRAPHICS}{control},m={more};{piece}{_ST}"
+            if piece
+            else f"{Escape.KITTY_GRAPHICS}{control},m={more}{_ST}"
         )
         parts.append(sep)
     return "".join(parts)
@@ -129,7 +132,7 @@ def kitty(pixels: RGBA, cols: int, rows: int, *, image_id: int = 1) -> str:
 
 
 def kitty_delete(image_id: int = 1) -> str:
-    return f"\x1b_Ga=d,d=i,i={image_id},q=2{_ST}"
+    return f"{Escape.KITTY_GRAPHICS}a=d,d=i,i={image_id},q=2{_ST}"
 
 
 # -- iTerm2 inline images ----------------------------------------------------
@@ -140,8 +143,8 @@ def iterm(pixels: RGBA, cols: int, rows: int, *, inline: int = 1) -> str:
     width, height, data = pixels
     b64 = base64.b64encode(encode(width, height, data)).decode()
     return (
-        f"\x1b]1337;File=inline={inline};size={len(b64)};"
-        f"width={cols};height={rows};preserveAspectRatio=0:{b64}\x07"
+        f"{Escape.ITERM_IMAGE.format(inline, len(b64))}"
+        f"width={cols};height={rows};preserveAspectRatio=0:{b64}{Escape.BEL}"
     )
 
 

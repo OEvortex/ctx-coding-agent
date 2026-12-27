@@ -32,6 +32,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from ctx.term import ansi, theme
+from ctx.term.escapes import Escape
 
 __all__ = [
     "ADDED_TINT",
@@ -70,8 +71,8 @@ DEFAULT_CONTEXT = 3
 #: ``diff_added_bg_style``/``diff_removed_bg_style`` of its own. Both
 #: built-ins set the slots, so these only reach a hand-built ``Theme(...)``.
 #: ``styles={"added_bg": ..., "removed_bg": ...}`` overrides them per call.
-ADDED_TINT = "\x1b[48;2;22;52;32m"
-REMOVED_TINT = "\x1b[48;2;58;24;28m"
+ADDED_TINT = Escape.DIFF_ADDED_TINT
+REMOVED_TINT = Escape.DIFF_REMOVED_TINT
 
 #: Cells a tab advances to, the terminal's default tab stop.
 _TAB_CELLS = ansi.TAB_CELLS
@@ -955,7 +956,7 @@ def _emphasised(rows: Sequence[_Row]) -> tuple[_Row, ...]:
 
 def _mark(old: str, new: str) -> tuple[str, str]:
     """The two texts with their changed middle in reverse video."""
-    if not old or not new or "\x1b" in old or "\x1b" in new:
+    if not old or not new or Escape.ESC in old or Escape.ESC in new:
         return old, new
     old_tokens = _TOKEN_RE.findall(old)
     new_tokens = _TOKEN_RE.findall(new)

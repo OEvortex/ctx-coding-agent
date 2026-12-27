@@ -31,6 +31,7 @@ import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from ctx.term.escapes import Escape
 from ctx.term.graphics import alpha, blocks, braille, font, palette, png, protocols, quadrants
 from ctx.term.graphics.png import RGBA
 
@@ -68,7 +69,7 @@ _CELL = re.compile(rb"\x1b\[6;(\d+);(\d+)t")
 _KITTY = re.compile(rb"\x1b\[\?(\d+)u")
 
 #: One write covers three questions: cell pixel size, DA1, kitty capabilities.
-_PROBE = b"\x1b[16t\x1b[c\x1b[?u"
+_PROBE = Escape.PROBE.encode()
 
 #: Fallback cell size when the terminal will not say (8x16 is the classic VGA).
 DEFAULT_CELL = (8, 16)

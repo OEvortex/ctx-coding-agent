@@ -7,6 +7,8 @@ import re
 import sys
 from functools import lru_cache
 
+from ctx.term.escapes import Escape
+
 from .environments import (
     _ANY_ENV_RE,
     _convert_arrays,
@@ -39,10 +41,10 @@ from .tex import _ROW_SEP_RE, _balanced_groups, _read_arg, _read_bracket, _read_
 # KaTeX-style ANSI accents for terminal rendering. Kept as SGR wrappers so
 # ascii_fallback (which preserves ESC sequences) and plain-text tests (which
 # strip them) both remain stable.
-_BOLD = "\x1b[1m"
-_DIM = "\x1b[2m"
-_ITALIC = "\x1b[3m"
-_RESET = "\x1b[22;23m"
+_BOLD = Escape.BOLD
+_DIM = Escape.DIM
+_ITALIC = Escape.ITALIC
+_RESET = Escape.SGR.format("22;23")
 
 
 def _style_enabled() -> bool:

@@ -8,6 +8,8 @@ same layout xterm, VS Code and every other terminal install.
 
 from __future__ import annotations
 
+from ctx.term.escapes import Escape
+
 _CUBE = (0, 95, 135, 175, 215, 255)
 
 _CACHE: dict[tuple[int, int, int], int] = {}
@@ -79,11 +81,11 @@ def nearest(r: int, g: int, b: int) -> int:
 
 
 def fg(index: int) -> str:
-    return f"\x1b[38;5;{index}m"
+    return Escape.FG_256.format(index)
 
 
 def bg(index: int) -> str:
-    return f"\x1b[48;5;{index}m"
+    return Escape.BG_256.format(index)
 
 
 def rgb(index: int) -> tuple[int, int, int]:

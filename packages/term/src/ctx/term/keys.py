@@ -29,6 +29,7 @@ from typing import Any
 
 from ctx.term import ansi
 from ctx.term import theme as _theme
+from ctx.term.escapes import Escape
 from ctx.term.mouse import ClickChain, from_sgr, from_urxvt, from_x10
 from ctx.term.mouse import Event as MouseEvent
 
@@ -88,8 +89,8 @@ _CSI_KEYS = {
 #: loses it. Only sent when the host asked for them (``Terminal(focus_events)``).
 _FOCUS = {"I": "focus:in", "O": "focus:out"}
 
-_PASTE_START = b"\x1b[200~"
-_PASTE_END = b"\x1b[201~"
+_PASTE_START = Escape.PASTE_START.encode()
+_PASTE_END = Escape.PASTE_END.encode()
 
 #: CSI modifier parameters: 2 shift, 3 alt, 5 ctrl, and their sums.
 _MODIFIERS = {
@@ -310,10 +311,10 @@ class Decoder:
         if self._in_paste or self._wait_since is None:
             return []
         buf = self._buf
-        lone_esc = buf == b"\x1b"
+        lone_esc = buf == Escape.ESC.encode()
         utf8_len = 0 if lone_esc else _utf8_prefix_len(buf)
         alt_utf8 = 0
-        if not lone_esc and utf8_len == 0 and buf.startswith(b"\x1b"):
+        if not lone_esc and utf8_len == 0 and buf.startswith(Escape.ESC.encode()):
             alt_utf8 = _utf8_prefix_len(buf[1:])
         if not lone_esc and utf8_len == 0 and alt_utf8 == 0:
             # Waiting on something that cannot be resolved by a timeout
@@ -387,7 +388,7 @@ class Decoder:
             nxt = buf[1]
             kitty = self._kitty_on()
             if nxt == 0x5B:  # '[' -> CSI
-                if buf.startswith(b"\x1b[M"):
+                if buf.startswith(Escape.X10_MOUSE.encode()):
                     # X10/default mouse report: ESC [ M + 3 offset bytes.
                     if len(buf) < 6:
                         return None, False
@@ -762,7 +763,7 @@ def _encode_char(ch: str, mods: frozenset[str]) -> bytes | None:
         data = ch.encode()
     if mods - {"alt"}:
         return None
-    return (b"\x1b" if "alt" in mods else b"") + data
+    return (Escape.ESC.encode() if "alt" in mods else b"") + data
 
 
 def _encode_named(base: str, mods: frozenset[str]) -> bytes | None:
@@ -772,24 +773,24 @@ def _encode_named(base: str, mods: frozenset[str]) -> bytes | None:
     if base == "backspace":
         return b"\x7f" if not mods else None
     if base == "esc":
-        return b"\x1b" if not mods else None
+        return Escape.ESC.encode() if not mods else None
     if base == "tab":
         if not mods:
             return b"\t"
-        return b"\x1b[Z" if mods == {"shift"} else None
+        return Escape.SHIFT_TAB.encode() if mods == {"shift"} else None
     param = 1 + ("shift" in mods) + 4 * ("ctrl" in mods)
     if base in _CURSOR_FINAL:
         final = _CURSOR_FINAL[base]
-        seq = f"\x1b[{final}" if param == 1 else f"\x1b[1;{param}{final}"
+        seq = f"{Escape.CSI}{final}" if param == 1 else f"{Escape.CSI}1;{param}{final}"
     elif base in _TILDE_CODE:
         code = _TILDE_CODE[base]
-        seq = f"\x1b[{code}~" if param == 1 else f"\x1b[{code};{param}~"
+        seq = f"{Escape.CSI}{code}~" if param == 1 else f"{Escape.CSI}{code};{param}~"
     elif base in _FUNC_SS3:
         letter = _FUNC_SS3[base]
-        seq = f"\x1bO{letter}" if param == 1 else f"\x1b[1;{param}{letter}"
+        seq = f"{Escape.SS3}{letter}" if param == 1 else f"{Escape.CSI}1;{param}{letter}"
     elif base in _FUNC_TILDE:
         code = _FUNC_TILDE[base]
-        seq = f"\x1b[{code}~" if param == 1 else f"\x1b[{code};{param}~"
+        seq = f"{Escape.CSI}{code}~" if param == 1 else f"{Escape.CSI}{code};{param}~"
     else:
         return None
     return seq.encode()
@@ -807,7 +808,7 @@ def _encode(base: str, mods: frozenset[str]) -> bytes | None:
     data = _encode_named(base, mods - {"alt"})
     if data is None:
         return None
-    return b"\x1b" + data if alt else data
+    return Escape.ESC.encode() + data if alt else data
 
 
 def _encode_kitty(base: str, mods: frozenset[str]) -> bytes | None:
@@ -840,8 +841,8 @@ def _encode_kitty(base: str, mods: frozenset[str]) -> bytes | None:
     key = str(code) if shifted is None else f"{code}:{shifted}"
     mask = 1 + ("shift" in mods) + 2 * ("alt" in mods) + 4 * ("ctrl" in mods)
     if text is None and mask == 1:
-        return f"\x1b[{key}u".encode()
-    params = f"\x1b[{key};{mask}"
+        return Escape.CSI_KEY.format(key).encode()
+    params = f"{Escape.CSI}{key};{mask}"
     if text is not None:
         params += ";" + ":".join(str(ord(ch)) for ch in text)
     return (params + "u").encode()
@@ -850,7 +851,7 @@ def _encode_kitty(base: str, mods: frozenset[str]) -> bytes | None:
 def _decode_one(data: bytes, *, kitty: bool = False) -> Event | None:
     decoder = Decoder(structured=True, kitty=kitty)
     events = decoder.feed(data)
-    if not events and decoder.pending == b"\x1b" and not kitty:
+    if not events and decoder.pending == Escape.ESC.encode() and not kitty:
         return Event("esc")
     if len(events) != 1 or not isinstance(events[0], Event):
         return None

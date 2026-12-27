@@ -21,6 +21,7 @@ from enum import StrEnum
 
 from ctx.term import ansi
 from ctx.term import theme as _theme
+from ctx.term.escapes import Escape
 
 
 class TableStyle(StrEnum):
@@ -264,4 +265,4 @@ def _padded(text: str, width: int, align: str, color: str) -> str:
     if color:
         return f"{color}{body}{ansi.RESET}"
     # A cell carrying its own SGR must not style the padding or the next cell.
-    return f"{body}{ansi.RESET}" if "\x1b" in body else body
+    return f"{body}{ansi.RESET}" if Escape.ESC in body else body

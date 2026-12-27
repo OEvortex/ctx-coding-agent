@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import re
 
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
+from ctx.term.escapes import Escape
+
+ANSI_RE = re.compile(rf"{Escape.ESC}\[[0-9;]*[a-zA-Z]")
 SPINNER_RE = re.compile(r"^[\s\-\\|/⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒|]+$")
 PROGRESS_RE = re.compile(r"^\s*(\d{1,3})\s?%|\[[#=>. ]{4,}\]|^\s*\d+% \|")
 

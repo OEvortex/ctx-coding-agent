@@ -5,6 +5,7 @@ The pieces are layered so a host can import only what it paints with:
 * :mod:`ctx.term.terminal` — raw mode, window size, the alternate screen.
 * :mod:`ctx.term.keys` — stdin bytes to key events.
 * :mod:`ctx.term.ansi` — cell widths, wrapping, clipping and SGR styles.
+* :mod:`ctx.term.escapes` — the single home for terminal escape sequences.
 * :mod:`ctx.term.canvas` — absolute-row painting with a changed-row diff.
 * :mod:`ctx.term.anim` — easing, tweens, timelines, springs and an adaptive
   frame clock for host-owned animation loops.
@@ -69,6 +70,7 @@ __all__ = [
     "clipboard",
     "composer",
     "diff",
+    "escapes",
     "formatting",
     "fuzzy",
     "genui",

@@ -15,6 +15,7 @@ from typing import cast
 
 from ctx.term import ansi, cache, table
 from ctx.term import theme as _theme
+from ctx.term.escapes import Escape
 from ctx.term.latex import DISPLAY_BREAK, preprocess_latex
 
 _FENCE_RE = re.compile(r"^(?P<indent>[ ]{0,3})(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
@@ -270,7 +271,7 @@ def _inline_impl(text: str) -> str:
             i = plain.end()
             continue
         ch = text[i]
-        if ch == "\x1b":
+        if ch == Escape.ESC:
             # Source text never carries escapes of its own; drop any it
             # arrived with instead of letting them style the transcript.
             m = ansi._OSC_RE.match(text, i) or ansi._ANSI_RE.match(text, i)
@@ -299,7 +300,7 @@ def _inline_impl(text: str) -> str:
             ticks = text[i:tick_end]
             end = text.find(ticks, tick_end)
             if end != -1:
-                code = ansi.strip_ansi(text[tick_end:end]).replace("\x1b", "")
+                code = ansi.strip_ansi(text[tick_end:end]).replace(Escape.ESC, "")
                 if len(code) >= 2 and code[0] == " " and code[-1] == " ":
                     code = code[1:-1]
                 out.append(f"{t.inline_code_open}{code}{t.inline_code_close}")
@@ -313,7 +314,7 @@ def _inline_impl(text: str) -> str:
                     url, after = dest
                     if after < n and text[after] == ")":
                         if _IMAGE_MODE.get() != "hide":
-                            alt = ansi.strip_ansi(text[i + 2 : close]).replace("\x1b", "")
+                            alt = ansi.strip_ansi(text[i + 2 : close]).replace(Escape.ESC, "")
                             out.append(_image_placeholder(alt, url))
                         i = after + 1
                         continue
@@ -325,7 +326,10 @@ def _inline_impl(text: str) -> str:
                     url, after = dest
                     if after < n and text[after] == ")":
                         label = _inline(text[i + 1 : close])
-                        link = f"{t.link_style}{ansi.UNDERLINE}{label}{ansi.UNDERLINE_OFF}\x1b[39m"
+                        link = (
+                            f"{t.link_style}{ansi.UNDERLINE}{label}"
+                            f"{ansi.UNDERLINE_OFF}{Escape.FG_DEFAULT}"
+                        )
                         out.append(ansi.osc8(url, link))
                         i = after + 1
                         continue
@@ -341,7 +345,9 @@ def _inline_impl(text: str) -> str:
                 target = auto.group(1)
                 href = target if ":" in target else f"mailto:{target}"
                 label = target[7:] if target.startswith("mailto:") else target
-                link = f"{t.link_style}{ansi.UNDERLINE}{label}{ansi.UNDERLINE_OFF}\x1b[39m"
+                link = (
+                    f"{t.link_style}{ansi.UNDERLINE}{label}{ansi.UNDERLINE_OFF}{Escape.FG_DEFAULT}"
+                )
                 out.append(ansi.osc8(href, link))
                 i = auto.end()
                 continue
@@ -361,7 +367,7 @@ def _inline_impl(text: str) -> str:
             if ch == "~" and text.startswith("~~", i):
                 end = text.find("~~", i + 2)
                 if end > i + 2:
-                    out.append(f"\x1b[9m{_inline(text[i + 2 : end])}\x1b[29m")
+                    out.append(f"{Escape.STRIKE}{_inline(text[i + 2 : end])}{Escape.STRIKE_OFF}")
                     i = end + 2
                     continue
         if (
@@ -412,7 +418,9 @@ def _inline_impl(text: str) -> str:
             bare = url.startswith("www.")
             if len(url) > 8 or (bare and "." in url[4:]):
                 href = f"https://{url}" if bare else url
-                link = f"{t.link_style}{ansi.UNDERLINE}{url}{ansi.UNDERLINE_OFF}\x1b[39m"
+                link = (
+                    f"{t.link_style}{ansi.UNDERLINE}{url}{ansi.UNDERLINE_OFF}{Escape.FG_DEFAULT}"
+                )
                 out.append(ansi.osc8(href, link))
                 if trail:
                     out.append(trail)

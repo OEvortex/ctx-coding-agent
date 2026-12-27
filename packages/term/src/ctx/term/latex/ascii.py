@@ -11,6 +11,8 @@ import re
 import unicodedata
 from functools import lru_cache
 
+from ctx.term.escapes import Escape
+
 from .symbols import (
     _ASCII_REPL,
     _SUB_BASE,
@@ -251,7 +253,7 @@ def _ascii_fallback(text: str) -> str:
     if text.isascii():
         return text
     # Strip ANSI styling injected by other renderers; fallback must be plain.
-    if "\x1b" in text:
+    if Escape.ESC in text:
         text = _ANSI_RE.sub("", text)
     out: list[str] = []
     pos = 0
@@ -270,7 +272,7 @@ def _style_math(text: str) -> str:
     ANSI sequences are preserved. Plain ASCII and already-styled spans pass
     through.
     """
-    if "\x1b" in text:
+    if Escape.ESC in text:
         parts = _ANSI_RE.split(text)
         escapes = _ANSI_RE.findall(text)
         styled = [_style_segment(p) for p in parts]

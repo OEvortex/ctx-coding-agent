@@ -24,6 +24,7 @@ from typing import Any, Protocol
 
 from ctx.term import ansi, cache
 from ctx.term import theme as _theme
+from ctx.term.escapes import Escape
 
 
 class ScrollAlign(StrEnum):
@@ -222,7 +223,7 @@ MATCH_PLAIN: tuple[tuple[str, str], ...] = ((ansi.BOLD, ansi.DIM_OFF),)
 
 def _sgr_attrs(sequence: str) -> set[str]:
     """The style attributes an SGR sequence turns on (colours ignored)."""
-    if not sequence.startswith("\x1b[") or not sequence.endswith("m"):
+    if not sequence.startswith(Escape.CSI) or not sequence.endswith("m"):
         return set()
     attrs: set[str] = set()
     for part in sequence[2:-1].replace(":", ";").split(";"):
@@ -233,7 +234,7 @@ def _sgr_attrs(sequence: str) -> set[str]:
 
 def _apply_sgr(active: set[str], sequence: str) -> None:
     """Fold one SGR sequence into the set of attributes lit on the next cell."""
-    if not sequence.startswith("\x1b[") or not sequence.endswith("m"):
+    if not sequence.startswith(Escape.CSI) or not sequence.endswith("m"):
         return
     codes = sequence[2:-1].replace(":", ";").split(";")
     for part in codes:
@@ -304,7 +305,7 @@ def _overlay_cached(
     picked_at: set[str] = set()
     index = plain_index = 0
     while index < len(text):
-        if text[index] == "\x1b":
+        if text[index] == Escape.ESC:
             match = _ESCAPE_RE.match(text, index)
             if match:
                 sequence = match.group(0)
@@ -576,7 +577,7 @@ class Selection:
             width = ansi.width(rows[screen])
             low = start_col if doc == start_row else 0
             high = end_col if doc == end_row else width + 1
-            if low <= 0 and high > width and "\x1b[" not in rows[screen]:
+            if low <= 0 and high > width and Escape.CSI not in rows[screen]:
                 # The whole row is selected on plain text: no cell walk needed.
                 out[screen] = f"{styles[0][0]}{rows[screen]}{styles[0][1]}"
             else:

@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+from ctx.term.escapes import Escape
+
 
 def read_text() -> str | None:
     """The clipboard's text, or ``None`` when it holds none.
@@ -101,7 +103,7 @@ def copy_text(text: str) -> None:
     encoded = base64.b64encode(text.encode("utf-8")).decode()
     if sys.stdout is not None:
         with contextlib.suppress(OSError, ValueError):
-            sys.stdout.write(f"\033]52;c;{encoded}\a")
+            sys.stdout.write(Escape.OSC52.format(encoded))
             sys.stdout.flush()
 
     if sys.platform == "darwin":

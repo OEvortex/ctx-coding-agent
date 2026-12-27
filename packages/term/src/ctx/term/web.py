@@ -43,6 +43,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from ctx.term.escapes import Escape
+
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 #: xterm.js and its addons ship in the package, so the page loads from the
@@ -356,14 +358,14 @@ class WebTerminal:
         title = _single_line(text)
         self.title = title
         if title:
-            self.write(f"\x1b]0;{title}\x07")
+            self.write(Escape.TITLE_SET.format(title))
 
     def notify(self, text: str, *, title: str = "ctx") -> None:
         from ctx.term.terminal import _single_line
 
         body = _single_line(text)
         if body:
-            self.write(f"\x1b]777;notify;{_single_line(title, limit=64)};{body}\x07")
+            self.write(Escape.NOTIFY_OSC777.format(_single_line(title, limit=64), body))
 
     def set_progress(self, fraction: float | None) -> None:
         pass
@@ -511,7 +513,9 @@ def _run_session(session: Callable[[WebTerminal], Any], terminal: WebTerminal) -
         session(terminal)
     except Exception:  # noqa: BLE001 - a session crash must not take the server down
         traceback.print_exc()
-        terminal.write("\r\n\x1b[31mthe app crashed; see the server log\x1b[0m\r\n")
+        terminal.write(
+            f"\r\n{Escape.SGR.format('31')}the app crashed; see the server log{Escape.RESET}\r\n"
+        )
     finally:
         terminal.exit()
 

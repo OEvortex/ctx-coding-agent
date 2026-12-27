@@ -40,6 +40,7 @@ from ctx.code.notifications import FINISHED, NOTICES, drain_text
 from ctx.code.tools.grammars import constrained
 from ctx.code.tools.reduce import note, recall_needed, reduce_detail
 from ctx.protocol.types import ToolResult
+from ctx.term.escapes import Escape
 
 DEFAULT_WAIT_MS = 30_000
 MAX_OUTPUT_BYTES = 50 * 1024
@@ -60,7 +61,10 @@ _EXIT_POLL_SECONDS = 0.005
 _EXIT_POLL_MIN_SECONDS = 0.001
 
 _IS_WINDOWS: bool = sys.platform == "win32"
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b[()][AB012]")
+_ANSI_ESCAPE_RE = re.compile(
+    rf"{Escape.ESC}\[[0-9;]*[a-zA-Z]|{Escape.ESC}\][^{Escape.BEL}]*{Escape.BEL}|"
+    rf"{Escape.ESC}[()][AB012]"
+)
 
 
 def _get_env() -> dict[str, str]:

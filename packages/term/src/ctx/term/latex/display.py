@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 
 from ctx.term import ansi
+from ctx.term.escapes import Escape
 
 from .boxes import Box, _centre, binomial_box, frac_box, hbox, sqrt_box, text_box
 from .convert import _convert_math_impl, _root_prefix
@@ -160,7 +161,7 @@ def _style_math(text: str) -> str:
     Styling is additive and preserves visible width (SGR only). If the text
     already contains SGR escapes, leave it unchanged to avoid double-styling.
     """
-    if not text or "\x1b" in text:
+    if not text or Escape.ESC in text:
         return text
 
     # Bold big operator symbols first (single pass over chars).
@@ -181,7 +182,7 @@ def _style_math(text: str) -> str:
     n = len(text)
     while i < n:
         ch = text[i]
-        if ch == "\x1b":
+        if ch == Escape.ESC:
             m = re.match(r"\x1b\[[0-9;]*m", text[i:])
             if m:
                 parts.append(m.group(0))

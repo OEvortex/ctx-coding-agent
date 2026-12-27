@@ -18,6 +18,7 @@ from typing import Any
 
 from ctx.term import ansi
 from ctx.term import theme as _theme
+from ctx.term.escapes import Escape
 
 #: A highlighter hook: ``(line, language) -> styled line``, or ``None`` to
 #: leave the line to the built-in highlighter.
@@ -437,7 +438,7 @@ def code_panel(body: list[str], language: str, cols: int) -> list[str]:
 
 
 def _panel_header(language: str, panel: int) -> str:
-    language = ansi.strip_ansi(language).replace("\x1b", "")
+    language = ansi.strip_ansi(language).replace(Escape.ESC, "")
     label = ansi.clip(language, panel - 4) if language else ""
     if language and not label:
         label = "?"
@@ -563,7 +564,7 @@ def _highlight_cached(line: str, theme, language: str, state: int | None, versio
 
 
 def _highlight_impl(line: str, theme, language: str, state: int | None = None) -> str:
-    line = ansi.strip_ansi(line).replace("\x1b", "")
+    line = ansi.strip_ansi(line).replace(Escape.ESC, "")
     if _hook is not None:
         styled = _hook(line, language)
         if styled is not None:

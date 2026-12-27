@@ -156,6 +156,7 @@ examples for every public symbol):
 | [`keys`](src/ctx/term/keys.py) | stdin bytes → key events, including all three mouse wire encodings |
 | [`mouse`](src/ctx/term/mouse.py) | Pointer routing: capture, drag threshold, hover transitions and click chains |
 | [`ansi`](src/ctx/term/ansi.py) | Cell widths, wrapping, clipping, SGR styles |
+| [`escapes`](src/ctx/term/escapes.py) | Terminal escape sequences and templates |
 | [`canvas`](src/ctx/term/canvas.py) | Absolute-row painting, changed-row diff |
 | [`anim`](src/ctx/term/anim.py) | Easing, tweens, timelines, springs and an adaptive frame clock for host-owned animation loops |
 | [`cache`](src/ctx/term/cache.py) | Paint generation and revisioning |

@@ -20,6 +20,7 @@ red and magenta specks. Any terminal reporting ``COLORTERM=truecolor`` gets
 from __future__ import annotations
 
 from ctx.term import ansi
+from ctx.term.escapes import Escape
 from ctx.term.graphics import palette
 from ctx.term.graphics.png import RGBA, scale
 
@@ -85,13 +86,13 @@ def fit(width: int, height: int, max_cols: int, max_rows: int) -> tuple[int, int
 
 def _fg(rgb: tuple[int, int, int], mode: str) -> str:
     if mode == MODE_TRUE:
-        return f"\x1b[38;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
+        return Escape.FG_TRUE.format(*rgb)
     return palette.fg(palette.nearest(*rgb))
 
 
 def _bg(rgb: tuple[int, int, int], mode: str) -> str:
     if mode == MODE_TRUE:
-        return f"\x1b[48;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
+        return Escape.BG_TRUE.format(*rgb)
     return palette.bg(palette.nearest(*rgb))
 
 
@@ -114,7 +115,7 @@ def _row(data: bytes, px_w: int, cell_y: int, alpha_min: int, mode: str) -> str:
             # inherits the previous sprite pixel's colour and fills the empty
             # margin with solid stripes instead of showing the theme behind it.
             if last_bg is not None:
-                parts.append("\x1b[49m")
+                parts.append(Escape.BG_DEFAULT)
                 last_bg = None
             parts.append(" ")
             continue
@@ -135,7 +136,7 @@ def _row(data: bytes, px_w: int, cell_y: int, alpha_min: int, mode: str) -> str:
             parts.append(_fg(colour, mode))
             last_fg = colour
         if last_bg is not None:
-            parts.append("\x1b[49m")
+            parts.append(Escape.BG_DEFAULT)
             last_bg = None
         parts.append(UPPER if top_on else LOWER)
         styled = True

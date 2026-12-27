@@ -35,14 +35,15 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from ctx.term import ansi
+from ctx.term.escapes import Escape
 
 #: DEC 2026: the terminal buffers everything between these and presents one
 #: frame. Terminals that do not know the mode ignore it, per the spec.
-_SYNC_ON = "\x1b[?2026h"
-_SYNC_OFF = "\x1b[?2026l"
+_SYNC_ON = Escape.SYNC_ON
+_SYNC_OFF = Escape.SYNC_OFF
 
-_HIDE_CURSOR = "\x1b[?25l"
-_SHOW_CURSOR = "\x1b[?25h"
+_HIDE_CURSOR = Escape.CURSOR_HIDE
+_SHOW_CURSOR = Escape.CURSOR_SHOW
 
 #: Control characters a painted row may not carry: a newline would scroll the
 #: frame, ``\r`` would move the caret. Tab is legal (it only advances), and
@@ -56,14 +57,14 @@ _FOREIGN_ESCAPE_RE = re.compile(r"\x1b(?!\[[0-9;:]*m)(?!\]8;;)(?!\\)")
 #: ``ESC [ row ; 1 H`` for each row a full repaint can reach, built once: a
 #: frame writes one per row, and formatting a hundred of them per frame is
 #: a measurable share of the frame.
-_MOVES = tuple(f"\x1b[{row};1H" for row in range(1, 1025))
+_MOVES = tuple(Escape.CURSOR_ROW.format(row) for row in range(1, 1025))
 
 
 def _move(index: int) -> str:
     """The absolute write that positions the caret at the start of ``index``."""
     if index < len(_MOVES):
         return _MOVES[index]
-    return f"\x1b[{index + 1};1H"
+    return Escape.CURSOR_ROW.format(index + 1)
 
 
 @lru_cache(maxsize=16384)
@@ -101,22 +102,22 @@ def _fit(row: str, cols: int) -> str:
     return ansi.pad(ansi.clip(row, cols), cols)
 
 
-_LINK_CLOSE = "\x1b]8;;\x1b\\"
+_LINK_CLOSE = Escape.HYPERLINK_CLOSE
 
 #: The sequences a renderer writes to close what it opened. Checking the tail
 #: against these is how a row that is already closed skips the seal.
 _CLOSED_TAILS = (
-    "\x1b[0m",
-    "\x1b[m",
-    "\x1b[22m",
-    "\x1b[23m",
-    "\x1b[24m",
-    "\x1b[25m",
-    "\x1b[27m",
-    "\x1b[28m",
-    "\x1b[29m",
-    "\x1b[39m",
-    "\x1b[49m",
+    Escape.RESET,
+    Escape.RESET_SHORT,
+    Escape.DIM_OFF,
+    Escape.ITALIC_OFF,
+    Escape.UNDERLINE_OFF,
+    Escape.BLINK_OFF,
+    Escape.REVERSE_OFF,
+    Escape.HIDDEN_OFF,
+    Escape.STRIKE_OFF,
+    Escape.FG_DEFAULT,
+    Escape.BG_DEFAULT,
 )
 
 
@@ -130,20 +131,20 @@ def _sealed(row: str) -> str:
     something -- so this is one scan from the tail, on the fitted row, once
     per distinct row rather than once per frame.
     """
-    at = row.rfind("\x1b")
+    at = row.rfind(Escape.ESC)
     if at < 0:
         return row
     if row.startswith(_CLOSED_TAILS, at):
         return row
-    if row.startswith("\x1b\\", at):
+    if row.startswith(Escape.ST, at):
         # The string terminator of an OSC, not the start of a sequence: step
         # back to the ``ESC ]`` that opened it.
-        at = row.rfind("\x1b", 0, at)
+        at = row.rfind(Escape.ESC, 0, at)
         if at < 0:
             return row
-    if row.startswith("\x1b]8;;", at):
+    if row.startswith(Escape.HYPERLINK_PREFIX, at):
         # An OSC 8 with an empty URL closes the link; anything else opens one.
-        if row.startswith((_LINK_CLOSE, "\x1b]8;;\x07"), at):
+        if row.startswith((_LINK_CLOSE, Escape.HYPERLINK_CLOSE_BEL), at):
             return row
         return row + _LINK_CLOSE + ansi.RESET
     return row + ansi.RESET
@@ -208,7 +209,7 @@ class Painter:
             # resize (cols changed) reflows the screen, so nothing is inferred
             # there.
             for index in range(height, self._rows):
-                body.append(_move(index) + "\x1b[K")
+                body.append(_move(index) + Escape.ERASE_LINE)
 
         if cursor is not None:
             # A row is written padded to the full width, so every row write
@@ -229,7 +230,7 @@ class Painter:
                 tail.append(_SHOW_CURSOR)
                 self._hidden = False
             if body or self._cursor != cursor:
-                tail.append(f"\x1b[{cursor[0] + 1};{cursor[1] + 1}H")
+                tail.append(Escape.CURSOR_POSITION.format(cursor[0] + 1, cursor[1] + 1))
 
         self._last = padded
         self._source = list(rows)
@@ -390,7 +391,7 @@ def _units(row: str) -> tuple[tuple[str, int], ...]:
     i, n = 0, len(row)
     while i < n:
         ch = row[i]
-        if ch == "\x1b":
+        if ch == Escape.ESC:
             match = ansi._OSC_RE.match(row, i) or ansi._ANSI_RE.match(row, i)
             if match:
                 units.append((match.group(0), 0))
@@ -433,7 +434,7 @@ def _window(row: str, start: int, width: int) -> str:
     """
     if width <= 0 or start < 0 or not row:
         return ""
-    if "\x1b" not in row and row.isascii() and row.isprintable():
+    if Escape.ESC not in row and row.isascii() and row.isprintable():
         return row[start : start + width]
     if start == 0 and "\t" not in row and ansi.width(row) <= width:
         return row
@@ -444,10 +445,10 @@ def _window(row: str, start: int, width: int) -> str:
     used = 0
     started = False
     for piece, cells in _units(row):
-        if piece.startswith("\x1b"):
+        if piece.startswith(Escape.ESC):
             if piece == ansi.RESET:
                 style.clear()
-            elif piece.startswith("\x1b]8;;"):
+            elif piece.startswith(Escape.HYPERLINK_PREFIX):
                 body = piece[2:-1] if piece.endswith("\x07") else piece[2:-2]
                 link = piece if body[3:] else ""
             elif piece.endswith("m"):
@@ -487,7 +488,7 @@ def _window(row: str, start: int, width: int) -> str:
             break
     text = "".join(out)
     if link:
-        text += "\x1b]8;;\x1b\\"
+        text += Escape.HYPERLINK_CLOSE
     if style:
         text += ansi.RESET
     return text
@@ -508,7 +509,7 @@ def _runs(text: str) -> list[tuple[int, int, str]]:
     cells = 0
     cell = 0
     for piece, width in _units(text):
-        if piece.startswith("\x1b"):
+        if piece.startswith(Escape.ESC):
             pending.append(piece)
             continue
         if width == -1:
@@ -538,4 +539,4 @@ def _runs(text: str) -> list[tuple[int, int, str]]:
 
 def _closed(text: str) -> str:
     """``text`` with any styling it still has open closed off."""
-    return text + ansi.RESET if "\x1b" in text and not text.endswith(ansi.RESET) else text
+    return text + ansi.RESET if Escape.ESC in text and not text.endswith(ansi.RESET) else text

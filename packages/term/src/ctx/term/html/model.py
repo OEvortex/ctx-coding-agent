@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 from ctx.term import ansi
+from ctx.term.escapes import Escape
 
 _VOID_TAGS = {"br", "hr", "img", "input", "meta", "link"}
 _SKIP_TAGS = {"head", "style", "script", "template", "noscript"}
@@ -52,7 +53,7 @@ def _paint(value: str, *, bg: bool = False) -> str:
     """Turn a color spec (named, #rrggbb or an existing SGR) into an escape."""
     if not value:
         return ""
-    if value.startswith("\x1b"):
+    if value.startswith(Escape.ESC):
         return value
     value = _NAMED_COLORS.get(value.strip().lower(), value)
     if not value.startswith("#") or len(value) != 7:
@@ -61,7 +62,7 @@ def _paint(value: str, *, bg: bool = False) -> str:
         r, g, b = (int(value[i : i + 2], 16) for i in (1, 3, 5))
     except ValueError:
         return ""
-    return f"\x1b[{48 if bg else 38};2;{r};{g};{b}m"
+    return (Escape.BG_TRUE if bg else Escape.FG_TRUE).format(r, g, b)
 
 
 def _align_cell(text: str, width: int, align: str) -> str:
@@ -163,7 +164,7 @@ class _Style:
             codes.append("9")
         if self.overline:
             codes.append("53")
-        attrs = f"\x1b[{';'.join(codes)}m" if codes else ""
+        attrs = Escape.SGR.format(";".join(codes)) if codes else ""
         return _paint(self.fg) + _paint(self.bg, bg=True) + attrs
 
     def wrap(self, text: str) -> str:

@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 
 from ctx.term import ansi
+from ctx.term.escapes import Escape
 
 from .grid import D, Grid, L, R, U
 
@@ -109,8 +110,8 @@ class Edge:
 
 
 def _clean(text: str) -> str:
-    if "\x1b" in text:
-        text = ansi.strip_ansi(text).replace("\x1b", "")
+    if Escape.ESC in text:
+        text = ansi.strip_ansi(text).replace(Escape.ESC, "")
     if "<" in text:
         text = _BR_RE.sub(" ", text)
     if not text.isprintable():

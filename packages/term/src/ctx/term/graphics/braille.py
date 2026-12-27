@@ -15,6 +15,7 @@ instead of dots, and a uniform cell uses ``█``, which keeps flat areas solid.
 from __future__ import annotations
 
 from ctx.term import ansi
+from ctx.term.escapes import Escape
 from ctx.term.graphics.blocks import ALPHA_MIN, MODE_256, MODE_TRUE, _bg, _fg
 from ctx.term.graphics.palette import composite as _composite
 from ctx.term.graphics.palette import distance as _distance
@@ -129,7 +130,7 @@ def _row(
                 colours.append(_composite(data[o], data[o + 1], data[o + 2], data[o + 3], bg))
         if not visible:
             if last_bg is not None:
-                parts.append("\x1b[49m")
+                parts.append(Escape.BG_DEFAULT)
                 last_bg = None
             parts.append(" ")
             continue
@@ -144,7 +145,7 @@ def _row(
             parts.append(_fg(fg, mode))
             last_fg = fg
         if glyph not in _SOLID.values() and mask and cell_bg != last_bg:
-            parts.append("\x1b[49m" if cell_bg == bg else _bg(cell_bg, mode))
+            parts.append(Escape.BG_DEFAULT if cell_bg == bg else _bg(cell_bg, mode))
             last_bg = cell_bg
         parts.append(glyph)
         styled = True

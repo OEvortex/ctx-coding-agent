@@ -14,6 +14,7 @@ from dataclasses import dataclass, fields, replace
 from typing import Any
 
 from ctx.term import cache
+from ctx.term.escapes import Escape
 
 
 @dataclass(frozen=True)
@@ -59,7 +60,7 @@ class SwarmPalette:
 
 def _c(number: int, *, bold: bool = False) -> str:
     """A 256-colour foreground, the form every terminal from the last decade has."""
-    return f"\x1b[{'1;' if bold else ''}38;5;{number}m"
+    return Escape.SGR.format(f"{'1;' if bold else ''}38;5;{number}")
 
 
 def _people(*numbers: int) -> tuple[str, ...]:
@@ -113,43 +114,45 @@ class Theme:
 VX_DARK = Theme(
     name="vx-dark",
     light=False,
-    divider_style="\x1b[38;5;240m",
-    hint_style="\x1b[38;5;255m",
-    statusline_style="\x1b[38;5;245m",
-    tag_style="\x1b[1;38;5;255m",
-    subtitle_style="\x1b[1;38;5;255m",
-    system_notice_label_style="\x1b[1;38;5;252m",
-    system_notice_text_style="\x1b[38;5;250m",
-    dim_style="\x1b[38;5;245m",
-    warning_style="\x1b[38;5;252m",
-    green_style="\x1b[38;5;252m",
-    red_style="\x1b[38;5;252m",
-    diff_added_style="\x1b[38;5;114m",
-    diff_removed_style="\x1b[38;5;167m",
-    diff_ctx_style="\x1b[38;5;245m",
-    diff_added_marker_style="\x1b[38;5;114m",
-    diff_removed_marker_style="\x1b[38;5;167m",
-    approval_button_active_style="\x1b[48;5;252m\x1b[38;5;234m\x1b[1m",
-    approval_button_inactive_style="\x1b[48;5;238m\x1b[38;5;250m",
-    tooltip_style="\x1b[48;5;23m\x1b[38;5;255m",
-    selected_completion_style="\x1b[1;38;5;255m",
-    permission_auto_style="\x1b[38;5;252m",
-    user_card_marker_style="\x1b[38;5;255m",
-    user_card_accent_style="\x1b[38;5;250m",
-    inline_code_open="\x1b[38;5;255m",
-    inline_code_close="\x1b[39m",
-    task_completed_open="\x1b[38;5;252m",
-    tool_stdout_style="\x1b[38;5;245m",
-    tool_stderr_style="\x1b[38;5;252m",
-    link_style="\x1b[38;5;117m",
+    divider_style=Escape.SGR.format("38;5;240"),
+    hint_style=Escape.SGR.format("38;5;255"),
+    statusline_style=Escape.SGR.format("38;5;245"),
+    tag_style=Escape.SGR.format("1;38;5;255"),
+    subtitle_style=Escape.SGR.format("1;38;5;255"),
+    system_notice_label_style=Escape.SGR.format("1;38;5;252"),
+    system_notice_text_style=Escape.SGR.format("38;5;250"),
+    dim_style=Escape.SGR.format("38;5;245"),
+    warning_style=Escape.SGR.format("38;5;252"),
+    green_style=Escape.SGR.format("38;5;252"),
+    red_style=Escape.SGR.format("38;5;252"),
+    diff_added_style=Escape.SGR.format("38;5;114"),
+    diff_removed_style=Escape.SGR.format("38;5;167"),
+    diff_ctx_style=Escape.SGR.format("38;5;245"),
+    diff_added_marker_style=Escape.SGR.format("38;5;114"),
+    diff_removed_marker_style=Escape.SGR.format("38;5;167"),
+    approval_button_active_style=Escape.SGR.format("48;5;252")
+    + Escape.SGR.format("38;5;234")
+    + Escape.SGR.format("1"),
+    approval_button_inactive_style=Escape.SGR.format("48;5;238") + Escape.SGR.format("38;5;250"),
+    tooltip_style=Escape.SGR.format("48;5;23") + Escape.SGR.format("38;5;255"),
+    selected_completion_style=Escape.SGR.format("1;38;5;255"),
+    permission_auto_style=Escape.SGR.format("38;5;252"),
+    user_card_marker_style=Escape.SGR.format("38;5;255"),
+    user_card_accent_style=Escape.SGR.format("38;5;250"),
+    inline_code_open=Escape.SGR.format("38;5;255"),
+    inline_code_close=Escape.SGR.format("39"),
+    task_completed_open=Escape.SGR.format("38;5;252"),
+    tool_stdout_style=Escape.SGR.format("38;5;245"),
+    tool_stderr_style=Escape.SGR.format("38;5;252"),
+    link_style=Escape.SGR.format("38;5;117"),
     syntax=SyntaxPalette(
-        keyword_style="\x1b[38;5;141m",
-        string_style="\x1b[38;5;114m",
-        number_style="\x1b[38;5;215m",
-        comment_style="\x1b[38;5;243m",
-        function_style="\x1b[38;5;117m",
-        variable_style="\x1b[38;5;252m",
-        operator_style="\x1b[38;5;245m",
+        keyword_style=Escape.SGR.format("38;5;141"),
+        string_style=Escape.SGR.format("38;5;114"),
+        number_style=Escape.SGR.format("38;5;215"),
+        comment_style=Escape.SGR.format("38;5;243"),
+        function_style=Escape.SGR.format("38;5;117"),
+        variable_style=Escape.SGR.format("38;5;252"),
+        operator_style=Escape.SGR.format("38;5;245"),
     ),
     swarm=SwarmPalette(
         accent=_c(117),
@@ -170,51 +173,53 @@ VX_DARK = Theme(
         tool=_c(244),
         people=_people(111, 179, 80, 174, 141, 108, 169, 186),
     ),
-    diff_added_bg_style="\x1b[48;2;22;52;32m",
-    diff_removed_bg_style="\x1b[48;2;58;24;28m",
-    diff_gutter_style="\x1b[38;5;245m",
+    diff_added_bg_style=Escape.SGR.format("48;2;22;52;32"),
+    diff_removed_bg_style=Escape.SGR.format("48;2;58;24;28"),
+    diff_gutter_style=Escape.SGR.format("38;5;245"),
 )
 
 VX_LIGHT = Theme(
     name="vx-light",
     light=True,
-    divider_style="\x1b[38;5;250m",
-    hint_style="\x1b[38;5;235m",
-    statusline_style="\x1b[38;5;241m",
-    tag_style="\x1b[1;38;5;235m",
-    subtitle_style="\x1b[1;38;5;235m",
-    system_notice_label_style="\x1b[1;38;5;238m",
-    system_notice_text_style="\x1b[38;5;241m",
-    dim_style="\x1b[38;5;247m",
-    warning_style="\x1b[38;5;238m",
-    green_style="\x1b[38;5;238m",
-    red_style="\x1b[38;5;238m",
-    diff_added_style="\x1b[38;5;22m",
-    diff_removed_style="\x1b[38;5;1m",
-    diff_ctx_style="\x1b[38;5;243m",
-    diff_added_marker_style="\x1b[38;5;22m",
-    diff_removed_marker_style="\x1b[38;5;1m",
-    approval_button_active_style="\x1b[48;5;236m\x1b[38;5;255m\x1b[1m",
-    approval_button_inactive_style="\x1b[48;5;251m\x1b[38;5;237m",
-    tooltip_style="\x1b[48;5;194m\x1b[38;5;235m",
-    selected_completion_style="\x1b[1;38;5;235m",
-    permission_auto_style="\x1b[38;5;238m",
-    user_card_marker_style="\x1b[38;5;235m",
-    user_card_accent_style="\x1b[38;5;238m",
-    inline_code_open="\x1b[38;5;235m",
-    inline_code_close="\x1b[39m",
-    task_completed_open="\x1b[38;5;238m",
-    tool_stdout_style="\x1b[38;5;245m",
-    tool_stderr_style="\x1b[38;5;252m",
-    link_style="\x1b[38;5;25m",
+    divider_style=Escape.SGR.format("38;5;250"),
+    hint_style=Escape.SGR.format("38;5;235"),
+    statusline_style=Escape.SGR.format("38;5;241"),
+    tag_style=Escape.SGR.format("1;38;5;235"),
+    subtitle_style=Escape.SGR.format("1;38;5;235"),
+    system_notice_label_style=Escape.SGR.format("1;38;5;238"),
+    system_notice_text_style=Escape.SGR.format("38;5;241"),
+    dim_style=Escape.SGR.format("38;5;247"),
+    warning_style=Escape.SGR.format("38;5;238"),
+    green_style=Escape.SGR.format("38;5;238"),
+    red_style=Escape.SGR.format("38;5;238"),
+    diff_added_style=Escape.SGR.format("38;5;22"),
+    diff_removed_style=Escape.SGR.format("38;5;1"),
+    diff_ctx_style=Escape.SGR.format("38;5;243"),
+    diff_added_marker_style=Escape.SGR.format("38;5;22"),
+    diff_removed_marker_style=Escape.SGR.format("38;5;1"),
+    approval_button_active_style=Escape.SGR.format("48;5;236")
+    + Escape.SGR.format("38;5;255")
+    + Escape.SGR.format("1"),
+    approval_button_inactive_style=Escape.SGR.format("48;5;251") + Escape.SGR.format("38;5;237"),
+    tooltip_style=Escape.SGR.format("48;5;194") + Escape.SGR.format("38;5;235"),
+    selected_completion_style=Escape.SGR.format("1;38;5;235"),
+    permission_auto_style=Escape.SGR.format("38;5;238"),
+    user_card_marker_style=Escape.SGR.format("38;5;235"),
+    user_card_accent_style=Escape.SGR.format("38;5;238"),
+    inline_code_open=Escape.SGR.format("38;5;235"),
+    inline_code_close=Escape.SGR.format("39"),
+    task_completed_open=Escape.SGR.format("38;5;238"),
+    tool_stdout_style=Escape.SGR.format("38;5;245"),
+    tool_stderr_style=Escape.SGR.format("38;5;252"),
+    link_style=Escape.SGR.format("38;5;25"),
     syntax=SyntaxPalette(
-        keyword_style="\x1b[38;5;91m",
-        string_style="\x1b[38;5;28m",
-        number_style="\x1b[38;5;130m",
-        comment_style="\x1b[38;5;243m",
-        function_style="\x1b[38;5;25m",
-        variable_style="\x1b[38;5;235m",
-        operator_style="\x1b[38;5;240m",
+        keyword_style=Escape.SGR.format("38;5;91"),
+        string_style=Escape.SGR.format("38;5;28"),
+        number_style=Escape.SGR.format("38;5;130"),
+        comment_style=Escape.SGR.format("38;5;243"),
+        function_style=Escape.SGR.format("38;5;25"),
+        variable_style=Escape.SGR.format("38;5;235"),
+        operator_style=Escape.SGR.format("38;5;240"),
     ),
     swarm=SwarmPalette(
         accent=_c(25),
@@ -235,9 +240,9 @@ VX_LIGHT = Theme(
         tool=_c(244),
         people=_people(25, 130, 30, 95, 55, 22, 90, 136),
     ),
-    diff_added_bg_style="\x1b[48;2;227;245;230m",
-    diff_removed_bg_style="\x1b[48;2;251;228;230m",
-    diff_gutter_style="\x1b[38;5;247m",
+    diff_added_bg_style=Escape.SGR.format("48;2;227;245;230"),
+    diff_removed_bg_style=Escape.SGR.format("48;2;251;228;230"),
+    diff_gutter_style=Escape.SGR.format("38;5;247"),
 )
 
 
@@ -245,13 +250,13 @@ def _fg(hex_color: str, *, bold: bool = False) -> str:
     """A 24-bit foreground SGR sequence from ``#rrggbb``."""
     value = (hex_color or "").lstrip("#")
     if len(value) != 6:
-        return "\x1b[1m" if bold else ""
+        return Escape.SGR.format("1") if bold else ""
     try:
         r, g, b = (int(value[i : i + 2], 16) for i in (0, 2, 4))
     except ValueError:
-        return "\x1b[1m" if bold else ""
-    prefix = "\x1b[1;38;2" if bold else "\x1b[38;2"
-    return f"{prefix};{r};{g};{b}m"
+        return Escape.SGR.format("1") if bold else ""
+    code = f"1;38;2;{r};{g};{b}" if bold else f"38;2;{r};{g};{b}"
+    return Escape.SGR.format(code)
 
 
 def _bg(hex_color: str) -> str:
@@ -262,7 +267,7 @@ def _bg(hex_color: str) -> str:
         r, g, b = (int(value[i : i + 2], 16) for i in (0, 2, 4))
     except ValueError:
         return ""
-    return f"\x1b[48;2;{r};{g};{b}m"
+    return Escape.BG_TRUE.format(r, g, b)
 
 
 def _luminance(hex_color: str) -> float:
@@ -355,7 +360,7 @@ def make_theme(theme_id: str, colors: dict[str, Any]) -> Theme | None:
         diff_ctx_style=_fg(muted),
         diff_added_marker_style=_fg(role("diff_added", "#00c853")),
         diff_removed_marker_style=_fg(role("diff_removed", "#ff1744")),
-        approval_button_active_style=_bg(fg) + _fg(role("bg", "#000000")) + "\x1b[1m",
+        approval_button_active_style=_bg(fg) + _fg(role("bg", "#000000")) + Escape.SGR.format("1"),
         approval_button_inactive_style=_bg(border) + _fg(fg),
         tooltip_style=_filled(accent),
         selected_completion_style=_fg(role("selected", accent), bold=True),
@@ -363,7 +368,7 @@ def make_theme(theme_id: str, colors: dict[str, Any]) -> Theme | None:
         user_card_marker_style=_fg(accent),
         user_card_accent_style=_fg(title),
         inline_code_open=_fg(role("markdown_code", accent)),
-        inline_code_close="\x1b[39m",
+        inline_code_close=Escape.SGR.format("39"),
         task_completed_open=_fg(success),
         tool_stdout_style=_fg(muted),
         tool_stderr_style=_fg(error),
@@ -448,13 +453,13 @@ def style(role: str, *, bold: bool = False) -> str:
     """
     value = getattr(current(), role, "")
     if bold and value and not _carries_bold(value):
-        return "\x1b[1m" + value
+        return Escape.SGR.format("1") + value
     return value
 
 
 def _carries_bold(value: str) -> bool:
     """Whether any SGR sequence in ``value`` already turns bold on."""
-    for seq in value.split("\x1b[")[1:]:
+    for seq in value.split(Escape.CSI)[1:]:
         if seq.endswith("m") and "1" in seq[:-1].split(";"):
             return True
     return False

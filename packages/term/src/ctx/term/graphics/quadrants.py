@@ -20,6 +20,7 @@ them with seams. Use ``blocks`` when a font cannot be trusted, e.g. a plain
 from __future__ import annotations
 
 from ctx.term import ansi
+from ctx.term.escapes import Escape
 from ctx.term.graphics.blocks import ALPHA_MIN, MODE_256, MODE_TRUE, _bg, _fg
 from ctx.term.graphics.palette import composite as _composite
 from ctx.term.graphics.palette import distance as _distance
@@ -131,7 +132,7 @@ def _row(
         if not visible:
             # No pixel here: let the terminal's own background show through.
             if last_bg is not None:
-                parts.append("\x1b[49m")
+                parts.append(Escape.BG_DEFAULT)
                 last_bg = None
             parts.append(" ")
             continue
@@ -151,7 +152,7 @@ def _row(
                 # The default background is what an empty cell shows too, so
                 # SGR 49 keeps the sprite edge indistinguishable from the
                 # theme instead of hard-coding the assumed RGB value.
-                parts.append("\x1b[49m" if cell_bg == bg else _bg(cell_bg, mode))
+                parts.append(Escape.BG_DEFAULT if cell_bg == bg else _bg(cell_bg, mode))
                 last_bg = cell_bg
             parts.append(GLYPHS[mask])
         styled = True
