@@ -340,6 +340,11 @@ def test_render_dispatches_to_quadrants():
     assert graphics.render(pixels, 1, 1, backend="quadrants") == quadrants.render(pixels, 1, 1)
 
 
+def test_render_rejects_unknown_backend():
+    with pytest.raises(ValueError, match="Unknown graphics backend"):
+        graphics.render((1, 1, b"\x00\x00\x00\xff"), 1, 1, backend="nope")
+
+
 # -- braille -----------------------------------------------------------------
 
 

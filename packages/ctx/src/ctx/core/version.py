@@ -17,7 +17,7 @@ def _get_project_metadata() -> tuple[str, str]:
             return project["name"], project["version"]
         except Exception:
             logger.debug("project metadata read failed", exc_info=True)
-    return "ctx-sdk", "2.0.3"
+    return "ctx-sdk", "2.0.4"
 
 
 PACKAGE_NAME, _FALLBACK_VERSION = _get_project_metadata()

@@ -120,6 +120,10 @@ class TestComposerEditing:
         c.insert("X")
         assert (c.text, c.cursor) == ("Xabc", 1)
 
+    def test_split_at_cursor(self):
+        c = Composer("hello world", 5)
+        assert c.split_at_cursor() == ("hello", " world")
+
     def test_backspace_and_delete(self):
         c = Composer("abc", 1)
         assert c.backspace() is True

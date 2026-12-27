@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ctx.term import menu
-from ctx.term.menu import Option, Picker
+from ctx.term.menu import Option, Picker, PickerResult
 from ctx.term.mouse import MouseRouter
 
 
@@ -72,7 +72,9 @@ def test_keyboard_navigation_calls_move_and_filter():
     def _(query: str, options: list[Option]) -> None:
         filtered.append((query, options))
 
-    assert commands.key("down") == "moved"
+    result = commands.key("down")
+    assert result is PickerResult.MOVED
+    assert result == "moved"
     assert _current_value(commands) == "b"
     assert moved == ["b"]
     assert commands.key("b") == "filter"

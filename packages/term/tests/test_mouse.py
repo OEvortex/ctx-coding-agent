@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ctx.term.mouse import MouseTracker
+from ctx.term.mouse import MouseAction, MouseTracker, PointerKind, parse_mouse
 
 
 def _kinds(events):
@@ -13,6 +13,9 @@ def test_hover_emits_enter_leave_and_hover():
     tracker = MouseTracker()
     first = tracker.handle("mouse:hover:5:3", "a")
     assert _kinds(first) == ["enter", "hover"]
+    assert isinstance(first[0].kind, PointerKind)
+    decoded = parse_mouse("mouse:hover:5:3")
+    assert decoded is not None and isinstance(decoded.action, MouseAction)
     assert first[0].target == "a"
     again = tracker.handle("mouse:hover:5:3", "a")
     assert _kinds(again) == ["hover"]

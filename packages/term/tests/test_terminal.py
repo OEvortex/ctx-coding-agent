@@ -860,7 +860,10 @@ class TestNonFdStreams:
         monkeypatch.setenv("LINES", "33")
         monkeypatch.setenv("COLUMNS", "111")
         term = Terminal(stdin=io.StringIO("x"), stdout=io.StringIO())
-        assert term.size() == (33, 111)
+        size = term.size()
+        assert isinstance(size, terminal.TerminalSize)
+        assert size == (33, 111)
+        assert (size.rows, size.cols) == (33, 111)
 
     def test_bad_environment_dimensions_fall_back(self, monkeypatch):
         def unavailable():

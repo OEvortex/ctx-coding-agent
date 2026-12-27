@@ -52,13 +52,6 @@ print(result.final_output)
 | **[@ctx.ai](src/ctx/ai)** | The LLM layer: provider catalog, OAuth, SDK adapters, model catalog, tool parsing |
 | **[@ctx.agent](src/ctx/agent)** | Product-neutral harness: loop, turn engine, sessions, tool registry, prompts, hooks, goals, SDK |
 
-## Optional dependencies
-
-```bash
-# Terminal UI building blocks
-pip install ctx-sdk[term]
-```
-
 GitHub App authentication needs `cryptography`, which is already a core
 dependency of `ctx-sdk`.
 
