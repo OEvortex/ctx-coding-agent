@@ -19,7 +19,7 @@ Terminal adaptations versus the web reference:
 
 * Interactive components are reached with Tab / Shift-Tab (or arrows on
   buttons) and operated with arrows, space and typing, mirroring
-  :class:`ctx.term.menu.Menu` and the ``ask_user`` block -- or with the
+  :class:`ctx.term.menu.Picker` and the ``ask_user`` block -- or with the
   mouse, when the host routes mouse reports to :meth:`GenUI.handle_mouse`:
   clicking focuses and applies a widget (sliders take their value from the
   column and drag, choices pick the clicked option, buttons activate),

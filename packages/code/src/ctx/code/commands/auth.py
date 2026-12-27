@@ -36,7 +36,7 @@ from ctx.ai import (
     save_api_key,
 )
 from ctx.code.commands.base import CommandSupport
-from ctx.code.tui import footer
+from ctx.term.menu import Option
 
 log = logging.getLogger(__name__)
 
@@ -99,19 +99,19 @@ class AuthCommands(CommandSupport):
         keyless = [p for p in list_providers() if p.api_key_optional]
         keyed = [p for p in list_providers() if not p.api_key_optional]
         items = [
-            footer.MenuItem(
+            Option(
                 label="OAuth",
-                detail="browser login: " + ", ".join(name for _, name, _ in oauth),
+                description="browser login: " + ", ".join(name for _, name, _ in oauth),
                 value="oauth",
             ),
-            footer.MenuItem(
+            Option(
                 label="API key",
-                detail=f"paste a key for any of the {len(keyed)} providers",
+                description=f"paste a key for any of the {len(keyed)} providers",
                 value="apikey",
             ),
-            footer.MenuItem(
+            Option(
                 label="Local / keyless",
-                detail="no key needed: " + ", ".join(p.display_name for p in keyless),
+                description="no key needed: " + ", ".join(p.display_name for p in keyless),
                 value="keyless",
             ),
         ]
@@ -131,16 +131,16 @@ class AuthCommands(CommandSupport):
             return
         self._fail(f"unknown provider: {provider_id}")
 
-    def _on_login_method(self, item: footer.MenuItem) -> None:
+    def _on_login_method(self, item: Option) -> None:
         method = item.value or item.label
         if method == "oauth":
             oauth = _oauth_providers()
             self._open_menu(
                 [
-                    footer.MenuItem(
+                    Option(
                         label=name,
-                        detail="saved credentials" if saved else "oauth login",
-                        metadata="signed in" if saved else "",
+                        description="saved credentials" if saved else "oauth login",
+                        tag="signed in" if saved else "",
                         value=oauth_id,
                     )
                     for oauth_id, name, saved in oauth
@@ -156,10 +156,10 @@ class AuthCommands(CommandSupport):
             providers = [p for p in list_providers() if not p.api_key_optional]
             self._open_menu(
                 [
-                    footer.MenuItem(
+                    Option(
                         label=p.display_name,
-                        detail=_status_label(p.slug),
-                        metadata=p.slug,
+                        description=_status_label(p.slug),
+                        tag=p.slug,
                         value=p.slug,
                     )
                     for p in providers
@@ -172,10 +172,10 @@ class AuthCommands(CommandSupport):
         keyless = [p for p in list_providers() if p.api_key_optional]
         self._open_menu(
             [
-                footer.MenuItem(
+                Option(
                     label=p.display_name,
-                    detail="local" if p.is_local else "no key needed",
-                    metadata=p.slug,
+                    description="local" if p.is_local else "no key needed",
+                    tag=p.slug,
                     value=p.slug,
                 )
                 for p in keyless
@@ -194,13 +194,11 @@ class AuthCommands(CommandSupport):
         if get_dynamic_api_key(provider_id):
             self._open_menu(
                 [
-                    footer.MenuItem(
-                        label="Update key", detail="paste a new API key", value="update"
+                    Option(label="Update key", description="paste a new API key", value="update"),
+                    Option(
+                        label="Clear key", description="remove stored credentials", value="clear"
                     ),
-                    footer.MenuItem(
-                        label="Clear key", detail="remove stored credentials", value="clear"
-                    ),
-                    footer.MenuItem(label="Cancel", detail="keep the current key", value="cancel"),
+                    Option(label="Cancel", description="keep the current key", value="cancel"),
                 ],
                 noun=f"{provider_id} key",
                 on_select=lambda item: self._on_api_key_action(
@@ -320,27 +318,27 @@ class AuthCommands(CommandSupport):
         if requested:
             self._logout_provider(requested)
             return
-        items: list[footer.MenuItem] = []
+        items: list[Option] = []
         if _logged_in("github-copilot", is_copilot_logged_in):
-            items.append(footer.MenuItem(label="GitHub Copilot", value="github-copilot"))
+            items.append(Option(label="GitHub Copilot", value="github-copilot"))
         if _logged_in("codex", is_codex_logged_in):
-            items.append(footer.MenuItem(label="OpenAI Codex", value="codex"))
+            items.append(Option(label="OpenAI Codex", value="codex"))
         if _logged_in("cline", is_cline_logged_in):
-            items.append(footer.MenuItem(label="Cline (WorkOS)", value="cline"))
+            items.append(Option(label="Cline (WorkOS)", value="cline"))
         if _logged_in("devin", is_devin_logged_in):
-            items.append(footer.MenuItem(label="Devin", value="devin"))
+            items.append(Option(label="Devin", value="devin"))
         if _logged_in("deepai", is_deepai_logged_in):
-            items.append(footer.MenuItem(label="DeepAI", value="deepai"))
+            items.append(Option(label="DeepAI", value="deepai"))
         if _logged_in("agentastic", is_agentastic_logged_in):
-            items.append(footer.MenuItem(label="Agentastic", value="agentastic"))
+            items.append(Option(label="Agentastic", value="agentastic"))
         for provider in list_providers():
             status = get_provider_status(provider.slug)
             if status and status.has_stored_key:
                 items.append(
-                    footer.MenuItem(
+                    Option(
                         label=provider.display_name,
-                        detail="key stored",
-                        metadata=provider.slug,
+                        description="key stored",
+                        tag=provider.slug,
                         value=provider.slug,
                     )
                 )

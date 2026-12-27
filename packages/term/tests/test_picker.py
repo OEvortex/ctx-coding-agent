@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from ctx.term import menu
 from ctx.term.menu import Option, Picker
 from ctx.term.mouse import MouseRouter
+
+
+def _current_value(picker: Picker) -> str:
+    current = picker.current()
+    assert current is not None
+    return current.value
 
 
 def test_decorator_returns_options_and_renders():
@@ -21,7 +29,7 @@ def test_decorator_returns_options_and_renders():
     assert "model" in text and "choose the model" in text
     assert commands.height == len(rows)
     assert commands.current() is not None
-    assert commands.current().value == "model"
+    assert _current_value(commands) == "model"
 
 
 def test_option_decorator_attaches_handler_and_select_callback():
@@ -41,7 +49,7 @@ def test_option_decorator_attaches_handler_and_select_callback():
         selected.append(option.value)
 
     commands.render(60)
-    assert commands.current().value == "model"
+    assert _current_value(commands) == "model"
     assert commands.choose() is not None
     assert picked == ["model"]
     assert selected == ["model"]
@@ -65,7 +73,7 @@ def test_keyboard_navigation_calls_move_and_filter():
         filtered.append((query, options))
 
     assert commands.key("down") == "moved"
-    assert commands.current().value == "b"
+    assert _current_value(commands) == "b"
     assert moved == ["b"]
     assert commands.key("b") == "filter"
     assert filtered == [("b", [commands.current()])]
@@ -89,9 +97,9 @@ def test_disabled_options_are_skipped_by_move_and_click():
 
     commands.render(60)
     assert commands.key("down") == "moved"
-    assert commands.current().value == "3"
+    assert _current_value(commands) == "3"
     assert commands.key("down") == "moved"
-    assert commands.current().value == "1"
+    assert _current_value(commands) == "1"
     commands.selected = 1
     assert commands.choose() is None
     assert picked == []
@@ -126,10 +134,11 @@ def test_render_with_router_handles_mouse_click_and_wheel():
         picked.append(option.value)
 
     router = MouseRouter()
-    rows = commands.render(60, router=router, row=10)
+    rows = commands.render(60)
+    commands.mount(router, row=10, cols=60)
     assert commands.height == len(rows)
     assert router.dispatch("mouse:wheeldown:4:12") is True
-    assert commands.current().value == "2"
+    assert _current_value(commands) == "2"
     assert router.dispatch("mouse:left:4:15") is True
     assert picked == ["3"]
     assert commands.closed
@@ -145,7 +154,7 @@ def test_groups_keep_group_headers_non_selectable():
     assert "Models" in text and "Skills" in text
     commands.selected = 0
     assert commands.move(1) is True
-    assert commands.current().value == "2"
+    assert _current_value(commands) == "2"
 
 
 def test_clear_and_set_options_keep_menu_usable():
@@ -154,11 +163,11 @@ def test_clear_and_set_options_keep_menu_usable():
     picker.clear()
     assert picker.render(60) == []
     picker.set_options([Option("two", value="2")])
-    assert picker.current().value == "2"
+    assert _current_value(picker) == "2"
 
 
 def test_dynamic_picker_refreshes_on_open_and_preserves_selection():
-    state = {"calls": 0, "versions": [1, 2]}
+    state: dict[str, Any] = {"calls": 0, "versions": [1, 2]}
 
     @menu.picker("Models", dynamic=True)
     def models():
@@ -170,11 +179,11 @@ def test_dynamic_picker_refreshes_on_open_and_preserves_selection():
     models.open()
     assert state["calls"] == 1
     models.selected = 1
-    assert models.current().value == "model"
+    assert _current_value(models) == "model"
     models.refresh()
     assert state["calls"] == 2
     assert [option.value for option in models.filtered()] == ["new", "model"]
-    assert models.current().value == "model"
+    assert _current_value(models) == "model"
 
 
 def test_dynamic_picker_without_refresh_on_open_waits_for_refresh():
@@ -189,7 +198,7 @@ def test_dynamic_picker_without_refresh_on_open_waits_for_refresh():
     assert calls["count"] == 0
     models.refresh()
     assert calls["count"] == 1
-    assert models.current().value == "1"
+    assert _current_value(models) == "1"
 
 
 def test_dynamic_picker_callbacks_and_registered_options():

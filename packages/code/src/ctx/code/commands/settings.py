@@ -28,6 +28,7 @@ from ctx.core.config import (
 )
 from ctx.core.config import PermissionMode as CtxPermissionMode
 from ctx.git.snapshots import snapshots_enabled
+from ctx.term.menu import Option
 
 #: What each effort level buys, so the picker is a menu and not a wall of names.
 THINKING_LEVEL_DESCRIPTIONS = {
@@ -114,7 +115,7 @@ class SettingsCommands(CommandSupport):
         self._open_mode_picker(
             footer.ModePickerView(
                 modes=[
-                    footer.MenuItem(label=spec.name, detail=spec.description, value=spec.id)
+                    Option(label=spec.name, description=spec.description, value=spec.id)
                     for spec in BUILTIN_MODES
                 ],
                 selected=next(
@@ -156,7 +157,7 @@ class SettingsCommands(CommandSupport):
         # Show picker
         current = perm_runtime.mode
         items = [
-            footer.MenuItem(label=spec.name, detail=spec.description, value=spec.id)
+            Option(label=spec.name, description=spec.description, value=spec.id)
             for spec in BUILTIN_MODES
         ]
         index = next((i for i, s in enumerate(BUILTIN_MODES) if s.id == current), 0)
@@ -214,9 +215,9 @@ class SettingsCommands(CommandSupport):
 
         current = rt.thinking_level or ""
         items = [
-            footer.MenuItem(
+            Option(
                 label=f"{level} ✓" if level == current else level,
-                detail=THINKING_LEVEL_DESCRIPTIONS.get(level, ""),
+                description=THINKING_LEVEL_DESCRIPTIONS.get(level, ""),
                 value=level,
             )
             for level in levels
@@ -251,10 +252,10 @@ class SettingsCommands(CommandSupport):
             return
         current = diff_block.diff_style()
         items = [
-            footer.MenuItem(
+            Option(
                 label=f"{name} ✓" if name == current else name,
-                detail=diff_block.DIFF_STYLE_LABELS.get(name, ""),
-                metadata="current" if name == current else "",
+                description=diff_block.DIFF_STYLE_LABELS.get(name, ""),
+                tag="current" if name == current else "",
                 value=name,
             )
             for name in diff_block.DIFF_STYLES
@@ -304,7 +305,7 @@ class SettingsCommands(CommandSupport):
 
     # -- /settings -------------------------------------------------------
 
-    def _settings_rows(self) -> list[footer.MenuItem]:
+    def _settings_rows(self) -> list[Option]:
         rt = self.runtime
         thinking = "-"
         try:
@@ -312,58 +313,56 @@ class SettingsCommands(CommandSupport):
         except Exception:  # noqa: BLE001
             thinking = "off"
         return [
-            footer.MenuItem(
+            Option(
                 label="colored-tool-badge",
-                detail="on" if config.ui.colored_tool_badge else "off",
+                description="on" if config.ui.colored_tool_badge else "off",
                 value="colored-tool-badge",
             ),
-            footer.MenuItem(
+            Option(
                 label="git-context",
-                detail="on" if config.llm.system_prompt.git_context else "off",
+                description="on" if config.llm.system_prompt.git_context else "off",
                 value="git-context",
             ),
-            footer.MenuItem(
+            Option(
                 label="prompt-tier",
-                detail=config.llm.system_prompt.prompt_tier,
+                description=config.llm.system_prompt.prompt_tier,
                 value="prompt-tier",
             ),
-            footer.MenuItem(
+            Option(
                 label="attribution",
-                detail="on" if prefs.attribution_enabled() else "off",
+                description="on" if prefs.attribution_enabled() else "off",
                 value="attribution",
             ),
-            footer.MenuItem(label="history", detail=prefs.history_label(), value="history"),
-            footer.MenuItem(
+            Option(label="history", description=prefs.history_label(), value="history"),
+            Option(
                 label="notifications",
-                detail="on" if config.notifications.enabled else "off",
+                description="on" if config.notifications.enabled else "off",
                 value="notifications",
             ),
-            footer.MenuItem(
-                label="recap", detail="on" if config.recap.enabled else "off", value="recap"
+            Option(
+                label="recap", description="on" if config.recap.enabled else "off", value="recap"
             ),
-            footer.MenuItem(
+            Option(
                 label="recap-idle",
-                detail=recap_idle_label(config.recap.idle_seconds),
+                description=recap_idle_label(config.recap.idle_seconds),
                 value="recap-idle",
             ),
-            footer.MenuItem(
+            Option(
                 label="show-shortcuts",
-                detail="on" if config.ui.show_welcome_shortcuts else "off",
+                description="on" if config.ui.show_welcome_shortcuts else "off",
                 value="show-shortcuts",
             ),
-            footer.MenuItem(
-                label="permissions", detail=config.permissions.mode, value="permissions"
-            ),
-            footer.MenuItem(label="diff-ui", detail=self._current_diff_style(), value="diff-ui"),
-            footer.MenuItem(label="thinking", detail=thinking, value="thinking"),
-            footer.MenuItem(
+            Option(label="permissions", description=config.permissions.mode, value="permissions"),
+            Option(label="diff-ui", description=self._current_diff_style(), value="diff-ui"),
+            Option(label="thinking", description=thinking, value="thinking"),
+            Option(
                 label="thinking-lines",
-                detail=str(config.ui.thinking_lines),
+                description=str(config.ui.thinking_lines),
                 value="thinking-lines",
             ),
-            footer.MenuItem(
+            Option(
                 label="experimental",
-                detail=f"snapshots {'on' if snapshots_enabled() else 'off'}",
+                description=f"snapshots {'on' if snapshots_enabled() else 'off'}",
                 value="experimental",
             ),
         ]
@@ -385,7 +384,7 @@ class SettingsCommands(CommandSupport):
             filterable=True,
         )
 
-    def _handle_settings_select(self, item: footer.MenuItem) -> None:
+    def _handle_settings_select(self, item: Option) -> None:
         value = item.value or item.label
         if value == "notifications":
             self._select_notifications("off" if config.notifications.enabled else "on")
@@ -459,9 +458,9 @@ class SettingsCommands(CommandSupport):
     def _show_experimental_picker(self) -> None:
         self._open_menu(
             [
-                footer.MenuItem(
+                Option(
                     label="snapshots",
-                    detail="on" if snapshots_enabled() else "off",
+                    description="on" if snapshots_enabled() else "off",
                     value="snapshots",
                 )
             ],
@@ -469,7 +468,7 @@ class SettingsCommands(CommandSupport):
             on_select=self._handle_experimental_select,
         )
 
-    def _handle_experimental_select(self, item: footer.MenuItem) -> None:
+    def _handle_experimental_select(self, item: Option) -> None:
         value = item.value or item.label
         if value == "snapshots":
             enabled = not snapshots_enabled()

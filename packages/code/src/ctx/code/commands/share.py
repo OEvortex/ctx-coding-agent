@@ -14,7 +14,8 @@ from contextlib import suppress
 from typing import Any
 
 from ctx.code.commands.base import CommandSupport
-from ctx.code.tui import blocks, footer
+from ctx.code.tui import blocks
+from ctx.term.menu import Option
 
 SHARE_USAGE = "usage: /share [init|collect|review|list|upload|reject|grep]"
 SHARE_NOTICE_TOPIC = "share"
@@ -65,7 +66,7 @@ class ShareCommands(CommandSupport):
 
     def _open_share_menu(self) -> None:
         items = [
-            footer.MenuItem(label=label, detail=detail, value=value)
+            Option(label=label, description=detail, value=value)
             for value, label, detail in SHARE_ACTIONS
         ]
         self._open_menu(

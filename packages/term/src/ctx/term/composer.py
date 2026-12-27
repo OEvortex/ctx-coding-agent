@@ -352,7 +352,7 @@ class Composer:
     def empty(self) -> bool:
         return not self.text
 
-    def take(self) -> tuple[str, str]:
+    def split_at_cursor(self) -> tuple[str, str]:
         """Split the buffer at the caret: ``(before, after)``."""
         return self.text[: self.cursor], self.text[self.cursor :]
 
@@ -509,7 +509,7 @@ class Composer:
         self._unpin()
 
     def insert(self, chunk: str) -> None:
-        before, after = self.take()
+        before, after = self.split_at_cursor()
         self.text = before + chunk + after
         self.cursor += len(chunk)
         self._history_index = None
@@ -518,7 +518,7 @@ class Composer:
     def backspace(self) -> bool:
         if self.cursor == 0:
             return False
-        before, after = self.take()
+        before, after = self.split_at_cursor()
         self.text = before[:-1] + after
         self.cursor -= 1
         self._history_index = None
@@ -528,7 +528,7 @@ class Composer:
     def delete(self) -> bool:
         if self.cursor >= len(self.text):
             return False
-        before, after = self.take()
+        before, after = self.split_at_cursor()
         self.text = before + after[1:]
         self._history_index = None
         self._unpin()

@@ -25,7 +25,7 @@ and painting.
 - [painting.md](painting.md) — `Painter`, cache, theme.
 - [anim.md](anim.md) — easing, tweens, timelines, springs, and the adaptive frame clock.
 - [text-and-layout.md](text-and-layout.md) — `ansi`, `layout`, `fuzzy`, `formatting`.
-- [widgets.md](widgets.md) — `Composer`, `Viewport`, and the picker helpers `Menu` is built from.
+- [widgets.md](widgets.md) — `Composer`, `Viewport`, and the picker helpers `Picker` is built from.
 - [chrome.md](chrome.md) — frame furniture: `box`, `card`, `tabs`, `Tree`, `Log`, `sparkline`, `digits`.
 - [menu.md](menu.md) — the picker: groups, multi-select, badges and refresh.
 - [markdown.md](markdown.md) — markdown renderer.
@@ -98,8 +98,8 @@ Layout, widgets, and renderers need no terminal:
 term.layout.flex_row([2, term.layout.Item(2, grow=1)], 10, gap=1)
 # [Rect(x=0, y=0, width=2, height=1), Rect(x=3, y=0, width=7, height=1)]
 
-picker = term.menu.Menu(items=[term.menu.MenuItem("model-a"), term.menu.MenuItem("model-b")])
-picker.render(80)  # ['Commands 2', '', '  model-a   ', '  model-b   '] (styled)
+picker = term.menu.Picker("Models", [term.menu.Option("model-a"), term.menu.Option("model-b")])
+picker.render(80)  # ['Models 2', '', '  model-a   ', '  model-b   '] (styled)
 
 term.markdown.render("# Hi", 40)  # styled rows, no gutter
 term.html.render("<p>Hello <b>world</b></p>", 80)  # styled rows

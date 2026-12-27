@@ -103,7 +103,7 @@ layer box, so a full-screen base needs no explicit size. Rules:
   289 µs, and a modal row ticking costs 11.3 µs end to end including the
   painter's diff.
 
-A centred modal over a transcript (box-drawn, CJK underneath, `overlay` from
+A centred modal over a transcript (box-drawn, CJK underneath, `modal_layers` from
 [text-and-layout.md](text-and-layout.md) supplies the stack):
 
 ```text

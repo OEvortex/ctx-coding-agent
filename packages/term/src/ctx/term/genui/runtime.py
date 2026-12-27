@@ -44,40 +44,40 @@ class GenUI:
     source: str = ""
     state: dict = field(default_factory=dict)
     focus_index: int = 0
-    _hover_index: int = field(default=-1, repr=False)
-    _mouse_down: bool = field(default=False, repr=False)
-    _defaults: dict = field(default_factory=dict, repr=False)
-    _program: _Program | None = field(default=None, repr=False)
-    _parsed_source: str = field(default="", repr=False)
-    _line_cache: dict[str, tuple] = field(default_factory=dict, repr=False)
-    _tail: _TailLine = field(default_factory=_TailLine, repr=False)
-    _tree_sig: tuple | None = field(default=None, repr=False)
+    _hover_index: int = field(init=False, repr=False, default=-1)
+    _mouse_down: bool = field(init=False, repr=False, default=False)
+    _defaults: dict = field(init=False, repr=False, default_factory=dict)
+    _program: _Program | None = field(init=False, repr=False, default=None)
+    _parsed_source: str = field(init=False, repr=False, default="")
+    _line_cache: dict[str, tuple] = field(init=False, repr=False, default_factory=dict)
+    _tail: _TailLine = field(init=False, repr=False, default_factory=_TailLine)
+    _tree_sig: tuple | None = field(init=False, repr=False, default=None)
     #: The nodes whose ids make up ``_tree_sig``, held so those ids stay taken
     #: and a fresh node cannot land on one of them.
-    _tree_nodes: tuple = field(default=(), repr=False)
-    _tree_version: int = field(default=0, repr=False)
-    _memo: _EvalMemo = field(default_factory=_EvalMemo, repr=False)
-    _focusables: list = field(default_factory=list, repr=False)
-    _pending: list = field(default_factory=list, repr=False)
-    _cursors: dict = field(default_factory=dict, repr=False)
-    _choice_indices: dict = field(default_factory=dict, repr=False)
-    _buffers: dict = field(default_factory=dict, repr=False)
-    _history: list = field(default_factory=list, repr=False)
-    _drag_recorded: bool = field(default=False, repr=False)
+    _tree_nodes: tuple = field(init=False, repr=False, default=())
+    _tree_version: int = field(init=False, repr=False, default=0)
+    _memo: _EvalMemo = field(init=False, repr=False, default_factory=_EvalMemo)
+    _focusables: list = field(init=False, repr=False, default_factory=list)
+    _pending: list = field(init=False, repr=False, default_factory=list)
+    _cursors: dict = field(init=False, repr=False, default_factory=dict)
+    _choice_indices: dict = field(init=False, repr=False, default_factory=dict)
+    _buffers: dict = field(init=False, repr=False, default_factory=dict)
+    _history: list = field(init=False, repr=False, default_factory=list)
+    _drag_recorded: bool = field(init=False, repr=False, default=False)
     #: Per-source fetch status: ``"pending"`` while the host is answering, the
     #: error text after a failure, absent once a value has landed. Keyed by the
     #: source name a program passes to ``@Fetch`` / ``Query``.
-    _fetches: dict = field(default_factory=dict, repr=False)
+    _fetches: dict = field(init=False, repr=False, default_factory=dict)
     #: Bindings that each in-flight source will write its value into.
-    _fetch_targets: dict = field(default_factory=dict, repr=False)
+    _fetch_targets: dict = field(init=False, repr=False, default_factory=dict)
     #: A short status message from the last action ("Copied to clipboard"),
     #: painted as the last row until the host clears it or an action replaces it.
-    notice: str = ""
-    _last_width: int = field(default=80, repr=False)
-    _render_key: tuple | None = field(default=None, repr=False)
-    _render_cache: list[str] = field(default_factory=list, repr=False)
-    _focus_cache: list = field(default_factory=list, repr=False)
-    _last_errors: list[str] = field(default_factory=list, repr=False)
+    notice: str = field(default="", init=False, repr=False)
+    _last_width: int = field(init=False, repr=False, default=80)
+    _render_key: tuple | None = field(init=False, repr=False, default=None)
+    _render_cache: list[str] = field(init=False, repr=False, default_factory=list)
+    _focus_cache: list = field(init=False, repr=False, default_factory=list)
+    _last_errors: list[str] = field(init=False, repr=False, default_factory=list)
 
     # -- source --------------------------------------------------------------
 
@@ -744,7 +744,7 @@ class GenUI:
 
         ``action`` is a ``ctx.term.keys`` mouse verb: ``left``/``middle``/
         ``right`` (press), ``release``, ``move``, ``hover``,
-        ``wheelup``/``wheeldown`` -- see :func:`ctx.term.mouse.parse_mouse_event`. Pressing
+        ``wheelup``/``wheeldown`` -- see :func:`ctx.term.mouse.parse_mouse`. Pressing
         a widget focuses it and applies it: sliders take their value from the
         column (and drag via ``move`` while held), segmented/radio/select pick
         the clicked option, buttons and checkboxes activate. Wheel over a

@@ -53,7 +53,7 @@ sent = box.submit()  # records history if worth recording, clears, returns text
 rows, caret_row, caret_col = box.rows(cols, 3)
 ```
 
-Reading: `take() -> (before, after)` split at the caret.
+Reading: `split_at_cursor() -> (before, after)` split at the caret.
 
 Editing — each one clears the history walk and unpins scrolling:
 
@@ -121,13 +121,12 @@ Header with count and range, then label / description / metadata rows,
 metadata pinned right. Constants: `MENU_MAX_ROWS = 6`, `MENU_LABEL_GAP =
 3`, `MENU_MIN_DESCRIPTION = 24`, `MIN_LABEL = 14`.
 
-`MenuItem(label, detail="", metadata="", value="", id="", badge="", hint="")`.
-`value` is what your callback gets; it defaults to `""`, so fall back to
-`label` yourself when unset. `id` is the stable handle a refresh matches on
-(`value`, then `label`, when unset), `badge` is a glyph in front of the label,
-and `hint` is a right-aligned note that takes the column over `metadata` while
-it is set. Groups, multi-select and incremental refresh have their own page:
-[menu.md](menu.md).
+`Option(label, description="", value="", tag="", badge="", group="", disabled=False)`.
+`value` is what a callback reads, and defaults to the label when empty.
+`description` fills the middle column, `tag` is pinned to the right edge,
+`badge` is a glyph in front of the label, `group` makes titled sections, and
+`disabled` options are skipped. Groups, multi-select and refresh have their own
+page: [menu.md](menu.md).
 
 | Function | Notes |
 |---|---|
@@ -138,25 +137,26 @@ it is set. Groups, multi-select and incremental refresh have their own page:
 | `list_rows(*, cols, entries, selected=None, chosen=None, noun="Commands", type_hint=False, max_rows=6)` | Rows for `(header, None)` / `(None, item)` entries: a titled section row per group and the items under it. Never opens a window on a group header alone, pulls the header in with its first item, counts only items in the header range, and returns every content row exactly `cols` cells wide. `selected` is an item (identity), `chosen` a predicate that draws the multi-select tick. |
 | `hint(*, cols, variants)` | First variant in the given order that fits `cols`; if none do, the **last** one (conventionally the shortest, like `"esc"`). |
 
-### `class Menu(items=[], selected=0, query="", noun="Commands", filterable=True, type_hint=False, max_rows=6, multi=False, groups=None, chosen_keys=[])`
+### `class Picker(title="Menu", options=None, *, selected=0, filterable=True, multi=False, max_rows=6, close_on_select=True, type_hint=False, dynamic=False, refresh_on_open=True)`
 
-`selected` indexes the *filtered* items, so group headers are never cursor
-targets. `groups=[("Models", items), ("Skills", items)]` draws titled
-sections; `multi=True` turns the badge column into checkboxes. Full guide and
-renders: [menu.md](menu.md).
+`selected` indexes the *filtered* options, so group headers are never cursor
+targets. `Option.group` draws titled sections; `multi=True` turns the badge
+column into checkboxes. Full guide and renders: [menu.md](menu.md).
 
 | Method | Notes |
 |---|---|
-| `filtered()` | All items if query empty or `filterable=False`; else fuzzy over `f"{label} {detail}"`, ranked inside each group. Metadata is not searched. |
-| `entries()` | Draw order for a renderer that wants its own layout: `(header, None)` and `(None, item)` pairs. |
-| `current()` | Selected item, clamped; `None` when the filtered list is empty. |
-| `move(delta) -> bool` / `up()` / `down()` | Clamped movement across items, straight past group headers. `False` on empty (and `selected` resets to 0). |
-| `set_query(q)` | Sets query; the cursor stays on the same item while it survives the filter, else clamps. Clearing the query puts it back. |
-| `update(id, label=None, *, detail=None, badge=None, hint=None, metadata=None) -> bool` | Change one row in place, keeping the cursor. `False` for a key that is not in the list. |
-| `set_items(items, *, groups=None)` | Replace the list (or the sections), keeping the cursor on the same item key. Without `groups`, items keep the section they were in. |
+| `filtered()` | Visible options in order; fuzzy filtering searches label and description, ranked inside each group. |
+| `current()` | Active `Option`, clamped; `None` when the filtered list is empty. |
+| `move(delta) -> bool` / `up()` / `down()` | Clamped movement across options, straight past group headers and disabled options. |
+| `set_query(q)` | Sets query; the cursor stays on the same option while it survives the filter, else clamps. Clearing the query puts it back. |
+| `set_options(options)` | Replace the option list, keeping the cursor on the same value/label when possible. |
 | `toggle(index=None) -> bool` | Multi-select: flip the row (default the cursor) and return whether it is chosen now. |
-| `chosen()` / `chosen_items()` / `is_chosen(item)` / `clear_chosen()` | The ticked values, the ticked items, a predicate, and a reset. Keys survive a refresh. |
-| `render(cols)` | Rows for the filtered list; noun becomes `"<noun> · <query>"` while querying. `[]` when nothing matches. Type hint only shows while the query is empty. |
+| `chosen() -> list[Option]` | The ticked options in selection order. |
+| `choose(index=None) -> Option \| None` | Select or toggle the row, invoke callbacks, and close when configured. |
+| `render(cols)` | Pure row render for the filtered list; records `height`. `[]` when nothing matches. Type hint only shows while the query is empty. |
+| `mount(router, *, row, cols, col=0)` | Register the rendered rectangle on a `MouseRouter`. |
+| `key(key)` / `mouse(event)` | Route input and return a `PickerResult` or `None`. |
+| `open()` / `refresh()` / `close()` / `clear()` | Dynamic-picker lifecycle and cleanup. |
 
 ## `viewport` — block transcript (`viewport.py`)
 

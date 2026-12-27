@@ -24,7 +24,7 @@ import sys
 import time
 import unicodedata
 from collections.abc import Sequence
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 try:
     import termios
@@ -589,6 +589,13 @@ def _hook_signals() -> None:
             continue
         with contextlib.suppress(ValueError, OSError):
             _OLD_SIGNAL_HANDLERS[sig] = signal.signal(sig, _handle_signal)
+
+
+class TerminalSize(NamedTuple):
+    """Terminal dimensions in rows/columns order."""
+
+    rows: int
+    cols: int
 
 
 class TerminalError(RuntimeError):
@@ -1176,15 +1183,15 @@ class Terminal:
 
     # -- size ---------------------------------------------------------------
 
-    def size(self) -> tuple[int, int]:
-        """(rows, cols) of the terminal."""
+    def size(self) -> TerminalSize:
+        """Terminal dimensions as ``(rows, cols)``."""
         if self._is_windows():
             try:
                 size = self._windows_console().size()
             except Exception:  # noqa: BLE001
                 size = None
             if size and size[0] and size[1]:
-                return int(size[0]), int(size[1])
+                return TerminalSize(int(size[0]), int(size[1]))
             return self._fallback_size()
         try:
             import fcntl
@@ -1194,17 +1201,17 @@ class Terminal:
             data = fcntl.ioctl(self._fd, _t.TIOCGWINSZ, b"\x00" * 8)
             rows, cols = struct.unpack("HH", data[:4])
             if rows and cols:
-                return rows, cols
+                return TerminalSize(rows, cols)
         except (ImportError, OSError, ValueError):
             pass
         return self._fallback_size()
 
     @staticmethod
-    def _fallback_size() -> tuple[int, int]:
+    def _fallback_size() -> TerminalSize:
         try:
             shutil_size = shutil.get_terminal_size()
             if shutil_size.lines and shutil_size.columns:
-                return int(shutil_size.lines), int(shutil_size.columns)
+                return TerminalSize(int(shutil_size.lines), int(shutil_size.columns))
         except (OSError, ValueError):
             pass
 
@@ -1215,4 +1222,4 @@ class Terminal:
                 return default
             return value if value > 0 else default
 
-        return _dimension("LINES", 24), _dimension("COLUMNS", 80)
+        return TerminalSize(_dimension("LINES", 24), _dimension("COLUMNS", 80))

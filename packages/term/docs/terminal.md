@@ -206,9 +206,9 @@ instead of polling a dead fd. On Windows an empty read never latches EOF:
 a VT console read with no complete sequence yet just returns `b""`, and
 closing the window kills the process anyway.
 
-#### `size() -> tuple[int, int]`
+#### `size() -> TerminalSize`
 
-`(rows, cols)`. Tries the `TIOCGWINSZ` ioctl (POSIX) or the console buffer
+A `NamedTuple` of `(rows, cols)`. Tries the `TIOCGWINSZ` ioctl (POSIX) or the console buffer
 (Windows), then `shutil.get_terminal_size()`, then `LINES`/`COLUMNS`, then
 24×80. A zero from any source falls through to the next.
 

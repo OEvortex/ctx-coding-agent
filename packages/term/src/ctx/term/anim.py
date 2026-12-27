@@ -16,6 +16,7 @@ import time
 from bisect import bisect_right
 from collections.abc import Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 type Easing = Callable[[float], float]
 type Value = float | tuple[float, ...] | list[float]
@@ -104,6 +105,25 @@ def elastic_out(t: float) -> float:
     return 2.0 ** (-10.0 * t) * math.sin((t * 10.0 - 0.75) * c4) + 1.0
 
 
+class EasingName(StrEnum):
+    """Built-in easing names accepted by :func:`resolve_easing`."""
+
+    LINEAR = "linear"
+    SMOOTHSTEP = "smoothstep"
+    QUAD_IN = "quad_in"
+    QUAD_OUT = "quad_out"
+    QUAD_IN_OUT = "quad_in_out"
+    CUBIC_IN = "cubic_in"
+    CUBIC_OUT = "cubic_out"
+    CUBIC_IN_OUT = "cubic_in_out"
+    SINE_IN = "sine_in"
+    SINE_OUT = "sine_out"
+    SINE_IN_OUT = "sine_in_out"
+    BACK_OUT = "back_out"
+    BOUNCE_OUT = "bounce_out"
+    ELASTIC_OUT = "elastic_out"
+
+
 EASINGS: dict[str, Easing] = {
     "linear": linear,
     "smoothstep": smoothstep,
@@ -122,7 +142,7 @@ EASINGS: dict[str, Easing] = {
 }
 
 
-def resolve_easing(easing: str | Easing) -> Easing:
+def resolve_easing(easing: str | Easing | EasingName) -> Easing:
     """A callable for a name in ``EASINGS``; callables pass through."""
     if isinstance(easing, str):
         try:

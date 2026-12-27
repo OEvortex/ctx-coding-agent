@@ -13,7 +13,7 @@ from ctx.term.layout import (
     grid,
     grid_tracks,
     measure,
-    overlay,
+    modal_layers,
     split,
 )
 
@@ -204,7 +204,7 @@ class TestSplit:
 class TestOverlay:
     def test_a_modal_is_centred(self):
         base = ["x" * 20 for _ in range(6)]
-        layers = overlay(base, ["┌──┐", "│ok│", "└──┘"])
+        layers = modal_layers(base, ["┌──┐", "│ok│", "└──┘"])
         frame = canvas.compose(layers)
         assert [rect for rect in (layer.y for layer in layers)] == [0, 1]
         assert frame[0] == "x" * 20
@@ -213,14 +213,14 @@ class TestOverlay:
         assert frame[5] == "x" * 20
 
     def test_placement_can_be_given(self):
-        layers = overlay(["a" * 10], ["[]"], x=0, y=0)
+        layers = modal_layers(["a" * 10], ["[]"], x=0, y=0)
         assert canvas.compose(layers) == ["[]aaaaaaaa"]
 
     def test_a_modal_bigger_than_the_base_keeps_its_top_left(self):
-        layers = overlay(["ab"], ["@@@@@@", "@@@@@@"], cols=4, rows=1)
+        layers = modal_layers(["ab"], ["@@@@@@", "@@@@@@"], cols=4, rows=1)
         assert canvas.compose(layers, 4, 1) == ["@@@@"]
         assert (layers[1].x, layers[1].y) == (0, 0)
 
     def test_a_transparent_overlay_leaves_the_base_visible(self):
-        layers = overlay(["abcdefgh"], ["  ──  "], opaque=False)
+        layers = modal_layers(["abcdefgh"], ["  ──  "], opaque=False)
         assert canvas.compose(layers) == ["abc──fgh"]

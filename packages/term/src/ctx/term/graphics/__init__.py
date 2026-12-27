@@ -29,6 +29,7 @@ import re
 import select
 import time
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 from ctx.term.graphics import alpha, blocks, braille, font, palette, png, protocols, quadrants
 from ctx.term.graphics.png import RGBA
@@ -36,6 +37,8 @@ from ctx.term.graphics.png import RGBA
 __all__ = [
     "RGBA",
     "Caps",
+    "ColorMode",
+    "RenderBackend",
     "alpha",
     "blocks",
     "braille",
@@ -47,6 +50,18 @@ __all__ = [
     "quadrants",
     "render",
 ]
+
+
+class RenderBackend(StrEnum):
+    BLOCKS = "blocks"
+    QUADRANTS = "quadrants"
+    BRAILLE = "braille"
+
+
+class ColorMode(StrEnum):
+    XTERM256 = "256"
+    TRUECOLOR = "true"
+
 
 _DA1 = re.compile(rb"\x1b\[\?([0-9;]*)c")
 _CELL = re.compile(rb"\x1b\[6;(\d+);(\d+)t")
@@ -240,14 +255,21 @@ def detect(term=None, *, timeout: float = 0.3, env: dict[str, str] | None = None
 
 
 def render(
-    pixels, max_cols: int, max_rows: int, *, backend: str = "blocks", mode: str = blocks.MODE_TRUE
+    pixels,
+    max_cols: int,
+    max_rows: int,
+    *,
+    backend: str | RenderBackend = "blocks",
+    mode: str | ColorMode = blocks.MODE_TRUE,
 ) -> list[str]:
     """Styled rows for a pixel buffer, on the requested cell backend."""
+    if backend == "blocks":
+        return blocks.render(pixels, max_cols, max_rows, mode=mode)
     if backend == "quadrants":
         return quadrants.render(pixels, max_cols, max_rows, mode=mode)
     if backend == "braille":
         return braille.render(pixels, max_cols, max_rows, mode=mode)
-    return blocks.render(pixels, max_cols, max_rows, mode=mode)
+    raise ValueError(f"Unknown graphics backend {backend!r}: use blocks, quadrants or braille")
 
 
 def load(path: str) -> RGBA:

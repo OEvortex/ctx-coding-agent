@@ -5,7 +5,7 @@ item: a label on the left, a description in the middle, and a metadata column
 pinned to the right edge. The window scrolls to keep the selection on screen,
 in the same edge style the composer pages.
 
-:class:`Menu` holds the list, the selection and the fuzzy query, so a host can
+:class:`Picker` holds the list, the selection and the fuzzy query, so a host can
 render it with :func:`rows` and move it with a handful of key handlers. It can
 also hold *groups* (headed sections whose headers the cursor never lands on),
 a multi-select set, a badge column in front of each label, and an incremental
@@ -16,10 +16,22 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 from ctx.term import ansi, fuzzy
 from ctx.term import theme as _theme
 from ctx.term.mouse import MouseEvent, MouseRouter, parse_mouse
+
+
+class PickerResult(StrEnum):
+    """What a key or mouse event did to a picker."""
+
+    MOVED = "moved"
+    CHOOSE = "choose"
+    TOGGLE = "toggle"
+    CLOSE = "close"
+    FILTER = "filter"
+
 
 #: How many inline rows a picker shows by default.
 MENU_MAX_ROWS = 6
@@ -36,7 +48,7 @@ MENU_CHOSEN_MARK = "\u2713"
 
 
 @dataclass
-class MenuItem:
+class _MenuItem:
     """One picker row: label, description, badge, and the right-hand column."""
 
     label: str
@@ -44,7 +56,7 @@ class MenuItem:
     metadata: str = ""
     #: What a picker callback sees; defaults to the label when unset.
     value: str = ""
-    #: Stable handle for :meth:`Menu.update` / :meth:`Menu.set_items`; falls
+    #: Stable handle for :meth:`_Menu.update` / :meth:`_Menu.set_items`; falls
     #: back to ``value`` and then ``label``.
     id: str = ""
     #: A short glyph drawn in front of the label (an eye for images, a dot for
@@ -105,7 +117,7 @@ def column_widths(available: int, max_label: int, max_meta: int, reserved: int) 
     return max(1, label_col), metadata_col
 
 
-def _mark(item: MenuItem, chosen: Callable[[MenuItem], bool] | None, cells: int) -> str:
+def _mark(item: _MenuItem, chosen: Callable[[_MenuItem], bool] | None, cells: int) -> str:
     """The badge/chosen column in front of a label, padded to ``cells``."""
     if cells <= 0:
         return ""
@@ -116,9 +128,9 @@ def _mark(item: MenuItem, chosen: Callable[[MenuItem], bool] | None, cells: int)
 def list_rows(
     *,
     cols: int,
-    entries: Sequence[tuple[str | None, MenuItem | None]],
-    selected: MenuItem | None = None,
-    chosen: Callable[[MenuItem], bool] | None = None,
+    entries: Sequence[tuple[str | None, _MenuItem | None]],
+    selected: _MenuItem | None = None,
+    chosen: Callable[[_MenuItem], bool] | None = None,
     noun: str = "Commands",
     type_hint: bool = False,
     max_rows: int = MENU_MAX_ROWS,
@@ -146,9 +158,9 @@ def list_rows(
 def _list_rows(
     *,
     cols: int,
-    entries: Sequence[tuple[str | None, MenuItem | None]],
-    selected: MenuItem | None = None,
-    chosen: Callable[[MenuItem], bool] | None = None,
+    entries: Sequence[tuple[str | None, _MenuItem | None]],
+    selected: _MenuItem | None = None,
+    chosen: Callable[[_MenuItem], bool] | None = None,
     noun: str = "Commands",
     type_hint: bool = False,
     max_rows: int = MENU_MAX_ROWS,
@@ -249,7 +261,7 @@ def _list_rows(
 def rows(
     *,
     cols: int,
-    items: Sequence[MenuItem],
+    items: Sequence[_MenuItem],
     selected: int,
     noun: str = "Commands",
     type_hint: bool = False,
@@ -264,7 +276,7 @@ def rows(
     if not items or cols <= 0:
         return []
     selected = max(0, min(selected, len(items) - 1))
-    entries: list[tuple[str | None, MenuItem | None]] = [(None, item) for item in items]
+    entries: list[tuple[str | None, _MenuItem | None]] = [(None, item) for item in items]
     return list_rows(
         cols=cols,
         entries=entries,
@@ -287,8 +299,8 @@ def hint(*, cols: int, variants: Sequence[str]) -> str:
 
 
 @dataclass
-class Menu:
-    """A filterable, scrolling selection over :class:`MenuItem` rows.
+class _Menu:
+    """A filterable, scrolling selection over :class:`_MenuItem` rows.
 
     The host owns key dispatch and painting. ``query`` narrows the list through
     the toolkit's fuzzy matcher; ``selected`` indexes the *filtered* items, so
@@ -301,7 +313,7 @@ class Menu:
     refresh rows in place and keep the cursor on the same logical item.
     """
 
-    items: list[MenuItem] = field(default_factory=list)
+    items: list[_MenuItem] = field(default_factory=list)
     selected: int = 0
     query: str = ""
     noun: str = "Commands"
@@ -312,7 +324,7 @@ class Menu:
     multi: bool = False
     #: ``(title, items)`` sections in draw order; an empty title means "no
     #: header". Built from ``items`` as one untitled section when omitted.
-    groups: list[tuple[str, list[MenuItem]]] | None = None
+    groups: list[tuple[str, list[_MenuItem]]] | None = None
     #: Chosen item keys, in the order they were chosen (multi-select only).
     chosen_keys: list[str] = field(default_factory=list)
     _hit_rows: dict[int, int] = field(default_factory=dict, init=False, repr=False)
@@ -329,23 +341,23 @@ class Menu:
 
     # -- lookup ------------------------------------------------------------
 
-    def find(self, item_id: str | MenuItem) -> MenuItem | None:
+    def find(self, item_id: str | _MenuItem) -> _MenuItem | None:
         """The item a key (or item) names, wherever it sits."""
-        if isinstance(item_id, MenuItem):
+        if isinstance(item_id, _MenuItem):
             return item_id if any(item is item_id for item in self.items) else None
         for item in self.items:
             if item.key() == item_id:
                 return item
         return None
 
-    def index_of(self, item: MenuItem) -> int | None:
+    def index_of(self, item: _MenuItem) -> int | None:
         """The item's index in the filtered list, or ``None`` when it is hidden."""
         for index, candidate in enumerate(self.filtered()):
             if candidate is item:
                 return index
         return None
 
-    def _select(self, item: MenuItem | None) -> bool:
+    def _select(self, item: _MenuItem | None) -> bool:
         """Put the cursor on ``item`` if it is visible; otherwise clamp."""
         visible = self.filtered()
         if item is not None:
@@ -358,9 +370,9 @@ class Menu:
 
     # -- content -----------------------------------------------------------
 
-    def filtered(self) -> list[MenuItem]:
+    def filtered(self) -> list[_MenuItem]:
         """The visible items, group by group; fuzzy ranking stays inside a group."""
-        out: list[MenuItem] = []
+        out: list[_MenuItem] = []
         for _name, members in self.groups or ():
             if not self.query or not self.filterable:
                 out.extend(members)
@@ -372,9 +384,9 @@ class Menu:
                 )
         return out
 
-    def entries(self) -> list[tuple[str | None, MenuItem | None]]:
+    def entries(self) -> list[tuple[str | None, _MenuItem | None]]:
         """Draw order: a header entry before each visible group, then its items."""
-        out: list[tuple[str | None, MenuItem | None]] = []
+        out: list[tuple[str | None, _MenuItem | None]] = []
         live = {id(item) for item in self.filtered()}
         for name, members in self.groups or ():
             shown = [item for item in members if id(item) in live]
@@ -385,7 +397,7 @@ class Menu:
             out.extend((None, item) for item in shown)
         return out
 
-    def current(self) -> MenuItem | None:
+    def current(self) -> _MenuItem | None:
         visible = self.filtered()
         if not visible:
             return None
@@ -417,9 +429,9 @@ class Menu:
 
     def set_items(
         self,
-        items: Sequence[MenuItem],
+        items: Sequence[_MenuItem],
         *,
-        groups: Sequence[tuple[str, Sequence[MenuItem]]] | None = None,
+        groups: Sequence[tuple[str, Sequence[_MenuItem]]] | None = None,
     ) -> None:
         """Swap the list, keeping the cursor on the item it was on.
 
@@ -439,7 +451,7 @@ class Menu:
             home = {
                 member.key(): name for name, members in self.groups or () for member in members
             }
-            sections: dict[str, list[MenuItem]] = {name: [] for name, _ in self.groups or ()}
+            sections: dict[str, list[_MenuItem]] = {name: [] for name, _ in self.groups or ()}
             fallback = (self.groups or [("", [])])[-1][0]
             for item in items:
                 sections.setdefault(home.get(item.key(), fallback), []).append(item)
@@ -449,7 +461,7 @@ class Menu:
 
     def update(
         self,
-        item_id: str | MenuItem,
+        item_id: str | _MenuItem,
         label: str | None = None,
         *,
         detail: str | None = None,
@@ -495,10 +507,10 @@ class Menu:
         self.chosen_keys.append(key)
         return True
 
-    def is_chosen(self, item: MenuItem) -> bool:
+    def is_chosen(self, item: _MenuItem) -> bool:
         return item.key() in self.chosen_keys
 
-    def chosen_items(self) -> list[MenuItem]:
+    def chosen_items(self) -> list[_MenuItem]:
         """The chosen items, in the order they were chosen (dropped ones gone)."""
         by_key = {item.key(): item for item in self.items}
         return [by_key[key] for key in self.chosen_keys if key in by_key]
@@ -591,7 +603,7 @@ class Option:
 
 
 class Picker:
-    """A small decorator-friendly wrapper around :class:`Menu`."""
+    """A decorator-friendly menu widget over :class:`_Menu`."""
 
     def __init__(
         self,
@@ -628,7 +640,7 @@ class Picker:
         self._option_by_item: dict[int, Option] = {}
         self._height = 0
         self._origin = (0, 0)
-        self._menu = Menu(
+        self._menu = _Menu(
             noun=title, filterable=filterable, multi=multi, max_rows=max_rows, type_hint=type_hint
         )
         self._rebuild()
@@ -699,14 +711,14 @@ class Picker:
         previous_selected = self._menu.selected if hasattr(self, "_menu") else 0
         previous_query = self._menu.query if hasattr(self, "_menu") else ""
         chosen = list(self._menu.chosen_keys) if hasattr(self, "_menu") else []
-        groups: list[tuple[str, list[MenuItem]]] = []
+        groups: list[tuple[str, list[_MenuItem]]] = []
         group_index: dict[str, int] = {}
         by_item: dict[int, Option] = {}
         for option in self.options:
             if option.group not in group_index:
                 group_index[option.group] = len(groups)
                 groups.append((option.group, []))
-            item = MenuItem(
+            item = _MenuItem(
                 label=option.label,
                 detail=option.description,
                 metadata=option.tag,
@@ -717,7 +729,7 @@ class Picker:
             by_item[id(item)] = option
         if not groups:
             groups = [("", [])]
-        self._menu = Menu(
+        self._menu = _Menu(
             groups=groups,
             selected=previous_selected,
             query=previous_query,
@@ -748,7 +760,7 @@ class Picker:
     def height(self) -> int:
         return self._height
 
-    def _option_for_item(self, item: MenuItem | None) -> Option | None:
+    def _option_for_item(self, item: _MenuItem | None) -> Option | None:
         return self._option_by_item.get(id(item)) if item is not None else None
 
     def current(self) -> Option | None:
@@ -777,6 +789,10 @@ class Picker:
                 if (option.value or option.label) == anchor_key:
                     self._menu.selected = index
                     break
+
+    @property
+    def query(self) -> str:
+        return self._menu.query
 
     def set_query(self, query: str) -> None:
         if query == self._menu.query:
@@ -875,39 +891,39 @@ class Picker:
 
     # -- input -------------------------------------------------------------
 
-    def key(self, key: str) -> str | None:
+    def key(self, key: str) -> PickerResult | None:
         if key in ("esc", "ctrl+c"):
             self.close()
-            return "close"
+            return PickerResult.CLOSE
         if key == "up":
-            return "moved" if self.move(-1) else None
+            return PickerResult.MOVED if self.move(-1) else None
         if key == "down":
-            return "moved" if self.move(1) else None
+            return PickerResult.MOVED if self.move(1) else None
         if key in ("enter", "right"):
             option = self.current()
             if option is None or option.disabled:
                 return None
             if self.multi:
                 self.toggle()
-                return "toggle"
-            return "choose" if self.choose() is not None else None
+                return PickerResult.TOGGLE
+            return PickerResult.CHOOSE if self.choose() is not None else None
         if self.multi and key == " ":
             option = self.current()
             if option is None or option.disabled:
                 return None
             self.toggle()
-            return "toggle"
+            return PickerResult.TOGGLE
         if key == "backspace" and self.filterable:
             self.set_query(self._menu.query[:-1])
-            return "filter"
+            return PickerResult.FILTER
         if len(key) == 1 and ord(key) >= 32 and self.filterable:
             self.set_query(self._menu.query + key)
-            return "filter"
+            return PickerResult.FILTER
         return None
 
     def handle_mouse(
         self, event: MouseEvent | str, *, origin_row: int = 0, origin_col: int = 0
-    ) -> str | None:
+    ) -> PickerResult | None:
         before = self._menu.selected
         result = self._menu.handle_mouse(event, origin_row=origin_row, origin_col=origin_col)
         if result is None:
@@ -918,33 +934,25 @@ class Picker:
             return None
         if result == "moved":
             self._notify_move()
-            return "moved"
+            return PickerResult.MOVED
         if result == "toggle":
             if option.handler is not None:
                 option.handler(option)
             if self._on_select is not None:
                 self._on_select(option)
-            return "toggle"
+            return PickerResult.TOGGLE
         if result == "choose":
-            return "choose" if self.choose() is not None else None
+            return PickerResult.CHOOSE if self.choose() is not None else None
         return None
 
-    def mouse(self, event: MouseEvent | str) -> str | None:
+    def mouse(self, event: MouseEvent | str) -> PickerResult | None:
         return self.handle_mouse(event, origin_row=self._origin[0], origin_col=self._origin[1])
 
     # -- painting ----------------------------------------------------------
 
-    def render(
-        self, cols: int, *, router: MouseRouter | None = None, row: int | None = None, col: int = 0
-    ) -> list[str]:
+    def render(self, cols: int) -> list[str]:
         rows = self._menu.render(cols)
         self._height = len(rows)
-        if row is not None:
-            self._origin = (row, col)
-        if router is not None and row is not None and rows:
-            router.add(
-                col, row, cols, len(rows), self._mouse_handler(row, col), name=f"menu:{self.title}"
-            )
         return rows
 
     def _mouse_handler(self, row: int, col: int) -> Callable[[MouseEvent], bool]:

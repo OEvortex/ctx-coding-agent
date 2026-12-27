@@ -18,11 +18,19 @@ import re
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import lru_cache
 from typing import Any, Protocol
 
 from ctx.term import ansi, cache
 from ctx.term import theme as _theme
+
+
+class ScrollAlign(StrEnum):
+    TOP = "top"
+    CENTER = "center"
+    BOTTOM = "bottom"
+
 
 #: An SGR/CSI sequence or an OSC string, for walking a row by cells.
 _ESCAPE_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
@@ -1276,7 +1284,7 @@ class Viewport:
     def scroll_to_block(
         self,
         index: int | Block,
-        align: str = "top",
+        align: str | ScrollAlign = "top",
         width: int | None = None,
         height: int | None = None,
     ) -> bool:

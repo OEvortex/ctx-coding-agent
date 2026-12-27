@@ -30,8 +30,9 @@ from ctx.code.commands.sessions import SessionCommands
 from ctx.code.commands.settings import SettingsCommands
 from ctx.code.commands.share import ShareCommands
 from ctx.code.commands.system import SystemCommands
-from ctx.code.tui import blocks, footer
+from ctx.code.tui import blocks
 from ctx.git.snapshots import snapshots_enabled
+from ctx.term.menu import Option
 
 #: name, description, presentation category. vx groups commands this way and
 #: vx shows the category in the picker's metadata column.
@@ -287,12 +288,12 @@ class CommandsMixin(
     def _show_help_menu(self) -> None:
         enabled = snapshots_enabled()
         items = [
-            footer.MenuItem(label=name, detail=description, metadata=category, value=name)
+            Option(label=name, description=description, tag=category, value=name)
             for name, description, category in SLASH_COMMANDS
             if enabled or name not in EXPERIMENTAL_SLASH_NAMES
         ]
         items.extend(
-            footer.MenuItem(label=keys, detail=description, metadata="Keys", value="key:")
+            Option(label=keys, description=description, tag="Keys", value="key:")
             for keys, description in KEY_BINDINGS
         )
         self._open_menu(

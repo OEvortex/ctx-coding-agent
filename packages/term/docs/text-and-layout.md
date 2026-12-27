@@ -264,7 +264,7 @@ the 10 left over; below that there is nothing to share, the fixed track is
 clipped to the window, and every track still starts inside the frame. No
 width ever sums past 80/40/20/1.
 
-### `overlay(base, modal, *, cols=None, rows=None, x=None, y=None, width=None, height=None, opaque=True) -> list[Layer]` (`layout.py:833`)
+### `modal_layers(base, modal, *, cols=None, rows=None, x=None, y=None, width=None, height=None, opaque=True) -> list[Layer]` (`layout.py:833`)
 
 The `canvas.compose` input for a modal over a full-screen base: the base as a
 layer at `0,0` the size of the frame, the modal centred on it (anchored to
@@ -287,7 +287,7 @@ modal = [
     "│  [y] yes   [n] no  │",
     "╰────────────────────╯",
 ]
-print("\n".join(canvas.compose(layout.overlay(base, modal))))
+print("\n".join(canvas.compose(layout.modal_layers(base, modal))))
 ```
 
 ```text
@@ -327,7 +327,7 @@ fuzzy.fuzzy_match("opus", "anthropic/claude-opus-5")  # (32.6, (17, 18, 19, 20))
 and `/`, every token must match, scores sum, sort is descending with
 ties keeping input order. Empty query → `list(items)` unchanged.
 
-`menu.Menu` filters on `f"{label} {detail}"` — metadata isn't searched.
+`menu.Picker` filters on each option's label and description — tags aren't searched.
 
 ## `formatting` (`formatting.py`)
 

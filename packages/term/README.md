@@ -116,7 +116,7 @@ rows = html.render("<p>Hello <b>world</b></p>", 80)
 rects = layout.flex_row([2, layout.Item(2, grow=1)], 10, gap=1)
 # [Rect(x=0, y=0, width=2, height=1), Rect(x=3, y=0, width=7, height=1)]
 
-picker = menu.Menu(items=[menu.MenuItem("model-a"), menu.MenuItem("model-b")])
+picker = menu.Picker("Models", [menu.Option("model-a"), menu.Option("model-b")])
 picker_rows = picker.render(80)
 ```
 
@@ -161,7 +161,7 @@ examples for every public symbol):
 | [`cache`](src/ctx/term/cache.py) | Paint generation and revisioning |
 | [`layout`](src/ctx/term/layout.py) | Flex row/column and grid track allocation as cell rectangles |
 | [`composer`](src/ctx/term/composer.py) | Text wrapping, caret placement, built-in scrolling, editable `Composer` |
-| [`menu`](src/ctx/term/menu.py) | Picker item/window/rows, fuzzy-filterable `Menu` |
+| [`menu`](src/ctx/term/menu.py) | Picker item/window/rows, decorator-friendly `Picker` over `Option` |
 | [`viewport`](src/ctx/term/viewport.py) | Block row cache, scroll anchor, search, visible window |
 | [`web`](src/ctx/term/web.py) | Serve a TUI in the browser: a `Terminal`-compatible `WebTerminal`, stdlib HTTP/WebSocket server and xterm.js page |
 | [`chrome`](src/ctx/term/chrome.py) | Rules, status line, chips, centred pill, composer block, boot frame, titled boxes and cards, progress bar, spinner, tab strip, tree, log pane, sparkline, big digits |

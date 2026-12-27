@@ -37,7 +37,7 @@ def _t():
 
 def style(name: str) -> str:
     """The escape slot ``name`` of the active theme."""
-    return getattr(_t(), name)
+    return _theme.style(name)
 
 
 def dim() -> str:

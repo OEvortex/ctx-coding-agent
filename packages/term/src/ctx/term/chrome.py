@@ -21,10 +21,35 @@ import bisect
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 from ctx.term import ansi
 from ctx.term import theme as _theme
 from ctx.term.composer import prompt_row, render_rows
+
+
+class BoxStyle(StrEnum):
+    ROUND = "round"
+    HEAVY = "heavy"
+    ASCII = "ascii"
+    NONE = "none"
+
+
+class TabStyle(StrEnum):
+    LINE = "line"
+    BOX = "box"
+    PLAIN = "plain"
+
+
+class SparkStyle(StrEnum):
+    BLOCKS = "blocks"
+    ASCII = "ascii"
+
+
+class DigitStyle(StrEnum):
+    PLAIN = "plain"
+    SEVEN = "seven"
+
 
 #: Corner set per ``style=``: top-left, top-right, bottom-left, bottom-right,
 #: horizontal, vertical.
@@ -143,7 +168,7 @@ def box(
     right: str | None = None,
     foot: str | None = None,
     foot_right: str | None = None,
-    style: str = "round",
+    style: str | BoxStyle = "round",
     theme: _theme.Theme | None = None,
     note_share: int = 3,
 ) -> list[str]:
@@ -206,7 +231,7 @@ def card(
     right: str | None = None,
     foot: str | None = None,
     foot_right: str | None = None,
-    style: str = "round",
+    style: str | BoxStyle = "round",
     theme: _theme.Theme | None = None,
     note_share: int = 3,
 ) -> list[str]:
@@ -312,7 +337,7 @@ def tabs(
     active: int,
     cols: int,
     *,
-    style: str = "line",
+    style: str | TabStyle = "line",
     theme: _theme.Theme | None = None,
 ) -> list[str]:
     """A tab strip exactly ``cols`` cells wide with the active tab marked.
@@ -806,7 +831,9 @@ SPARK_BLOCKS = "▁▂▃▄▅▆▇█"
 SPARK_ASCII = ".:-=+*#@"
 
 
-def sparkline(values: Sequence[float | int | None], width: int, *, style: str = "blocks") -> str:
+def sparkline(
+    values: Sequence[float | int | None], width: int, *, style: str | SparkStyle = "blocks"
+) -> str:
     """A sparkline exactly ``width`` cells wide, normalised over the window.
 
     The newest ``width`` values are drawn (the tail), left-padded with spaces
@@ -875,7 +902,7 @@ _SEVEN_SEGMENT: dict[str, tuple[str, str, str]] = {
 }
 
 
-def digits(number: object, *, style: str = "plain") -> list[str]:
+def digits(number: object, *, style: str | DigitStyle = "plain") -> list[str]:
     """``number`` as display rows: one plain row or three seven-segment rows.
 
     ``style="plain"`` formats with thousands separators (``1,234.5``).

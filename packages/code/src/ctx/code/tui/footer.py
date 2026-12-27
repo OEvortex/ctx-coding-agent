@@ -17,7 +17,7 @@ from ctx.term import ansi, chrome
 from ctx.term import theme as _theme
 from ctx.term.formatting import duration as _duration
 from ctx.term.formatting import format_tokens
-from ctx.term.menu import MENU_LABEL_GAP, MENU_MAX_ROWS, MenuItem
+from ctx.term.menu import MENU_LABEL_GAP, MENU_MAX_ROWS, Option
 from ctx.term.menu import column_widths as _picker_columns
 from ctx.term.menu import header as menu_header
 from ctx.term.menu import hint as menu_hint
@@ -259,7 +259,7 @@ def effort_cluster(levels: Sequence[str], current: str | None) -> str:
 def model_panel(
     *,
     cols: int,
-    items: list[MenuItem],
+    items: list[Option],
     selected: int,
     query: str = "",
     max_rows: int = MENU_MAX_ROWS,
@@ -295,7 +295,7 @@ def model_panel(
     indent = 2
     available = content_width - indent
     max_label = max((ansi.width(item.label) for item in items), default=0)
-    max_meta = max((ansi.width(item.metadata) for item in items), default=0)
+    max_meta = max((ansi.width(item.tag) for item in items), default=0)
     cluster = effort_cluster(effort_levels, effort_level) if effort_levels else ""
     # A thinking model with no verified ladder says so in the same column: an
     # empty cell there reads as "the arrows are broken", which is what it is not.
@@ -340,9 +340,9 @@ def model_panel(
             # would, so the metadata column keeps its edge and the row still
             # reads label-first.
             row = ansi.pad(row, description_start) + (cluster or note)
-        if metadata_col and item.metadata:
+        if metadata_col and item.tag:
             row = ansi.pad(row, metadata_start)
-            row += f"{t.dim_style}{ansi.clip_ellipsis(item.metadata, metadata_col)}{ansi.RESET}"
+            row += f"{t.dim_style}{ansi.clip_ellipsis(item.tag, metadata_col)}{ansi.RESET}"
         rows.append(ansi.clip(row, cols) if row else "")
     return rows
 
@@ -478,7 +478,7 @@ class PermissionsView:
 class ModePickerView:
     """Picker for switching permission modes: Ask, Auto."""
 
-    modes: list[MenuItem] = field(default_factory=list)
+    modes: list[Option] = field(default_factory=list)
     selected: int = 0
     current_mode: str = ""
 
@@ -497,10 +497,10 @@ class ModePickerView:
             if is_current:
                 label = f"{label} (current)"
             row = f"  {marker}{style}{label}{ansi.RESET}"
-            if mode.detail:
+            if mode.description:
                 desc_col = min(cols, max(ansi.width(label) + 8, cols // 2))
                 row = ansi.pad(row, desc_col)
-                detail = ansi.clip_ellipsis(mode.detail, max(1, cols - desc_col))
+                detail = ansi.clip_ellipsis(mode.description, max(1, cols - desc_col))
                 row += f"{t.dim_style}{detail}{ansi.RESET}"
             rows.append(ansi.clip(row, cols))
         return rows

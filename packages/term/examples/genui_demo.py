@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from ctx.term import ansi, markdown, terminal
 from ctx.term import keys as keys_mod
 from ctx.term.genui import GenUI, extract_segments
-from ctx.term.mouse import parse_mouse_event
+from ctx.term.mouse import parse_mouse
 
 #: How long the reply takes to stream at ``--speed 1``.
 STREAM_SECONDS = 6.0
@@ -370,11 +370,11 @@ def _dispatch(event: str, rows: int, height: int, spans: list[Span], scroll: int
     page = _scroll_by(event, height)
     if page is not None:
         return scroll + page
-    mouse = parse_mouse_event(event)
-    if mouse is None:
+    parsed = parse_mouse(event)
+    if parsed is None:
         _route_key(event, spans)
         return scroll
-    action, row, col = mouse
+    action, row, col = parsed.action, parsed.row, parsed.col
     index = _start(rows, height, scroll) + row
     for span in spans:
         if span.start <= index < span.end:

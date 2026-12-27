@@ -7,7 +7,7 @@ from typing import Any, cast
 
 from ctx.code.app import VxApp, _graft_commands
 from ctx.code.commands import CommandsMixin
-from ctx.code.tui import footer
+from ctx.term.menu import Option
 
 
 class StubTerminal:
@@ -47,7 +47,7 @@ def test_oauth_provider_menu_filters_as_you_type(monkeypatch):
         lambda: [("github-copilot", "GitHub Copilot", False), ("codex", "OpenAI Codex", True)],
     )
     app = make_app()
-    app._on_login_method(footer.MenuItem("OAuth", "browser login", value="oauth"))
+    app._on_login_method(Option("OAuth", "browser login", value="oauth"))
     menu = app._menu
     assert menu is not None
     assert menu["filterable"] is True

@@ -7,7 +7,7 @@ from ctx.code.app import VxApp, _graft_commands
 from ctx.code.commands import CommandsMixin
 from ctx.code.tui import blocks, footer
 from ctx.term import ansi
-from ctx.term.menu import MenuItem
+from ctx.term.menu import Option
 
 
 class StubTerminal:
@@ -47,7 +47,7 @@ def _row_of(app: VxApp, text: str) -> int:
 def test_clicking_a_picker_row_chooses_it():
     app = make_app()
     picked: list[str] = []
-    items = [MenuItem("one"), MenuItem("two"), MenuItem("three")]
+    items = [Option("one"), Option("two"), Option("three")]
     app._menu = {
         "kind": "choice",
         "items": items,
@@ -68,7 +68,7 @@ def test_wheel_moves_the_picker_highlight():
     app = make_app()
     app._menu = {
         "kind": "choice",
-        "items": [MenuItem("one"), MenuItem("two")],
+        "items": [Option("one"), Option("two")],
         "selected": 0,
         "noun": "Items",
         "filterable": False,
@@ -88,8 +88,8 @@ def test_clicking_a_model_picker_row_selects_that_model():
     app = make_app()
     picked: list[str] = []
     items = [
-        MenuItem("claude-x", "", "", "anthropic::claude-x"),
-        MenuItem("gpt-y", "", "", "openai::gpt-y"),
+        Option("claude-x", value="anthropic::claude-x"),
+        Option("gpt-y", value="openai::gpt-y"),
     ]
     app._menu = {
         "kind": "model",
@@ -124,7 +124,7 @@ def test_clicking_a_mode_picker_row_switches_mode(monkeypatch):
 
     perm = Perm()
     monkeypatch.setattr("ctx.code.commands.settings._sync_mode_to_config", lambda mode: None)
-    modes = [MenuItem("Ask", "", "", "ask"), MenuItem("Auto", "", "", "auto")]
+    modes = [Option("Ask", value="ask"), Option("Auto", value="auto")]
     view = footer.ModePickerView(modes=modes, selected=0, current_mode="ask")
     app._menu = {"kind": "mode", "view": view, "selected": 0, "perm_runtime": perm}
     app._draw(force=True)
@@ -145,7 +145,7 @@ class StubBlock(blocks.Block):
 def _open_menu(app: VxApp) -> None:
     app._menu = {
         "kind": "choice",
-        "items": [MenuItem("one"), MenuItem("two")],
+        "items": [Option("one"), Option("two")],
         "selected": 0,
         "noun": "Items",
         "filterable": False,

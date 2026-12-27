@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from ctx.term import ansi
-from ctx.term.menu import Menu, MenuItem, header, hint, list_rows, rows, window
+from ctx.term.menu import _Menu as Menu
+from ctx.term.menu import _MenuItem as MenuItem
+from ctx.term.menu import header, hint, list_rows, rows, window
 
 
 def plain(text: str) -> str:

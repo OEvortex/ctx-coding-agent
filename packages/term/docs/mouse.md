@@ -18,12 +18,13 @@ for event in tracker.handle(decoded_event, target=hit_test(x, y)):
 |---|---|
 | `MouseEvent(action, x, y, modifiers, clicks, button)` | One decoded report with 1-based `x`/`y`, 0-based `.col`/`.row`, and `.name` for the legacy `"mouse:..."` string. |
 | `parse_mouse(event)` | Parse a `"mouse:..."` string back into `MouseEvent`, or `None`. |
-| `parse_mouse_event(event)` | Parse a `"mouse:..."` string into `(action, row, col)`, or `None`. |
 | `set_mouse_cell_size((width, height))` | Convert opt-in SGR pixel coordinates back to cells; `Terminal(mouse_pixels=True)` sets this automatically. |
 | `mouse_from_sgr(seq)`, `mouse_from_urxvt(seq)`, `mouse_from_x10(raw)` | Wire decoders used by `KeyDecoder`. |
 
-Actions are `left`, `middle`, `right`, `back`, `forward`, `release`, `move`,
-`hover`, `click`, and `wheelup`/`wheeldown`/`wheelleft`/`wheelright`.
+`MouseEvent.action` is a `MouseAction` string enum: `left`, `middle`, `right`,
+`back`, `forward`, `release`, `move`, `hover`, `click`, and
+`wheelup`/`wheeldown`/`wheelleft`/`wheelright`. `PointerEvent.kind` is a
+`PointerKind` string enum.
 Modifier prefixes compose in chord order (`mouse:shift+ctrl+left:10:5`), and
 repeated presses within `CLICK_INTERVAL` and `CLICK_SLOP` become
 `mouse:double-left` / `mouse:triple-left`. `ClickChain` holds that counter so
@@ -63,14 +64,18 @@ router = MouseRouter()
 
 # while painting a frame
 router.clear()
-router.add(0, 0, cols, body_rows, scroll_transcript, name="transcript")
-router.add(menu_x, menu_y, menu_w, menu.height, picker_mouse, name="menu")
+router.add(
+    col=0, row=0, width=cols, height=body_rows, handler=scroll_transcript, name="transcript"
+)
+router.add(
+    col=menu_x, row=menu_y, width=menu_w, height=menu.height, handler=picker_mouse, name="menu"
+)
 
 router.dispatch(event)  # event is a MouseEvent or a "mouse:..." string
 ```
 
-- Regions are 0-based screen rectangles `(x, y, width, height)`; the last
-  region containing the pointer wins.
+- Regions are 0-based screen rectangles given as `col`, `row`, `width`, and
+  `height`; the last region containing the pointer wins.
 - A handler returning a truthy value consumes the event. A falsy return lets
   the event fall through to lower regions, so wheel scrolls the transcript
   when a sidebar or menu handler does not claim it.

@@ -22,9 +22,9 @@ The pieces are layered so a host can import only what it paints with:
 * :mod:`ctx.term.composer` — a neutral text composer: wrapping, a caret,
   built-in scrolling for large buffers, and a paged window;
   :class:`ctx.term.composer.Composer` holds the editable buffer.
-* :mod:`ctx.term.menu` — a neutral picker menu: items, a scrolling window,
-  three-column rows, and the decorator-friendly :class:`ctx.term.menu.Picker`;
-  :class:`ctx.term.menu.Menu` holds the selection and query.
+* :mod:`ctx.term.menu` — a neutral picker menu: options, groups, a scrolling
+  window, three-column rows, and the decorator-friendly
+  :class:`ctx.term.menu.Picker`.
 * :mod:`ctx.term.mouse` — mouse report decoding, click chains, and paint-order
   hit routing through :class:`ctx.term.mouse.MouseRouter`.
 * :mod:`ctx.term.viewport` — a block viewport: the row cache, the scroll

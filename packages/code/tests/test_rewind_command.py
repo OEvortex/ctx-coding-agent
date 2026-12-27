@@ -7,6 +7,7 @@ import pytest
 from ctx.agent.session import Session
 from ctx.code.commands import CommandsMixin
 from ctx.protocol.types import AssistantMessage, TextContent, UserMessage
+from ctx.term.menu import Option
 
 
 class StubViewport:
@@ -130,7 +131,6 @@ def test_undo_is_unknown_when_snapshots_are_off(monkeypatch):
 
 
 def test_settings_has_experimental_snapshots_toggle(monkeypatch):
-    from ctx.code.tui import footer
 
     monkeypatch.setattr("ctx.code.commands.settings.snapshots_enabled", lambda: False)
     selected: list[bool] = []
@@ -142,9 +142,9 @@ def test_settings_has_experimental_snapshots_toggle(monkeypatch):
 
     rows = app._settings_rows()
     experimental = next(row for row in rows if row.value == "experimental")
-    assert experimental.detail == "snapshots off"
+    assert experimental.description == "snapshots off"
 
-    app._handle_experimental_select(footer.MenuItem(label="snapshots", value="snapshots"))
+    app._handle_experimental_select(Option(label="snapshots", value="snapshots"))
 
     assert selected == [True]
     assert app._menu is not None

@@ -13,7 +13,7 @@ tool output.
 
 The frame itself is built from the library it shows: the tab strip is
 ``chrome.tabs``, a pane with columns is laid out by ``layout.split``, and the
-chrome pane floats a card over a body with ``layout.overlay`` and
+chrome pane floats a card over a body with ``layout.modal_layers`` and
 ``canvas.compose`` rather than splicing rows.
 
     uv run python packages/term/examples/gallery.py
@@ -417,29 +417,21 @@ HINTS = {
 }
 
 
-def _menu_items() -> menu.Menu:
+def _menu_items() -> menu.Picker:
     """A grouped, multi-select picker, the shape a model picker wants."""
-    return menu.Menu(
-        groups=[
-            (
-                "Models",
-                [
-                    menu.MenuItem("claude-sonnet", "fast, 200k ctx", "default", badge="●"),
-                    menu.MenuItem("claude-opus", "deepest reasoning, slower", "1/3"),
-                    menu.MenuItem("gpt-5", "balanced generalist", "2/3"),
-                    menu.MenuItem("grok-4", "long context, cheap", "3/3"),
-                ],
+    return menu.Picker(
+        "Tools",
+        [
+            menu.Option(
+                "claude-sonnet", "fast, 200k ctx", tag="default", badge="●", group="Models"
             ),
-            (
-                "Skills",
-                [
-                    menu.MenuItem("ctx-release-publish", "tag, PyPI, GitHub release"),
-                    menu.MenuItem("ctx-tmux-test", "drive ctx through tmux"),
-                    menu.MenuItem("gh-stack", "stacked pull requests"),
-                ],
-            ),
+            menu.Option("claude-opus", "deepest reasoning, slower", tag="1/3", group="Models"),
+            menu.Option("gpt-5", "balanced generalist", tag="2/3", group="Models"),
+            menu.Option("grok-4", "long context, cheap", tag="3/3", group="Models"),
+            menu.Option("ctx-release-publish", "tag, PyPI, GitHub release", group="Skills"),
+            menu.Option("ctx-tmux-test", "drive ctx through tmux", group="Skills"),
+            menu.Option("gh-stack", "stacked pull requests", group="Skills"),
         ],
-        noun="Tools",
         multi=True,
         max_rows=10,
     )
@@ -483,7 +475,7 @@ class Gallery:
     #: Rows the footer says the pane's window is hiding below it.
     hidden: int = 0
     scroll: dict[str, int] = field(default_factory=dict)
-    picker: menu.Menu = field(default_factory=_menu_items)
+    picker: menu.Picker = field(default_factory=_menu_items)
     ui: GenUI = field(default_factory=lambda: GenUI(GENUI_PROGRAM))
     #: The files pane's tree, the visible row the cursor sits on.
     tree: chrome.Tree = field(default_factory=lambda: chrome.Tree(FILES))
@@ -608,7 +600,7 @@ class Gallery:
                 self._caption("style='box' adds a frame"),
                 *chrome.tabs(["outline", "card", "split"], 0, width, style="box"),
                 "",
-                self._caption("layout.overlay → canvas.compose"),
+                self._caption("layout.modal_layers → canvas.compose"),
             ]
             base = [f"{t.dim_style}{'·' * max(1, width)}{ansi.RESET}" for _ in range(5)]
             modal = chrome.card(
@@ -616,7 +608,7 @@ class Gallery:
                 max(12, min(width - 6, 34)),
                 title="canvas.compose",
             )
-            layers = layout.overlay(base, modal, x=2, y=1)
+            layers = layout.modal_layers(base, modal, x=2, y=1)
             rows += canvas.compose(layers, width, len(base))
             rows += [
                 "",
@@ -737,7 +729,7 @@ class Gallery:
         badge = chrome.box(
             [f"{t.tag_style}⏸ frozen{ansi.RESET}", "PgDn to follow"], 16, title="follow"
         )
-        layers = layout.overlay(rows, badge, x=max(0, cols - 18), y=1)
+        layers = layout.modal_layers(rows, badge, x=max(0, cols - 18), y=1)
         return canvas.compose(layers, cols, len(rows))
 
     def log_view(self) -> chrome.Log:
@@ -762,19 +754,11 @@ class Gallery:
 
     def _pane_menu(self, cols: int) -> list[str]:
         items = self.picker
-        chosen = ", ".join(items.chosen_keys) or "nothing yet"
-        query = items.query or "—"
+        chosen = ", ".join(option.label for option in items.chosen()) or "nothing yet"
+        query = getattr(items._menu, "query", "") or "—"
         return [
             self._caption("ctx.term.menu · groups, badges, multi-select, fuzzy filter"),
-            *menu.list_rows(
-                cols=cols,
-                entries=items.entries(),
-                selected=items.current(),
-                chosen=items.is_chosen,
-                noun=items.noun,
-                type_hint=True,
-                max_rows=items.max_rows,
-            ),
+            *items.render(cols),
             "",
             f"{theme.current().dim_style}query{ansi.RESET}  {query}",
             f"{theme.current().dim_style}chosen{ansi.RESET} {chosen}",

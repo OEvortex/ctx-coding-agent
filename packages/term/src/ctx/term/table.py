@@ -17,9 +17,20 @@ that only styles or links -- survive.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from enum import StrEnum
 
 from ctx.term import ansi
 from ctx.term import theme as _theme
+
+
+class TableStyle(StrEnum):
+    """Table border style."""
+
+    LIGHT = "light"
+    HEAVY = "heavy"
+    ASCII = "ascii"
+    NONE = "none"
+
 
 #: Rule and separator glyphs per ``style=``: (vertical, horizontal, junction).
 #: ``none`` draws no separators or header rule -- a plain aligned grid.
@@ -40,7 +51,7 @@ def render(
     *,
     headers: bool = False,
     align: str | Sequence[str] = "l",
-    style: str = "light",
+    style: str | TableStyle = "light",
     theme: _theme.Theme | None = None,
     wrap: bool = True,
 ) -> list[str]:

@@ -95,6 +95,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a share action runs so the TUI ticker animates the spinner and elapsed clock.
 
 ### Changed
+- **Pickers and TUI controls use typed enums and shared menu APIs** — code now uses the `ctx.term` enums for picker results, mouse actions, layout and rendering options instead of raw strings, and the picker dialogs share the updated `ctx.term.menu` helpers.
 - **`run_python` now runs in a persistent CPython VM** — the in-process AST interpreter
   is gone; every program runs as real Python in a long-lived kernel process (full imports,
   filesystem, network and subprocess access), keeping the persistent namespace, named

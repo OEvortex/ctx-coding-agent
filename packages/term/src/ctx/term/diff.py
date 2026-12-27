@@ -29,6 +29,7 @@ from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 
 from ctx.term import ansi, theme
 
@@ -37,14 +38,26 @@ __all__ = [
     "DEFAULT_CONTEXT",
     "REMOVED_TINT",
     "STYLES",
+    "DiffStyle",
     "render",
     "render_patch",
     "render_rows",
 ]
 
+
+class DiffStyle(StrEnum):
+    """Diff painting layout."""
+
+    UNIFIED = "unified"
+    CARD = "card"
+    SPLIT = "split"
+    SOFT = "soft"
+    BAR = "bar"
+
+
 #: The shapes ``style=`` accepts: three that lay the rows out on their own,
 #: and two variants of ``unified`` that mark a row with a tint or a bar.
-STYLES: tuple[str, ...] = ("unified", "card", "split", "soft", "bar")
+STYLES: tuple[str, ...] = tuple(style.value for style in DiffStyle)
 
 #: Unified rows that carry a ruled header (``── ± path ─────``) rather than the
 #: bare ``± path`` label: a style that paints the whole row wants the rule too.
@@ -117,7 +130,7 @@ def render(
     cols: int,
     *,
     path: str | None = None,
-    style: str = "unified",
+    style: str | DiffStyle = "unified",
     context: int = DEFAULT_CONTEXT,
     emphasis: bool = False,
     styles: Mapping[str, str] | None = None,
@@ -146,7 +159,7 @@ def render_patch(
     patch: str,
     cols: int,
     *,
-    style: str = "unified",
+    style: str | DiffStyle = "unified",
     context: int = DEFAULT_CONTEXT,
     emphasis: bool = False,
     styles: Mapping[str, str] | None = None,
@@ -172,7 +185,7 @@ def render_rows(
     cols: int,
     *,
     path: str | None = None,
-    style: str = "unified",
+    style: str | DiffStyle = "unified",
     styles: Mapping[str, str] | None = None,
     emphasis: bool = False,
 ) -> list[str]:
@@ -675,7 +688,7 @@ def _gutter_style(active: theme.Theme) -> str:
     return "" if gutter == active.dim_style else gutter
 
 
-def _check_style(style: str) -> None:
+def _check_style(style: str | DiffStyle) -> None:
     if style not in STYLES:
         raise ValueError(f"Unknown diff style {style!r}. Choose from: {', '.join(STYLES)}")
 
@@ -1013,7 +1026,7 @@ def _unified(
     cols: int,
     palette: Mapping[str, str],
     emphasis: bool,
-    style: str = "unified",
+    style: str | DiffStyle = "unified",
 ) -> list[str]:
     """One column: gutter, marker, text -- the transcript's diff shape.
 

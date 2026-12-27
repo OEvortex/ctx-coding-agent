@@ -60,7 +60,7 @@ from ctx.term.canvas import Painter
 from ctx.term.composer import caret_visual, caret_window, prompt_row, render_rows, wrap_input
 from ctx.term.keys import KeyDecoder
 from ctx.term.menu import Option, Picker
-from ctx.term.mouse import MouseRouter, parse_mouse_event
+from ctx.term.mouse import MouseRouter, parse_mouse
 from ctx.term.terminal import Terminal
 
 if TYPE_CHECKING:
@@ -857,10 +857,10 @@ class VxApp(_CommandBase):
                 self._draw()
 
     def _genui_mouse(self, key: str) -> bool:
-        parsed = parse_mouse_event(key)
+        parsed = parse_mouse(key)
         if parsed is None:
             return False
-        action, row, col = parsed
+        action, row, col = parsed.action, parsed.row, parsed.col
         if action not in ("left", "move", "hover", "release", "wheelup", "wheeldown"):
             return False
         if not (0 <= row < len(self.viewport._window)):
@@ -1639,10 +1639,7 @@ class VxApp(_CommandBase):
         if not self._history:
             self._notice("no prompt history yet")
             return
-        items = [
-            footer.MenuItem(label=text.split("\n")[0], value=text)
-            for text in reversed(self._history)
-        ]
+        items = [Option(label=text.split("\n")[0], value=text) for text in reversed(self._history)]
         self._menu = {
             "kind": "history",
             "items": items,
@@ -1654,7 +1651,7 @@ class VxApp(_CommandBase):
             "on_select": self._use_history_item,
         }
 
-    def _use_history_item(self, item: footer.MenuItem) -> None:
+    def _use_history_item(self, item: Option) -> None:
         self._undo_push()
         self._input = item.value or item.label
         self._cursor = len(self._input)
@@ -1701,9 +1698,9 @@ class VxApp(_CommandBase):
             return
         _at_offset, _replace_end, query = parsed
         items = [
-            footer.MenuItem(
+            Option(
                 label=candidate,
-                metadata="dir" if os.path.isdir(os.path.join(self.cwd, candidate)) else "file",
+                tag="dir" if os.path.isdir(os.path.join(self.cwd, candidate)) else "file",
             )
             for candidate in list_candidates(self.cwd, query)
         ]
@@ -1728,14 +1725,14 @@ class VxApp(_CommandBase):
             "query": query,
         }
 
-    def _slash_matches(self, prefix: str) -> tuple[list[footer.MenuItem], list[footer.MenuItem]]:
+    def _slash_matches(self, prefix: str) -> tuple[list[Option], list[Option]]:
         """Commands and skills that match ``prefix``, ranked like vx.
 
         vx puts name matches above prose matches: prefix, then substring, then
         subsequence, and only then anything found in a skill's description,
         source or path. Commands and skills share the one ranked list.
         """
-        ranked: list[tuple[int, int, int, footer.MenuItem]] = []
+        ranked: list[tuple[int, int, int, Option]] = []
         # The command table lives in ctx.code.commands, which is imported lazily.
         from ctx.code.commands import EXPERIMENTAL_SLASH_NAMES, SLASH_COMMANDS
         from ctx.git.snapshots import snapshots_enabled
@@ -1750,7 +1747,7 @@ class VxApp(_CommandBase):
                 rank = 5 if prefix in description.lower() else None
             if rank is None:
                 continue
-            ranked.append((rank, 0, order, footer.MenuItem(name, description, category)))
+            ranked.append((rank, 0, order, Option(name, description, tag=category)))
 
         context = getattr(self.runtime, "context", None) if self.runtime else None
         skills = sorted(
@@ -1770,7 +1767,7 @@ class VxApp(_CommandBase):
             if rank is None:
                 continue
             label = f"/{name}"
-            ranked.append((rank, 1, order, footer.MenuItem(label, description, source)))
+            ranked.append((rank, 1, order, Option(label, description, tag=source)))
 
         ranked.sort(key=lambda row: (row[0], row[1], row[2]))
         items = [row[3] for row in ranked]
@@ -1794,12 +1791,12 @@ class VxApp(_CommandBase):
             self._cursor = at_offset + 1 + len(chosen) + 1
             self._menu = None
 
-    def _menu_view(self) -> list[footer.MenuItem]:
+    def _menu_view(self) -> list[Option]:
         """The rows the picker currently shows: filtered when it is filterable."""
         menu = self._menu
         if menu is None:
             return []
-        items: list[footer.MenuItem] = menu["items"]
+        items: list[Option] = menu["items"]
         query = str(menu.get("query") or "").strip()
         if not query or not menu.get("filterable"):
             return items
@@ -1808,12 +1805,12 @@ class VxApp(_CommandBase):
         with suppress(Exception):
             from ctx.term.fuzzy import fuzzy_filter
 
-            return fuzzy_filter(items, query, lambda item: f"{item.label} {item.detail}")
+            return fuzzy_filter(items, query, lambda item: f"{item.label} {item.description}")
         needle = query.lower()
         return [
             item
             for item in items
-            if needle in f"{item.label} {item.detail} {item.metadata}".lower()
+            if needle in f"{item.label} {item.description} {item.tag}".lower()
         ]
 
     def _menu_key(self, key: str) -> None:
@@ -3576,9 +3573,9 @@ class VxApp(_CommandBase):
                         options = [
                             Option(
                                 label=mode.label,
-                                description=mode.detail,
+                                description=mode.description,
                                 value=str(index),
-                                tag=mode.metadata,
+                                tag=mode.tag,
                                 badge=mode.badge,
                             )
                             for index, mode in enumerate(mode_view.modes)
@@ -3647,9 +3644,9 @@ class VxApp(_CommandBase):
                     options = [
                         Option(
                             label=item.label,
-                            description=item.detail,
+                            description=item.description,
                             value=str(index),
-                            tag=item.right(),
+                            tag=item.tag,
                             badge=item.badge,
                         )
                         for index, item in enumerate(view)
@@ -3702,9 +3699,9 @@ class VxApp(_CommandBase):
                 options = [
                     Option(
                         label=item.label,
-                        description=item.detail,
+                        description=item.description,
                         value=str(index),
-                        tag=item.right(),
+                        tag=item.tag,
                         badge=item.badge,
                     )
                     for index, item in enumerate(view)

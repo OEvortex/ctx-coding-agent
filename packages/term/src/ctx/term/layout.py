@@ -29,11 +29,15 @@ import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 
 from ctx.term import ansi, canvas
 
 __all__ = [
+    "Align",
+    "Direction",
     "Item",
+    "Justify",
     "Rect",
     "Track",
     "flex",
@@ -42,7 +46,7 @@ __all__ = [
     "grid",
     "grid_tracks",
     "measure",
-    "overlay",
+    "modal_layers",
     "split",
 ]
 
@@ -89,6 +93,29 @@ class Item:
     row_start: int | None = None  # 1-based grid line
     row_end: int | None = None
     row_span: int = 1
+
+
+class Direction(StrEnum):
+    ROW = "row"
+    ROW_REVERSE = "row-reverse"
+    COLUMN = "column"
+    COLUMN_REVERSE = "column-reverse"
+
+
+class Justify(StrEnum):
+    START = "flex-start"
+    END = "flex-end"
+    CENTER = "center"
+    SPACE_BETWEEN = "space-between"
+    SPACE_AROUND = "space-around"
+    SPACE_EVENLY = "space-evenly"
+
+
+class Align(StrEnum):
+    STRETCH = "stretch"
+    START = "flex-start"
+    END = "flex-end"
+    CENTER = "center"
 
 
 # -- shared helpers -----------------------------------------------------------
@@ -287,8 +314,8 @@ def flex_row(
     *,
     gap: int = 0,
     row_gap: int | None = None,
-    justify: str = "flex-start",
-    align: str = "stretch",
+    justify: str | Justify = "flex-start",
+    align: str | Align = "stretch",
     wrap: bool = False,
 ) -> list[Rect]:
     """Lay items left-to-right in ``width`` cells; one :class:`Rect` per item.
@@ -343,8 +370,8 @@ def flex_column(
     *,
     height: int | None = None,
     gap: int = 0,
-    justify: str = "flex-start",
-    align: str = "stretch",
+    justify: str | Justify = "flex-start",
+    align: str | Align = "stretch",
 ) -> list[Rect]:
     """Lay items top-to-bottom; the column is ``width`` cells wide.
 
@@ -381,12 +408,12 @@ def flex(
     width: int,
     height: int | None = None,
     *,
-    direction: str = "row",
+    direction: str | Direction = "row",
     gap: int = 0,
     row_gap: int | None = None,
     column_gap: int | None = None,
-    justify: str = "flex-start",
-    align: str = "stretch",
+    justify: str | Justify = "flex-start",
+    align: str | Align = "stretch",
     wrap: bool = False,
 ) -> list[Rect]:
     """Flex layout in either direction; ``direction`` may reverse either axis."""
@@ -619,8 +646,8 @@ def grid(
     gap: int = 0,
     row_gap: int | None = None,
     column_gap: int | None = None,
-    align_items: str = "stretch",
-    justify_items: str | None = None,
+    align_items: str | Align = "stretch",
+    justify_items: str | Align | None = None,
 ) -> list[Rect]:
     """Lay items into a grid ``width`` cells wide, one :class:`Rect` per item.
 
@@ -830,7 +857,7 @@ def split(
     return out
 
 
-def overlay(
+def modal_layers(
     base: Sequence[str],
     modal: Sequence[str],
     *,
@@ -850,7 +877,7 @@ def overlay(
     to place it yourself. ``width``/``height`` default to the modal's natural
     size, :func:`measure` of its widest row and its row count.
 
-    >>> layers = overlay(["background"], ["┌──┐", "│ok│", "└──┘"])
+    >>> layers = modal_layers(["background"], ["┌──┐", "│ok│", "└──┘"])
     >>> len(canvas.compose(layers)), len(canvas.compose(layers)[0])
     (3, 10)
     """

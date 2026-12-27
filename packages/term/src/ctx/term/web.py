@@ -346,7 +346,9 @@ class WebTerminal:
             return data
 
     def size(self) -> tuple[int, int]:
-        return self._rows, self._cols
+        from ctx.term.terminal import TerminalSize
+
+        return TerminalSize(self._rows, self._cols)
 
     def set_title(self, text: str) -> None:
         from ctx.term.terminal import _single_line
