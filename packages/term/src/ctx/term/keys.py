@@ -309,7 +309,10 @@ class KeyDecoder:
         buf = self._buf
         lone_esc = buf == b"\x1b"
         utf8_len = 0 if lone_esc else _utf8_prefix_len(buf)
-        if not lone_esc and utf8_len == 0:
+        alt_utf8 = 0
+        if not lone_esc and utf8_len == 0 and buf.startswith(b"\x1b"):
+            alt_utf8 = _utf8_prefix_len(buf[1:])
+        if not lone_esc and utf8_len == 0 and alt_utf8 == 0:
             # Waiting on something that cannot be resolved by a timeout
             # (an incomplete CSI, say); drop the stale timestamp.
             self._wait_since = None
@@ -320,6 +323,9 @@ class KeyDecoder:
         if lone_esc:
             self._buf = b""
             return ["esc"]
+        if alt_utf8:
+            self._buf = buf[1 + alt_utf8 :]
+            return ["alt+\ufffd"]
         self._buf = buf[utf8_len:]
         return ["\ufffd"]
 
@@ -416,6 +422,15 @@ class KeyDecoder:
                 return _CSI_KEYS.get(ch, f"ss3:{ch}"), True
             # Alt+key: ESC followed by a printable char, control, or another
             # escape sequence (rxvt Meta+key is ESC + the normal sequence).
+            if nxt >= 0x80:
+                # Alt plus a multi-byte character: the UTF-8 sequence may be
+                # split across reads. Hold the ESC instead of consuming it
+                # before the character is complete.
+                text, _ = _decode_utf8(buf, 1)
+                if text is None:
+                    if self._wait_since is None:
+                        self._wait_since = monotonic()
+                    return None, False
             self._buf = buf[1:]
             sub, _ = self._parse_one()
             if sub is None:

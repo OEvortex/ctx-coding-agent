@@ -845,3 +845,39 @@ class TestKeyboardProtocol:
             assert event.chord == "shift+enter"
             assert keys.Bindings().on("shift+enter", "newline").lookup(event) == "newline"
             term.exit()
+
+
+class TestNonFdStreams:
+    def test_read_available_without_a_fd_is_empty(self):
+        term = Terminal(stdin=io.StringIO("x"), stdout=io.StringIO())
+        assert term.read_available() == b""
+
+    def test_size_without_a_fd_uses_environment_fallback(self, monkeypatch):
+        def unavailable():
+            raise OSError("no terminal")
+
+        monkeypatch.setattr(terminal.shutil, "get_terminal_size", unavailable)
+        monkeypatch.setenv("LINES", "33")
+        monkeypatch.setenv("COLUMNS", "111")
+        term = Terminal(stdin=io.StringIO("x"), stdout=io.StringIO())
+        assert term.size() == (33, 111)
+
+    def test_bad_environment_dimensions_fall_back(self, monkeypatch):
+        def unavailable():
+            raise OSError("no terminal")
+
+        monkeypatch.setattr(terminal.shutil, "get_terminal_size", unavailable)
+        monkeypatch.setenv("LINES", "abc")
+        monkeypatch.setenv("COLUMNS", "-5")
+        term = Terminal(stdin=io.StringIO("x"), stdout=io.StringIO())
+        assert term.size() == (24, 80)
+
+    def test_write_without_stdout_is_a_noop(self):
+        term = Terminal(stdin=io.StringIO("x"), stdout=None)
+        term.write("ignored")
+
+    def test_signal_handler_keeps_an_ignored_signal_ignored(self, monkeypatch):
+        import signal
+
+        monkeypatch.setitem(terminal._OLD_SIGNAL_HANDLERS, signal.SIGTERM, signal.SIG_IGN)
+        terminal._handle_signal(signal.SIGTERM, None)

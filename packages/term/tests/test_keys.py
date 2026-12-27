@@ -534,3 +534,15 @@ class TestLegacyCorpus:
     def test_legacy_events_are_unchanged(self):
         for data, expected in self.CAPTURE:
             assert decode(data) == expected, data
+
+
+class TestAltSplitReads:
+    def test_alt_multibyte_character_split_across_reads(self, clock):
+        encoded = "é".encode()
+        assert feed_all(b"\x1b" + encoded[:1], encoded[1:]) == ["alt+é"]
+
+    def test_truncated_alt_character_expires_to_replacement(self, clock):
+        decoder = KeyDecoder()
+        assert decoder.feed(b"\x1b\xc3") == []
+        clock[0] += keys._GRACE + 0.01
+        assert decoder.flush() == ["alt+\ufffd"]

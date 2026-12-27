@@ -473,3 +473,36 @@ class TestNoShellInjection:
         payload = b"$(id) && rm -rf / ; | cat\n"
         _install_run(monkeypatch, lambda command, kwargs: payload)
         assert clipboard.read_text() == "$(id) && rm -rf / ; | cat"
+
+
+class TestPlatformEdgeCases:
+    def test_windows_powershell_crlf_is_dropped(self, monkeypatch):
+        _windows(monkeypatch)
+        _which_all(monkeypatch)
+        _install_run(monkeypatch, lambda command, kwargs: b"from win\r\n")
+        assert clipboard.read_text() == "from win"
+
+    def test_copy_stdin_is_pinned_to_utf8(self, monkeypatch):
+        _darwin(monkeypatch)
+        _which_all(monkeypatch)
+        fake = _install_run(monkeypatch)
+        clipboard.copy_text("héllo")
+        _command, kwargs = fake.calls[0]
+        assert kwargs["encoding"] == "utf-8"
+
+    def test_windows_long_non_ascii_payload_goes_through_stdin(self, monkeypatch):
+        _windows(monkeypatch)
+        _which_all(monkeypatch)
+        fake = _install_run(monkeypatch)
+        clipboard.copy_text("héllo")
+        command, kwargs = fake.calls[0]
+        assert command[0] == "powershell"
+        assert kwargs["input"] == base64.b64encode("héllo".encode()).decode()
+        assert "héllo" not in " ".join(command)
+
+    def test_copy_text_without_stdout_does_not_raise(self, monkeypatch):
+        _linux(monkeypatch)
+        _off_wayland(monkeypatch)
+        _which_none(monkeypatch)
+        monkeypatch.setattr(clipboard.sys, "stdout", None)
+        assert clipboard.copy_text("hello") is None

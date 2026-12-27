@@ -238,8 +238,9 @@ _ambiguous_override: bool | None = None
 
 def set_ambiguous(wide: bool | None) -> None:
     """Pin the ambiguous-width policy; ``None`` goes back to detecting it."""
-    global _ambiguous_override
+    global _ambiguous_override, _lane
     _ambiguous_override = wide
+    _lane = None
     char_width.cache_clear()
     # Every layer that measured a whole string caches its answer: leaving one
     # warm reported the old measurement for every row already drawn once.
@@ -247,6 +248,22 @@ def set_ambiguous(wide: bool | None) -> None:
     _clip_cached.cache_clear()
     _clip_ellipsis_cached.cache_clear()
     _pad_cached.cache_clear()
+    _wrap_cached.cache_clear()
+    _hard_wrap_cached.cache_clear()
+    _clear_dependent_caches()
+
+
+def _clear_dependent_caches() -> None:
+    """Drop cached rows in every term layer that measured cells with the old policy."""
+    import sys
+
+    for name, module in list(sys.modules.items()):
+        if name == __name__ or not (name == "ctx.term" or name.startswith("ctx.term.")):
+            continue
+        for value in list(vars(module).values()):
+            clear = getattr(value, "cache_clear", None)
+            if callable(clear):
+                clear()
 
 
 def ambiguous_pinned() -> bool:
@@ -860,8 +877,9 @@ def _wrap_rich(
         word_w = 0
         active: list[str] = []
         i = 0
+        previous, joined = 1, False
     else:
-        _, i, cur, cur_w, word, word_w, active, laid = state
+        _, i, cur, cur_w, word, word_w, active, laid, previous, joined = state
         cur, word, active = list(cur), list(word), list(active)
         if rows is None:
             rows = []
@@ -879,7 +897,18 @@ def _wrap_rich(
         # is enough -- the state is copied, and a word no row starts on would
         # only make the resume cheaper to do and costlier to record.
         if len(rows) != snap_rows:
-            snap = ("rich", at, tuple(cur), cur_w, tuple(word), word_w, tuple(active), len(rows))
+            snap = (
+                "rich",
+                at,
+                tuple(cur),
+                cur_w,
+                tuple(word),
+                word_w,
+                tuple(active),
+                len(rows),
+                previous,
+                joined,
+            )
             snap_rows = len(rows)
         if cur_w and cur_w + 1 + word_w > limit:
             rows.append("".join(cur))
@@ -891,12 +920,22 @@ def _wrap_rich(
             # sequences, which have no width and must not be measured as
             # characters, and runs of plain text, which are split back into
             # cells here because this is where the row actually breaks.
+            word_previous, word_joined = 1, False
             for piece in word:
                 if piece.startswith("\x1b"):
                     cur.append(piece)
                     continue
                 for unit in piece:
-                    cw = char_width(unit)
+                    if unit == "\ufe0f":
+                        cw = 1 if word_previous == 1 else 0
+                        next_previous, next_joined = 2, False
+                    elif unit == "\u200d":
+                        cw = 0
+                        next_previous, next_joined = 1, True
+                    else:
+                        cw = 0 if word_joined else char_width(unit)
+                        next_previous = cw if cw else word_previous
+                        next_joined = False
                     if cw and cur_w and cur_w + cw > limit:
                         # Break only a row that holds a cell. A glyph wider
                         # than the whole row has to ride it out, because
@@ -907,6 +946,7 @@ def _wrap_rich(
                         cur_w = 0
                     cur.append(unit)
                     cur_w += cw
+                    word_previous, word_joined = next_previous, next_joined
             word.clear()
             word_w = 0
             return
@@ -934,6 +974,7 @@ def _wrap_rich(
                 continue
         if ch == " ":
             flush(i)
+            previous, joined = 1, False
             i += 1
             continue
         if " " < ch < "\x7f":
@@ -950,14 +991,28 @@ def _wrap_rich(
                 flush(i)
             word.append(paragraph[i:end])
             word_w += end - i
+            previous, joined = 1, False
             i = end
             continue
-        cw = TAB_CELLS - ((cur_w + word_w) % TAB_CELLS) if ch == "\t" else char_width(ch)
+        if ch == "\t":
+            cw = TAB_CELLS - ((cur_w + word_w) % TAB_CELLS)
+            next_previous, next_joined = 1, False
+        elif ch == "\ufe0f":
+            cw = 1 if previous == 1 else 0
+            next_previous, next_joined = 2, False
+        elif ch == "\u200d":
+            cw = 0
+            next_previous, next_joined = 1, True
+        else:
+            cw = 0 if joined else char_width(ch)
+            next_previous = cw if cw else previous
+            next_joined = False
         if cw and cur_w + word_w + cw > limit and word_w == 0 and cur_w:
             # No room left on this row for the first unit of a word.
             flush(i)
         word.append(ch)
         word_w += cw
+        previous, joined = next_previous, next_joined
         i += 1
     flush(n)
     rows.append("".join(cur))

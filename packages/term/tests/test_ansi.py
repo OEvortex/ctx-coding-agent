@@ -774,7 +774,7 @@ GOLDEN_OUTPUTS = {
     },
     "emoji": {
         "width": 12,
-        "wrap10": ["👨\u200d👩\u200d👧\u200d👦", "family", "👨\u200d👩\u200d👧\u200d👦"],
+        "wrap10": ["👨\u200d👩\u200d👧\u200d👦 family", "👨\u200d👩\u200d👧\u200d👦"],
         "wrap40": [("👨\u200d👩\u200d👧\u200d👦 family 👨\u200d👩\u200d👧\u200d👦")],
         "hard_wrap10": ["👨\u200d👩\u200d👧\u200d👦 family ", "👨\u200d👩\u200d👧\u200d👦"],
         "clip5": "👨\u200d👩\u200d👧\u200d👦 fa",
@@ -793,7 +793,7 @@ GOLDEN_OUTPUTS = {
     },
     "vs16": {
         "width": 12,
-        "wrap10": ["❤️ keycap 1️⃣"],
+        "wrap10": ["❤️ keycap", "1️⃣"],
         "wrap40": ["❤️ keycap 1️⃣"],
         "hard_wrap10": ["❤️ keycap ", "1️⃣"],
         "clip5": "❤️ ke",
@@ -1053,3 +1053,24 @@ class TestWidthMemo:
         ansi.set_ambiguous(None)
         assert ansi.width("─") == 2
         ansi.set_ambiguous(None)
+
+
+class TestWrapWideGlyphs:
+    def test_vs16_emoji_counts_two_cells_when_wrapping(self):
+        lines = ansi.wrap("Text with emoji ❤️ and", 17)
+        assert all(ansi.width(line) <= 17 for line in lines)
+
+    def test_zwj_family_is_one_two_cell_glyph(self):
+        assert ansi.wrap("👨\u200d👩\u200d👧 family", 9) == ["👨\u200d👩\u200d👧 family"]
+
+    def test_switching_ambiguous_policy_clears_canvas_caches(self):
+        from ctx.term import canvas
+
+        try:
+            ansi.set_ambiguous(False)
+            canvas.compose([canvas.Layer(["abcé"], x=-2, y=2)], cols=4, rows=3)
+            ansi.set_ambiguous(True)
+            out = canvas.compose([canvas.Layer(["abcé"], x=-2, y=2)], cols=4, rows=3)
+            assert all(ansi.width(row) == 4 for row in out)
+        finally:
+            ansi.set_ambiguous(None)

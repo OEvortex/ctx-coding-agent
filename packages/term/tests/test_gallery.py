@@ -12,6 +12,7 @@ or an OSC 8 link and the scan below fails.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -46,9 +47,40 @@ PANES = (
 COLS, ROWS = 90, 26
 
 
+#: Variables that flip the gallery's output: ``--capture`` promises the same
+#: bytes on every run, but the graphics pane still asks whether the terminal is
+#: truecolor, and the theme follows ``NO_COLOR``/``VX_THEME``. Scrub them so the
+#: subprocess sees a fixed environment: the in-process ``hermetic_env`` fixture
+#: is function-scoped and runs *after* the module-scoped ``capture`` fixture
+#: built its frame, so it cannot pin the subprocess on its own.
+_SCRUB_NV = (
+    "COLORTERM",
+    "NO_COLOR",
+    "FORCE_COLOR",
+    "CLICOLOR_FORCE",
+    "COLORFGBG",
+    "VX_THEME",
+    "VX_AMBIGUOUS_WIDTH",
+    "VX_REDUCED_MOTION",
+)
+
+
+def _capture_env() -> dict[str, str]:
+    env = dict(os.environ)
+    for name in _SCRUB_NV:
+        env.pop(name, None)
+    env["TERM"] = "xterm-256color"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(GALLERY), *args], capture_output=True, text=True, timeout=20
+        [sys.executable, str(GALLERY), *args],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        env=_capture_env(),
     )
 
 

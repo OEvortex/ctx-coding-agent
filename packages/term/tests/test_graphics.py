@@ -680,3 +680,17 @@ def test_probe_without_a_terminal_falls_back_to_env():
 def test_pixel_box_uses_the_reported_cell_size():
     caps = graphics.Caps(cell=(9, 18))
     assert caps.pixel_box(4, 3) == (36, 54)
+
+
+def test_dumb_terminal_is_never_probed():
+    class FakeTerm:
+        _fd = 0
+        probes: ClassVar[list[str]] = []
+
+        def write(self, data: str) -> None:
+            self.probes.append(data)
+
+    term = FakeTerm()
+    caps = graphics.detect(term, env={"TERM": "dumb"})
+    assert term.probes == []
+    assert not caps.probed and caps.source == "env"

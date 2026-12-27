@@ -189,6 +189,8 @@ def detect(term=None, *, timeout: float = 0.3, env: dict[str, str] | None = None
         caps.source = "forced"
         caps.prefer = forced
         return caps
+    if not forced and environ.get("TERM", "").strip().lower() == "dumb":
+        return caps
     fd = getattr(term, "_fd", None)
     if fd is None or fd < 0:
         return caps

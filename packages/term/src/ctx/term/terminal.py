@@ -128,7 +128,9 @@ _WIN_ENABLE_PROCESSED_INPUT = 0x0001
 _WIN_ENABLE_LINE_INPUT = 0x0002
 _WIN_ENABLE_ECHO_INPUT = 0x0004
 _WIN_ENABLE_WINDOW_INPUT = 0x0008
+_WIN_ENABLE_INSERT_MODE = 0x0020
 _WIN_ENABLE_QUICK_EDIT_MODE = 0x0040
+_WIN_ENABLE_EXTENDED_FLAGS = 0x0080
 _WIN_ENABLE_VIRTUAL_TERMINAL_INPUT = 0x0200
 
 _WIN_ENABLE_WRAP_AT_EOL_OUTPUT = 0x0002
@@ -149,9 +151,17 @@ def _win_in_mode(mode: int) -> int:
         _WIN_ENABLE_PROCESSED_INPUT
         | _WIN_ENABLE_LINE_INPUT
         | _WIN_ENABLE_ECHO_INPUT
+        | _WIN_ENABLE_INSERT_MODE
         | _WIN_ENABLE_QUICK_EDIT_MODE
     )
-    return (mode & ~cooked) | _WIN_ENABLE_VIRTUAL_TERMINAL_INPUT | _WIN_ENABLE_WINDOW_INPUT
+    # ENABLE_EXTENDED_FLAGS is what makes clearing QUICK_EDIT/INSERT take
+    # effect; without it a click on the console can still pause input.
+    return (
+        (mode & ~cooked)
+        | _WIN_ENABLE_EXTENDED_FLAGS
+        | _WIN_ENABLE_VIRTUAL_TERMINAL_INPUT
+        | _WIN_ENABLE_WINDOW_INPUT
+    )
 
 
 def _win_out_mode(mode: int) -> int:
@@ -380,6 +390,9 @@ def _close_terminals() -> None:
 def _handle_signal(sig: int, frame: Any) -> None:
     _close_terminals()
     old_handler = _OLD_SIGNAL_HANDLERS.get(sig)
+    if old_handler == signal.SIG_IGN:
+        # The host asked to ignore this signal; keep honouring that.
+        return
     if callable(old_handler):
         old_handler(sig, frame)
     else:
@@ -408,6 +421,8 @@ def _stdin_is_tty(stdin: Any, fd: int) -> bool:
 
 def _stdout_is_tty(out: Any) -> bool:
     """Whether the probe queries can reach a screen, not a redirected file."""
+    if out is None:
+        return False
     try:
         return bool(os.isatty(out.fileno()))
     except (AttributeError, OSError, ValueError):
@@ -501,7 +516,7 @@ def _hook_signals() -> None:
     atexit.register(_close_terminals)
     # SIGHUP/SIGBREAK do not exist on every platform (Windows has no SIGHUP);
     # hook whichever this platform offers.
-    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
+    for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
         sig = getattr(signal, name, None)
         if sig is None:
             continue
@@ -865,10 +880,12 @@ class Terminal:
     # -- io ----------------------------------------------------------------
 
     def write(self, data: str) -> None:
+        if self.stdout is None:
+            return
         try:
             self.stdout.write(data)
             self.stdout.flush()
-        except (BrokenPipeError, OSError):
+        except (AttributeError, BrokenPipeError, OSError, ValueError):
             pass
 
     def read_available(self, max_bytes: int = 65536) -> bytes:
@@ -897,6 +914,10 @@ class Terminal:
                 return b""
             data = os.read(self._fd, max_bytes)
         except (BlockingIOError, InterruptedError):
+            return b""
+        except ValueError:
+            # No usable file descriptor (a non-fd stdin or a closed stream):
+            # nothing can ever arrive, so report empty instead of raising.
             return b""
         except OSError as exc:
             if exc.errno == errno.EIO:
@@ -1008,7 +1029,7 @@ class Terminal:
             rows, cols = struct.unpack("HH", data[:4])
             if rows and cols:
                 return rows, cols
-        except (ImportError, OSError):
+        except (ImportError, OSError, ValueError):
             pass
         return self._fallback_size()
 
@@ -1018,6 +1039,14 @@ class Terminal:
             shutil_size = shutil.get_terminal_size()
             if shutil_size.lines and shutil_size.columns:
                 return int(shutil_size.lines), int(shutil_size.columns)
-        except OSError:
+        except (OSError, ValueError):
             pass
-        return int(os.environ.get("LINES", 24)), int(os.environ.get("COLUMNS", 80))
+
+        def _dimension(name: str, default: int) -> int:
+            try:
+                value = int(os.environ.get(name, default))
+            except (TypeError, ValueError):
+                return default
+            return value if value > 0 else default
+
+        return _dimension("LINES", 24), _dimension("COLUMNS", 80)

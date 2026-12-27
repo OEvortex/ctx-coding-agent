@@ -121,6 +121,11 @@ _PAGE = """<!doctype html>
   term.onResize(({ cols, rows }) => send({ type: 'resize', cols, rows }));
   term.onTitleChange((title) => { if (title) document.title = title; });
   window.addEventListener('resize', () => fit.fit());
+  if (window.ResizeObserver) {
+    new ResizeObserver(() => fit.fit()).observe(document.getElementById('screen'));
+  }
+  // A tap/click has to focus xterm's hidden textarea before mobile keyboards open.
+  document.getElementById('screen').addEventListener('click', () => term.focus());
 
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
   socket = new WebSocket(scheme + '://' + location.host + '/ws');
@@ -333,17 +338,29 @@ class WebTerminal:
         return self._rows, self._cols
 
     def set_title(self, text: str) -> None:
-        self.title = text
-        self.write(f"\x1b]0;{text}\x07")
+        from ctx.term.terminal import _single_line
+
+        title = _single_line(text)
+        self.title = title
+        if title:
+            self.write(f"\x1b]0;{title}\x07")
 
     def notify(self, text: str, *, title: str = "ctx") -> None:
-        self.write(f"\x1b]777;notify;{title};{text}\x07")
+        from ctx.term.terminal import _single_line
+
+        body = _single_line(text)
+        if body:
+            self.write(f"\x1b]777;notify;{_single_line(title, limit=64)};{body}\x07")
 
     def set_progress(self, fraction: float | None) -> None:
         pass
 
     def bell(self) -> None:
         self.write("\x07")
+
+    def probe_ambiguous(self, *, timeout: float = 0.15) -> tuple[int | None, bytes]:
+        """No cell-width probe in a browser: xterm.js draws ambiguous glyphs single."""
+        return None, b""
 
     def write_scrollback(self, rows: Any, *, cols: int | None = None) -> bool:
         return False
@@ -504,7 +521,12 @@ class WebServer:
 
     @property
     def url(self) -> str:
-        return f"http://{self.host}:{self.port}/"
+        host = self.host
+        if host in ("0.0.0.0", ""):
+            host = "127.0.0.1"
+        elif ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        return f"http://{host}:{self.port}/"
 
     def start(self) -> WebServer:
         if self._httpd is not None:

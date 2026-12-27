@@ -181,3 +181,17 @@ def test_serves_the_page_and_runs_a_session_per_websocket():
             second.close()
     finally:
         server.stop()
+
+
+def test_webterminal_has_terminal_probe_and_sanitizes_title():
+    term = web.WebTerminal()
+    assert term.probe_ambiguous() == (None, b"")
+    sent: list[str] = []
+    term.attach(sent.append)
+    term.set_title("hi\x07\x1b]0;evil")
+    assert sent == ["\x1b]0;hi]0;evil\x07"]
+
+
+def test_url_is_clickable_when_bound_to_all_interfaces():
+    server = web.WebServer(_echo_session, host="0.0.0.0", port=1234)
+    assert server.url == "http://127.0.0.1:1234/"

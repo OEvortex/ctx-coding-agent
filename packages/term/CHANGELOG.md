@@ -193,6 +193,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   treatment.
 
 ### Fixed
+- **Terminal helpers survive non-fd streams and bad environments** —
+  `Terminal.read_available()` no longer raises `ValueError` when stdin has no
+  usable file descriptor, `Terminal.size()` catches the same error from the
+  `TIOCGWINSZ` ioctl, and `LINES`/`COLUMNS` are parsed defensively when a
+  shell exports malformed values. `write()` tolerates a missing stdout, and a
+  host-ignored signal (`SIG_IGN`) is no longer forced to terminate the
+  process; `SIGINT` joins the cleanup handlers.
+- **Windows raw input actually disables QuickEdit** — the console input mode
+  sets `ENABLE_EXTENDED_FLAGS`, which is what makes clearing QuickEdit and
+  insert mode take effect and stops a console click from pausing input.
+- **Alt+Unicode keys split across reads** — the key decoder no longer consumes
+  the ESC before a multi-byte character is complete; a truncated sequence times
+  out to `alt+U+FFFD` instead of silently losing the chord.
+- **Clipboard survives non-UTF-8 locales and Windows PowerShell CRLF** — copy
+  tools receive UTF-8 text regardless of the host locale, Windows paste strips
+  the CRLF PowerShell appends, non-ASCII Windows copies carry their base64
+  payload on stdin (avoiding the command-line length limit), and Windows image
+  reads load `System.Drawing` in an STA PowerShell.
+- **Emoji and ZWJ sequences wrap at their real cell width** — VS16 promotion
+  and ZWJ gluing are counted in `ansi.wrap` like `ansi.width` already did, so
+  rendered markdown/HTML rows no longer exceed the terminal width. Switching
+  the ambiguous-width policy now clears cached layout rows across every term
+  layer.
+- **Graphics detection stays silent on dumb terminals** — `graphics.detect`
+  no longer writes its cell/DA1/kitty probe to a `TERM=dumb` screen where the
+  escapes would be printed as garbage.
+- **Browser bridge parity** — `WebTerminal` gained `probe_ambiguous()` and
+  sanitises titles/notifications; the page refits via `ResizeObserver` and
+  focuses xterm on tap/click for mobile keyboards, and `WebServer.url`
+  resolves `0.0.0.0` binds to a clickable localhost URL.
 - **Syntax highlighting was effectively invisible** — both built-in themes
   painted keywords, strings, numbers, functions and operators in near-identical
   greys, the highlighter ignored the `function_style`, `variable_style` and
