@@ -12,7 +12,7 @@ import unicodedata
 from functools import lru_cache
 
 from ctx.term import theme as _theme
-from ctx.term.escapes import Escape
+from ctx.term.utility import ANSI_RE, ANY_ESCAPE_RE, OSC_RE, Escape
 
 RESET = Escape.RESET
 BOLD = Escape.BOLD
@@ -21,12 +21,6 @@ ITALIC = Escape.ITALIC
 ITALIC_OFF = Escape.ITALIC_OFF
 UNDERLINE = Escape.UNDERLINE
 UNDERLINE_OFF = Escape.UNDERLINE_OFF
-
-_ANSI_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]")
-_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-#: Both kinds of sequence in one pass, for the paths that only want the text
-#: out: one alternation over a row costs about half what two subs cost.
-_ANY_ESCAPE_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
 # -- palette accessors -------------------------------------------------------
@@ -124,14 +118,14 @@ def strip_ansi(text: str) -> str:
 
 @lru_cache(maxsize=2048)
 def _strip_ansi_cached(text: str) -> str:
-    return _ANY_ESCAPE_RE.sub("", text)
+    return ANY_ESCAPE_RE.sub("", text)
 
 
 def sanitize_text(text: str) -> str:
     """Make untrusted text safe to paint, keeping deliberate styling.
 
     A renderer fed model output or tool stdout must not hand the terminal a
-    raw ``ESC``: ``\\x1b[2J`` clears the screen, ``\\x1b]0;x\\x07`` retitles
+    raw ``ESC``: a clear-screen CSI clears the screen, an OSC title retitles
     it. The rule is:
 
     * an SGR sequence (``ESC [ … m``) is kept — it only styles text;
@@ -171,7 +165,7 @@ def sanitize_text(text: str) -> str:
             # Only ``ESC ]`` opens an OSC string; testing the second byte
             # first keeps the common SGR row off the slower of the two
             # regexes.
-            m = _OSC_RE.match(text, i)
+            m = OSC_RE.match(text, i)
             if m:
                 seq = m.group(0)
                 body = seq[2:-1] if seq.endswith("\x07") else seq[2:-2]
@@ -180,7 +174,7 @@ def sanitize_text(text: str) -> str:
                 i = m.end()
                 continue
         else:
-            m = _ANSI_RE.match(text, i)
+            m = ANSI_RE.match(text, i)
             if m:
                 seq = m.group(0)
                 if seq.endswith("m"):
@@ -421,7 +415,7 @@ def _clip_cached(text: str, limit: int) -> str:
     while i < n:
         ch = text[i]
         if ch == Escape.ESC:
-            m = _OSC_RE.match(text, i)
+            m = OSC_RE.match(text, i)
             if m:
                 seq = m.group(0)
                 out.append(seq)
@@ -430,7 +424,7 @@ def _clip_cached(text: str, limit: int) -> str:
                     in_link = bool(body[3:])
                 i = m.end()
                 continue
-            m = _ANSI_RE.match(text, i)
+            m = ANSI_RE.match(text, i)
             if m:
                 seq = m.group(0)
                 out.append(seq)
@@ -545,7 +539,7 @@ def _suffix_cells(text: str, cells: int) -> str:
     while i < n:
         ch = text[i]
         if ch == Escape.ESC:
-            m = _OSC_RE.match(text, i)
+            m = OSC_RE.match(text, i)
             if m:
                 seq = m.group(0)
                 tokens.append((seq, 0))
@@ -554,7 +548,7 @@ def _suffix_cells(text: str, cells: int) -> str:
                     link_open = seq if body[3:] else ""
                 i = m.end()
                 continue
-            m = _ANSI_RE.match(text, i)
+            m = ANSI_RE.match(text, i)
             if m:
                 seq = m.group(0)
                 tokens.append((seq, 0))
@@ -646,7 +640,7 @@ def mark_matches(text: str, spans: list[tuple[int, int]]) -> str:
         out.append(code)
     while i < len(text):
         if text[i] == Escape.ESC:
-            match = _ANSI_RE.match(text, i) or _OSC_RE.match(text, i)
+            match = ANSI_RE.match(text, i) or OSC_RE.match(text, i)
             if match:
                 out.append(match.group(0))
                 i = match.end()
@@ -676,7 +670,7 @@ def link_at(text: str, col: int) -> str | None:
     i = 0
     while i < len(text):
         if text[i] == Escape.ESC:
-            match = _OSC_RE.match(text, i)
+            match = OSC_RE.match(text, i)
             if match:
                 raw = match.group(0)
                 body = raw[2:-1] if raw.endswith("\x07") else raw[2:-2]
@@ -684,7 +678,7 @@ def link_at(text: str, col: int) -> str | None:
                     uri = body[3:] or None
                 i = match.end()
                 continue
-            match = _ANSI_RE.match(text, i)
+            match = ANSI_RE.match(text, i)
             if match:
                 i = match.end()
                 continue
@@ -963,7 +957,7 @@ def _wrap_rich(
     while i < n:
         ch = paragraph[i]
         if ch == Escape.ESC:
-            m = _ANSI_RE.match(paragraph, i) or _OSC_RE.match(paragraph, i)
+            m = ANSI_RE.match(paragraph, i) or OSC_RE.match(paragraph, i)
             if m:
                 seq = m.group(0)
                 word.append(seq)
@@ -1047,7 +1041,7 @@ def _ends_mid_escape(text: str) -> bool:
     at = text.rfind(Escape.ESC)
     if at < 0:
         return False
-    return _ANSI_RE.match(text, at) is None and _OSC_RE.match(text, at) is None
+    return ANSI_RE.match(text, at) is None and OSC_RE.match(text, at) is None
 
 
 def hard_wrap(text: str, limit: int) -> list[str]:
@@ -1077,7 +1071,7 @@ def hard_wrap(text: str, limit: int) -> list[str]:
     while i < n:
         ch = text[i]
         if ch == Escape.ESC:
-            m = _ANSI_RE.match(text, i) or _OSC_RE.match(text, i)
+            m = ANSI_RE.match(text, i) or OSC_RE.match(text, i)
             if m:
                 seq = m.group(0)
                 cur.append(seq)

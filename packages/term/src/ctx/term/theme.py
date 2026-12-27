@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields, replace
 from typing import Any
 
 from ctx.term import cache
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 
 @dataclass(frozen=True)
@@ -447,7 +447,7 @@ def current() -> Theme:
 def style(role: str, *, bold: bool = False) -> str:
     """The SGR for ``role``, optionally bold: ``theme.style("dim_style", bold=True)``.
 
-    Consumers used to prefix ``\x1b[1m`` to a slot by hand, which then showed
+    Consumers used to prefix bold SGR to a slot by hand, which then showed
     up as bold text on a no-colour terminal. An emptied slot stays empty here,
     and a slot that already carries bold is not bolded twice.
     """

@@ -7,7 +7,7 @@ from typing import cast
 import pytest
 from ctx.code.app import VxApp, _fit_size
 from ctx.term import ansi, theme
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 from ctx.term.terminal import Terminal
 
 

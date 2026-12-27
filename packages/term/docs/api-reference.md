@@ -27,7 +27,7 @@ it. Conventions used on those pages:
 | `ctx.term.anim` | [anim.md](anim.md) | `FrameClock`, `Tween`, `Timeline`, `Spring`, `Oscillator`, easing functions |
 | `ctx.term.cache` | [painting.md](painting.md#cache-cachepy) | `generation`, `bump_generation`, `Revisioned` |
 | `ctx.term.theme` | [painting.md](painting.md#theme) | `Theme`, `SyntaxPalette`, `SwarmPalette`, `VX_DARK`, `VX_LIGHT`, `current`, `style`, `apply_theme`, `apply_named`, `resolve_theme`, `list_themes`, `set_theme_source`, `make_theme`, `color_enabled`, `reduced_motion` |
-| `ctx.term.escapes` | [text-and-layout.md](text-and-layout.md) | `Escape` |
+| `ctx.term.utility` | [text-and-layout.md](text-and-layout.md) | `Escape`, `Ascii`, shared patterns |
 | `ctx.term.ansi` | [text-and-layout.md](text-and-layout.md) | `RESET`…`TAB_CELLS`, `style`, `dim`, `tag`, `strip_ansi`, `sanitize_text`, `sanitize_line`, `char_width`, `width`, `set_ambiguous`, `ambiguous`, `ambiguous_pinned`, `clip`, `ellipsis`, `trim_start`, `center`, `pad`, `repeat`, `fit`, `wrap`, `hard_wrap`, `wrap_cached`, `hard_wrap_cached`, `mark_matches`, `osc8`, `link_at`, `markup`, `fg`, `bg`, `truecolor` |
 | `ctx.term.layout` | [text-and-layout.md](text-and-layout.md#layout--flex-and-grid-in-cells) | `Rect`, `Item`, `row`, `column`, `flex`, `grid`, `grid_tracks`, `measure`, `split`, `modal` |
 | `ctx.term.fuzzy` | [text-and-layout.md](text-and-layout.md#fuzzy-fuzzypy) | `match`, `filter`, `NO_MATCH` |

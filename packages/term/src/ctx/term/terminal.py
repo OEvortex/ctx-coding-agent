@@ -16,7 +16,6 @@ import atexit
 import contextlib
 import errno
 import os
-import re
 import select
 import shutil
 import signal
@@ -26,7 +25,7 @@ import unicodedata
 from collections.abc import Sequence
 from typing import Any, NamedTuple, Protocol
 
-from ctx.term.escapes import Escape
+from ctx.term.utility import CELL_SIZE_RE, CPR_RE, Escape
 
 try:
     import termios
@@ -40,61 +39,47 @@ except ImportError:  # non-POSIX (e.g. Windows): the TUI cannot run
 #: scroll the transcript, and shift+drag remains the terminal's own
 #: drag-select escape hatch. ``1002`` is kept as the drag fallback for
 #: terminals that ignore the newer modes; unknown private modes are ignored.
-_MOUSE_ON = Escape.MOUSE_ON
-_MOUSE_OFF = Escape.MOUSE_OFF
-#: SGR pixel coordinates (opt-in, needs the cell pixel size to convert back).
-_MOUSE_PIXELS_ON = Escape.MOUSE_PIXELS_ON
-_MOUSE_PIXELS_OFF = Escape.MOUSE_PIXELS_OFF
+#: SGR pixel coordinates are opt-in and need the cell pixel size to convert back.
 
 #: Autowrap off for the session: every frame writes rows padded to the full
 #: width, and on a terminal with wrapping still on, the last cell of such a row
 #: leaves the cursor in the pending-wrap state. A GPU-rendered terminal that
 #: resolves that state by scrolling turns a repaint into a scroll.
-_NO_WRAP_OFF = Escape.WRAP_OFF
-_NO_WRAP_ON = Escape.WRAP_ON
 
 #: The individual pieces the enter/exit sequences are built from, so a host
 #: can ask for any subset (see the ``Terminal`` options).
-_SCREEN_ON = Escape.ALT_SCREEN_ON
-_SCREEN_OFF = Escape.ALT_SCREEN_OFF
-_CURSOR_HIDE = Escape.CURSOR_HIDE
-_CURSOR_SHOW = Escape.CURSOR_SHOW
-_PASTE_ON = Escape.PASTE_ON
-_PASTE_OFF = Escape.PASTE_OFF
 #: Focus reports: ``ESC [ I`` in, ``ESC [ O`` out. Emitted only on request;
 #: decoding them stays in ``keys.py``.
-_FOCUS_ON = Escape.FOCUS_ON
-_FOCUS_OFF = Escape.FOCUS_OFF
 
 #: Kitty keyboard protocol: push the enhancement flags on enter, pop them on
 #: exit. The flags are disambiguate (1), report event types (2), report
 #: alternate keys (4), report all keys (8), report associated text (16); a
 #: terminal ignores bits it does not implement.
 _KEYBOARD_FLAGS = 1 | 2 | 4 | 8 | 16
-_KEYBOARD_PUSH = Escape.KEYBOARD_PUSH
-_KEYBOARD_POP = Escape.KEYBOARD_POP
 #: ``TERM`` substrings and ``TERM_PROGRAM`` values that implement the protocol.
 _KEYBOARD_TERMS = ("kitty", "wezterm", "foot", "ghostty", "alacritty", "contour", "rio")
 _KEYBOARD_PROGRAMS = frozenset({"kitty", "wezterm", "ghostty", "iterm.app", "rio", "warp"})
 
 #: The default (full-screen, mouse-reporting) lifecycle, byte for byte.
-_ALTERNATE_SCREEN_ON = _SCREEN_ON + _CURSOR_HIDE + _PASTE_ON + _MOUSE_ON + _NO_WRAP_OFF
-_ALTERNATE_SCREEN_OFF = _MOUSE_OFF + _PASTE_OFF + _CURSOR_SHOW + _NO_WRAP_ON + _SCREEN_OFF
+_ALTERNATE_SCREEN_ON = (
+    Escape.ALT_SCREEN_ON + Escape.CURSOR_HIDE + Escape.PASTE_ON + Escape.MOUSE_ON + Escape.WRAP_OFF
+)
+_ALTERNATE_SCREEN_OFF = (
+    Escape.MOUSE_OFF
+    + Escape.PASTE_OFF
+    + Escape.CURSOR_SHOW
+    + Escape.WRAP_ON
+    + Escape.ALT_SCREEN_OFF
+)
 
 #: Window/tab title (OSC 0). An empty title is the documented "back to the
 #: default", which is what exit writes.
-_TITLE_SET = Escape.TITLE_SET
-_TITLE_CLEAR = Escape.TITLE_CLEAR
 #: Taskbar/tab progress (OSC 9;4, the ConEmu extension Windows Terminal, VTE,
 #: kitty and WezTerm adopted). State 1 is a normal determinate bar, state 0
 #: hides it again.
-_OSC_PROGRESS_SET = Escape.PROGRESS_SET
-_OSC_PROGRESS_CLEAR = Escape.PROGRESS_CLEAR
 #: Desktop notification: OSC 9 takes one line (iTerm2, kitty, WezTerm,
 #: Windows Terminal, ConEmu); OSC 777 takes ``notify;<title>;<body>``
 #: (rxvt-unicode, foot).
-_NOTIFY_OSC9 = Escape.NOTIFY_OSC9
-_NOTIFY_OSC777 = Escape.NOTIFY_OSC777
 
 #: Terminals that do not interpret OSC 0 as a window title: they would print
 #: or ignore the bytes, so :meth:`Terminal.set_title` stays silent there.
@@ -111,8 +96,6 @@ _NOTIFY_OSC777_TERMS = ("rxvt", "foot")
 _VTE_PROGRESS_VERSION = 6800
 #: Kitty pointer-shape protocol (OSC 22). Best effort: terminals that do not
 #: implement it ignore the sequence, and terminals that do get a real pointer.
-_POINTER_SET = Escape.POINTER_SET
-_POINTER_RESET = Escape.POINTER_RESET
 _POINTER_TERMS = ("kitty", "wezterm", "ghostty", "foot", "contour")
 _POINTER_PROGRAMS = frozenset({"kitty", "wezterm", "ghostty"})
 _POINTER_SHAPES = frozenset(
@@ -152,16 +135,12 @@ _POINTER_SHAPES = frozenset(
     }
 )
 #: Cell pixel size Query: ``CSI 16 t``; the reply is ``CSI 6 ; h ; w t``.
-_CELL_SIZE_QUERY = Escape.CELL_SIZE_QUERY
-_CELL_SIZE_RE = re.compile(rb"\x1b\[6;(\d+);(\d+)t")
 #: Unicode categories dropped from a label before it goes into an escape:
 #: controls (a BEL would end the OSC early), surrogates, line/paragraph breaks.
 _CONTROL_CATEGORIES = frozenset({"Cc", "Cs", "Zl", "Zp"})
 
 #: Device Status Report: the terminal answers with its cursor position.
-_CPR_QUERY = Escape.CPR_QUERY
 #: ``ESC [ row ; col R`` (DECXCPR may repeat the ``?`` prefix).
-_CPR_RE = re.compile(rb"\x1b\[\??(\d+);(\d+)R")
 #: The glyph the probe measures. Ambiguous-width is exactly what makes it 1 or 2.
 _PROBE_GLYPH = "\u2502"
 
@@ -508,7 +487,7 @@ def _notify_sequence(text: str, title: str) -> str | None:
     term = _term_name()
     program = _term_program()
     if any(part in term for part in _NOTIFY_OSC777_TERMS):
-        return _NOTIFY_OSC777.format(title, text)
+        return Escape.NOTIFY_OSC777.format(title, text)
     if (
         any(part in term for part in _NOTIFY_OSC9_TERMS)
         or program in _NOTIFY_OSC9_PROGRAMS
@@ -516,7 +495,7 @@ def _notify_sequence(text: str, title: str) -> str | None:
         or os.environ.get("WT_SESSION")
         or os.environ.get("ConEmuANSI") == "ON"  # noqa: SIM112 - the variable is spelled this way
     ):
-        return _NOTIFY_OSC9.format(text)
+        return Escape.NOTIFY_OSC9.format(text)
     return None
 
 
@@ -767,15 +746,15 @@ class Terminal:
             return ""
         parts: list[str] = []
         if self.alternate_screen:
-            parts.append(_SCREEN_ON + _CURSOR_HIDE)
-        parts.append(_PASTE_ON)
+            parts.append(Escape.ALT_SCREEN_ON + Escape.CURSOR_HIDE)
+        parts.append(Escape.PASTE_ON)
         if self.mouse:
-            parts.append(_MOUSE_ON)
+            parts.append(Escape.MOUSE_ON)
         if self.focus_events:
-            parts.append(_FOCUS_ON)
+            parts.append(Escape.FOCUS_ON)
         parts.append(self._keyboard_push())
         if self.alternate_screen:
-            parts.append(_NO_WRAP_OFF)
+            parts.append(Escape.WRAP_OFF)
             parts.append(Escape.CLEAR_AND_HOME)
         return "".join(parts)
 
@@ -785,7 +764,7 @@ class Terminal:
             return ""
         if not keyboard_protocol_supported():
             return ""
-        return _KEYBOARD_PUSH.format(_KEYBOARD_FLAGS)
+        return Escape.KEYBOARD_PUSH.format(_KEYBOARD_FLAGS)
 
     def _activate_keyboard_protocol(self) -> None:
         """Switch the decoder into protocol mode when the flags went out."""
@@ -811,16 +790,16 @@ class Terminal:
         if self.keyboard_protocol_active:
             # Pop before leaving the alternate screen: the protocol keeps a
             # separate flag stack per screen.
-            parts.append(_KEYBOARD_POP)
+            parts.append(Escape.KEYBOARD_POP)
         if self.mouse:
             if self._pixel_mouse_active:
-                parts.append(_MOUSE_PIXELS_OFF)
-            parts.append(_MOUSE_OFF)
+                parts.append(Escape.MOUSE_PIXELS_OFF)
+            parts.append(Escape.MOUSE_OFF)
         if self.focus_events:
-            parts.append(_FOCUS_OFF)
-        parts.append(_PASTE_OFF)
+            parts.append(Escape.FOCUS_OFF)
+        parts.append(Escape.PASTE_OFF)
         if self.alternate_screen:
-            parts.append(_CURSOR_SHOW + _NO_WRAP_ON + _SCREEN_OFF)
+            parts.append(Escape.CURSOR_SHOW + Escape.WRAP_ON + Escape.ALT_SCREEN_OFF)
         return "".join(parts)
 
     def exit(self, replay: Sequence[str] | None = None) -> None:
@@ -845,7 +824,7 @@ class Terminal:
             mouse.set_cell_size(None)
             self._pixel_mouse_active = False
         if replay is not None and not self.alternate_screen and self.write_scrollback(replay):
-            self.write(_CURSOR_SHOW)
+            self.write(Escape.CURSOR_SHOW)
         if self._is_windows():
             if self._win_saved is not None:
                 with contextlib.suppress(Exception):
@@ -892,7 +871,7 @@ class Terminal:
         if not title or _term_name() in _NO_TITLE_TERMS or not self._escapes_ok():
             return
         self._title_set = True
-        self.write(_TITLE_SET.format(title))
+        self.write(Escape.TITLE_SET.format(title))
 
     def notify(self, text: str, *, title: str = "ctx") -> None:
         """Raise a desktop notification, if this terminal supports one.
@@ -918,11 +897,11 @@ class Terminal:
             return
         if fraction is None:
             self._progress_set = False
-            self.write(_OSC_PROGRESS_CLEAR)
+            self.write(Escape.PROGRESS_CLEAR)
             return
         percent = round(max(0.0, min(1.0, float(fraction))) * 100)
         self._progress_set = True
-        self.write(_OSC_PROGRESS_SET.format(percent))
+        self.write(Escape.PROGRESS_SET.format(percent))
 
     def bell(self) -> None:
         """Ring the terminal bell once (``BEL``); no-op on a dumb/non-tty."""
@@ -964,13 +943,13 @@ class Terminal:
         """Clear the window-level state this run set, so exit leaves no trace."""
         parts: list[str] = []
         if self._title_set:
-            parts.append(_TITLE_CLEAR)
+            parts.append(Escape.TITLE_CLEAR)
             self._title_set = False
         if self._progress_set:
-            parts.append(_OSC_PROGRESS_CLEAR)
+            parts.append(Escape.PROGRESS_CLEAR)
             self._progress_set = False
         if self._pointer_set is not None:
-            parts.append(_POINTER_RESET)
+            parts.append(Escape.POINTER_RESET)
             self._pointer_set = None
         return "".join(parts)
 
@@ -989,7 +968,7 @@ class Terminal:
         if name not in _POINTER_SHAPES or not self._can_emit_pointer():
             return False
         self._pointer_set = name
-        self.write(_POINTER_SET.format(name))
+        self.write(Escape.POINTER_SET.format(name))
         return True
 
     def clear_pointer(self) -> None:
@@ -998,7 +977,7 @@ class Terminal:
             return
         self._pointer_set = None
         if self._escapes_ok():
-            self.write(_POINTER_RESET)
+            self.write(Escape.POINTER_RESET)
 
     def _can_emit_pointer(self) -> bool:
         return self._escapes_ok() and pointer_shapes_supported()
@@ -1015,17 +994,17 @@ class Terminal:
 
         mouse.set_cell_size(size)
         self._pixel_mouse_active = True
-        self.write(_MOUSE_PIXELS_ON)
+        self.write(Escape.MOUSE_PIXELS_ON)
 
     def _probe_cell_pixels(self, *, timeout: float = 0.15) -> tuple[int, int] | None:
         """Ask the terminal for its cell size in pixels (``CSI 16 t``)."""
         if not self._running or not _is_tty(self._fd) or not _stdout_is_tty(self.stdout):
             return None
         deadline = time.monotonic() + timeout
-        self.write(_CELL_SIZE_QUERY)
+        self.write(Escape.CELL_SIZE_QUERY)
         buf = b""
         while True:
-            match = _CELL_SIZE_RE.search(buf)
+            match = CELL_SIZE_RE.search(buf)
             if match is not None:
                 self.early_input += buf[: match.start()] + buf[match.end() :]
                 height = int(match.group(1))
@@ -1143,11 +1122,11 @@ class Terminal:
         ):
             return None, b""
         deadline = time.monotonic() + timeout
-        self.write("\r" + _CPR_QUERY)
+        self.write("\r" + Escape.CPR_QUERY)
         start, leftover = self._read_cpr(deadline)
         if start is None:
             return None, leftover
-        self.write(_PROBE_GLYPH + _CPR_QUERY)
+        self.write(_PROBE_GLYPH + Escape.CPR_QUERY)
         end, more = self._read_cpr(deadline)
         leftover += more
         # Take the glyph back off the screen; the first frame paints over it.
@@ -1161,7 +1140,7 @@ class Terminal:
         """Read until a cursor-position report lands, or the deadline passes."""
         buf = b""
         while True:
-            match = _CPR_RE.search(buf)
+            match = CPR_RE.search(buf)
             if match is not None:
                 column = int(match.group(2))
                 return column, buf[: match.start()] + buf[match.end() :]

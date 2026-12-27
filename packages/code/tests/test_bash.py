@@ -13,7 +13,7 @@ from ctx.code.tools.bash import (
     _sanitize_output,
     _truncate_tail,
 )
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 
 @pytest_asyncio.fixture

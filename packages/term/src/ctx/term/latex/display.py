@@ -24,7 +24,7 @@ from __future__ import annotations
 import re
 
 from ctx.term import ansi
-from ctx.term.escapes import Escape
+from ctx.term.utility import SGR_RE, Escape
 
 from .boxes import Box, _centre, binomial_box, frac_box, hbox, sqrt_box, text_box
 from .convert import _convert_math_impl, _root_prefix
@@ -183,7 +183,7 @@ def _style_math(text: str) -> str:
     while i < n:
         ch = text[i]
         if ch == Escape.ESC:
-            m = re.match(r"\x1b\[[0-9;]*m", text[i:])
+            m = SGR_RE.match(text, i)
             if m:
                 parts.append(m.group(0))
                 i += m.end()
@@ -379,7 +379,7 @@ def _expression_box(tex: str) -> Box:
                     # SGR the superscript fallback may have added, which
                     # would inflate the box width measured in characters.
                     index = (
-                        re.sub(r"\x1b\[[0-9;]*m", "", _root_prefix(_convert_math_impl(root)))
+                        SGR_RE.sub("", _root_prefix(_convert_math_impl(root)))
                         if root is not None
                         else ""
                     )

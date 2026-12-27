@@ -11,6 +11,7 @@ import termios
 import pytest
 from ctx.term import keys, terminal
 from ctx.term.terminal import Terminal, TerminalError
+from ctx.term.utility import Escape
 
 
 @contextlib.contextmanager
@@ -39,22 +40,22 @@ class TestMouseReporting:
     def test_alternate_screen_enables_mouse(self):
         # enter() writes _ALTERNATE_SCREEN_ON; the wheel must be live from the
         # first frame, with no pref to toggle it.
-        assert terminal._MOUSE_ON in terminal._ALTERNATE_SCREEN_ON
+        assert Escape.MOUSE_ON in terminal._ALTERNATE_SCREEN_ON
 
     def test_exit_disables_mouse(self):
-        assert terminal._MOUSE_OFF in terminal._ALTERNATE_SCREEN_OFF
+        assert Escape.MOUSE_OFF in terminal._ALTERNATE_SCREEN_OFF
 
     def test_sgr_mouse_coordinates(self):
-        assert "?1006h" in terminal._MOUSE_ON  # SGR 1006 for x;y coords
+        assert "?1006h" in Escape.MOUSE_ON  # SGR 1006 for x;y coords
 
     def test_autowrap_is_off_while_the_frame_owns_the_screen(self):
         # Every painted row is padded to the terminal width, and a GPU-rendered
         # terminal that resolves the pending-wrap state by scrolling turns a
         # repaint into a scroll. Off on enter, back on before leaving.
-        assert terminal._NO_WRAP_OFF in terminal._ALTERNATE_SCREEN_ON
-        assert terminal._NO_WRAP_ON in terminal._ALTERNATE_SCREEN_OFF
+        assert Escape.WRAP_OFF in terminal._ALTERNATE_SCREEN_ON
+        assert Escape.WRAP_ON in terminal._ALTERNATE_SCREEN_OFF
         assert terminal._ALTERNATE_SCREEN_OFF.index(
-            terminal._NO_WRAP_ON
+            Escape.WRAP_ON
         ) < terminal._ALTERNATE_SCREEN_OFF.index("?1049l")
 
     def test_signal_cleanup_restores_terminal(self):
@@ -116,13 +117,13 @@ class TestScreenOptions:
         with _fake_tty(alternate_screen=False) as (term, out):
             term.enter()
             written = out.getvalue()
-            assert written == terminal._PASTE_ON + terminal._MOUSE_ON
+            assert written == Escape.PASTE_ON + Escape.MOUSE_ON
             assert "?1049h" not in written  # no alternate screen
             assert "?25l" not in written  # cursor stays visible
             assert "?7l" not in written  # ordinary wrapping stays on
             _reset(out)
             term.exit()
-            assert out.getvalue() == terminal._MOUSE_OFF + terminal._PASTE_OFF
+            assert out.getvalue() == Escape.MOUSE_OFF + Escape.PASTE_OFF
             assert "?1049l" not in out.getvalue()
 
     def test_mouse_off_emits_and_restores_no_mouse_mode(self):
@@ -133,29 +134,27 @@ class TestScreenOptions:
             term.exit()
             assert "?1000l" not in out.getvalue()
             # Everything other than the mouse pair is unchanged.
-            assert out.getvalue() == terminal._ALTERNATE_SCREEN_OFF.replace(
-                terminal._MOUSE_OFF, ""
-            )
+            assert out.getvalue() == terminal._ALTERNATE_SCREEN_OFF.replace(Escape.MOUSE_OFF, "")
 
     def test_focus_events_are_opt_in_and_restored(self):
         with _fake_tty(focus_events=True) as (term, out):
             term.enter()
-            assert terminal._FOCUS_ON in out.getvalue()
+            assert Escape.FOCUS_ON in out.getvalue()
             _reset(out)
             term.exit()
             assert out.getvalue() == (
-                terminal._MOUSE_OFF
-                + terminal._FOCUS_OFF
-                + terminal._PASTE_OFF
-                + terminal._CURSOR_SHOW
-                + terminal._NO_WRAP_ON
-                + terminal._SCREEN_OFF
+                Escape.MOUSE_OFF
+                + Escape.FOCUS_OFF
+                + Escape.PASTE_OFF
+                + Escape.CURSOR_SHOW
+                + Escape.WRAP_ON
+                + Escape.ALT_SCREEN_OFF
             )
 
     def test_inline_and_mouse_off_is_paste_only(self):
         term = Terminal(alternate_screen=False, mouse=False)
-        assert term._enter_sequences() == terminal._PASTE_ON
-        assert term._exit_sequences() == terminal._PASTE_OFF
+        assert term._enter_sequences() == Escape.PASTE_ON
+        assert term._exit_sequences() == Escape.PASTE_OFF
 
     def test_non_tty_still_raises_before_any_escape_is_written(self):
         stdin, read_fd, write_fd = _pipe_stdin()
@@ -201,7 +200,7 @@ class TestScrollbackReplay:
             _reset(out)
             term.exit(replay=["first", "second"])
             assert out.getvalue() == (
-                terminal._PASTE_OFF + "\rfirst\r\n\rsecond\r\n" + "\x1b[0m" + terminal._CURSOR_SHOW
+                Escape.PASTE_OFF + "\rfirst\r\n\rsecond\r\n" + "\x1b[0m" + Escape.CURSOR_SHOW
             )
 
     def test_alt_screen_exit_ignores_the_replay(self):
@@ -217,7 +216,7 @@ class TestScrollbackReplay:
             _reset(out)
             term.exit(replay=["a", "", "b", "   ", "\x1b[0m   "])
             assert out.getvalue() == (
-                terminal._PASTE_OFF + "\ra\r\n\r\r\n\rb\r\n" + "\x1b[0m" + terminal._CURSOR_SHOW
+                Escape.PASTE_OFF + "\ra\r\n\r\r\n\rb\r\n" + "\x1b[0m" + Escape.CURSOR_SHOW
             )
 
     def test_rows_are_clipped_to_the_terminal_width(self):
@@ -226,7 +225,7 @@ class TestScrollbackReplay:
             _reset(out)
             term.exit(replay=["x" * 40])
             assert out.getvalue() == (
-                terminal._PASTE_OFF + "\r" + "x" * 20 + "\r\n" + "\x1b[0m" + terminal._CURSOR_SHOW
+                Escape.PASTE_OFF + "\r" + "x" * 20 + "\r\n" + "\x1b[0m" + Escape.CURSOR_SHOW
             )
 
     def test_explicit_cols_beats_the_screen_width(self):
@@ -253,7 +252,7 @@ class TestScrollbackReplay:
             term.enter()
             _reset(out)
             term.exit(replay=[])
-            assert out.getvalue() == terminal._PASTE_OFF
+            assert out.getvalue() == Escape.PASTE_OFF
 
     def test_dumb_terminal_gets_plain_text_without_styles(self, monkeypatch):
         monkeypatch.setenv("TERM", "dumb")
@@ -698,7 +697,7 @@ class TestAmbiguousProbe:
 class TestKeyboardProtocol:
     """The kitty keyboard protocol: opt-in, detected, pushed and popped."""
 
-    PUSH = terminal._KEYBOARD_PUSH.format(terminal._KEYBOARD_FLAGS)
+    PUSH = Escape.KEYBOARD_PUSH.format(terminal._KEYBOARD_FLAGS)
 
     @pytest.fixture(autouse=True)
     def clean_state(self, monkeypatch):
@@ -715,7 +714,7 @@ class TestKeyboardProtocol:
         assert term.keyboard_protocol is False
         assert term.keyboard_protocol_active is False
         assert self.PUSH not in term._enter_sequences()
-        assert terminal._KEYBOARD_POP not in term._exit_sequences()
+        assert Escape.KEYBOARD_POP not in term._exit_sequences()
 
     def test_push_on_enter_and_pop_on_exit(self, monkeypatch):
         monkeypatch.setenv("TERM", "xterm-kitty")
@@ -730,8 +729,8 @@ class TestKeyboardProtocol:
             _reset(out)
             term.exit()
             teardown = out.getvalue()
-            assert teardown.startswith(terminal._KEYBOARD_POP)
-            assert teardown.index(terminal._KEYBOARD_POP) < teardown.index("?1049l")
+            assert teardown.startswith(Escape.KEYBOARD_POP)
+            assert teardown.index(Escape.KEYBOARD_POP) < teardown.index("?1049l")
             assert term.keyboard_protocol_active is False
             assert keys.keyboard_protocol() is False
 
@@ -740,12 +739,12 @@ class TestKeyboardProtocol:
         with _fake_tty(keyboard_protocol=True) as (term, out):
             term.enter()
             assert out.getvalue() == (
-                terminal._SCREEN_ON
-                + terminal._CURSOR_HIDE
-                + terminal._PASTE_ON
-                + terminal._MOUSE_ON
+                Escape.ALT_SCREEN_ON
+                + Escape.CURSOR_HIDE
+                + Escape.PASTE_ON
+                + Escape.MOUSE_ON
                 + self.PUSH
-                + terminal._NO_WRAP_OFF
+                + Escape.WRAP_OFF
                 + "\x1b[2J\x1b[H"
             )
             term.exit()
@@ -754,10 +753,10 @@ class TestKeyboardProtocol:
         monkeypatch.setenv("TERM", "xterm-kitty")
         with _fake_tty(alternate_screen=False, mouse=False, keyboard_protocol=True) as (term, out):
             term.enter()
-            assert out.getvalue() == terminal._PASTE_ON + self.PUSH
+            assert out.getvalue() == Escape.PASTE_ON + self.PUSH
             _reset(out)
             term.exit()
-            assert out.getvalue() == terminal._KEYBOARD_POP + terminal._PASTE_OFF
+            assert out.getvalue() == Escape.KEYBOARD_POP + Escape.PASTE_OFF
 
     def test_a_terminal_that_does_not_advertise_it_gets_nothing(self, monkeypatch):
         monkeypatch.setenv("TERM", "xterm-256color")
@@ -768,7 +767,7 @@ class TestKeyboardProtocol:
             assert keys.keyboard_protocol() is False
             _reset(out)
             term.exit()
-            assert terminal._KEYBOARD_POP not in out.getvalue()
+            assert Escape.KEYBOARD_POP not in out.getvalue()
 
     def test_a_dumb_terminal_gets_nothing_even_when_forced(self, monkeypatch):
         monkeypatch.setenv("TERM", "dumb")
@@ -823,7 +822,7 @@ class TestKeyboardProtocol:
             with pytest.raises(RuntimeError, match="boom"), term:
                 _reset(out)
                 raise RuntimeError("boom")
-            assert out.getvalue().startswith(terminal._KEYBOARD_POP)
+            assert out.getvalue().startswith(Escape.KEYBOARD_POP)
             assert keys.keyboard_protocol() is False
 
     def test_signal_cleanup_pops_the_flags(self, monkeypatch):
@@ -832,7 +831,7 @@ class TestKeyboardProtocol:
             term.enter()
             _reset(out)
             terminal._close_terminals()
-            assert out.getvalue().startswith(terminal._KEYBOARD_POP)
+            assert out.getvalue().startswith(Escape.KEYBOARD_POP)
             assert keys.keyboard_protocol() is False
 
     def test_a_kitty_escape_reaches_the_decoder_as_a_chord(self, monkeypatch):
@@ -889,9 +888,9 @@ class TestNonFdStreams:
 class TestMouseModesAndPointer:
     def test_mouse_modes_request_any_motion_and_fallbacks(self):
         for mode in ("1000h", "1002h", "1003h", "1015h", "1006h"):
-            assert f"?{mode}" in terminal._MOUSE_ON
+            assert f"?{mode}" in Escape.MOUSE_ON
         for mode in ("1000l", "1002l", "1003l", "1015l", "1006l"):
-            assert f"?{mode}" in terminal._MOUSE_OFF
+            assert f"?{mode}" in Escape.MOUSE_OFF
 
     def test_mouse_off_never_requests_mouse_modes(self):
         with _fake_tty(mouse=False) as (term, out):

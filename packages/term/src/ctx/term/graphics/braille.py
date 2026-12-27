@@ -15,11 +15,11 @@ instead of dots, and a uniform cell uses ``█``, which keeps flat areas solid.
 from __future__ import annotations
 
 from ctx.term import ansi
-from ctx.term.escapes import Escape
 from ctx.term.graphics.blocks import ALPHA_MIN, MODE_256, MODE_TRUE, _bg, _fg
 from ctx.term.graphics.palette import composite as _composite
 from ctx.term.graphics.palette import distance as _distance
 from ctx.term.graphics.png import RGBA, scale
+from ctx.term.utility import Escape
 
 #: Matches the dark terminal theme; callers can pass ``bg`` to ``rows``.
 BACKGROUND = (24, 24, 30)

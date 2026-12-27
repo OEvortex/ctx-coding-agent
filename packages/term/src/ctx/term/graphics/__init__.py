@@ -25,15 +25,14 @@ reply advertises sixel only when ``terminal.integrated.enableImages`` is on;
 from __future__ import annotations
 
 import os
-import re
 import select
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from ctx.term.escapes import Escape
 from ctx.term.graphics import alpha, blocks, braille, font, palette, png, protocols, quadrants
 from ctx.term.graphics.png import RGBA
+from ctx.term.utility import CELL_SIZE_RE, DA1_RE, KITTY_CAPS_RE, Escape
 
 __all__ = [
     "RGBA",
@@ -63,10 +62,6 @@ class ColorMode(StrEnum):
     XTERM256 = "256"
     TRUECOLOR = "true"
 
-
-_DA1 = re.compile(rb"\x1b\[\?([0-9;]*)c")
-_CELL = re.compile(rb"\x1b\[6;(\d+);(\d+)t")
-_KITTY = re.compile(rb"\x1b\[\?(\d+)u")
 
 #: One write covers three questions: cell pixel size, DA1, kitty capabilities.
 _PROBE = Escape.PROBE.encode()
@@ -151,13 +146,13 @@ def _env_caps(env: dict[str, str]) -> Caps:
 
 
 def _parse(reply: bytes, caps: Caps) -> Caps:
-    found_cell = _CELL.search(reply)
+    found_cell = CELL_SIZE_RE.search(reply)
     if found_cell:
         caps.cell = (max(1, int(found_cell.group(2))), max(1, int(found_cell.group(1))))
-    da1 = _DA1.search(reply)
+    da1 = DA1_RE.search(reply)
     if da1:
         caps.sixel = any(part == b"4" for part in da1.group(1).split(b";"))
-    kitty = _KITTY.search(reply)
+    kitty = KITTY_CAPS_RE.search(reply)
     if kitty:
         caps.kitty = bool(int(kitty.group(1)) & 1)
     return caps

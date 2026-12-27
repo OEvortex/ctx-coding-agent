@@ -57,9 +57,9 @@ from ctx.code.pet import (
 )
 from ctx.term import ansi, graphics, keys, theme
 from ctx.term.canvas import Painter
-from ctx.term.escapes import Escape
 from ctx.term.graphics import blocks, gif, png
 from ctx.term.terminal import Terminal
+from ctx.term.utility import Escape
 
 FPS = 30
 #: Cells per second while running. Time-based so the pet does not speed up or

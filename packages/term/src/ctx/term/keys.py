@@ -29,9 +29,9 @@ from typing import Any
 
 from ctx.term import ansi
 from ctx.term import theme as _theme
-from ctx.term.escapes import Escape
 from ctx.term.mouse import ClickChain, from_sgr, from_urxvt, from_x10
 from ctx.term.mouse import Event as MouseEvent
+from ctx.term.utility import Escape
 
 #: How long a lone ESC or a split UTF-8 prefix is held for the rest of its
 #: sequence before it is emitted on its own. Terminals deliver a sequence's

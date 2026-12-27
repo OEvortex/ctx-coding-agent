@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from ctx.term import ansi
-from ctx.term.escapes import Escape
+from ctx.term.utility import ANSI_RE, FOREIGN_ESCAPE_RE, OSC_RE, Escape
 
 #: DEC 2026: the terminal buffers everything between these and presents one
 #: frame. Terminals that do not know the mode ignore it, per the spec.
@@ -49,10 +49,6 @@ _SHOW_CURSOR = Escape.CURSOR_SHOW
 #: frame, ``\r`` would move the caret. Tab is legal (it only advances), and
 #: ``ESC`` is left to the escape test below.
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0a-\x1a\x1c-\x1f\x7f-\x9f]")
-
-#: An escape that is neither SGR styling nor an OSC 8 link, so the only kinds
-#: of sequence the row painter hands through are the harmless ones.
-_FOREIGN_ESCAPE_RE = re.compile(r"\x1b(?!\[[0-9;:]*m)(?!\]8;;)(?!\\)")
 
 #: ``ESC [ row ; 1 H`` for each row a full repaint can reach, built once: a
 #: frame writes one per row, and formatting a hundred of them per frame is
@@ -86,7 +82,7 @@ def _fit(row: str, cols: int) -> str:
     for nearly every row a renderer produces, before ``sanitize_line`` has to
     walk the string.
     """
-    if not row.isprintable() and (_CONTROL_RE.search(row) or _FOREIGN_ESCAPE_RE.search(row)):
+    if not row.isprintable() and (_CONTROL_RE.search(row) or FOREIGN_ESCAPE_RE.search(row)):
         # ``isprintable`` is one C-level scan and answers "nothing here can be
         # a control or an escape" for a plain row, which skips both regexes.
         row = ansi.sanitize_line(row)
@@ -392,7 +388,7 @@ def _units(row: str) -> tuple[tuple[str, int], ...]:
     while i < n:
         ch = row[i]
         if ch == Escape.ESC:
-            match = ansi._OSC_RE.match(row, i) or ansi._ANSI_RE.match(row, i)
+            match = OSC_RE.match(row, i) or ANSI_RE.match(row, i)
             if match:
                 units.append((match.group(0), 0))
                 i = match.end()

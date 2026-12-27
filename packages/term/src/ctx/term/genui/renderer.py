@@ -11,7 +11,7 @@ import contextlib
 
 from ctx.term import ansi, diff, markdown
 from ctx.term import theme as _theme
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 from .charts import _value_text, render_chart, render_heatmap, render_table
 from .evaluator import _ActionStep

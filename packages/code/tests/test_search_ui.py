@@ -7,7 +7,7 @@ from typing import Any, cast
 from ctx.code.app import VxApp
 from ctx.code.tui import blocks, footer
 from ctx.term import ansi
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 
 @dataclass

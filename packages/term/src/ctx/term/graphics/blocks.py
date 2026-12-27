@@ -20,9 +20,9 @@ red and magenta specks. Any terminal reporting ``COLORTERM=truecolor`` gets
 from __future__ import annotations
 
 from ctx.term import ansi
-from ctx.term.escapes import Escape
 from ctx.term.graphics import palette
 from ctx.term.graphics.png import RGBA, scale
+from ctx.term.utility import Escape
 
 #: Alpha below this reads as "no pixel here". Pixel art is mostly binary
 #: alpha, but a downscaled sheet produces soft edges, and painting a 20%-opaque

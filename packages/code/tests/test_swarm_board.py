@@ -19,7 +19,7 @@ from ctx.code.tui.swarm import (
     tool_style,
 )
 from ctx.term import ansi, theme
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 # -- a live engine, in the shape the page reads ------------------------
 

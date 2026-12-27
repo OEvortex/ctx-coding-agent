@@ -8,7 +8,7 @@ same layout xterm, VS Code and every other terminal install.
 
 from __future__ import annotations
 
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 _CUBE = (0, 95, 135, 175, 215, 255)
 

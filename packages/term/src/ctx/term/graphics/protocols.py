@@ -20,9 +20,9 @@ from __future__ import annotations
 
 import base64
 
-from ctx.term.escapes import Escape
 from ctx.term.graphics import palette
 from ctx.term.graphics.png import RGBA, encode
+from ctx.term.utility import Escape
 
 _ALPHA_MIN = 32
 _ST = Escape.ST

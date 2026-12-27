@@ -18,7 +18,7 @@ from typing import Any
 
 from ctx.term import ansi
 from ctx.term import theme as _theme
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 #: A highlighter hook: ``(line, language) -> styled line``, or ``None`` to
 #: leave the line to the built-in highlighter.

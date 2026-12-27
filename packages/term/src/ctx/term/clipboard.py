@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 
 def read_text() -> str | None:

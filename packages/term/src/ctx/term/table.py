@@ -21,7 +21,7 @@ from enum import StrEnum
 
 from ctx.term import ansi
 from ctx.term import theme as _theme
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 
 class TableStyle(StrEnum):

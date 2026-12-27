@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from ctx.code.tui import blocks
 from ctx.code.tui.viewport import Viewport
 from ctx.term import ansi
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 
 @dataclass

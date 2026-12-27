@@ -7,7 +7,7 @@ import re
 import sys
 from functools import lru_cache
 
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 from .environments import (
     _ANY_ENV_RE,

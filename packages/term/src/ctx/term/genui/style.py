@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 from .values import _str
 

@@ -15,8 +15,8 @@ from typing import cast
 
 from ctx.term import ansi, cache, table
 from ctx.term import theme as _theme
-from ctx.term.escapes import Escape
 from ctx.term.latex import DISPLAY_BREAK, preprocess_latex
+from ctx.term.utility import ANSI_RE, INLINE_PLAIN_RUN_RE, OSC_RE, Escape
 
 _FENCE_RE = re.compile(r"^(?P<indent>[ ]{0,3})(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
 _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
@@ -92,13 +92,6 @@ _BARE_URLS = ("http://", "https://", "www.")
 #: number it was given. Deterministic for a given text, so the inline cache
 #: stays honest; ``_inline_impl`` paints it dim.
 _FOOT_MARK = "\x00fn:"
-
-#: Characters ``_inline_impl`` has to look at one by one: every inline marker,
-#: plus the first letters of the bare URL schemes and the sentinels (NUL, ESC).
-#: A run of anything else is copied out in one step -- most of prose is such a
-#: run, and testing each of its characters against a dozen prefixes was most of
-#: a markdown render's cost.
-_INLINE_PLAIN_RUN_RE = re.compile(r"[^\\`!\[&<*_~hw\x00\x1b]+")
 
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _BOLD_RE = re.compile(r"\*\*(?!\s)(.+?)(?<!\s)\*\*")
@@ -265,7 +258,7 @@ def _inline_impl(text: str) -> str:
     #: was quadratic on star-heavy text.
     dead_emphasis: set[str] = set()
     while i < n:
-        plain = _INLINE_PLAIN_RUN_RE.match(text, i)
+        plain = INLINE_PLAIN_RUN_RE.match(text, i)
         if plain is not None:
             out.append(plain.group(0))
             i = plain.end()
@@ -274,7 +267,7 @@ def _inline_impl(text: str) -> str:
         if ch == Escape.ESC:
             # Source text never carries escapes of its own; drop any it
             # arrived with instead of letting them style the transcript.
-            m = ansi._OSC_RE.match(text, i) or ansi._ANSI_RE.match(text, i)
+            m = OSC_RE.match(text, i) or ANSI_RE.match(text, i)
             i = m.end() if m else i + 1
             continue
         if sentinels:

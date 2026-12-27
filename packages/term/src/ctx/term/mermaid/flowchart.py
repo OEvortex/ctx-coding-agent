@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 
 from ctx.term import ansi
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 from .grid import D, Grid, L, R, U
 

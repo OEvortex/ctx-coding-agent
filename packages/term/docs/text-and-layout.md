@@ -1,28 +1,32 @@
 # Text, layout, fuzzy, formatting
 
-Source: `ansi.py`, `escapes.py`, `layout.py`, `fuzzy.py`, `formatting.py` in
+Source: `ansi.py`, `utility.py`, `layout.py`, `fuzzy.py`, `formatting.py` in
 `packages/term/src/ctx/term/`. Pure functions on strings and cell counts.
 No terminal, no painting.
 
 ```python
-from ctx.term import ansi, escapes, layout, fuzzy, formatting
+from ctx.term import ansi, utility, layout, fuzzy, formatting
 ```
 
-## `escapes` — terminal escape sequences
+## `utility` — terminal escape sequences and patterns
 
-`escapes.Escape` is the single `StrEnum` for ANSI, CSI, OSC and protocol
-sequences used across the package. Parameterised values are format templates:
+`utility.Escape` is the single `StrEnum` for ANSI, CSI, OSC and protocol
+sequences used across the package. `utility.Ascii` holds ASCII control
+characters. Parameterised values are format templates:
 
 ```python
-from ctx.term.escapes import Escape
+from ctx.term.utility import Ascii, Escape
 
 assert Escape.RESET == "\x1b[0m"
+assert Ascii.BEL == "\x07"
 assert Escape.HYPERLINK_CLOSE == "\x1b]8;;\x1b\\"
 assert Escape.CURSOR_POSITION.format(2, 3) == "\x1b[2;3H"
 ```
 
-`ansi.RESET`, `ansi.BOLD`, `canvas` sync/cursor values and terminal mode
-strings all reference this enum.
+Shared compiled patterns such as `ANSI_RE`, `OSC_RE`, `ANY_ESCAPE_RE`,
+`SGR_RE`, `CELL_SIZE_RE`, `CPR_RE`, `DA1_RE`, and `KITTY_CAPS_RE` live in the
+same module. `ansi.RESET`, `ansi.BOLD`, `canvas` sync/cursor values and terminal
+mode strings all reference this enum.
 
 ## `ansi` — widths, clipping, wrapping
 

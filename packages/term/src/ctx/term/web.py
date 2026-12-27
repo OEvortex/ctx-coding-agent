@@ -10,7 +10,7 @@ terminal it is given::
 
     def session(term):
         term.set_title("hello")
-        term.write("\\x1b[2J\\x1b[Hhello from the browser\\r\\n")
+        term.write("hello from the browser\\r\\n")
         while not term.eof:
             data = term.read_available()
             if data:
@@ -43,7 +43,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -67,8 +67,12 @@ _OP_CLOSE = 0x8
 _OP_PING = 0x9
 _OP_PONG = 0xA
 
+_CLOSE_MESSAGE = (
+    f"\r\n{Escape.FG_256.format(245)}[connection closed - reload to reconnect]{Escape.RESET}\r\n"
+)
+
 #: The page: xterm.js fills the viewport, one WebSocket carries screen bytes
-#: out and JSON keystrokes/resizes in. ``__TITLE__`` is substituted server-side.
+#: out and JSON keystrokes/resizes in. Placeholders are substituted server-side.
 _PAGE = """<!doctype html>
 <html lang="en">
 <head>
@@ -139,7 +143,7 @@ _PAGE = """<!doctype html>
   };
   socket.onmessage = (event) => term.write(event.data);
   socket.onclose = () => {
-    term.write('\\r\\n\\x1b[38;5;245m[connection closed - reload to reconnect]\\x1b[0m\\r\\n');
+    term.write(__CLOSE_MESSAGE__);
   };
   term.focus();
 })();
@@ -311,22 +315,18 @@ class WebTerminal:
         return self._eof
 
     def enter(self) -> None:
-        from ctx.term import terminal
-
         if self.alternate_screen:
-            self.write(terminal._SCREEN_ON + terminal._CURSOR_HIDE)
-        self.write(terminal._PASTE_ON)
+            self.write(Escape.ALT_SCREEN_ON + Escape.CURSOR_HIDE)
+        self.write(Escape.PASTE_ON)
         if self.mouse:
-            self.write(terminal._MOUSE_ON)
+            self.write(Escape.MOUSE_ON)
 
     def exit(self) -> None:
-        from ctx.term import terminal
-
         if self.mouse:
-            self.write(terminal._MOUSE_OFF)
-        self.write(terminal._PASTE_OFF)
+            self.write(Escape.MOUSE_OFF)
+        self.write(Escape.PASTE_OFF)
         if self.alternate_screen:
-            self.write(terminal._CURSOR_SHOW + terminal._SCREEN_OFF)
+            self.write(Escape.CURSOR_SHOW + Escape.ALT_SCREEN_OFF)
 
     def __enter__(self) -> WebTerminal:
         self.enter()
@@ -555,7 +555,9 @@ class WebServer:
     def start(self) -> WebServer:
         if self._httpd is not None:
             return self
-        page = _PAGE.replace("__TITLE__", html.escape(self.title))
+        page = _PAGE.replace("__TITLE__", html.escape(self.title)).replace(
+            "__CLOSE_MESSAGE__", json.dumps(_CLOSE_MESSAGE)
+        )
         for name in _ASSETS:
             with contextlib.suppress(OSError):
                 _asset(name)

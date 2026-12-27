@@ -21,7 +21,6 @@ import asyncio
 import contextlib
 import locale
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -40,7 +39,7 @@ from ctx.code.notifications import FINISHED, NOTICES, drain_text
 from ctx.code.tools.grammars import constrained
 from ctx.code.tools.reduce import note, recall_needed, reduce_detail
 from ctx.protocol.types import ToolResult
-from ctx.term.escapes import Escape
+from ctx.term.utility import ANSI_ESCAPE_RE
 
 DEFAULT_WAIT_MS = 30_000
 MAX_OUTPUT_BYTES = 50 * 1024
@@ -61,10 +60,6 @@ _EXIT_POLL_SECONDS = 0.005
 _EXIT_POLL_MIN_SECONDS = 0.001
 
 _IS_WINDOWS: bool = sys.platform == "win32"
-_ANSI_ESCAPE_RE = re.compile(
-    rf"{Escape.ESC}\[[0-9;]*[a-zA-Z]|{Escape.ESC}\][^{Escape.BEL}]*{Escape.BEL}|"
-    rf"{Escape.ESC}[()][AB012]"
-)
 
 
 def _get_env() -> dict[str, str]:
@@ -129,7 +124,7 @@ def _decode_output(data: bytes) -> str:
 
 
 def _sanitize_output(text: str) -> str:
-    text = _ANSI_ESCAPE_RE.sub("", text)
+    text = ANSI_ESCAPE_RE.sub("", text)
     text = text.replace("\r\n", "\n").replace("\r", "")
     text = "".join(c for c in text if c >= " " or c in "\t\n")
     return text

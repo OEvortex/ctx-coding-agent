@@ -17,7 +17,7 @@ from ctx.code.tools.reduce.text import (
     strip_ansi,
     truncate,
 )
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 PYTEST_FAIL = """\
 ============================= test session starts ==============================

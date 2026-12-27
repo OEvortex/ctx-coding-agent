@@ -198,16 +198,16 @@ def test_url_is_clickable_when_bound_to_all_interfaces():
 
 
 def test_webterminal_enables_mouse_and_paste_modes():
-    from ctx.term import terminal
+    from ctx.term.utility import Escape
 
     sent: list[str] = []
     term = web.WebTerminal(80, 24, sent.append)
     with term:
         pass
     joined = "".join(sent)
-    assert terminal._MOUSE_ON in joined
-    assert terminal._MOUSE_OFF in joined
-    assert terminal._PASTE_ON in joined
-    assert terminal._PASTE_OFF in joined
+    assert Escape.MOUSE_ON in joined
+    assert Escape.MOUSE_OFF in joined
+    assert Escape.PASTE_ON in joined
+    assert Escape.PASTE_OFF in joined
     assert term.set_pointer("pointer") is False
     term.clear_pointer()

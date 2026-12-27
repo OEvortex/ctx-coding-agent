@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 from ctx.term import ansi
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 _VOID_TAGS = {"br", "hr", "img", "input", "meta", "link"}
 _SKIP_TAGS = {"head", "style", "script", "template", "noscript"}

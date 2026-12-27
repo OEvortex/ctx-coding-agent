@@ -14,7 +14,6 @@ here imports the agent, the CLI, or an application's config.
 
 from __future__ import annotations
 
-import re
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -24,17 +23,13 @@ from typing import Any, Protocol
 
 from ctx.term import ansi, cache
 from ctx.term import theme as _theme
-from ctx.term.escapes import Escape
+from ctx.term.utility import ANY_ESCAPE_RE, Escape
 
 
 class ScrollAlign(StrEnum):
     TOP = "top"
     CENTER = "center"
     BOTTOM = "bottom"
-
-
-#: An SGR/CSI sequence or an OSC string, for walking a row by cells.
-_ESCAPE_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
 class Block(Protocol):
@@ -306,7 +301,7 @@ def _overlay_cached(
     index = plain_index = 0
     while index < len(text):
         if text[index] == Escape.ESC:
-            match = _ESCAPE_RE.match(text, index)
+            match = ANY_ESCAPE_RE.match(text, index)
             if match:
                 sequence = match.group(0)
                 out.append(sequence)

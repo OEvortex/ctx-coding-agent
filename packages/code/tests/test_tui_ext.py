@@ -16,7 +16,7 @@ from ctx.code.tui import (  # noqa: F401
     width_policy,
 )
 from ctx.code.tui.viewport import Viewport
-from ctx.term.escapes import Escape
+from ctx.term.utility import Escape
 
 
 @pytest.fixture(autouse=True)
