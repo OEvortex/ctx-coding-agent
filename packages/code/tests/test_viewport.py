@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from ctx.code.tui import blocks
 from ctx.code.tui.viewport import Viewport
 from ctx.term import ansi
+from ctx.term.escapes import Escape
 
 
 @dataclass
@@ -166,11 +167,11 @@ class TestSearch:
 
     def test_highlight_marks_the_match_without_changing_text(self):
         v = Viewport()
-        v.add(StubBlock(lines=["\x1b[31mHello world\x1b[0m"]))
+        v.add(StubBlock(lines=[f"{Escape.ESC}[31mHello world{Escape.RESET}"]))
         v.set_search("world", 80)
         out = v.highlight(v.visible(80, 6))
-        assert "\x1b[7m" in out[0] and "\x1b[27m" in out[0]
-        assert "\x1b[31m" in out[0]
+        assert Escape.REVERSE in out[0] and Escape.REVERSE_OFF in out[0]
+        assert f"{Escape.ESC}[31m" in out[0]
         assert ansi.strip_ansi(out[0]) == "Hello world"
 
     def test_next_cycles_matches(self):

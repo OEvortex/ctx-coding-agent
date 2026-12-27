@@ -3539,7 +3539,7 @@ class VxApp(_CommandBase):
             rows.append(self._steer_hint(cols))
         if prompt is not None:
             rows.append(chrome.rule(cols))
-            rows.append(prompt(str(prompt.get("label") or ""), cols))
+            rows.append(prompt(str(prompt.get("label") or ""), cols))  # ty: ignore[not-callable]
         else:
             rows.append(chrome.rule(cols))
         composer_at = len(rows)

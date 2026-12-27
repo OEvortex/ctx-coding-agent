@@ -57,6 +57,7 @@ from ctx.code.pet import (
 )
 from ctx.term import ansi, graphics, keys, theme
 from ctx.term.canvas import Painter
+from ctx.term.escapes import Escape
 from ctx.term.graphics import blocks, gif, png
 from ctx.term.terminal import Terminal
 
@@ -280,8 +281,8 @@ class Scene:
 
     def payload(self, art_w: int, art_h: int, top: int, left: int) -> str:
         kind = self.backend
-        move = f"\x1b[{top + 1};{left + 1}H"
-        hide = "\x1b[?25l"
+        move = Escape.CURSOR_POSITION.format(top + 1, left + 1)
+        hide = Escape.CURSOR_HIDE
         if kind == "sixel":
             px_w, px_h = self.caps.pixel_box(art_w, art_h)
             body = graphics.protocols.sixel(self.pet.scaled(px_w, px_h))

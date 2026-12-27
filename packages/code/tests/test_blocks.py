@@ -4,6 +4,7 @@ from typing import ClassVar
 
 from ctx.code.tui import blocks
 from ctx.term import ansi
+from ctx.term.escapes import Escape
 from ctx.term.formatting import format_tokens
 
 
@@ -233,7 +234,7 @@ class TestRecapCard:
     def test_the_body_is_markdown_so_code_spans_read_like_a_reply(self):
         raw = blocks.RecapCard(text="Watch `jobs.py` here.", note="you asked").rows(80)[1]
         assert "jobs.py" in ansi.strip_ansi(raw)
-        assert "\x1b[38;5;255m" in raw  # inline code keeps the reply's colour
+        assert Escape.FG_256.format(255) in raw  # inline code keeps the reply's colour
 
     def test_drafting_draws_the_same_box_with_a_spinner(self):
         out = rows(blocks.RecapCard(drafting=True, note="drafting", started=0.0))

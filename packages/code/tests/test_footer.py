@@ -5,9 +5,10 @@ from typing import ClassVar
 
 from ctx.code.tui import footer
 from ctx.term.composer import caret, render, window, wrap
+from ctx.term.escapes import Escape
 from ctx.term.menu import Option
 
-_STRIP = re.compile(r"\x1b\[[0-9;]*m")
+_STRIP = re.compile(rf"{Escape.ESC}\[[0-9;]*m")
 
 
 def plain(text: str) -> str:
@@ -402,7 +403,7 @@ class TestJumpToLatestPill:
     def test_label_and_fill(self):
         row = footer.jump_to_latest_pill(80)
         assert "↓ Jump to latest message Ctrl+End" in plain(row)
-        assert "\x1b[48;" in row
+        assert f"{Escape.CSI}48;" in row
 
     def test_is_centred(self):
         from ctx.term import ansi
