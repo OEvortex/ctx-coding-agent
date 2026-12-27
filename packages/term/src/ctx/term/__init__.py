@@ -77,6 +77,7 @@ __all__ = [
     "markdown",
     "menu",
     "mermaid",
+    "mouse",
     "table",
     "terminal",
     "theme",

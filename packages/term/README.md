@@ -153,7 +153,8 @@ examples for every public symbol):
 | Module | Responsibility |
 | --- | --- |
 | [`terminal`](src/ctx/term/terminal.py) | Raw mode (POSIX termios or Windows VT console), bracketed keys, window size, alternate screen |
-| [`keys`](src/ctx/term/keys.py) | stdin bytes → key events |
+| [`keys`](src/ctx/term/keys.py) | stdin bytes → key events, including all three mouse wire encodings |
+| [`mouse`](src/ctx/term/mouse.py) | Pointer routing: capture, drag threshold, hover transitions and click chains |
 | [`ansi`](src/ctx/term/ansi.py) | Cell widths, wrapping, clipping, SGR styles |
 | [`canvas`](src/ctx/term/canvas.py) | Absolute-row painting, changed-row diff |
 | [`anim`](src/ctx/term/anim.py) | Easing, tweens, timelines, springs and an adaptive frame clock for host-owned animation loops |

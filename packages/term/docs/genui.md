@@ -478,7 +478,7 @@ wizard needs no runtime support beyond `Steps` itself.
 |---|---|
 | `GenUI(source="")` | One program under construction (see below). |
 | `render(source, cols, *, streaming=False)` | Stateless one-shot paint. |
-| `parse_mouse_event(event)` | `mouse:wheelup:10:5` → `("wheelup", row, col)` 0-based, or `None`. |
+| `parse_mouse_event(event)` | `mouse:wheelup:10:5` → `("wheelup", row, col)` 0-based, or `None`. Handles modifier prefixes, double/triple-click chains (as their base press) and `hover`. |
 | `extract_segments(text)` | Split a markdown reply into `Segment("text" \| "genui", text, closed)` around ```` ```genui ```` fences; an unclosed final fence is still streaming. |
 | `system_prompt(*, extra_rules=None)` | Full-program prompt (the model's whole reply is one program). Also shipped as a copy-paste file: [genui-prompt.md](genui-prompt.md). |
 | `fence_prompt()` | Snippet for hosts that let the model mix prose with ```` ```genui ```` blocks. |

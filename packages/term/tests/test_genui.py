@@ -549,6 +549,19 @@ class TestMouse:
         assert genui.parse_mouse_event("tab") is None
         assert genui.parse_mouse_event("mouse:left:x:y") is None
 
+    def test_parse_mouse_event_handles_modifiers_click_chain_and_hover(self):
+        assert genui.parse_mouse_event("mouse:shift+double-left:10:5") == ("left", 4, 9)
+        assert genui.parse_mouse_event("mouse:ctrl+triple-right:10:5") == ("right", 4, 9)
+        assert genui.parse_mouse_event("mouse:hover:10:5") == ("hover", 4, 9)
+
+    def test_hover_action_tracks_the_hovered_widget(self):
+        ui = genui.GenUI(SAVINGS)
+        ui.render(60, interactive=True)
+        slider = ui.focusables[0]
+        assert ui.handle_mouse("hover", slider.rect_row, slider.rect_col + 2) is True
+        assert ui.handle_mouse("hover", slider.rect_row, slider.rect_col + 2) is False
+        assert ui.handle_mouse("hover", 0, 0) is True
+
     def test_slider_click_and_drag_by_column(self):
         ui = genui.GenUI(SAVINGS)
         ui.render(60, interactive=True)

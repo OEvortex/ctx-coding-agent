@@ -33,11 +33,16 @@ except ImportError:  # non-POSIX (e.g. Windows): the TUI cannot run
     termios = None  # type: ignore[assignment]
     tty = None  # type: ignore[assignment]
 
-#: Button events (clicks and the wheel) plus SGR coordinates. On by default:
-#: reporting the pointer is what lets the wheel scroll the transcript, and
-#: shift+drag remains the terminal's own drag-select escape hatch.
-_MOUSE_ON = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
-_MOUSE_OFF = "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
+#: Button events (clicks and the wheel) plus drag, any-motion (hover) and SGR
+#: coordinates. On by default: reporting the pointer is what lets the wheel
+#: scroll the transcript, and shift+drag remains the terminal's own
+#: drag-select escape hatch. ``1002`` is kept as the drag fallback for
+#: terminals that ignore the newer modes; unknown private modes are ignored.
+_MOUSE_ON = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h"
+_MOUSE_OFF = "\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l"
+#: SGR pixel coordinates (opt-in, needs the cell pixel size to convert back).
+_MOUSE_PIXELS_ON = "\x1b[?1016h"
+_MOUSE_PIXELS_OFF = "\x1b[?1016l"
 
 #: Autowrap off for the session: every frame writes rows padded to the full
 #: width, and on a terminal with wrapping still on, the last cell of such a row
@@ -102,6 +107,51 @@ _NOTIFY_OSC777_TERMS = ("rxvt", "foot")
 #: ``VTE_VERSION`` is ``major*1000 + minor*10 + patch`` (0.68.0 = 6800):
 #: VTE gained OSC 9;4 progress in 0.68.
 _VTE_PROGRESS_VERSION = 6800
+#: Kitty pointer-shape protocol (OSC 22). Best effort: terminals that do not
+#: implement it ignore the sequence, and terminals that do get a real pointer.
+_POINTER_SET = "\x1b]22;{}\x07"
+_POINTER_RESET = "\x1b]22;default\x07"
+_POINTER_TERMS = ("kitty", "wezterm", "ghostty", "foot", "contour")
+_POINTER_PROGRAMS = frozenset({"kitty", "wezterm", "ghostty"})
+_POINTER_SHAPES = frozenset(
+    {
+        "default",
+        "text",
+        "pointer",
+        "crosshair",
+        "cell",
+        "wait",
+        "progress",
+        "help",
+        "all-scroll",
+        "no-drop",
+        "not-allowed",
+        "grab",
+        "grabbing",
+        "zoom-in",
+        "zoom-out",
+        "resize-n",
+        "resize-ne",
+        "resize-e",
+        "resize-se",
+        "resize-s",
+        "resize-sw",
+        "resize-w",
+        "resize-nw",
+        "resize-ns",
+        "resize-ew",
+        "resize-nesw",
+        "resize-nwse",
+        "context-menu",
+        "copy",
+        "alias",
+        "move",
+        "vertical-text",
+    }
+)
+#: Cell pixel size Query: ``CSI 16 t``; the reply is ``CSI 6 ; h ; w t``.
+_CELL_SIZE_QUERY = "\x1b[16t"
+_CELL_SIZE_RE = re.compile(rb"\x1b\[6;(\d+);(\d+)t")
 #: Unicode categories dropped from a label before it goes into an escape:
 #: controls (a BEL would end the OSC early), surrogates, line/paragraph breaks.
 _CONTROL_CATEGORIES = frozenset({"Cc", "Cs", "Zl", "Zp"})
@@ -483,6 +533,23 @@ def _progress_supported() -> bool:
     return vte.isdigit() and int(vte) >= _VTE_PROGRESS_VERSION
 
 
+def pointer_shapes_supported() -> bool:
+    """Whether this terminal understands Kitty pointer shapes (OSC 22).
+
+    ``VX_POINTER_SHAPES=1``/``0`` overrides the environment guess either way.
+    """
+    override = os.environ.get("VX_POINTER_SHAPES", "").strip().lower()
+    if override in ("1", "true", "on", "yes"):
+        return True
+    if override in ("0", "false", "off", "no"):
+        return False
+    if _term_is_dumb():
+        return False
+    if any(part in _term_name() for part in _POINTER_TERMS):
+        return True
+    return _term_program() in _POINTER_PROGRAMS or bool(os.environ.get("KITTY_WINDOW_ID"))
+
+
 def keyboard_protocol_supported() -> bool:
     """Whether this terminal implements the kitty keyboard protocol.
 
@@ -541,6 +608,10 @@ class Terminal:
     * ``mouse`` (default ``True``) turns on button/drag/wheel reporting and
       restores it on exit. Turn it off to keep the terminal's native
       drag-select; reports are then neither requested nor expected.
+    * ``mouse_pixels`` (default ``False``) asks for SGR pixel coordinates
+      when the terminal answers a cell-pixel-size query; the decoder converts
+      them back to cell coordinates. Falls back to cell reporting when the
+      terminal does not answer.
     * ``focus_events`` (default ``False``) asks the terminal for focus in/out
       reports. Decoding them is the host's job (``ESC [ I`` / ``ESC [ O``).
     * ``keyboard_protocol`` (default ``False``) turns on the kitty keyboard
@@ -561,6 +632,7 @@ class Terminal:
         *,
         alternate_screen: bool = True,
         mouse: bool = True,
+        mouse_pixels: bool = False,
         focus_events: bool = False,
         keyboard_protocol: bool = False,
     ) -> None:
@@ -572,6 +644,7 @@ class Terminal:
             self._fd = -1
         self.alternate_screen = alternate_screen
         self.mouse = mouse
+        self.mouse_pixels = mouse_pixels
         self.focus_events = focus_events
         self.keyboard_protocol = keyboard_protocol
         #: Whether the flags are pushed right now (the protocol was requested
@@ -588,6 +661,9 @@ class Terminal:
         #: Whether a title/progress was set, so exit can clear what it set.
         self._title_set = False
         self._progress_set = False
+        #: The pointer shape currently requested, so exit can restore default.
+        self._pointer_set: str | None = None
+        self._pixel_mouse_active = False
 
     def _is_windows(self) -> bool:
         return _on_windows()
@@ -638,6 +714,7 @@ class Terminal:
         # screens. select() below already guarantees a read cannot block.
         self._activate_keyboard_protocol()
         self.write(self._enter_sequences())
+        self._activate_mouse_pixels()
 
     def _enter_windows(self) -> None:
         if not _stdin_is_tty(self.stdin, self._fd):
@@ -662,6 +739,7 @@ class Terminal:
         _ACTIVE_TERMINALS.add(self)
         self._activate_keyboard_protocol()
         self.write(self._enter_sequences())
+        self._activate_mouse_pixels()
 
     def _enter_sequences(self) -> str:
         """The screen/paste/mouse/focus escapes :meth:`enter` writes.
@@ -726,6 +804,8 @@ class Terminal:
             # separate flag stack per screen.
             parts.append(_KEYBOARD_POP)
         if self.mouse:
+            if self._pixel_mouse_active:
+                parts.append(_MOUSE_PIXELS_OFF)
             parts.append(_MOUSE_OFF)
         if self.focus_events:
             parts.append(_FOCUS_OFF)
@@ -750,6 +830,11 @@ class Terminal:
         self.write(self._reset_sequences())
         self.write(self._exit_sequences())
         self._deactivate_keyboard_protocol()
+        if self._pixel_mouse_active:
+            from ctx.term import keys
+
+            keys.set_mouse_cell_size(None)
+            self._pixel_mouse_active = False
         if replay is not None and not self.alternate_screen and self.write_scrollback(replay):
             self.write(_CURSOR_SHOW)
         if self._is_windows():
@@ -875,7 +960,88 @@ class Terminal:
         if self._progress_set:
             parts.append(_OSC_PROGRESS_CLEAR)
             self._progress_set = False
+        if self._pointer_set is not None:
+            parts.append(_POINTER_RESET)
+            self._pointer_set = None
         return "".join(parts)
+
+    def set_pointer(self, shape: str) -> bool:
+        """Ask the terminal to draw ``shape`` as the mouse pointer (OSC 22).
+
+        Supported by Kitty-protocol terminals (kitty, WezTerm, Ghostty, foot,
+        contour); silent elsewhere, on a non-tty, ``TERM=dumb`` and
+        ``NO_COLOR``. Returns whether the request was sent. ``default``
+        restores the normal pointer.
+        """
+        name = str(shape).strip().lower()
+        if name == "default":
+            self.clear_pointer()
+            return True
+        if name not in _POINTER_SHAPES or not self._can_emit_pointer():
+            return False
+        self._pointer_set = name
+        self.write(_POINTER_SET.format(name))
+        return True
+
+    def clear_pointer(self) -> None:
+        """Restore the terminal's default mouse pointer (OSC 22)."""
+        if self._pointer_set is None:
+            return
+        self._pointer_set = None
+        if self._escapes_ok():
+            self.write(_POINTER_RESET)
+
+    def _can_emit_pointer(self) -> bool:
+        return self._escapes_ok() and pointer_shapes_supported()
+
+    # -- mouse pixel mode --------------------------------------------------
+
+    def _activate_mouse_pixels(self) -> None:
+        if not (self.mouse and self.mouse_pixels) or _term_is_dumb():
+            return
+        size = self._probe_cell_pixels()
+        if size is None:
+            return
+        from ctx.term import keys
+
+        keys.set_mouse_cell_size(size)
+        self._pixel_mouse_active = True
+        self.write(_MOUSE_PIXELS_ON)
+
+    def _probe_cell_pixels(self, *, timeout: float = 0.15) -> tuple[int, int] | None:
+        """Ask the terminal for its cell size in pixels (``CSI 16 t``)."""
+        if not self._running or not _is_tty(self._fd) or not _stdout_is_tty(self.stdout):
+            return None
+        deadline = time.monotonic() + timeout
+        self.write(_CELL_SIZE_QUERY)
+        buf = b""
+        while True:
+            match = _CELL_SIZE_RE.search(buf)
+            if match is not None:
+                self.early_input += buf[: match.start()] + buf[match.end() :]
+                height = int(match.group(1))
+                width = int(match.group(2))
+                return (width, height) if width > 0 and height > 0 else None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.early_input += buf
+                return None
+            if not self._wait_readable(remaining):
+                self.early_input += buf
+                return None
+            try:
+                chunk = self._read_fd(64)
+            except (BlockingIOError, InterruptedError):
+                continue
+            except OSError:
+                self.early_input += buf
+                return None
+            if not chunk:
+                if self._is_windows():
+                    continue
+                self.early_input += buf
+                return None
+            buf += chunk
 
     # -- io ----------------------------------------------------------------
 

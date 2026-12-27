@@ -195,3 +195,19 @@ def test_webterminal_has_terminal_probe_and_sanitizes_title():
 def test_url_is_clickable_when_bound_to_all_interfaces():
     server = web.WebServer(_echo_session, host="0.0.0.0", port=1234)
     assert server.url == "http://127.0.0.1:1234/"
+
+
+def test_webterminal_enables_mouse_and_paste_modes():
+    from ctx.term import terminal
+
+    sent: list[str] = []
+    term = web.WebTerminal(80, 24, sent.append)
+    with term:
+        pass
+    joined = "".join(sent)
+    assert terminal._MOUSE_ON in joined
+    assert terminal._MOUSE_OFF in joined
+    assert terminal._PASTE_ON in joined
+    assert terminal._PASTE_OFF in joined
+    assert term.set_pointer("pointer") is False
+    term.clear_pointer()

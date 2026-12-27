@@ -18,9 +18,10 @@ it. Conventions used on those pages:
 
 | Module | Page | Public symbols |
 |---|---|---|
-| `ctx.term.terminal` | [terminal.md](terminal.md) | `Terminal`, `TerminalError` |
+| `ctx.term.terminal` | [terminal.md](terminal.md) | `Terminal`, `TerminalError`, `keyboard_protocol_supported`, `pointer_shapes_supported` |
 | `ctx.term.web` | [web.md](web.md) | `WebTerminal`, `WebServer`, `serve` |
-| `ctx.term.keys` | [keys.md](keys.md) | `KeyDecoder` |
+| `ctx.term.keys` | [keys.md](keys.md) | `KeyDecoder`, `KeyEvent`, `MouseEvent`, `parse_mouse`, `Bindings`, `parse_chord`, `bytes_for_chord`, `set_keyboard_protocol`, `set_mouse_cell_size` |
+| `ctx.term.mouse` | [mouse.md](mouse.md) | `MouseTracker`, `PointerEvent` |
 | `ctx.term.clipboard` | [terminal.md](terminal.md#clipboard-clipboardpy) | `copy_text`, `read_text`, `read_image`, `capture_tool`, `paste_commands` |
 | `ctx.term.canvas` | [painting.md](painting.md) | `Painter`, `Layer`, `compose` |
 | `ctx.term.anim` | [anim.md](anim.md) | `FrameClock`, `Tween`, `Timeline`, `Spring`, `Oscillator`, easing functions |
@@ -66,6 +67,7 @@ All of them. The `VX_`/`VTX_` spellings are what the code reads.
 | `FORCE_COLOR`, `CLICOLOR_FORCE` | `theme.color_enabled` | Any value but `0` forces colour on, beating `NO_COLOR` and `TERM=dumb`. |
 | `TERM=dumb` | `theme.color_enabled`, latex | No colour escapes, ASCII math — unless `FORCE_COLOR` says otherwise. |
 | `VX_REDUCED_MOTION` | `theme.reduced_motion` | Non-empty and not `0`/`false`/`off`/`no` → reduced motion. |
+| `VX_POINTER_SHAPES` | `terminal.pointer_shapes_supported` | `1`/`true`/`on`/`yes` forces pointer shapes on, `0`/`false`/`off`/`no` forces them off; else terminal detection. |
 | `VX_AMBIGUOUS_WIDTH` | `ansi.ambiguous` | `wide`/`double`/`2` → ambiguous glyphs are 2 cells; `narrow`/`single`/`1` → 1 cell. Beats the locale check, loses to `set_ambiguous`. |
 | `LC_ALL`, `LC_CTYPE`, `LANG` | `ansi.ambiguous` | First set value with language `ja`/`zh`/`ko` → ambiguous-wide. |
 | `LINES`, `COLUMNS` | `Terminal.size` fallback | Last resort before the 24×80 default. |

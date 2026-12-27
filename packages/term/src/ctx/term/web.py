@@ -309,11 +309,22 @@ class WebTerminal:
         return self._eof
 
     def enter(self) -> None:
+        from ctx.term import terminal
+
         if self.alternate_screen:
-            self.write("\x1b[?1049h\x1b[?25l")
+            self.write(terminal._SCREEN_ON + terminal._CURSOR_HIDE)
+        self.write(terminal._PASTE_ON)
+        if self.mouse:
+            self.write(terminal._MOUSE_ON)
 
     def exit(self) -> None:
-        self.write("\x1b[?25h\x1b[?1049l")
+        from ctx.term import terminal
+
+        if self.mouse:
+            self.write(terminal._MOUSE_OFF)
+        self.write(terminal._PASTE_OFF)
+        if self.alternate_screen:
+            self.write(terminal._CURSOR_SHOW + terminal._SCREEN_OFF)
 
     def __enter__(self) -> WebTerminal:
         self.enter()
@@ -361,6 +372,13 @@ class WebTerminal:
     def probe_ambiguous(self, *, timeout: float = 0.15) -> tuple[int | None, bytes]:
         """No cell-width probe in a browser: xterm.js draws ambiguous glyphs single."""
         return None, b""
+
+    def set_pointer(self, shape: str) -> bool:
+        """Pointer shapes are terminal-specific; xterm.js keeps its own cursor."""
+        return False
+
+    def clear_pointer(self) -> None:
+        pass
 
     def write_scrollback(self, rows: Any, *, cols: int | None = None) -> bool:
         return False

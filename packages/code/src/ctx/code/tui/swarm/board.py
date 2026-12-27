@@ -735,6 +735,9 @@ class SwarmBoard:
         """
         parts = event.split(":")
         action = parts[1] if len(parts) > 1 else ""
+        action = action.rsplit("+", 1)[-1]
+        if action.startswith(("double-", "triple-")):
+            action = action.split("-", 1)[1]
         if action in ("wheelup", "wheeldown"):
             self.key("up" if action == "wheelup" else "down")
             return None

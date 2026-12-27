@@ -20,7 +20,8 @@ and painting.
 - [api-reference.md](api-reference.md) — index of every public symbol, exception, and env var.
 - [terminal.md](terminal.md) — `Terminal`, `KeyDecoder`, clipboard.
 - [web.md](web.md) — serve a ctx.term TUI in a browser via `WebTerminal`, a stdlib WebSocket server, and xterm.js.
-- [keys.md](keys.md) — key events, chords and the kitty keyboard protocol.
+- [keys.md](keys.md) — key events, chords and the kitty keyboard protocol, mouse reports.
+- [mouse.md](mouse.md) — `MouseTracker`: pointer capture, drag, hover and click chains.
 - [painting.md](painting.md) — `Painter`, cache, theme.
 - [anim.md](anim.md) — easing, tweens, timelines, springs, and the adaptive frame clock.
 - [text-and-layout.md](text-and-layout.md) — `ansi`, `layout`, `fuzzy`, `formatting`.

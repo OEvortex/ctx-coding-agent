@@ -546,3 +546,95 @@ class TestAltSplitReads:
         assert decoder.feed(b"\x1b\xc3") == []
         clock[0] += keys._GRACE + 0.01
         assert decoder.flush() == ["alt+\ufffd"]
+
+
+class TestMouseProtocols:
+    """One logical mouse event from every wire format the terminals send."""
+
+    def test_all_encodings_produce_the_same_press_and_release(self):
+        sgr_press = b"\x1b[<0;10;5M"
+        sgr_release = b"\x1b[<0;10;5m"
+        urxvt_press = b"\x1b[0;10;5M"
+        urxvt_release = b"\x1b[0;10;5m"
+        x10_press = b"\x1b[M" + bytes((32, 42, 37))
+        x10_release = b"\x1b[M" + bytes((35, 42, 37))
+        for data, expected in (
+            (sgr_press, "mouse:left:10:5"),
+            (urxvt_press, "mouse:left:10:5"),
+            (x10_press, "mouse:left:10:5"),
+        ):
+            assert decode(data) == [expected], data
+        for data in (sgr_release, urxvt_release, x10_release):
+            assert decode(data) == ["mouse:release:10:5"], data
+
+    def test_detail_events_across_sgr_and_urxvt(self):
+        for prefix in ("<", ""):
+            assert decode(f"\x1b[{prefix}32;11;5M".encode()) == ["mouse:move:11:5"]
+            assert decode(f"\x1b[{prefix}35;12;5M".encode()) == ["mouse:hover:12:5"]
+            assert decode(f"\x1b[{prefix}64;10;5M".encode()) == ["mouse:wheelup:10:5"]
+            assert decode(f"\x1b[{prefix}65;10;5M".encode()) == ["mouse:wheeldown:10:5"]
+            assert decode(f"\x1b[{prefix}66;10;5M".encode()) == ["mouse:wheelleft:10:5"]
+            assert decode(f"\x1b[{prefix}67;10;5M".encode()) == ["mouse:wheelright:10:5"]
+
+    def test_modifier_bits_compose_in_chord_order(self):
+        assert decode(b"\x1b[<4;10;5M") == ["mouse:shift+left:10:5"]
+        assert decode(b"\x1b[<8;10;5M") == ["mouse:alt+left:10:5"]
+        assert decode(b"\x1b[<16;10;5M") == ["mouse:ctrl+left:10:5"]
+        assert decode(b"\x1b[<20;10;5M") == ["mouse:shift+ctrl+left:10:5"]
+        assert decode(b"\x1b[<28;10;5M") == ["mouse:shift+alt+ctrl+left:10:5"]
+        assert decode(b"\x1b[<69;10;5M") == ["mouse:shift+wheeldown:10:5"]
+
+    def test_side_buttons_are_reported(self):
+        assert decode(b"\x1b[<128;10;5M") == ["mouse:back:10:5"]
+        assert decode(b"\x1b[<129;10;5M") == ["mouse:forward:10:5"]
+
+    def test_x10_hover_and_motion(self):
+        hover = b"\x1b[M" + bytes((32 + 35, 32 + 12, 32 + 6))
+        assert decode(hover) == ["mouse:hover:12:6"]
+
+    def test_split_reads_across_every_encoding(self, clock):
+        assert feed_all(b"\x1b[<0;", b"10;", b"5M") == ["mouse:left:10:5"]
+        assert feed_all(b"\x1b[", b"0;10;5", b"M") == ["mouse:left:10:5"]
+        x10 = b"\x1b[M" + bytes((32, 42, 37))
+        assert feed_all(x10[:2], x10[2:4], x10[4:5], x10[5:]) == ["mouse:left:10:5"]
+
+    def test_malformed_x10_does_not_desync(self):
+        out = decode(b"\x1b[M\x00\x00\x00")
+        assert out and all(isinstance(event, str) for event in out)
+
+    def test_click_chain_counts_double_and_triple(self, clock):
+        decoder = KeyDecoder()
+        assert decoder.feed(b"\x1b[<0;10;5M") == ["mouse:left:10:5"]
+        assert decoder.feed(b"\x1b[<0;10;5m") == ["mouse:release:10:5"]
+        clock[0] += 0.1
+        assert decoder.feed(b"\x1b[<0;10;5M") == ["mouse:double-left:10:5"]
+        assert decoder.feed(b"\x1b[<0;10;5m") == ["mouse:release:10:5"]
+        clock[0] += 0.1
+        assert decoder.feed(b"\x1b[<0;10;5M") == ["mouse:triple-left:10:5"]
+
+    def test_click_chain_resets_after_the_interval_or_movement(self, clock):
+        decoder = KeyDecoder()
+        decoder.feed(b"\x1b[<0;10;5M")
+        clock[0] += keys._CLICK_INTERVAL + 0.01
+        assert decoder.feed(b"\x1b[<0;10;5M") == ["mouse:left:10:5"]
+        clock[0] += 0.1
+        assert decoder.feed(b"\x1b[<0;20;5M") == ["mouse:left:20:5"]
+
+    def test_parse_mouse_exposes_modifiers_and_click_chain(self):
+        event = keys.parse_mouse("mouse:shift+ctrl+double-left:10:5")
+        assert event is not None
+        assert event.action == "left"
+        assert event.modifiers == frozenset({"shift", "ctrl"})
+        assert event.clicks == 2
+        assert (event.col, event.row) == (9, 4)
+        assert event.name == "mouse:shift+ctrl+double-left:10:5"
+        assert keys.parse_mouse("mouse:nope:1:1") is None
+        assert keys.parse_mouse("not-a-mouse") is None
+
+    def test_pixel_coordinates_convert_back_to_cells(self):
+        try:
+            keys.set_mouse_cell_size((10, 20))
+            assert decode(b"\x1b[<0;101;41M") == ["mouse:left:11:3"]
+        finally:
+            keys.set_mouse_cell_size(None)
+        assert decode(b"\x1b[<0;101;41M") == ["mouse:left:101:41"]

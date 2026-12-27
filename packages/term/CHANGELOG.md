@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Universal mouse control** — every mouse wire format (SGR 1006, urxvt 1015 and the X10/default 3-byte form) now decodes into one event model, with shift/alt/ctrl modifiers, hover (`1003` any-motion tracking), horizontal wheel, back/forward buttons, double/triple-click chains, and safe split-read/malformed recovery. `Terminal` requests `1000/1002/1003/1015/1006` (plus opt-in `1016` pixel coordinates with a cell-size probe), and the browser bridge emits the same mouse/paste modes. Kitty pointer shapes are available through `Terminal.set_pointer()` (OSC 22, capability-gated). A new `ctx.term.mouse` module provides `MouseTracker` for capture, drag thresholds, hover enter/leave and click chains.
+
 - **Serve a TUI in the browser** — `ctx.term.web` adds `WebTerminal` (a
   `Terminal` drop-in whose screen is a browser), `WebServer`, and `serve()`.
   A stdlib-only HTTP/WebSocket server streams the app's ANSI frames to an

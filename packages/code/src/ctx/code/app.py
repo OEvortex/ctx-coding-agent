@@ -858,7 +858,7 @@ class VxApp(_CommandBase):
         if parsed is None:
             return False
         action, row, col = parsed
-        if action not in ("left", "move", "release", "wheelup", "wheeldown"):
+        if action not in ("left", "move", "hover", "release", "wheelup", "wheeldown"):
             return False
         if not (0 <= row < len(self.viewport._window)):
             return False
@@ -898,6 +898,9 @@ class VxApp(_CommandBase):
             return
         parts = key.split(":")
         action = parts[1] if len(parts) > 1 else ""
+        action = action.rsplit("+", 1)[-1]
+        if action.startswith(("double-", "triple-")):
+            action = action.split("-", 1)[1]
         if action == "move":
             # Button-motion while the divider is grabbed resizes the panel.
             if self._sidebar_drag and len(parts) >= 4:

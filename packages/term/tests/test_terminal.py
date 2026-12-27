@@ -881,3 +881,106 @@ class TestNonFdStreams:
 
         monkeypatch.setitem(terminal._OLD_SIGNAL_HANDLERS, signal.SIGTERM, signal.SIG_IGN)
         terminal._handle_signal(signal.SIGTERM, None)
+
+
+class TestMouseModesAndPointer:
+    def test_mouse_modes_request_any_motion_and_fallbacks(self):
+        for mode in ("1000h", "1002h", "1003h", "1015h", "1006h"):
+            assert f"?{mode}" in terminal._MOUSE_ON
+        for mode in ("1000l", "1002l", "1003l", "1015l", "1006l"):
+            assert f"?{mode}" in terminal._MOUSE_OFF
+
+    def test_mouse_off_never_requests_mouse_modes(self):
+        with _fake_tty(mouse=False) as (term, out):
+            term.enter()
+            assert "?1000h" not in out.getvalue()
+            assert "?1006h" not in out.getvalue()
+            _reset(out)
+            term.exit()
+            assert "?1000l" not in out.getvalue()
+
+    def test_pointer_shape_is_best_effort_by_terminal(self, monkeypatch):
+        monkeypatch.delenv("VX_POINTER_SHAPES", raising=False)
+        monkeypatch.setenv("TERM", "xterm-256color")
+        with _fake_tty() as (term, out):
+            assert term.set_pointer("pointer") is False
+            assert out.getvalue() == ""
+
+    def test_pointer_shape_is_sent_and_reset_on_exit(self, monkeypatch):
+        monkeypatch.setenv("TERM", "xterm-kitty")
+        with _fake_tty() as (term, out):
+            term.enter()
+            _reset(out)
+            assert term.set_pointer("pointer") is True
+            assert out.getvalue() == "\x1b]22;pointer\x07"
+            out.seek(0)
+            out.truncate()
+            term.exit()
+            assert out.getvalue().startswith("\x1b]22;default\x07")
+
+    def test_pointer_shape_rejects_unknown_names(self, monkeypatch):
+        monkeypatch.setenv("TERM", "xterm-kitty")
+        with _fake_tty() as (term, out):
+            term.enter()
+            try:
+                _reset(out)
+                assert term.set_pointer("not-a-real-shape") is False
+                assert out.getvalue() == ""
+            finally:
+                term.exit()
+
+    def test_pointer_shape_env_override(self, monkeypatch):
+        monkeypatch.setenv("TERM", "xterm-256color")
+        monkeypatch.setenv("VX_POINTER_SHAPES", "1")
+        assert terminal.pointer_shapes_supported() is True
+        monkeypatch.setenv("VX_POINTER_SHAPES", "0")
+        monkeypatch.setenv("TERM", "xterm-kitty")
+        assert terminal.pointer_shapes_supported() is False
+
+
+class TestMousePixels:
+    def test_probe_reads_the_cell_size_reply(self, monkeypatch):
+        term = Terminal(stdin=io.StringIO("x"), stdout=io.StringIO(), mouse_pixels=True)
+        term._running = True
+        monkeypatch.setattr(terminal, "_is_tty", lambda fd: True)
+        monkeypatch.setattr(terminal, "_stdout_is_tty", lambda out: True)
+        chunks = [b"\x1b[6;20;10t"]
+        monkeypatch.setattr(term, "_wait_readable", lambda timeout: bool(chunks))
+        monkeypatch.setattr(term, "_read_fd", lambda n: chunks.pop(0) if chunks else b"")
+        assert term._probe_cell_pixels(timeout=0.05) == (10, 20)
+
+    def test_probe_leaves_user_bytes_in_early_input(self, monkeypatch):
+        term = Terminal(stdin=io.StringIO("x"), stdout=io.StringIO(), mouse_pixels=True)
+        term._running = True
+        monkeypatch.setattr(terminal, "_is_tty", lambda fd: True)
+        monkeypatch.setattr(terminal, "_stdout_is_tty", lambda out: True)
+        chunks = [b"a\x1b[6;20;10tb"]
+        monkeypatch.setattr(term, "_wait_readable", lambda timeout: bool(chunks))
+        monkeypatch.setattr(term, "_read_fd", lambda n: chunks.pop(0) if chunks else b"")
+        assert term._probe_cell_pixels(timeout=0.05) == (10, 20)
+        assert term.early_input == b"ab"
+
+    def test_pixel_mode_enables_1016_and_converts_coordinates(self, monkeypatch):
+        out = io.StringIO()
+        term = Terminal(stdin=io.StringIO("x"), stdout=out, mouse_pixels=True)
+        term._running = True
+        monkeypatch.setattr(term, "_probe_cell_pixels", lambda **kw: (10, 20))
+        try:
+            term._activate_mouse_pixels()
+            assert "\x1b[?1016h" in out.getvalue()
+            decoder = keys.KeyDecoder()
+            assert decoder.feed(b"\x1b[<0;101;41M") == ["mouse:left:11:3"]
+            assert "?1016l" in term._exit_sequences()
+            term.exit()
+            assert decoder.feed(b"\x1b[<0;101;41M") == ["mouse:left:101:41"]
+        finally:
+            keys.set_mouse_cell_size(None)
+
+    def test_pixel_mode_falls_back_when_probe_is_unanswered(self, monkeypatch):
+        out = io.StringIO()
+        term = Terminal(stdin=io.StringIO("x"), stdout=out, mouse_pixels=True)
+        term._running = True
+        monkeypatch.setattr(term, "_probe_cell_pixels", lambda **kw: None)
+        term._activate_mouse_pixels()
+        assert "?1016h" not in out.getvalue()
+        assert term._pixel_mouse_active is False

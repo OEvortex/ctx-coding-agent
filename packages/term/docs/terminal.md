@@ -24,7 +24,7 @@ with term:
     term.write(frame_string)
 ```
 
-### `class Terminal(stdin=None, stdout=None, *, alternate_screen=True, mouse=True, focus_events=False, keyboard_protocol=False)`
+### `class Terminal(stdin=None, stdout=None, *, alternate_screen=True, mouse=True, mouse_pixels=False, focus_events=False, keyboard_protocol=False)`
 
 Context manager: `__enter__` calls `enter()`, `__exit__` calls `exit()`.
 
@@ -33,7 +33,8 @@ Context manager: `__enter__` calls `enter()`, `__exit__` calls `exit()`.
 | `stdin` | `None` → `sys.stdin` | Injected in tests. |
 | `stdout` | `None` → `sys.stdout` | |
 | `alternate_screen` | `True` | `True` owns the whole screen (1049). `False` paints **inline**: no screen switch, the cursor is never hidden, autowrap stays on, so rows land in the terminal's own scrollback and survive exit. |
-| `mouse` | `True` | `enter()` turns on button/drag/wheel reporting (1000/1002/1006) and `exit()` restores it. `False` leaves the terminal's native drag-select alone and emits no mouse sequence at all. |
+| `mouse` | `True` | `enter()` turns on button/drag/hover/wheel reporting (`1000`/`1002`/`1003`/`1015`/`1006`) and `exit()` restores it. `False` leaves the terminal's native drag-select alone and emits no mouse sequence at all. |
+| `mouse_pixels` | `False` | Opt into SGR pixel reporting (`1016`): `enter()` asks the terminal for its cell pixel size, converts pixel reports back to cells, and falls back to cell reporting when the terminal does not answer. |
 | `focus_events` | `False` | `enter()` asks for focus in/out reports (1004); `KeyDecoder` reports them as `focus:in` / `focus:out`. |
 | `keyboard_protocol` | `False` | `enter()` pushes the kitty keyboard protocol's enhancement flags (`CSI > 31 u`) and `exit()` pops them (`CSI < u`), so `shift+enter`, `ctrl+enter`, `shift+<letter>`, `f13` and key release events decode. Silent on a terminal that does not advertise the protocol, on `TERM=dumb` and on a non-tty. See [keys.md](keys.md). |
 
@@ -46,11 +47,11 @@ is input handling, not painting, so it is on in every combination):
 
 | `alternate_screen` | `mouse` | `focus_events` | `keyboard_protocol` | enter writes | exit writes |
 |---|---|---|---|---|---|
-| on | on | off | off | `1049h 25l` `2004h` `1000h 1002h 1006h` `7l`, then `2J H` | `1006l 1002l 1000l` `2004l` `25h` `7h` `1049l` |
+| on | on | off | off | `1049h 25l` `2004h` `1000h 1002h 1003h 1015h 1006h` `7l`, then `2J H` | `1006l 1015l 1003l 1002l 1000l` `2004l` `25h` `7h` `1049l` |
 | on | off | on | off | `1049h 25l` `2004h` `1004h` `7l`, then `2J H` | `1004l` `2004l` `25h` `7h` `1049l` |
-| off | on | off | off | `2004h` `1000h 1002h 1006h` | `1006l 1002l 1000l` `2004l` |
+| off | on | off | off | `2004h` `1000h 1002h 1003h 1015h 1006h` | `1006l 1015l 1003l 1002l 1000l` `2004l` |
 | off | off | off | off | `2004h` | `2004l` |
-| on | on | off | on (supported) | `1049h 25l` `2004h` `1000h 1002h 1006h` `>31u` `7l`, then `2J H` | `<u` `1006l 1002l 1000l` `2004l` `25h` `7h` `1049l` |
+| on | on | off | on (supported) | `1049h 25l` `2004h` `1000h 1002h 1003h 1015h 1006h` `>31u` `7l`, then `2J H` | `<u` `1006l 1015l 1003l 1002l 1000l` `2004l` `25h` `7h` `1049l` |
 
 The `keyboard_protocol` column only adds its pair where the terminal
 advertises support (`>31u` after the screen is up, `<u` before it is left —
@@ -60,7 +61,7 @@ did.
 
 Notes that follow from the table: inline mode never emits `1049`, `25l` or
 `7l`, so the cursor stays visible and ordinary line wrapping keeps working;
-mouse-off never emits `1000`/`1002`/`1006` in either direction, so a
+mouse-off never emits `1000`/`1002`/`1003`/`1015`/`1006` in either direction, so a
 terminal left in the caller's own mouse mode is not disturbed; and the
 default row is byte-identical to the sequence the toolkit emitted before
 the options existed. Inline hosts should **not** pad rows to the full width
@@ -86,6 +87,7 @@ nothing here raises, it just goes quiet:
 | `notify(text, title=…)` | OSC 777 for `TERM` containing `rxvt`/`foot`; OSC 9 for `TERM` containing `kitty`/`wezterm`/`ghostty`, `TERM_PROGRAM` = iTerm.app/WezTerm/ghostty, `KITTY_WINDOW_ID`, `WT_SESSION`, `ConEmuANSI=ON` | every other terminal (xterm, VS Code, tmux-only hosts), non-tty, `NO_COLOR`, `TERM=dumb` |
 | `set_progress(fraction)` | `TERM` kitty/wezterm/ghostty, `TERM_PROGRAM` WezTerm/ghostty, `KITTY_WINDOW_ID`, `WT_SESSION`, `ConEmuANSI=ON`, `VTE_VERSION ≥ 6800` | everywhere else — OSC 9;4 has no fallback |
 | `bell()` | tty + colour | non-tty, `NO_COLOR`, `TERM=dumb` |
+| `set_pointer(shape)` | tty + colour and a Kitty pointer-shape terminal (`TERM` kitty/wezterm/ghostty/foot/contour, `TERM_PROGRAM` kitty/wezterm/ghostty, `KITTY_WINDOW_ID`, or `VX_POINTER_SHAPES=1`) | anything else, unknown shape names, non-tty, `NO_COLOR`, `TERM=dumb` |
 | `keyboard_protocol=True` | tty, `TERM` kitty/wezterm/foot/ghostty/alacritty/contour/rio, `TERM_PROGRAM` kitty/wezterm/ghostty/iTerm.app/rio/warp, `KITTY_WINDOW_ID`, or `VX_KEYBOARD_PROTOCOL=1` | every other terminal, non-tty, `TERM=dumb`, `VX_KEYBOARD_PROTOCOL=0` |
 | `write_scrollback(rows)` | any stdout; SGR is kept only when the escape gate is on, otherwise rows are written as plain text | never silent unless every row is blank |
 
@@ -101,7 +103,7 @@ to guess, and a shell prompt never inherits `ctx`'s title.
 #### `enter() -> None` (`terminal.py:499`)
 
 POSIX path: save `termios` attrs, `tty.setraw(fd)`, write the alternate
-screen sequence (1049, hide cursor, bracketed paste 2004, mouse 1000+1006,
+screen sequence (1049, hide cursor, bracketed paste 2004, mouse 1000+1002+1003+1015+1006,
 autowrap off, clear+home). The option matrix above says what that
 sequence drops when an option is off.
 
@@ -155,6 +157,23 @@ Returns whether anything was written.
 
 OSC 0 (`ESC ] 0 ; text BEL`). The text is flattened to one line of printable
 characters first. Cleared on `exit()`.
+
+#### `set_pointer(shape) -> bool` / `clear_pointer() -> None`
+
+Kitty pointer-shape protocol (OSC 22): asks a capable terminal to draw
+`shape` as the mouse pointer (`default`, `text`, `pointer`, `crosshair`,
+`cell`, `wait`, `grab`, `grabbing`, resize arrows, …). Returns whether the
+request was sent; unsupported terminals and invalid names stay silent.
+`exit()` restores `default` if this run set a shape. `VX_POINTER_SHAPES=1/0`
+overrides the terminal guess.
+
+#### `mouse_pixels` reporting
+
+With `Terminal(mouse_pixels=True)`, `enter()` queries the cell pixel size
+(`CSI 16 t`) and, when the terminal answers, enables SGR pixel coordinates
+(`1016h`) and asks `keys` to divide incoming pixel coordinates back to cells.
+If the probe goes unanswered it stays in cell mode. Residual bytes from the
+probe are kept in `early_input` for the host decoder.
 
 #### `notify(text, *, title="ctx") -> None`
 
@@ -317,7 +336,7 @@ bindable. Legacy decoding is untouched while it is off.
 | Modified CSI/SS3, e.g. `ESC[1;5D` | `"ctrl+left"`. Modifier param: 2 shift, 3 alt, 4 shift+alt, 5 ctrl, 6 shift+ctrl, 7 alt+ctrl, 8 shift+alt+ctrl; `1` means none. |
 | `ESC` + key | `"alt+" + sub-event`, recursively. `ESC` + CSI key → `"alt+up"`. |
 | Bracketed paste | `"paste:<text>"` |
-| SGR mouse `ESC[<b;x;yM/m` | `"mouse:<action>:<x>:<y>"`. Wheel = buttons 64/65 → `wheelup`/`wheeldown`; release reports → `release`; motion bit → `move`; else `left`/`middle`/`right`/`click`. |
+| Mouse (SGR 1006, urxvt 1015, X10) | `"mouse:<action>:<x>:<y>"` with 1-based cells. Presses: `left`/`middle`/`right`/`back`/`forward`; `release`; drag → `move`; motion with no button → `hover`; wheel 64–67 → `wheelup`/`wheeldown`/`wheelleft`/`wheelright`. Modifier bits prefix the action (`mouse:ctrl+shift+left:10:5`); a double/triple press within 0.5 s and 1 cell is `double-left`/`triple-left`. See [keys.md](keys.md#mouse-reports) and [mouse.md](mouse.md). |
 | Unknown CSI/SS3 | `"csi:<seq>"` / `"ss3:<seq>"`, raw params preserved |
 
 Modified forms only apply to known base keys, and never stack onto a key

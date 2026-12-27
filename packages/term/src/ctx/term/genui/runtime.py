@@ -32,17 +32,17 @@ logger = logging.getLogger(__name__)
 def parse_mouse_event(event: str) -> tuple[str, int, int] | None:
     """``mouse:wheelup:10:5`` -> ``("wheelup", row, col)``, 0-based.
 
-    The inverse of ``ctx.term.keys`` mouse reports (1-based x/y on the
-    wire). Returns ``None`` for anything that is not a mouse event.
+    Delegates to :func:`ctx.term.keys.parse_mouse`, so modifiers and click
+    chains parse the same way here. A double/triple click reports its base
+    press action; ``hover`` stays ``hover``. Returns ``None`` for anything
+    that is not a mouse event.
     """
-    parts = event.split(":")
-    if len(parts) != 4 or parts[0] != "mouse":
+    from ctx.term import keys
+
+    parsed = keys.parse_mouse(event)
+    if parsed is None:
         return None
-    try:
-        col, row = int(parts[2]) - 1, int(parts[3]) - 1
-    except ValueError:
-        return None
-    return parts[1], row, col
+    return parsed.action, parsed.row, parsed.col
 
 
 @dataclass
@@ -759,18 +759,23 @@ class GenUI:
         """Route one mouse report (0-based row/col in the rendered frame).
 
         ``action`` is a ``ctx.term.keys`` mouse verb: ``left``/``middle``/
-        ``right`` (press), ``release``, ``move``, ``wheelup``/``wheeldown``
-        -- see :func:`parse_mouse_event`. Pressing a widget focuses it and
-        applies it: sliders take their value from the column (and drag via
-        ``move`` while held), segmented/radio/select pick the clicked
-        option, buttons and checkboxes activate. Wheel over a widget steps
-        it. Returns whether the widget consumed the event.
+        ``right`` (press), ``release``, ``move``, ``hover``,
+        ``wheelup``/``wheeldown`` -- see :func:`parse_mouse_event`. Pressing
+        a widget focuses it and applies it: sliders take their value from the
+        column (and drag via ``move`` while held), segmented/radio/select pick
+        the clicked option, buttons and checkboxes activate. Wheel over a
+        widget steps it. Returns whether the widget consumed the event.
         """
         if not self._focusables:
             self.render(self._last_width, interactive=True)
         if not self._focusables:
             return False
         index = self._widget_at(row, col)
+        if action == "hover":
+            hover = index if index is not None else -1
+            changed = hover != self._hover_index
+            self._hover_index = hover
+            return changed
         if action == "move":
             if self._mouse_down and 0 <= self.focus_index < len(self._focusables):
                 focused = self._focusables[self.focus_index]
