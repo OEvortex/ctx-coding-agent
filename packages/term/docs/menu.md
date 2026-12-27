@@ -159,3 +159,23 @@ ellipsis, wide glyphs are never split, and the metadata column only appears
 when it fits with `MENU_MIN_DESCRIPTION` kept for the detail. The separator row
 under the count header stays empty (`""`), so a host can join rows without
 adding a block of trailing blanks.
+
+## Mouse
+
+`Menu` hit-tests its own last render, so hosts do not need to duplicate the
+column, window or group-header math:
+
+```python
+rows = picker.render(cols)  # remembers which row belongs to which item
+result = picker.handle_mouse(event, origin_row=frame_y, origin_col=frame_x)
+# "choose"  a click picked a row (picker.selected is on it)
+# "toggle"  a click ticked/un-ticked a multi-select row
+# "moved"   the wheel moved the cursor
+# None      the event missed the menu
+```
+
+`handle_mouse` accepts a decoded `ctx.term.keys.MouseEvent` or its
+`"mouse:..."` string form. Wheel up/down move the cursor through the filtered
+list; a left click selects the row under the pointer and chooses or toggles it.
+Group headers, the header/blank rows and clicks past `cols` are ignored.
+`hit_row(row)` exposes the same mapping for hosts that draw their own frame.

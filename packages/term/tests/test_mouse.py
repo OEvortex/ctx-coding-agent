@@ -81,3 +81,48 @@ def test_wheel_is_reported_with_the_hovered_target():
     assert wheel.target == "panel"
     assert wheel.event.action == "wheelup"
     assert tracker.handle("garbage") == []
+
+
+def test_router_routes_to_topmost_region():
+    from ctx.term.mouse import MouseRouter
+
+    router = MouseRouter()
+    hits: list[tuple[str, str]] = []
+    router.add(0, 0, 10, 5, lambda e: hits.append(("base", e.name)) or True, name="base")
+    router.add(2, 1, 3, 2, lambda e: hits.append(("top", e.name)) or True, name="top")
+    assert router.dispatch("mouse:left:4:2") is True
+    assert hits == [("top", "mouse:left:4:2")]
+    assert router.dispatch("mouse:left:1:1") is True
+    assert hits[-1] == ("base", "mouse:left:1:1")
+    assert router.hit(9, 4).name == "base"
+    assert router.hit(2, 1).name == "top"
+    assert router.hit(20, 20) is None
+
+
+def test_router_falls_through_falsy_handlers():
+    from ctx.term.mouse import MouseRouter
+
+    router = MouseRouter()
+    hits: list[str] = []
+    router.add(0, 0, 10, 5, lambda e: hits.append("base") or True, name="base")
+    router.add(0, 0, 10, 5, lambda e: hits.append("top") or False, name="top")
+    assert router.dispatch("mouse:wheeldown:3:2") is True
+    assert hits == ["top", "base"]
+
+
+def test_router_clears_between_frames():
+    from ctx.term.mouse import MouseRouter
+
+    router = MouseRouter()
+    router.add(0, 0, 4, 4, lambda e: True)
+    router.clear()
+    assert router.regions == ()
+    assert router.dispatch("mouse:left:1:1") is None
+
+
+def test_router_ignores_non_mouse_events():
+    from ctx.term.mouse import MouseRouter
+
+    router = MouseRouter()
+    router.add(0, 0, 4, 4, lambda e: True)
+    assert router.dispatch("enter") is None

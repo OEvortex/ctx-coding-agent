@@ -23,7 +23,7 @@ from time import monotonic
 
 from ctx.term.keys import MouseEvent, parse_mouse
 
-__all__ = ["MouseTracker", "PointerEvent"]
+__all__ = ["HitRegion", "MouseRouter", "MouseTracker", "PointerEvent"]
 
 _PRESSES = frozenset({"left", "middle", "right", "back", "forward"})
 _CLICKABLE = frozenset({"left", "middle", "right"})
@@ -44,6 +44,72 @@ class PointerEvent:
     event: MouseEvent
     chain: int = 1
     button: str | None = None
+
+
+MouseHandler = Callable[[MouseEvent], object]
+
+
+@dataclass(frozen=True)
+class HitRegion:
+    """A rectangular pointer target in 0-based terminal cells."""
+
+    x: int
+    y: int
+    width: int
+    height: int
+    handler: MouseHandler
+    name: str = ""
+
+    def contains(self, col: int, row: int) -> bool:
+        return self.x <= col < self.x + self.width and self.y <= row < self.y + self.height
+
+
+class MouseRouter:
+    """Paint-order hit routing for overlapping widgets.
+
+    The host clears and registers regions while painting a frame. A pointer
+    report is offered to the topmost region containing it (last registered wins);
+    a handler that returns a falsy value lets the event fall through to regions
+    underneath.
+    """
+
+    def __init__(self) -> None:
+        self._regions: list[HitRegion] = []
+
+    def clear(self) -> None:
+        self._regions.clear()
+
+    def add(
+        self, x: int, y: int, width: int, height: int, handler: MouseHandler, *, name: str = ""
+    ) -> HitRegion:
+        if width <= 0 or height <= 0:
+            return HitRegion(x, y, 0, 0, handler, name)
+        region = HitRegion(x, y, width, height, handler, name)
+        self._regions.append(region)
+        return region
+
+    @property
+    def regions(self) -> tuple[HitRegion, ...]:
+        return tuple(self._regions)
+
+    def hit(self, col: int, row: int) -> HitRegion | None:
+        for region in reversed(self._regions):
+            if region.contains(col, row):
+                return region
+        return None
+
+    def dispatch(self, event: MouseEvent | str) -> object | None:
+        parsed = parse_mouse(event) if isinstance(event, str) else event
+        if parsed is None:
+            return None
+        col, row = parsed.col, parsed.row
+        for region in reversed(self._regions):
+            if not region.contains(col, row):
+                continue
+            result = region.handler(parsed)
+            if result:
+                return result
+        return None
 
 
 class MouseTracker:

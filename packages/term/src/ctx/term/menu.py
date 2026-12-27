@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 
 from ctx.term import ansi, fuzzy
 from ctx.term import theme as _theme
+from ctx.term.keys import MouseEvent, parse_mouse
 
 #: How many inline rows a picker shows by default.
 MENU_MAX_ROWS = 6
@@ -131,15 +132,37 @@ def list_rows(
     long labels, details and headers clip with ellipses. ``chosen`` marks the
     multi-select column.
     """
+    return _list_rows(
+        cols=cols,
+        entries=entries,
+        selected=selected,
+        chosen=chosen,
+        noun=noun,
+        type_hint=type_hint,
+        max_rows=max_rows,
+    )[0]
+
+
+def _list_rows(
+    *,
+    cols: int,
+    entries: Sequence[tuple[str | None, MenuItem | None]],
+    selected: MenuItem | None = None,
+    chosen: Callable[[MenuItem], bool] | None = None,
+    noun: str = "Commands",
+    type_hint: bool = False,
+    max_rows: int = MENU_MAX_ROWS,
+) -> tuple[list[str], dict[int, int]]:
+    """The rows and the ``row offset -> item ordinal`` map for mouse hits."""
     t = _theme.current()
     if not entries or cols <= 0:
-        return []
+        return [], {}
     content_width = max(1, cols - 1)
     indent = 2
     budget = max(1, max_rows)
     positions = [index for index, (_name, item) in enumerate(entries) if item is not None]
     if not positions:
-        return []
+        return [], {}
     selected_row = next(
         (
             index
@@ -184,12 +207,15 @@ def list_rows(
         type_hint=type_hint,
     )
     out = [ansi.clip(ansi.pad(title, cols), cols), ""]
-    for name, item in shown:
+    hits: dict[int, int] = {}
+    for entry_index in range(start, end):
+        name, item = entries[entry_index]
         if item is None:
             title = ansi.clip_ellipsis(name or "", max(1, content_width - indent))
             row = f"{t.tag_style}{' ' * indent}{title}{ansi.RESET}"
             out.append(ansi.clip(ansi.pad(row, cols), cols))
             continue
+        hits[len(out)] = flat[entry_index]
         label = labels[id(item)]
         label_width = ansi.width(label)
         style = t.selected_completion_style if item is selected else t.dim_style
@@ -217,7 +243,7 @@ def list_rows(
             row = ansi.pad(row, metadata_start)
             row += f"{t.dim_style}{ansi.clip(right, metadata_col)}{ansi.RESET}"
         out.append(ansi.clip(ansi.pad(row, cols), cols))
-    return out
+    return out, hits
 
 
 def rows(
@@ -289,6 +315,9 @@ class Menu:
     groups: list[tuple[str, list[MenuItem]]] | None = None
     #: Chosen item keys, in the order they were chosen (multi-select only).
     chosen_keys: list[str] = field(default_factory=list)
+    _hit_rows: dict[int, int] = field(default_factory=dict, init=False, repr=False)
+    _hit_cols: int = field(default=0, init=False, repr=False)
+    height: int = field(default=0, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.groups:
@@ -485,10 +514,13 @@ class Menu:
 
     def render(self, cols: int) -> list[str]:
         entries = self.entries()
+        self._hit_rows = {}
+        self._hit_cols = 0
         if not entries:
+            self.height = 0
             return []
         noun = f"{self.noun} · {self.query}" if self.query else self.noun
-        return list_rows(
+        rows, hits = _list_rows(
             cols=cols,
             entries=entries,
             selected=self.current(),
@@ -497,3 +529,45 @@ class Menu:
             type_hint=self.type_hint and not self.query,
             max_rows=self.max_rows,
         )
+        self._hit_rows = hits
+        self._hit_cols = cols
+        self.height = len(rows)
+        return rows
+
+    def hit_row(self, row: int) -> int | None:
+        """The filtered item index on a 0-based row of the last render, if any."""
+        return self._hit_rows.get(row)
+
+    def handle_mouse(
+        self, event: MouseEvent | str, *, origin_row: int = 0, origin_col: int = 0
+    ) -> str | None:
+        """Apply one mouse report to the picker.
+
+        ``origin_row``/``origin_col`` are where the last :meth:`render` output
+        landed on screen, so a host painting the menu inside a larger frame can
+        pass absolute event coordinates. Returns ``"choose"`` for a click that
+        picked a row, ``"toggle"`` for a multi-select click, ``"moved"`` when the
+        wheel moved the cursor, and ``None`` when the event missed.
+        """
+        parsed = parse_mouse(event) if isinstance(event, str) else event
+        if parsed is None:
+            return None
+        if parsed.action in ("wheelup", "wheeldown"):
+            changed = self.move(-1 if parsed.action == "wheelup" else 1)
+            return "moved" if changed else None
+        if parsed.action not in ("left", "click"):
+            return None
+        local_col = parsed.col - origin_col
+        if local_col < 0 or (self._hit_cols and local_col >= self._hit_cols):
+            return None
+        index = self._hit_rows.get(parsed.row - origin_row)
+        if index is None:
+            return None
+        visible = self.filtered()
+        if not 0 <= index < len(visible):
+            return None
+        self.selected = index
+        if self.multi:
+            self.toggle(index)
+            return "toggle"
+        return "choose"

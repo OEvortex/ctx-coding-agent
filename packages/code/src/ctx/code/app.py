@@ -59,7 +59,8 @@ from ctx.term import ansi, chrome, theme
 from ctx.term.canvas import Painter
 from ctx.term.composer import caret_visual, caret_window, prompt_row, render_rows, wrap_input
 from ctx.term.keys import KeyDecoder
-from ctx.term.menu import rows as menu_rows
+from ctx.term.menu import Menu
+from ctx.term.mouse import MouseRouter
 from ctx.term.terminal import Terminal
 
 if TYPE_CHECKING:
@@ -322,6 +323,10 @@ class VxApp(_CommandBase):
         self._approval_queue: list[dict[str, Any]] = []
         self._ask: dict[str, Any] | None = None
         self._menu: dict[str, Any] | None = None
+        self._menu_picker: Menu | None = None
+        self._menu_picker_offset = 0
+        self._menu_picker_origin = 0
+        self._mouse_router = MouseRouter()
         self._permissions_panel_scroll = 0
         self._prompt: dict[str, Any] | None = None
         self._activity: str = ""
@@ -884,7 +889,7 @@ class VxApp(_CommandBase):
         return False
 
     def _mouse_key(self, key: str) -> None:
-        """The wheel scrolls; a left click opens an OSC 8 link if one is there."""
+        """Route pointer input to the topmost surface under the pointer."""
         if self.swarm_page.open:
             # The board is a full page; mouse hit-testing reads its own frame.
             self.swarm_page.mouse(key)
@@ -894,40 +899,34 @@ class VxApp(_CommandBase):
             if key.startswith("mouse:wheel"):
                 self.shell_page.key("up" if "wheelup" in key else "down")
             return
-        if self._genui_mouse(key):
-            return
         parts = key.split(":")
         action = parts[1] if len(parts) > 1 else ""
         action = action.rsplit("+", 1)[-1]
         if action.startswith(("double-", "triple-")):
             action = action.split("-", 1)[1]
         if action == "move":
-            # Button-motion while the divider is grabbed resizes the panel.
+            # Button-motion while the divider is grabbed resizes the panel;
+            # otherwise movement belongs to the surface under the pointer.
             if self._sidebar_drag and len(parts) >= 4:
                 with suppress(Exception):
                     self._drag_sidebar_to(int(parts[2]))
+                return
+            self._mouse_router.dispatch(key)
             return
         if action == "release":
             self._sidebar_drag = False
+            self._mouse_router.dispatch(key)
+            return
+        if self._mouse_router.dispatch(key):
             return
         if action in ("wheelup", "wheeldown"):
             step = SCROLL_STEP if action == "wheelup" else -SCROLL_STEP
-            if len(parts) >= 4 and self.terminal_page.over(int(parts[3])):
-                self.terminal_page.wheel(action)
-                self.viewport.touch()
-                return
             self.viewport.scroll.by(step, *self._size())
             self._draw()
             return
         if action in ("left", "click") and len(parts) >= 4:
             with suppress(Exception):
                 x, y = int(parts[2]), int(parts[3])
-                if self._sidebar_divider_hit(x, y):
-                    self._sidebar_drag = True
-                    return
-                self._sidebar_drag = False
-                if self._click_panel(x, y):
-                    return
                 if 1 <= y <= len(self._frame):
                     uri = ansi.link_at(self._frame[y - 1], x - 1)
                     if uri == footer.JUMP_TO_LATEST_URI:
@@ -935,9 +934,6 @@ class VxApp(_CommandBase):
                         self._draw()
                     elif uri:
                         self._open_link(uri)
-
-    def _over_drawer(self, y: int) -> bool:
-        return self.terminal_page.over(y)
 
     def _click_panel(self, x: int, y: int) -> bool:
         """A click on the panel: fold a section."""
@@ -956,19 +952,6 @@ class VxApp(_CommandBase):
             self._draw()
             return True
         return False
-
-    def _sidebar_divider_hit(self, x: int, y: int) -> bool:
-        """True when ``(x, y)`` is the draggable divider between transcript and panel."""
-        if not self._side_cols:
-            return False
-        row = y - 1
-        if not 0 <= row < self._body_rows:
-            return False
-        # The rule is at 0-based column _side_main + _RULE_GAP; x is 1-based.
-        # Grab only the rule cell (and one cell to its left, in the gap), so a
-        # panel click just past the divider is not stolen by the resize handle.
-        rule_col = self._side_main + _RULE_GAP
-        return (x - 1) in (rule_col - 1, rule_col)
 
     def _drag_sidebar_to(self, x: int) -> None:
         """Resize the panel from a divider drag to 1-based column ``x``.
@@ -3513,6 +3496,8 @@ class VxApp(_CommandBase):
 
     def _footer(self, cols: int, height: int = 24) -> tuple[list[str], tuple[int, int] | None]:
         """Footer rows and the caret position inside them (if any)."""
+        self._menu_picker = None
+        self._menu_picker_offset = 0
         if self._approval is not None:
             ap = self._approval
             view = footer.ApprovalView(
@@ -3589,6 +3574,18 @@ class VxApp(_CommandBase):
                 if mode_view is not None:
                     mode_view.selected = menu["selected"]
                     panel = mode_view.panel(cols)
+                    if mode_view.modes:
+                        picker = Menu(
+                            items=list(mode_view.modes),
+                            selected=mode_view.selected,
+                            noun="Permission mode",
+                            filterable=False,
+                            max_rows=max(1, len(mode_view.modes)),
+                        )
+                        picker.render(cols)
+                        self._menu_picker = picker
+                        header_rows = len(panel) - len(mode_view.modes)
+                        self._menu_picker_offset = header_rows - 1
                     return [
                         chrome.rule(cols),
                         *panel,
@@ -3624,6 +3621,17 @@ class VxApp(_CommandBase):
                     else:
                         effort_note = self._model_effort_note(menu, selected_item)
                 rows.append(chrome.rule(cols))
+                if view:
+                    picker = Menu(
+                        items=view,
+                        selected=max(0, min(int(menu["selected"]), len(view) - 1)),
+                        noun=menu.get("noun", "Models"),
+                        filterable=False,
+                        max_rows=budget,
+                    )
+                    picker.render(cols)
+                    self._menu_picker = picker
+                    self._menu_picker_offset = len(rows)
                 rows.extend(
                     footer.model_panel(
                         cols=cols,
@@ -3644,17 +3652,22 @@ class VxApp(_CommandBase):
             menu_window = max(1, min(footer.MENU_MAX_ROWS, height - 10 - input_rows))
             rows.append(chrome.rule(cols))
             query = str(menu.get("query") or "")
-            rows.extend(
-                menu_rows(
-                    cols=cols,
+            if view:
+                picker = Menu(
                     items=view,
-                    selected=menu["selected"],
-                    noun=menu.get("noun", "Commands")
-                    + (f" · {query}" if query and menu.get("filterable") else ""),
-                    type_hint=menu.get("type_hint", False) and not query,
+                    selected=max(0, min(int(menu["selected"]), len(view) - 1)),
+                    query=query,
+                    noun=menu.get("noun", "Commands"),
+                    filterable=False,
+                    type_hint=menu.get("type_hint", False),
                     max_rows=menu_window,
                 )
-            )
+                picker_rows = picker.render(cols)
+                self._menu_picker = picker
+                self._menu_picker_offset = len(rows)
+            else:
+                picker_rows = []
+            rows.extend(picker_rows)
             rows.append(chrome.rule(cols))
             # vx replaces the statusline with the picker's own key hints.
             rows.append(
@@ -3730,6 +3743,79 @@ class VxApp(_CommandBase):
             extra=ext.status_segments(self._facts(cols=cols)),
         )
 
+    def _register_mouse(self, main: int, area: int) -> None:
+        """Register the visible surfaces in paint order for pointer routing."""
+        router = self._mouse_router
+        router.clear()
+
+        def transcript_mouse(event: Any) -> bool:
+            if event.action in ("wheelup", "wheeldown"):
+                step = SCROLL_STEP if event.action == "wheelup" else -SCROLL_STEP
+                self.viewport.scroll.by(step, *self._size())
+                self._draw()
+                return True
+            if event.action in ("left", "click", "move", "hover"):
+                if self._genui_mouse(event.name):
+                    return True
+                if event.action in ("left", "click") and 0 <= event.row < len(self._frame):
+                    uri = ansi.link_at(self._frame[event.row], event.col)
+                    if uri == footer.JUMP_TO_LATEST_URI:
+                        self.viewport.scroll.bottom()
+                        self._draw()
+                        return True
+                    if uri:
+                        self._open_link(uri)
+                        return True
+            return event.action in ("left", "click")
+
+        router.add(0, 0, main, area, transcript_mouse, name="transcript")
+        if self.terminal_page.open and self.terminal_page.rect is not None:
+            left, top, width, height = self.terminal_page.rect
+
+            def drawer_mouse(event: Any) -> bool:
+                if event.action in ("wheelup", "wheeldown"):
+                    self.terminal_page.wheel(event.action)
+                    self.viewport.touch()
+                return True
+
+            router.add(left, top, width, height, drawer_mouse, name="terminal")
+        if self._side_cols:
+            rule_col = main + _RULE_GAP
+
+            def divider_mouse(event: Any) -> bool:
+                if event.action in ("left", "click"):
+                    self._sidebar_drag = True
+                    return True
+                return False
+
+            router.add(rule_col - 1, 0, 2, area, divider_mouse, name="divider")
+            panel_x = main + _RULE_GAP + sidebar.SIDEBAR_CHROME
+
+            def panel_mouse(event: Any) -> bool:
+                if event.action in ("left", "click"):
+                    return self._click_panel(event.x, event.y)
+                return False
+
+            router.add(panel_x, 0, self._side_cols, area, panel_mouse, name="sidebar")
+        if self._menu is not None and self._menu_picker is not None:
+            picker = self._menu_picker
+            origin = self._menu_picker_origin
+
+            def picker_mouse(event: Any) -> bool:
+                result = picker.handle_mouse(event, origin_row=origin)
+                menu = self._menu
+                if result is not None and menu is not None:
+                    menu["selected"] = picker.selected
+                    if result in ("choose", "toggle"):
+                        if menu.get("kind") == "mode":
+                            self._menu_choose_mode()
+                        else:
+                            self._menu_choose()
+                    self._draw()
+                return True
+
+            router.add(0, origin, main, picker.height, picker_mouse, name="menu")
+
     def _draw(self, *, force: bool = False) -> None:
         if self._batching:
             # Keys mutate state; the frame waits for the batch to end so a burst
@@ -3737,6 +3823,7 @@ class VxApp(_CommandBase):
             self._draw_wanted = True
             self._draw_force = self._draw_force or force
             return
+        self._mouse_router.clear()
         rows, cols = _fit_size(self.term.size())
         if (rows, cols) != self._last_size:
             # A real resize invalidates every painted row: widths changed, so
@@ -3761,9 +3848,10 @@ class VxApp(_CommandBase):
         self._sidebar.stats = self._stats_snapshot()
         panel_cols = self._panel_cols(cols, rows)
         main = cols - (panel_cols + sidebar.SIDEBAR_CHROME + _RULE_GAP) if panel_cols else cols
-        foot, caret = self._footer(main, rows)
-        foot = foot[-max(1, rows - 1) :]
+        foot_raw, caret = self._footer(main, rows)
+        foot = foot_raw[-max(1, rows - 1) :]
         area = max(1, rows - len(foot))
+        self._menu_picker_origin = area - (len(foot_raw) - len(foot)) + self._menu_picker_offset
         self._body_rows = area
         # While the divider is dragged, reflowing the whole transcript on every
         # motion is what made the edge lag (the block cache holds one width, so a
@@ -3802,6 +3890,7 @@ class VxApp(_CommandBase):
         # overlay never covers the transcript's own text.
         frame = ext.overlay(self._facts(cols=cols, height=rows), frame)
         self._frame = frame
+        self._register_mouse(main, area)
         cursor = None
         if caret is not None:
             cursor = (area + caret[0], caret[1])

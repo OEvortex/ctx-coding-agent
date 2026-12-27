@@ -35,3 +35,28 @@ Rules:
 This gives a host the same interactive semantics Textual's widget tree gives
 its widgets (capture, drag, hover, click chains) without the toolkit owning a
 DOM; the host decides what a target is.
+
+## Hit routing: `mouse.MouseRouter`
+
+A pointer event belongs to the topmost painted rectangle under it. `MouseRouter`
+holds the current frame's regions in paint order and routes a report there:
+
+```python
+router = MouseRouter()
+
+# while painting a frame
+router.clear()
+router.add(0, 0, cols, body_rows, scroll_transcript, name="transcript")
+router.add(menu_x, menu_y, menu_w, menu.height, picker_mouse, name="menu")
+
+router.dispatch(event)  # event is a MouseEvent or a "mouse:..." string
+```
+
+- Regions are 0-based screen rectangles `(x, y, width, height)`; the last
+  region containing the pointer wins.
+- A handler returning a truthy value consumes the event. A falsy return lets
+  the event fall through to lower regions, so wheel scrolls the transcript
+  when a sidebar or menu handler does not claim it.
+- `router.hit(col, row)` exposes the winning region, and `router.clear()` resets
+  the frame. This keeps overlapping menus, drawers, sidebars and panels from
+  stealing input based on global ordering.
