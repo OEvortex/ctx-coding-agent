@@ -6,7 +6,7 @@
 [![Python](https://img.shields.io/pypi/pyversions/ctx-sdk.svg)](https://pypi.org/project/ctx-sdk/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-`ctx-sdk` is the core agent harness: agent loop, sessions, tools, plugin composition, MCP client, 67 LLM providers, and a Python SDK. The coding agent CLI/TUI is a separate package ([ctx-agent](https://pypi.org/project/ctx-agent/)) built on top.
+`ctx-sdk` is the core agent harness: agent loop, sessions, tools, plugin composition, 67 LLM providers, and a Python SDK. The coding agent CLI/TUI is a separate package ([ctx-agent](https://pypi.org/project/ctx-agent/)) built on top.
 
 ## Quick start
 

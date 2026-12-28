@@ -98,24 +98,16 @@ OAuth providers open a browser and print the authorization URL. API keys are ent
 |---|---|---|
 | `/dream` | `[--dry-run \| --reset]` | Review this folder's recent sessions with one model call and propose edits to `AGENTS.md` and on-demand skills (project `.agents/skills/`, global `~/.ctx/`). Shows the plan, asks before writing, backs up to `~/.ctx/dream-backups/`. `--dry-run` previews only; `--reset` clears this folder's review history. Refuses while a turn runs |
 | `/skills` | | List loaded skills grouped by category, `local ·` marking project skills, plus any `skill_warnings` |
-| `/tools` | | List loaded tools: `built-in (n)` first, then one section per MCP server as `server > tool` |
-
-## Extensions
-
-| Command | Arguments | What it does |
-|---|---|---|
-| `/mcp` | | List MCP servers with state and tool count, plus config errors and sign-in URLs. Aliases `list`, `ls` |
-| `/mcp reload` | | Re-read `mcp.json` and reconnect every server |
-| `/mcp reconnect` | `<name>` | Rebuild one server's connection and re-sync tools |
-| `/mcp enable` / `/mcp disable` | `<name>` | Flip `enabled` in the server's `mcp.json` and reconnect |
-| `/mcp signin` | `<name>` | OAuth sign-in for a remote server; prints and opens the URL. Aliases `sign-in`, `login`, `auth` |
-| `/mcp signout` | `<name>` | Clear a server's stored credentials. Aliases `sign-out`, `logout` |
-| `/reload` | | Re-apply config, extensions, agents, tools, skills, hooks, providers, and MCP in place, then report a before/after diff. Refuses while a turn runs |
-| `/update` | | Self-update vx to the latest release; restart to apply |
-
-`/mcp` servers are configured in `mcp.json` under the ctx config dir; the list view prints an example when none exist.
+| `/tools` | | List loaded tools: built-ins first (one `built-in (n)` section), then extensions, agents and skills that contribute tools |
 
 `/dream` runs the consolidation pass in `ctx/core/dream.py`. It digests up to 10 sessions newer than the folder's last review (skipping sessions shorter than 4 messages, the current one, and any that ran `/dream`), asks the active model for a JSON plan, and validates it locally: paths stay on the two harness surfaces, `AGENTS.md` stays under 8000 chars and non-empty, every skill needs a `description:` frontmatter line and a mention in its `AGENTS.md` (a missing trigger line is added automatically), and referenced `scripts/` files must be in the proposal. A plan that fails validation gets one correction round; then it is shown and written only after you pick Yes. Per-folder review state lives in `ctx.db` under the `dream:<hash>` meta key.
+
+## System
+
+| Command | Arguments | What it does |
+|---|---|
+| `/reload` | | Re-apply config, extensions, agents, tools, skills, hooks, providers in place, then report a before/after diff. Refuses while a turn runs |
+| `/update` | | Self-update vx to the latest release; restart to apply |
 
 ## Appearance (via `/settings`)
 
