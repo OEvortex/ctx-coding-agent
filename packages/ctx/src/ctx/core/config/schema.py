@@ -9,7 +9,7 @@ from typing import Any, Literal, get_args
 import yaml
 from pydantic import BaseModel, Field, model_validator
 
-CONFIG_DIR_NAME: str = "ctx"
+from ctx.core.paths import CONFIG_DIR_NAME  # noqa: F401 - re-exported by ctx.core.config
 
 OnOverflowMode = Literal["continue", "pause"]
 AuthMode = Literal["auto", "required", "none"]

@@ -60,8 +60,6 @@ print(stream.result.final_output)
 - **`SessionSettings(limit=...)`** caps how much history a session replays into a run.
 - **`RunConfig`** is the per-run knob bag: `max_turns` (default 50), `permission_policy`, `session_settings`, `tracing_disabled`, `trace_include_sensitive_data`, `nest_handoff_history`, `session_input_callback`, `custom`.
 
-[docs/sdk.md](../../docs/sdk.md) covers the SDK in depth: the runner, agents and handoffs, tools, approvals, permissions, guardrails, sessions, skills, and tracing.
-
 ## Approvals and permissions
 
 Read this section as the intended design, not the shipped behaviour. The types and the pause branch exist, but nothing feeds them yet:
@@ -88,7 +86,7 @@ result = await Runner.run(
 
 `ConversationRuntime` (`runtime.py`) is the object both run surfaces drive. It takes a cwd, a model selection, an explicit tool list and optional agent-registry and event-bus wiring, and it owns provider construction, tool activation, model and thinking-level switches, compaction, handoff, sessions, and the background-task manager.
 
-It also reads two services off the plugin composition the process booted, and falls back to the built-in path when a run has none mounted: `ctx.prompts` for system-prompt assembly and `ctx.agentLoop` for which driver builds the engine. See `ctx.plugins` and `docs/plugins.md`.
+It also reads two services off the plugin composition the process booted, and falls back to the built-in path when a run has none mounted: `ctx.prompts` for system-prompt assembly and `ctx.agentLoop` for which driver builds the engine. See `ctx.plugins`.
 
 `DispatcherContext` (`dispatcher.py`) is the single parent-state slot that dispatching tools read: provider, model, `thinking_level`, `agent_registry`, `cwd`, `system_prompt`, and the product-installed `progress_callback`. `ConversationRuntime` repopulates it on initialise, agent change, model change and thinking-level change. A process with no runtime has no dispatcher context, which is why background sub-agent dispatch is unavailable in a bare headless test harness.
 
@@ -102,41 +100,25 @@ Three modules, in order:
 
 `context_governance.py` (`prepare_for_model(messages)`) sits in front of every model call. It is a pure function with no I/O: it drops `ToolResultMessage` entries whose `tool_call_id` no preceding assistant tool call matches (orphans from cancelled turns) and truncates any tool result over the per-result budget, replacing the body with a summary so the model keeps a pointer without carrying all of it.
 
-`prompts/builder.py` (`build_system_prompt(cwd, context, tools, *, base_content, include_git_context, extra_instructions, extra_instructions_mode, skills)`) assembles the prompt from the section modules `identity`, `tooling` and `env`. `context/` holds the pieces it reads: AGENTS.md discovery, the skills catalog, and the git snapshot.
+`prompts/builder.py` (`build_system_prompt(cwd, context=None, tools=None, *, base_content=None, include_git_context=None, extra_instructions=None, extra_instructions_mode="append", skills=None, section_snapshot=None, prompt_tier=None)`) composes the registered base identity (a product registers one via `register_base_prompt` in `prompts/registry.py`) with the built-in sections `tooling`, `project`, `skills`, `git`, and `env`. `context/` holds the pieces it reads: AGENTS.md discovery, the skills catalog, and the git snapshot.
 
 ## Tools
 
 `tools/base.py` (`BaseTool`) is the contract; `tools/__init__.py` is the global registry (`register_tool`, `register_tools`, `unregister_tool`, `get_tool`, `get_all_tools`, `get_default_tools`, `get_parent_only_tools`, `get_tool_definitions`) plus the JSON-schema slimming that keeps LLM tool definitions small. `tools/schema.py` converts JSON schema to Pydantic for argument validation.
 
-**The harness ships no tools.** Every concrete tool — `ask_user`, `delegate_subagent`, `web`, `bash`, `read`, `skill`, `codemode`, `tool_search`, and friends — is implemented by a product package (`ctx/code/tools/` for the coding agent) and mounted through plugin rows, which is why a bare `import ctx.agent.tools` sees an empty registry while a booted composition sees the product's full tool set.
+**The harness ships no tools.** Every concrete tool — `ask_user`, `web`, `bash`, `read`, `skill`, `codemode`, `tool_search`, and friends — is implemented by a product package (`ctx/code/tools/` for the coding agent) and mounted through plugin rows, which is why a bare `import ctx.agent.tools` sees an empty registry while a booted composition sees the product's full tool set.
 
-Tools marked parent-only at mount time (`ask_user`, `delegate_subagent` in the coding product) are excluded from sub-agent tool surfaces, so a sub-agent cannot recursively spawn one or block on a user prompt.
+Tools marked parent-only at mount time (`ask_user` in the coding product) are excluded from sub-agent tool surfaces, so a sub-agent cannot recursively spawn one or block on a user prompt.
 
-## Sub-agents
+## Background tasks
 
-`delegate_subagent` is the only dispatch path. The harness keeps the dispatch *builder* in `subagent.py` (spec resolution, tool-list composition, system prompt, session creation, the run loop, progress events, scheduler admission); the tool itself — `TaskTool`/`TaskParams` — is implemented by the product (`ctx/code/tools/subagent.py`) on top of that API. It was renamed from `task` to avoid ambiguity with the todo list - a model told to "check the task" could mean the todo list or the dispatcher.
-
-There are **no built-in sub-agent presets**. `subagent_type` resolves against user-defined agents in `.ctx/agent/` and `~/.ctx/agent/`; an empty or unknown name runs a default sub-agent with the parent's tool surface minus the parent-only tools, capped at `DEFAULT_MAX_TURNS = 200`. Results are truncated to `MAX_RESULT_CHARS = 32_000`, and transcripts are shown up to `MAX_TRANSCRIPT_LINES = 200` with a "... (n more)" tail.
-
-Every dispatch goes through `SubagentScheduler` (`subagents.py`), a FIFO admission queue:
-
-- The limit comes from `task.max_concurrent` in `ctx.core.config`, default `4`; `0` means uncapped. `SubagentScheduler.DEFAULT_MAX_CONCURRENT` is the fallback when config cannot be read.
-- **A sub-agent over the cap waits for its slot before it builds a session or a provider.** Waiting happens in `_run_subagent` before `_run_admitted_subagent`, so `running` and `queued` are real counts the UI can render, not estimates.
-- `set_limit()` resizes after a config reload without pre-empting anything in flight; it holds new arrivals only until the running count drops below the new limit. `reset_scheduler()` drops all queue state.
-- The scheduler is deliberately dumb: one asyncio loop, one queue, no priorities, no cross-process state.
-
-`subagent_type` resolution, session creation, provider derivation, the run loop and progress events are all internal to `_run_admitted_subagent`. Products override the runner through an explicit hook:
-
-```python
-from ctx.agent.subagent import set_subagent_runner, resolve_subagent_runner
-
-set_subagent_runner(my_runner)  # installs a replacement
-resolve_subagent_runner()  # returns it, or the built-in _run_subagent
-```
-
-That hook replaced three call sites that re-imported `ctx.agent.subagent` looking for a divergent `_run_subagent`. The module re-exports the very same function object, so the lookup could never have differed, and the back-edge to the product layer existed only to keep old monkeypatches alive.
-
-`background: true` schedules through `BackgroundTaskManager` instead and returns a `task_id` immediately. Cancellation differs by design: a background task is not cancelled by the parent's `cancel_event` (its call already returned) and stops only explicitly or via `ConversationRuntime.close()`.
-
-Sub-agents auto-approve their own approval prompts and answer `ask_user` with an empty response. They have no way to reach the user's terminal.
+`background.py` owns `BackgroundTaskManager`: the long-lived state, store
+persistence, and completion notifications for work dispatched concurrently
+(`background: true`), which returns a `task_id` immediately. `drain_completed()`
+returns and marks notified completions (injected at most once), and completion
+messages carry `BACKGROUND_NOTIFICATION_TAG` so the model treats them as a
+system event rather than a user instruction. `ConversationRuntime.ensure_background_manager()`
+installs one per runtime, and `ConversationRuntime.close()` cancels any tasks
+still running. Sub-agent dispatch tools themselves are product-level plugins,
+not part of this harness package.
 

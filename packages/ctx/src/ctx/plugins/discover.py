@@ -25,12 +25,13 @@ import importlib.util
 import sys
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 from ctx.plugins.errors import RowError
+from ctx.plugins.loader import plugin_from_module
 from ctx.plugins.manifest import (
     DEFAULT_ENTRY,
     SINGLE_FILE_SUFFIX,
@@ -39,7 +40,7 @@ from ctx.plugins.manifest import (
     is_plugin_name,
     read_manifest,
 )
-from ctx.plugins.plugin import Plugin, as_plugin
+from ctx.plugins.plugin import Plugin
 
 #: A CLI or harness supply. ``None`` leaves the root's own requiredness alone.
 SelectFn = Callable[[list["DiscoveredPlugin"]], Mapping[str, "Selection"]]
@@ -273,17 +274,7 @@ def _iter_root(root: PluginRoot) -> tuple[list[DiscoveredPlugin], list[Problem]]
                 problems.extend(nested_problems)
                 for plugin in nested:
                     relative = (entry.name + "/" + plugin.name) if plugin.name else entry.name
-                    plugins.append(
-                        DiscoveredPlugin(
-                            name=relative,
-                            path=plugin.path,
-                            entry=plugin.entry,
-                            manifest=plugin.manifest,
-                            single_file=plugin.single_file,
-                            required=plugin.required,
-                            root=base,
-                        )
-                    )
+                    plugins.append(replace(plugin, name=relative, root=base))
                 continue
             found, found_problems = _discover_folder(entry, entry.name, base)
             problems.extend(found_problems)
@@ -357,18 +348,7 @@ def discover_plugins(
         return plugin.required
 
     # An answer may upgrade requiredness; carry the answer into the record.
-    chosen = [
-        DiscoveredPlugin(
-            name=plugin.name,
-            path=plugin.path,
-            entry=plugin.entry,
-            manifest=plugin.manifest,
-            single_file=plugin.single_file,
-            required=_chosen_required(plugin),
-            root=plugin.root,
-        )
-        for plugin in chosen
-    ]
+    chosen = [replace(plugin, required=_chosen_required(plugin)) for plugin in chosen]
     return Discovery(
         plugins=chosen, shadowed=shadowed, excluded=excluded, problems=problems, choices=choices
     )
@@ -408,36 +388,12 @@ def import_entry(entry: Path, module_name: str) -> ModuleType:
     return module
 
 
-def _plugin_from_module(module: ModuleType, where: str) -> Plugin:
-    target = getattr(module, "PLUGIN", None)
-    if target is None:
-        for value in vars(module).values():
-            if isinstance(value, Plugin):
-                target = value
-                break
-    if target is None:
-        target = getattr(module, "apply", None)
-    if target is None:
-        raise RowError(f"plugin {where!r} exposes no PLUGIN export and no apply function")
-    try:
-        return as_plugin(target)
-    except TypeError as exc:
-        raise RowError(f"plugin {where!r} cannot be read as a plugin: {exc}") from exc
-
-
 def load_plugin(plugin: DiscoveredPlugin) -> Plugin:
     """Import a discovered plugin and normalise it into a :class:`Plugin`."""
     module = import_entry(plugin.entry, _module_name(plugin.name))
-    spec = _plugin_from_module(module, plugin.name)
+    spec = plugin_from_module(module, plugin.name)
     if plugin.required and not spec.required:
-        spec = Plugin(
-            name=spec.name,
-            apply=spec.apply,
-            inject=spec.inject,
-            config=spec.config,
-            meta=spec.meta,
-            required=True,
-        )
+        spec = replace(spec, required=True)
     return spec
 
 

@@ -107,10 +107,6 @@ class PluginStore:
         record = self.get(name)
         return record.enabled if record is not None else default
 
-    def is_known(self, name: str) -> bool:
-        self._read()
-        return name in self._records
-
     def put(self, record: PluginRecord) -> None:
         self._read()
         self._records[record.name] = record

@@ -71,7 +71,6 @@ class PluginHost:
         self.mounted: list[tuple[Row, Plugin, Context, Any]] = []
         #: Rows that failed to mount. A required failure has already raised.
         self.failures: list[PluginFailure] = []
-        self._last_config: dict[str, Any] = {}
 
     def add(self, plugin_obj: Any, *, row_id: str | None = None) -> Row:
         """Append a plugin object (not an import path) as a row.
@@ -93,10 +92,7 @@ class PluginHost:
 
     def _resolve(self, name: str) -> Plugin:
         inline = self._inline.get(name)
-        try:
-            return inline if inline is not None else self._resolver(name)
-        except Exception:
-            raise
+        return inline if inline is not None else self._resolver(name)
 
     # ---- mounting -------------------------------------------------------
 
@@ -156,7 +152,6 @@ class PluginHost:
             scope.dispose()
             raise
         self.mounted.append((row, spec, scope, config))
-        self._last_config[row.id] = config
 
     def _fail(self, row: Row, exc: Exception, *, spec: Plugin | None = None) -> None:
         failure = PluginFailure(
@@ -232,7 +227,7 @@ class PluginHost:
 
     def status(self) -> list[dict[str, Any]]:
         """One record per row, for ``--dump-config`` and the plugin list."""
-        mounted = {row.id: True for row, _s, _c, _cfg in self.mounted}
+        mounted = {row.id for row, _s, _c, _cfg in self.mounted}
         disabled = {row.id for row in self.rows if row.is_disabled(self.base)}
         failed = {failure.row_id: failure for failure in self.failures}
         return [
@@ -240,7 +235,7 @@ class PluginHost:
                 "id": row.id,
                 "name": row.name,
                 "disabled": row.id in disabled,
-                "mounted": mounted.get(row.id, False),
+                "mounted": row.id in mounted,
                 "config": dict(row.config),
                 "failed": failed[row.id].to_dict() if row.id in failed else None,
             }

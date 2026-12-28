@@ -30,6 +30,7 @@ from ctx.agent.sdk.items import (
     HandoffCallItem,
     HandoffOutputItem,
     MessageOutputItem,
+    ReasoningItem,
     RunItem,
     ToolCallItem,
     ToolCallOutputItem,
@@ -37,10 +38,13 @@ from ctx.agent.sdk.items import (
 from ctx.agent.sdk.results import RunResult
 from ctx.agent.sdk.run_config import RunConfig
 from ctx.agent.sdk.sessions import InMemorySession, Session
+from ctx.agent.tools.base import BaseTool
 from ctx.agent.turn import run_single_turn
 from ctx.core.events import (
     ErrorEvent,
     TextDeltaEvent,
+    ThinkingDeltaEvent,
+    ThinkingEndEvent,
     ToolEndEvent,
     ToolResultEvent,
     ToolStartEvent,
@@ -55,6 +59,7 @@ from ctx.protocol.types import (
     ToolCall,
     ToolResultMessage,
     Usage,
+    UserMessage,
 )
 from ctx.telemetry import Trace, current_trace, is_tracing_disabled, span
 
@@ -168,11 +173,7 @@ def _from_input_items(items: list[dict[str, Any]]) -> list[Message]:
     for item in items:
         role = item.get("role")
         if role == "user":
-            content = item.get("content", "")
-            if isinstance(content, str):
-                out.append(UserMessage(content=content))
-            else:
-                out.append(UserMessage(content=content))
+            out.append(UserMessage(content=item.get("content", "")))
         elif role == "assistant":
             parts: list[Any] = []
             for part in item.get("content", []) or []:
@@ -237,8 +238,6 @@ class _TurnOutcome:
     assistant: AssistantMessage | None
     tool_results: list[ToolResultMessage]
     stop_reason: StopReason
-    sdk_items: list[RunItem] = field(default_factory=list)
-    """Items to append to the result's ``new_items`` list."""
 
 
 # ---------------------------------------------------------------------------
@@ -480,7 +479,7 @@ class Runner:
         # composition is supplied, its services supply the tool pool and the
         # prompt assembly; the agent still owns persona instructions, output
         # schema, provider, and handoffs.
-        agent_tools, handoff_targets, handoff_tools_by_name = active_agent.all_tools()
+        agent_tools, handoff_targets, _handoff_tools_by_name = active_agent.all_tools()
         all_tools = _merge_composition_tools(agent_tools, comp)
         system_prompt = _composition_prompt(
             comp, active_agent, context, all_tools, run_cwd
@@ -494,9 +493,6 @@ class Runner:
         current_provider = provider
         current_all_tools = all_tools
         current_handoff_targets = handoff_targets
-        # handoff_tools_by_name is the third element of all_tools(); kept
-        # around for future use but the current loop reads the targets.
-        _current_handoff_tools_by_name = handoff_tools_by_name
 
         # 4. Loop.
         stop_reason = StopReason.STOP
@@ -640,9 +636,6 @@ class Runner:
         pending_approvals: list[ToolApprovalItem],
         session: Session,
     ) -> _TurnOutcome:
-        from ctx.agent.tools import get_tool_definitions
-
-        get_tool_definitions(tools) if tools else None
         tool_call_count = 0
         tool_results: list[ToolResultMessage] = []
         text_chunks: list[str] = []
@@ -651,8 +644,6 @@ class Runner:
         sdk_tool_calls: list[ToolCall] = []
         stop_reason: StopReason = StopReason.STOP
         usage: Usage | None = None
-
-        from ctx.core import ThinkingDeltaEvent, ThinkingEndEvent
 
         async for event in run_single_turn(
             provider=provider,
@@ -725,8 +716,6 @@ class Runner:
 
         # Build SDK items.
         if thinking_chunks:
-            from ctx.agent.sdk.items import ReasoningItem
-
             sdk_items.append(
                 ReasoningItem(
                     agent=agent,
@@ -753,7 +742,7 @@ class Runner:
             )
 
         return _TurnOutcome(
-            assistant=assistant, tool_results=tool_results, stop_reason=stop_reason, sdk_items=[]
+            assistant=assistant, tool_results=tool_results, stop_reason=stop_reason
         )
 
     @staticmethod
@@ -768,8 +757,6 @@ class Runner:
         cwd: str | None = None,
     ) -> tuple[Agent, str, Any, list[BaseTool], dict[str, Agent], dict[str, BaseTool]] | None:
         """If the last assistant turn called a handoff, switch active agent."""
-        from ctx.protocol.types import ToolCall
-
         if not outcome.assistant:
             return None
         handoff_calls = [
@@ -801,8 +788,6 @@ class Runner:
         # The handoff target takes over the conversation. We add a
         # synthetic user note that names the handoff so the target agent
         # has a clean entry point.
-        from ctx.protocol.types import UserMessage
-
         messages.append(
             UserMessage(
                 content=(
@@ -857,8 +842,5 @@ def _text_of_tool_result(result: ToolResultMessage) -> str:
             parts.append(part.text)
     return "".join(parts) if parts else ("(no output)" if not result.is_error else "(error)")
 
-
-# Re-export BaseTool for type hints inside the function.
-from ctx.agent.tools.base import BaseTool  # noqa: E402
 
 __all__ = ["RunStreamed", "Runner"]

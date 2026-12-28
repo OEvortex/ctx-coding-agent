@@ -36,14 +36,14 @@ def resize_image(data: bytes, mime_type: str) -> tuple[bytes, str, str | None]:
     except ImportError:
         return data, mime_type, None
 
-    if len(data) <= MAX_BYTES:
-        img = Image.open(io.BytesIO(data))
-        width, height = img.size
-        if width <= MAX_DIMENSION and height <= MAX_DIMENSION:
-            return data, mime_type, f"[{width}x{height}]"
-
     img = Image.open(io.BytesIO(data))
     original_width, original_height = img.size
+    if (
+        len(data) <= MAX_BYTES
+        and original_width <= MAX_DIMENSION
+        and original_height <= MAX_DIMENSION
+    ):
+        return data, mime_type, f"[{original_width}x{original_height}]"
 
     if img.mode in ("RGBA", "P"):
         img = img.convert("RGB")

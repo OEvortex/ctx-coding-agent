@@ -1,7 +1,6 @@
 """Wire-protocol constants for the DeepAI Code upstream (CLI 0.3.61, lane 10).
 
-Reverse engineered from the installed ``deepai-code`` 0.3.61 binary and the Go
-reference gateway in ``~/DeepAICode2API/internal/model/types.go``. Everything
+Reverse engineered from the installed ``deepai-code`` 0.3.61 binary. Everything
 here is observable over plain HTTPS.
 """
 

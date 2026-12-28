@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -111,8 +111,4 @@ class PluginWatcher:
             self._thread = None
 
 
-def watch_targets(plugins: Mapping[str, Path]) -> list[WatchTarget]:
-    return [WatchTarget(row_id=name, path=path) for name, path in plugins.items()]
-
-
-__all__ = ["PluginWatcher", "WatchTarget", "watch_targets"]
+__all__ = ["PluginWatcher", "WatchTarget"]

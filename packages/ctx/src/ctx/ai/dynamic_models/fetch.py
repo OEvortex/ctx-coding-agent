@@ -215,6 +215,18 @@ def _parse_models(
     return entries
 
 
+def _cached_or_raise(
+    config: DynamicProviderConfig, error: str, cause: Exception | None = None
+) -> CachedCatalog:
+    """Return the cached catalog if one exists, else raise ``RuntimeError(error)``."""
+    cached = _read_cache(config.name)
+    if cached:
+        return cached
+    if cause is not None:
+        raise RuntimeError(error) from cause
+    raise RuntimeError(error)
+
+
 async def _async_fetch_catalog(
     config: DynamicProviderConfig,
     *,
@@ -233,12 +245,10 @@ async def _async_fetch_catalog(
             return cached
 
     if not api_key and not config.api_key_optional and not config.openmodelendpoint:
-        cached = _read_cache(config.name)
-        if cached:
-            return cached
-        raise RuntimeError(
+        return _cached_or_raise(
+            config,
             f"No API key found for {config.name}. "
-            f"Set {config.env_var} or /login for this provider."
+            f"Set {config.env_var} or /login for this provider.",
         )
 
     headers = {"Accept": "application/json", **config.headers}
@@ -286,21 +296,19 @@ async def _async_fetch_catalog(
         try:
             status, reason, payload, json_error = await _fetch(client)
         except (aiohttp.ClientError, TimeoutError) as exc:
-            cached = _read_cache(config.name)
-            if cached:
-                logger.debug("Falling back to stale cache for %s: %s", config.name, exc)
-                return cached
-            raise RuntimeError(f"Network error fetching models for {config.name}: {exc}") from exc
+            logger.debug("Falling back to stale cache for %s: %s", config.name, exc)
+            return _cached_or_raise(
+                config, f"Network error fetching models for {config.name}: {exc}", exc
+            )
     else:
         try:
             async with _new_client_session() as _client:
                 status, reason, payload, json_error = await _fetch(_client)
         except (aiohttp.ClientError, TimeoutError) as exc:
-            cached = _read_cache(config.name)
-            if cached:
-                logger.debug("Falling back to stale cache for %s: %s", config.name, exc)
-                return cached
-            raise RuntimeError(f"Network error fetching models for {config.name}: {exc}") from exc
+            logger.debug("Falling back to stale cache for %s: %s", config.name, exc)
+            return _cached_or_raise(
+                config, f"Network error fetching models for {config.name}: {exc}", exc
+            )
 
     if status == 401 or status == 403:
         cached = _read_cache(config.name)
@@ -327,31 +335,21 @@ async def _async_fetch_catalog(
         )
 
     if status >= 500:
-        cached = _read_cache(config.name)
-        if cached:
-            return cached
-        raise RuntimeError(f"Server error {status} fetching models for {config.name}")
+        return _cached_or_raise(config, f"Server error {status} fetching models for {config.name}")
 
     if not 200 <= status < 400:
-        cached = _read_cache(config.name)
-        if cached:
-            return cached
-        raise RuntimeError(f"Failed to fetch models for {config.name}: {status} {reason}")
+        return _cached_or_raise(
+            config, f"Failed to fetch models for {config.name}: {status} {reason}"
+        )
 
     if json_error is not None:
-        cached = _read_cache(config.name)
-        if cached:
-            return cached
-        raise RuntimeError(
-            f"Invalid JSON from {config.name} /models: {json_error}"
-        ) from json_error
+        return _cached_or_raise(
+            config, f"Invalid JSON from {config.name} /models: {json_error}", json_error
+        )
 
     raw_models = _raw_model_list(payload, config.response_format)
     if not raw_models:
-        cached = _read_cache(config.name)
-        if cached:
-            return cached
-        raise RuntimeError(f"No models returned by {config.name} /models")
+        return _cached_or_raise(config, f"No models returned by {config.name} /models")
 
     # DeepAI returns a non-standard format: contextWindow, maxTokens, reasoning,
     # input (list), premier (bool), theosPerRequest (string). Normalize to the
@@ -621,12 +619,14 @@ def _to_static_model(
     )
 
 
-async def _aget_all_dynamic_models(force_refresh: bool = False) -> list[Model]:
-    """Async batch fetch of all dynamic models."""
+async def _aget_all_provider_entries(
+    force_refresh: bool = False,
+) -> dict[str, list[DynamicModelEntry]]:
+    """Fetch every provider's entries concurrently, falling back to cache on error."""
     _ensure_dynamic_providers()
     providers = list(DYNAMIC_PROVIDERS.keys())
     if not providers:
-        return []
+        return {}
 
     async with _new_client_session() as client:
         models_dev = await _fetch_models_dev(client)
@@ -646,10 +646,14 @@ async def _aget_all_dynamic_models(force_refresh: bool = False) -> list[Model]:
                         return name, list(cached.models)
                     return name, []
 
-        results = await asyncio.gather(*(_one(name) for name in providers))
+        return dict(await asyncio.gather(*(_one(name) for name in providers)))
 
+
+async def _aget_all_dynamic_models(force_refresh: bool = False) -> list[Model]:
+    """Async batch fetch of all dynamic models."""
+    results = await _aget_all_provider_entries(force_refresh)
     out: list[Model] = []
-    for provider, entries in results:
+    for provider, entries in results.items():
         cids = _get_cline_free_ids() if provider == "cline" else None
         out.extend(_to_static_model(provider, e, cline_free_ids=cids) for e in entries)
     return out
@@ -704,30 +708,8 @@ def get_dynamic_provider_headers(provider: str) -> dict[str, str]:
 
 async def _aget_all_dynamic_model_ids(force_refresh: bool = False) -> dict[str, list[str]]:
     """Async batch fetch of all dynamic model ids."""
-    _ensure_dynamic_providers()
-    providers = list(DYNAMIC_PROVIDERS.keys())
-    if not providers:
-        return {}
-
-    async with _new_client_session() as client:
-        models_dev = await _fetch_models_dev(client)
-        semaphore = asyncio.Semaphore(MAX_CONCURRENT_FETCHES)
-
-        async def _one(name: str) -> tuple[str, list[str]]:
-            async with semaphore:
-                try:
-                    entries = await aget_provider_models(
-                        name, force_refresh=force_refresh, client=client, models_dev=models_dev
-                    )
-                    return name, [m.id for m in entries]
-                except RuntimeError as exc:
-                    logger.debug("Skipping %s during id gather: %s", name, exc)
-                    cached = _read_cache(name)
-                    if cached:
-                        return name, [m.id for m in cached.models]
-                    return name, []
-
-        return dict(await asyncio.gather(*(_one(name) for name in providers)))
+    results = await _aget_all_provider_entries(force_refresh)
+    return {name: [m.id for m in entries] for name, entries in results.items()}
 
 
 def get_dynamic_model_ids(force_refresh: bool = False) -> dict[str, list[str]]:

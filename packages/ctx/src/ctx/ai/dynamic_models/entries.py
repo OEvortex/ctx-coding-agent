@@ -57,7 +57,6 @@ class DynamicModelEntry:
 #: snapshots written by an older build are refetched instead of serving stale
 #: capabilities for up to :data:`CACHE_TTL_SECONDS`.
 CATALOG_SCHEMA_VERSION = 2
-CATALOG_SCHEMA_VERSION = 2
 
 
 @dataclass
@@ -91,8 +90,3 @@ class CachedCatalog:
             fetched_at=float(data.get("fetched_at", 0.0)),
             models=models,
         )
-
-
-# =================================================================================================
-# Cache IO
-# =================================================================================================

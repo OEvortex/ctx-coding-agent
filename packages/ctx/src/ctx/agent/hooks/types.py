@@ -88,7 +88,7 @@ class RegisteredHook:
             return tool_name.startswith(matcher[:-1])
         if matcher.startswith("*"):
             return tool_name.endswith(matcher[1:])
-        return matcher == tool_name
+        return False
 
 
 @dataclass

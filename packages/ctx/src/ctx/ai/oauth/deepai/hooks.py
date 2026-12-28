@@ -35,8 +35,6 @@ def _deepai_retry_delay(info: dict[str, Any], context: dict[str, Any]) -> float 
     get = getattr(headers, "get", None)
     if get is not None:
         raw = get("Retry-After") or get("retry-after")
-    elif isinstance(headers, dict):
-        raw = headers.get("Retry-After") or headers.get("retry-after")
     if raw is None or str(raw).strip() == "":
         return 2.0
     try:

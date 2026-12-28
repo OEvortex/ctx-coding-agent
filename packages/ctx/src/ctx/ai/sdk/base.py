@@ -87,6 +87,19 @@ def _wire_metadata(role: str, metadata: dict[str, Any] | None) -> dict[str, Any]
     return {k: v for k, v in metadata.items() if k in allowed and v is not None}
 
 
+def _text_of(value: Any) -> str:
+    """Coerce a wire content field to text (some gateways send part lists)."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(
+            part.get("text", "") if isinstance(part, dict) else str(part) for part in value
+        )
+    return str(value)
+
+
 class BaseLLMSDK(ABC):
     def __init__(self, api_key: str, base_url: str | None = None):
         self.api_key = api_key

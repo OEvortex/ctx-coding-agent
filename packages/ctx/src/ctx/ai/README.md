@@ -110,13 +110,13 @@ That last pair is the subtle one. Omitting the parameter does not stop reasoning
 
 - `get_provider_class(api_type, provider_slug="")` returns the concrete `BaseProvider` subclass, with per-slug specialisation. `get_model_class` is not exported; instantiate the class directly.
 
-- `BaseProvider(config)` is the ABC. Concrete subclasses implement `_stream_impl` and `should_retry_for_error`, and inherit `stream`, `chat_with_retry`, `get_default_model`, the `thinking_level` property, `set_thinking_level`, and `cycle_thinking_level`. `is_arrearage_response()` is a classmethod used to detect a provider that reports exhaustion in the body of a 200. The four concrete providers are in `ctx.ai.providers`: `openai_sdk.py` (chat completions), `openai_responses_sdk.py`, `anthropic_sdk.py`, and `mock.py`, plus `sanitize.py` for stray surrogates.
+- `BaseProvider(config)` is the ABC. Concrete subclasses implement `_stream_impl` and `should_retry_for_error`, and inherit `stream`, `chat_with_retry`, `aclose`, the `thinking_level` property, `set_thinking_level`, `cycle_thinking_level`, and the `generation` property. The four concrete providers are in `ctx.ai.providers`: `openai_sdk.py` (chat completions), `openai_responses_sdk.py`, `anthropic_sdk.py`, and `mock.py`, plus `sanitize.py` for stray surrogates.
 
 - `ProviderConfig` is what a provider is built from: `api_key`, `base_url`, `model`, `max_tokens`, `temperature`, `thinking_level` (defaults to `"high"`), `provider`, `session_id`, the `openai_compat_auth_mode` / `anthropic_compat_auth_mode` trios (`auto` / `required` / `none`), `default_headers`, and `thinking_level_map`.
 
-- `LLMStream` is the async iterator over `StreamPart` with `.usage`, `.id`, and `.aclose()`. `set_iterator` lets a provider attach an already-running stream. `ApiType` and `Model` are re-exported; `ToolCallRequest` (with `.to_openai_tool_call()`), `LLMResponse`, `resolve_api_key`, `is_local_base_url`, and `LOCAL_API_KEY_PLACEHOLDER` are in `ctx.ai.base` only.
+- `LLMStream` is the async iterator over `StreamPart` with `.usage`, `.id`, and `.aclose()`. `set_iterator` lets a provider attach an already-running stream. `ApiType` and `Model` are re-exported; `ToolCallRequest`, `LLMResponse`, `resolve_api_key`, `is_local_base_url`, and `LOCAL_API_KEY_PLACEHOLDER` are in `ctx.ai.base` only.
 
-- `ctx.ai.sdk` is a second, thinner generation layer (`BaseLLMSDK`, `OpenAISDK`, `AnthropicSDK`) that sits below the providers and also calls `resolve_reasoning_params`.
+- `ctx.ai.sdk` is a second, thinner generation layer (`BaseLLMSDK`, `OpenAISDK`, `OpenAIResponsesSDK`, `AnthropicSDK`) that sits below the providers and also calls `resolve_reasoning_params`.
 
 ## Models
 
@@ -124,7 +124,7 @@ That last pair is the subtle one. Omitting the parameter does not stop reasoning
 
 - `get_model(model_id, provider=None)` is the lookup, and its `provider` argument is a *preference*, not a filter: it tries that provider first and then scans all of them. `get_all_models()`, `get_models_by_provider(provider)` and `get_max_tokens(model_id)` round out the static catalog reads, deduped on `(provider, id)`.
 
-- Live discovery is separate. `get_dynamic_models(force_refresh=False)` merges catalog models with `/models` fetches, cached under `~/.ctx/models/` with a 6h TTL; `get_provider_models(provider, *, force_refresh=False)` returns one provider's `DynamicModelEntry` values; `find_dynamic_model(model_id, provider=None)` resolves one. `refresh_provider(provider)` and `refresh_all_providers()` force a fetch and return counts. models.dev lookups are a third source, cached to `models_dev_limits.json` with a 24h TTL, and `context_length.safe_max_output_tokens` keeps a requested output budget inside the model's context window.
+- Live discovery is separate. `get_dynamic_models(force_refresh=False)` merges catalog models with `/models` fetches, cached under `~/.ctx/models/` with a 6h TTL; `get_provider_models(provider, *, force_refresh=False)` returns one provider's `DynamicModelEntry` values; `find_dynamic_model(model_id, provider=None)` resolves one. `refresh_provider(provider)` and `refresh_all_providers()` force a fetch and return counts. models.dev lookups are a third source; their limits are cached in the core store with a 24h TTL, and `context_length.safe_max_output_tokens` keeps a requested output budget inside the model's context window.
 
 - The dynamic provider table is separate from the dynamic *model* cache. `get_dynamic_provider(name)`, `register_dynamic_provider(config)` and `get_dynamic_provider_headers(provider)` operate on `DYNAMIC_PROVIDERS`, a lazy dict of `DynamicProviderConfig` values for providers the user configured at runtime.
 
@@ -152,8 +152,8 @@ Only Copilot has a single async token getter (`get_valid_copilot_token`); Codex 
 
 - `phase_parser.ThinkingPhaseParser` splits `<think>` blocks out of streaming `delta.content` for gateways that inline their reasoning (DeepSeek R1, Qwen3, GLM), emitting `ThinkStart` / `ThinkDelta` / `ThinkEnd` and `ResponseStart` / `ResponseDelta` / `ResponseEnd` before the TUI's markdown renderer swallows the response. `INLINE_THINK_SIGNATURE` is the delimiter.
 
-- `provider_hooks.prepare_request(*, provider, payload) -> (headers, payload)` is the single interception point every transport calls. Register with `register_headers_listener` / `register_request_listener`, drop with the `unregister_` twins, and reset everything with `reset_listeners`.
+- `provider_hooks.prepare_request(*, provider, payload) -> (headers, payload)` is the single interception point every transport calls. Register with `register_headers_listener` / `register_request_listener` / `register_error_listener`, and reset everything with `reset_listeners`.
 
 ## Export notes
 
-`get_valid_token` sits in `ctx.ai.__all__` and resolves through the lazy loader: `__getattr__` walks `_SOURCES` and finds it on `ctx.ai.oauth`, which re-exports it from `ctx.ai.oauth.copilot` (`src/ctx/ai/__init__.py:74-104`, `src/ctx/ai/oauth/__init__.py:34`). The aliased name `ctx.ai.get_copilot_token` points at the same function.
+`get_valid_token` sits in `ctx.ai.__all__` and resolves through the lazy loader: `__getattr__` walks `_SOURCES` and finds it on `ctx.ai.oauth`, which re-exports it from `ctx.ai.oauth.copilot` (`src/ctx/ai/__init__.py:107`, `src/ctx/ai/oauth/__init__.py:51`). The aliased name `ctx.ai.get_copilot_token` points at the same function.

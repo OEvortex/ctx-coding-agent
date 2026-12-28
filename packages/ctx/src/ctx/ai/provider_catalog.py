@@ -184,20 +184,6 @@ def is_oauth_provider(slug: str) -> bool:
     return slug in _get_builtin_oauth_providers()
 
 
-def _freepi_headers() -> dict[str, str]:
-    """FreePi client headers: the CLI's version and the ``pi`` user agent.
-
-    ``x-client-version`` only picks the creative layout, but the ``User-Agent``
-    is the free lane: the server charges a completion against the day's
-    allowance unless it looks like the pi SDK, which is why ``particle`` and
-    the other "Free Unlimited" models were billing credits from CTX.
-    """
-    # The ``ctx.ai.oauth.freepi`` module this used to read was removed with the
-    # desktop-app integration, leaving an import that could only fail, so the
-    # version and user agent are stated here.
-    return {"x-client-version": "0.6.30", "x-session-id": "ctx", "User-Agent": "pi"}
-
-
 def _get_builtin_oauth_providers() -> dict[str, ProviderInfo]:
     from ctx.ai.oauth.agentastic import agentastic_user_agent
 
@@ -443,53 +429,6 @@ def detect_provider_from_env() -> ProviderInfo:
             return p
 
     return providers[DEFAULT_PROVIDER_SLUG]
-
-
-def is_provider_configured(p: ProviderInfo) -> bool:
-    if p.api_key_optional:
-        return True
-    if p.api_key_env and os.getenv(p.api_key_env):
-        return True
-    if p.slug == "cline":
-        try:
-            from ctx.ai.oauth.cline import is_cline_logged_in
-
-            return is_cline_logged_in()
-        except Exception:  # noqa: BLE001
-            return False
-    if p.slug in ("github-copilot", "copilot"):
-        try:
-            from ctx.ai.oauth.copilot import is_copilot_logged_in
-
-            return is_copilot_logged_in()
-        except Exception:  # noqa: BLE001
-            return False
-    if p.slug == "codex":
-        try:
-            from ctx.ai.oauth.codex import is_codex_logged_in
-
-            return is_codex_logged_in()
-        except Exception:  # noqa: BLE001
-            return False
-    if p.slug == "devin":
-        try:
-            from ctx.ai.oauth.devin import is_devin_logged_in
-
-            return is_devin_logged_in()
-        except Exception:  # noqa: BLE001
-            return False
-    if p.slug == "agentastic":
-        try:
-            from ctx.ai.oauth.agentastic import is_agentastic_logged_in
-
-            return is_agentastic_logged_in()
-        except Exception:  # noqa: BLE001
-            return False
-    from ctx.ai.oauth.dynamic import has_api_key
-
-    if has_api_key(p.slug):
-        return True
-    return p.api_key_env is None
 
 
 _FAMILY_TO_API: dict[str, ApiType] = {

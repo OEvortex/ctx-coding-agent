@@ -133,19 +133,7 @@ def read_manifest(directory: Path) -> Manifest | None:
         raise ManifestError(f"{path} is unreadable: {exc}") from exc
     if not isinstance(data, dict):
         raise ManifestError(f"{path}: the manifest must be a JSON object")
-    manifest = Manifest.from_dict(data, source=str(path))
-    if not manifest.description and "description" in data:
-        manifest = Manifest(
-            name=manifest.name,
-            version=manifest.version,
-            description=str(data.get("description") or ""),
-            entry=manifest.entry,
-            requires=manifest.requires,
-            required=manifest.required,
-            disabled=manifest.disabled,
-            meta=manifest.meta,
-        )
-    return manifest
+    return Manifest.from_dict(data, source=str(path))
 
 
 def write_manifest(directory: Path, manifest: Manifest) -> Path:

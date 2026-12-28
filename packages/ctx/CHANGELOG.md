@@ -65,6 +65,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `reset_rejected_params()` forgets it (tests, or after an endpoint change).
 
 ### Changed
+- **Internal cleanup across the `ctx` packages** — dead modules and zero-reference
+  helpers were removed and duplicate helpers consolidated in the turn runner,
+  prompt registry, provider hooks, OAuth resolution, plugin loader, and git
+  helpers. Exported names and cross-package contracts are unchanged.
+
 - **Model-fetch specs register themselves per OAuth provider** — each provider's
   oauth module now builds its `ModelFetchSpec` through
   `ctx.ai.oauth._fetch.model()`, which registers it by slug when the module
@@ -90,6 +95,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   due; the call proof runs inline since it is pure hashing.
 
 ### Removed
+
+- **Unreferenced git and harness helpers** — `ctx.git.gh_cli` (the unused `gh pr list`
+  wrapper) and `ctx.git.git_branch` (unused branch reader) were removed, along with
+  zero-reference helpers such as `ctx.agent.sdk.skills`,
+  `update_available_binaries()`, `format_version()`, and `reset_config()`.
 
 - **The `gh-app` extra is gone** — `cryptography` is a core dependency of
   `ctx-sdk`, so the extra only restated it. `pip install 'ctx-sdk[gh-app]'`
@@ -379,7 +389,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Initial release** — ctx-sdk is the core agent harness extracted from the monolithic `vtx-coding-agent` package. It provides the agent loop, sessions, tools, plugin composition, MCP client, 65 LLM providers, and a Python SDK.
 - **`ctx.protocol`** — leaf package: message, stream, and tool-contract types. Imports nothing from `ctx`.
 - **`ctx.telemetry`** — leaf package: spans, processors, console and JSONL exporters.
-- **`ctx.git`** — Git and GitHub integration: `gh` CLI wrapper, GitHub App auth.
+- **`ctx.git`** — Git and GitHub integration: GitHub App auth, commit attribution, workspace snapshots. (It originally also shipped a `gh` CLI wrapper and a branch reader, since removed.)
 - **`ctx.core`** — Agent events, permission gate, compaction, config schema and paths, theme registry.
 - **`ctx.ai`** — The LLM layer: provider catalog, OAuth, SDK adapters, model catalog, tool parsing.
 - **`ctx.agent`** — Product-neutral harness: loop, turn engine, sessions, tool registry, prompts, hooks, goals, SDK.

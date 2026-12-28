@@ -17,7 +17,6 @@ know what it is overwriting.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -147,19 +146,12 @@ def dump_config(
     return [row.to_dict() for row in load_profile(name, patches)]
 
 
-def dump_config_json(
-    name: str = DEFAULT_PROFILE, patches: Sequence[str | Path] | None = None
-) -> str:
-    return json.dumps(dump_config(name, patches), indent=2)
-
-
 __all__ = [
     "DEFAULT_PROFILE",
     "PROFILES_DIRNAME",
     "PROFILE_FILENAME",
     "PROFILE_PATCH_TEMPLATE",
     "dump_config",
-    "dump_config_json",
     "init_profile",
     "load_profile",
     "profile_dir",

@@ -34,7 +34,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from ctx.agent.async_utils import OperationCancelledError, await_or_cancel
+from ctx.agent.async_utils import OperationCancelledError, await_or_cancel, cancel_and_await
 from ctx.agent.context_governance import prepare_for_model
 from ctx.agent.hooks.agent_hook import AgentHook, AgentHookContext, AgentRunHookContext
 from ctx.agent.tools import BaseTool, get_parent_only_tools, get_tool, get_tool_definitions
@@ -139,12 +139,6 @@ async def _safe_anext(aiter):
         return await aiter.__anext__()
     except StopAsyncIteration:
         return _STREAM_EXHAUSTED
-
-
-async def _cancel_and_reap(task: asyncio.Task) -> None:
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
 
 
 async def _close_stream(stream: LLMStream) -> None:
@@ -925,7 +919,7 @@ class _TurnRunner(_ChunkHandlers):
         finally:
             # Clean up the cancel waiter task
             if cancel_task and not cancel_task.done():
-                await _cancel_and_reap(cancel_task)
+                await cancel_and_await(cancel_task)
             # Let any stream/reasoning hook fires complete before continuing.
             if self._hook_tasks:
                 await asyncio.gather(*self._hook_tasks, return_exceptions=True)
@@ -948,17 +942,17 @@ class _TurnRunner(_ChunkHandlers):
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if not done:
-                await _cancel_and_reap(next_task)
+                await cancel_and_await(next_task)
                 return _ChunkOutcome.STALLED, None
             if cancel_task in done:
-                await _cancel_and_reap(next_task)
+                await cancel_and_await(next_task)
                 return _ChunkOutcome.CANCELLED, None
             chunk = next_task.result()
         elif chunk_timeout is not None:
             try:
                 chunk = await asyncio.wait_for(next_task, timeout=chunk_timeout)
             except TimeoutError:
-                await _cancel_and_reap(next_task)
+                await cancel_and_await(next_task)
                 return _ChunkOutcome.STALLED, None
         else:
             chunk = await next_task
@@ -1178,38 +1172,14 @@ class _TurnRunner(_ChunkHandlers):
                     if deny:
                         reason = deny if isinstance(deny, str) else "Denied by extension"
                         result = _create_skipped_tool_result(pending.tool_call, reason=reason)
-                        self._tool_results.append(result)
-                        yield ToolResultEvent(
-                            tool_call_id=pending.tool_call.id,
-                            tool_name=pending.tool_call.name,
-                            result=result,
-                            file_changes=None,
-                        )
+                        yield self._record_tool_result(pending, result)
                         return
                     pre_args = pre_execute.get("arguments")
                     if isinstance(pre_args, dict) and pre_args != pending.tool_call.arguments:
-                        pending.tool_call.arguments = dict(pre_args)
-                        if pending.tool is not None:
-                            try:
-                                pending.tool_call.arguments = pending.tool.params(
-                                    **pre_args
-                                ).model_dump(exclude_none=True)
-                                pending.display = pending.tool.format_call(
-                                    pending.tool.params(**pre_args)
-                                )
-                            except (TypeError, KeyError, ValueError, ValidationError) as exc:
-                                result = _create_skipped_tool_result(
-                                    pending.tool_call,
-                                    reason=f"Extension provided invalid args: {exc}",
-                                )
-                                self._tool_results.append(result)
-                                yield ToolResultEvent(
-                                    tool_call_id=pending.tool_call.id,
-                                    tool_name=pending.tool_call.name,
-                                    result=result,
-                                    file_changes=None,
-                                )
-                                return
+                        invalid = self._apply_arg_rewrite(pending, pre_args)
+                        if invalid is not None:
+                            yield self._record_tool_result(pending, invalid)
+                            return
 
                 # Run the tool_call extension hook. Handlers can return
                 # ``{"block": True, "reason": "..."}`` to short-circuit, or
@@ -1230,69 +1200,48 @@ class _TurnRunner(_ChunkHandlers):
                 else:
                     new_args = block_result.get("args") if block_result else None
                     if new_args is not None and new_args != pending.tool_call.arguments:
-                        pending.tool_call.arguments = dict(new_args)
-                        if pending.tool is not None:
-                            try:
-                                pending.tool_call.arguments = pending.tool.params(
-                                    **new_args
-                                ).model_dump(exclude_none=True)
-                                # Refresh display so the UI reflects the new args
-                                params_obj = pending.tool.params(**new_args)
-                                pending.display = pending.tool.format_call(params_obj)
-                            except (TypeError, KeyError, ValueError, ValidationError) as exc:
-                                result = _create_skipped_tool_result(
-                                    pending.tool_call,
-                                    reason=f"Extension provided invalid args: {exc}",
-                                )
-                                self._tool_results.append(result)
-                                yield ToolResultEvent(
-                                    tool_call_id=pending.tool_call.id,
-                                    tool_name=pending.tool_call.name,
-                                    result=result,
-                                    file_changes=None,
-                                )
-                                return
+                        invalid = self._apply_arg_rewrite(pending, new_args)
+                        if invalid is not None:
+                            yield self._record_tool_result(pending, invalid)
+                            return
 
-                    try:
-                        output_queue: asyncio.Queue[str] = asyncio.Queue()
+                    output_queue: asyncio.Queue[str] = asyncio.Queue()
 
-                        def _on_tool_output(delta: str) -> None:
-                            output_queue.put_nowait(delta)
+                    def _on_tool_output(delta: str) -> None:
+                        output_queue.put_nowait(delta)
 
-                        exec_task = asyncio.create_task(
-                            _execute_tool(
-                                pending.tool_call,
-                                pending.tool,
-                                self._cancel_event,
-                                on_output=_on_tool_output,
-                            )
+                    exec_task = asyncio.create_task(
+                        _execute_tool(
+                            pending.tool_call,
+                            pending.tool,
+                            self._cancel_event,
+                            on_output=_on_tool_output,
                         )
+                    )
 
-                        while not exec_task.done():
-                            try:
-                                delta = await asyncio.wait_for(output_queue.get(), timeout=0.03)
-                                if delta:
-                                    yield ToolOutputDeltaEvent(
-                                        tool_call_id=pending.tool_call.id,
-                                        tool_name=pending.tool_call.name,
-                                        delta=delta,
-                                    )
-                            except TimeoutError:
-                                continue
-
-                        while not output_queue.empty():
-                            delta = output_queue.get_nowait()
+                    while not exec_task.done():
+                        try:
+                            delta = await asyncio.wait_for(output_queue.get(), timeout=0.03)
                             if delta:
                                 yield ToolOutputDeltaEvent(
                                     tool_call_id=pending.tool_call.id,
                                     tool_name=pending.tool_call.name,
                                     delta=delta,
                                 )
+                        except TimeoutError:
+                            continue
 
-                        result, file_changes = await exec_task
-                        tool_executed = True
-                    finally:
-                        pass
+                    while not output_queue.empty():
+                        delta = output_queue.get_nowait()
+                        if delta:
+                            yield ToolOutputDeltaEvent(
+                                tool_call_id=pending.tool_call.id,
+                                tool_name=pending.tool_call.name,
+                                delta=delta,
+                            )
+
+                    result, file_changes = await exec_task
+                    tool_executed = True
 
                     # Tool-level finalize_content hook: the tool may return a
                     # replacement ToolResultMessage (None keeps the original).
@@ -1490,8 +1439,32 @@ class _TurnRunner(_ChunkHandlers):
         decision = check_permission(pending.tool, pending.tool_call.arguments)
         return "prompt" if decision == PermissionDecision.PROMPT else "allow"
 
-    def _needs_approval(self, pending: PendingToolCall) -> bool:
-        return self._approval_decision(pending) == "prompt"
+    def _apply_arg_rewrite(self, pending: PendingToolCall, args: dict) -> ToolResultMessage | None:
+        """Normalize rewritten tool args onto ``pending``; return an error result if invalid."""
+        pending.tool_call.arguments = dict(args)
+        if pending.tool is None:
+            return None
+        try:
+            params = pending.tool.params(**args)
+            pending.tool_call.arguments = params.model_dump(exclude_none=True)
+            pending.display = pending.tool.format_call(params)
+        except (TypeError, KeyError, ValueError, ValidationError) as exc:
+            return _create_skipped_tool_result(
+                pending.tool_call, reason=f"Extension provided invalid args: {exc}"
+            )
+        return None
+
+    def _record_tool_result(
+        self, pending: PendingToolCall, result: ToolResultMessage
+    ) -> ToolResultEvent:
+        """Append one result to the turn state and return its UI event."""
+        self._tool_results.append(result)
+        return ToolResultEvent(
+            tool_call_id=pending.tool_call.id,
+            tool_name=pending.tool_call.name,
+            result=result,
+            file_changes=None,
+        )
 
     # -- Shared state helpers ---------------------------------------------------
 

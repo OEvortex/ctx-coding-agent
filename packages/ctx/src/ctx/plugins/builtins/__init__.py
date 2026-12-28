@@ -89,10 +89,6 @@ PROFILE_TEMPLATES: dict[str, tuple[str, ...]] = {
 DEFAULT_PROFILE_BUNDLES: tuple[str, ...] = ("base", "tui")
 
 
-def row_dicts(rows: list[Row]) -> list[dict]:
-    return [row.to_dict() for row in rows]
-
-
 __all__ = [
     "BASE",
     "BUNDLES",
@@ -101,5 +97,4 @@ __all__ = [
     "MINIMAL",
     "PROFILE_TEMPLATES",
     "TUI",
-    "row_dicts",
 ]

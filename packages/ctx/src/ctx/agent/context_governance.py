@@ -25,10 +25,6 @@ from ctx.protocol.types import (
 _MAX_TOOL_RESULT_CHARS = 200_000
 
 
-def _result_budget_chars() -> int:
-    return _MAX_TOOL_RESULT_CHARS
-
-
 def _tool_call_ids(assistant: AssistantMessage) -> set[str]:
     return {tc.id for tc in assistant.content if isinstance(tc, ToolCall)}
 
@@ -66,7 +62,7 @@ def prepare_for_model(messages: list[Message]) -> list[Message]:
 
 
 def _budget_tool_result(message: ToolResultMessage) -> ToolResultMessage:
-    budget = _result_budget_chars()
+    budget = _MAX_TOOL_RESULT_CHARS
     total_chars = sum(len(c.text) for c in message.content if isinstance(c, TextContent))
     if total_chars <= budget:
         return message

@@ -15,7 +15,6 @@ This module owns path #2: it reads/writes the key file and exposes a small
 helper, :func:`get_dynamic_api_key`, that already implements the env-var-first
 priority so the rest of ctx does not have to.
 
-The storage location and format can be configured via the ctx-api-key-storage skill.
 """
 
 from __future__ import annotations
@@ -191,6 +190,58 @@ def _env_var_for(provider: str) -> str | None:
     return p.api_key_env if p else None
 
 
+def _oauth_token(provider: str) -> str | None:
+    """Best-effort OAuth token for a provider, or ``None`` when unavailable."""
+    try:
+        if provider == "agentastic":
+            from ctx.ai.oauth.agentastic import get_valid_agentastic_token_sync
+
+            return get_valid_agentastic_token_sync()
+        if provider in ("github-copilot", "copilot"):
+            from ctx.ai.oauth.copilot import get_valid_copilot_token_sync, load_credentials
+
+            token = get_valid_copilot_token_sync()
+            if token:
+                return token
+            creds = load_credentials()
+            return creds.copilot_token if creds is not None and creds.copilot_token else None
+        if provider == "cline":
+            from ctx.ai.oauth.cline import get_valid_cline_token_sync, load_cline_credentials
+
+            token = get_valid_cline_token_sync()
+            if token:
+                return token
+            creds = load_cline_credentials()
+            return creds.access if creds is not None and creds.access else None
+        if provider == "codex":
+            from ctx.ai.oauth.codex import get_valid_codex_token_sync, load_codex_credentials
+
+            token = get_valid_codex_token_sync()
+            if token:
+                return token
+            creds = load_codex_credentials()
+            return creds.access if creds is not None and creds.access else None
+        if provider == "devin":
+            from ctx.ai.oauth.devin import get_valid_devin_token_sync, load_devin_credentials
+
+            token = get_valid_devin_token_sync()
+            if token:
+                return token
+            creds = load_devin_credentials()
+            return creds.token if creds is not None and creds.token else None
+        if provider == "deepai":
+            from ctx.ai.oauth.deepai import get_valid_deepai_token_sync, load_deepai_credentials
+
+            token = get_valid_deepai_token_sync()
+            if token:
+                return token
+            creds = load_deepai_credentials()
+            return creds.api_key if creds is not None and creds.api_key else None
+    except Exception:
+        logger.debug("%s token lookup failed", provider, exc_info=True)
+    return None
+
+
 def get_dynamic_api_key(provider: str) -> str | None:
     """Return the best available API key for a dynamic provider.
 
@@ -202,17 +253,9 @@ def get_dynamic_api_key(provider: str) -> str | None:
     # Codex's backend rejects plain API keys, so its OAuth token must win over
     # a generic OPENAI_API_KEY env var (mirrors get_valid_codex_token_sync).
     if provider == "codex":
-        try:
-            from ctx.ai.oauth.codex import get_valid_codex_token_sync, load_codex_credentials
-
-            token = get_valid_codex_token_sync()
-            if token:
-                return token
-            creds = load_codex_credentials()
-            if creds is not None and creds.access:
-                return creds.access
-        except Exception:
-            logger.debug("codex token lookup failed", exc_info=True)
+        token = _oauth_token(provider)
+        if token:
+            return token
 
     env_var = _env_var_for(provider)
     if env_var:
@@ -224,114 +267,37 @@ def get_dynamic_api_key(provider: str) -> str | None:
     if stored:
         return stored
 
-    if provider == "agentastic":
-        try:
-            from ctx.ai.oauth.agentastic import get_valid_agentastic_token_sync
-
-            token = get_valid_agentastic_token_sync()
-            if token:
-                return token
-        except Exception:
-            logger.debug("agentastic token lookup failed", exc_info=True)
-
-    if provider in ("github-copilot", "copilot"):
-        try:
-            from ctx.ai.oauth.copilot import get_valid_copilot_token_sync, load_credentials
-
-            token = get_valid_copilot_token_sync()
-            if token:
-                return token
-            creds = load_credentials()
-            if creds is not None and creds.copilot_token:
-                return creds.copilot_token
-        except Exception:
-            logger.debug("copilot token lookup failed", exc_info=True)
-
-    if provider == "cline":
-        try:
-            from ctx.ai.oauth.cline import get_valid_cline_token_sync, load_cline_credentials
-
-            token = get_valid_cline_token_sync()
-            if token:
-                return token
-            creds = load_cline_credentials()
-            if creds is not None and creds.access:
-                return creds.access
-        except Exception:
-            logger.debug("cline token lookup failed", exc_info=True)
-
-    if provider == "devin":
-        try:
-            from ctx.ai.oauth.devin import get_valid_devin_token_sync, load_devin_credentials
-
-            token = get_valid_devin_token_sync()
-            if token:
-                return token
-            creds = load_devin_credentials()
-            if creds is not None and creds.token:
-                return creds.token
-        except Exception:
-            logger.debug("devin token lookup failed", exc_info=True)
-
-    if provider == "deepai":
-        try:
-            from ctx.ai.oauth.deepai import get_valid_deepai_token_sync, load_deepai_credentials
-
-            token = get_valid_deepai_token_sync()
-            if token:
-                return token
-            creds = load_deepai_credentials()
-            if creds is not None and creds.api_key:
-                return creds.api_key
-        except Exception:
-            logger.debug("deepai token lookup failed", exc_info=True)
-
-    return None
+    return None if provider == "codex" else _oauth_token(provider)
 
 
 def _check_oauth_stored(provider: str) -> bool:
-    if provider in ("github-copilot", "copilot"):
-        try:
+    try:
+        if provider in ("github-copilot", "copilot"):
             from ctx.ai.oauth.copilot import is_copilot_logged_in
 
             return is_copilot_logged_in()
-        except Exception:  # noqa: BLE001
-            return False
-    if provider == "cline":
-        try:
+        if provider == "cline":
             from ctx.ai.oauth.cline import is_cline_logged_in
 
             return is_cline_logged_in()
-        except Exception:  # noqa: BLE001
-            return False
-    if provider == "codex":
-        try:
+        if provider == "codex":
             from ctx.ai.oauth.codex import is_codex_logged_in
 
             return is_codex_logged_in()
-        except Exception:  # noqa: BLE001
-            return False
-    if provider == "devin":
-        try:
+        if provider == "devin":
             from ctx.ai.oauth.devin import is_devin_logged_in
 
             return is_devin_logged_in()
-        except Exception:  # noqa: BLE001
-            return False
-    if provider == "deepai":
-        try:
+        if provider == "deepai":
             from ctx.ai.oauth.deepai import is_deepai_logged_in
 
             return is_deepai_logged_in()
-        except Exception:  # noqa: BLE001
-            return False
-    if provider == "agentastic":
-        try:
+        if provider == "agentastic":
             from ctx.ai.oauth.agentastic import is_agentastic_logged_in
 
             return is_agentastic_logged_in()
-        except Exception:  # noqa: BLE001
-            return False
+    except Exception:  # noqa: BLE001
+        return False
     return False
 
 

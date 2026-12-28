@@ -48,24 +48,6 @@ class AgentRegistry:
     def active(self) -> LoadedAgent | None:
         return self._active
 
-    @property
-    def tool_group_cycle(self) -> list[str | None]:
-        """Return the cycle of tool-group keys for the active agent.
-
-        ``[None, *group_keys]`` so callers can cycle the same way agent
-        cycling works.
-        """
-        if self._active is None or not self._active.definition.tool_groups:
-            return [None]
-        return [None, *self._active.definition.tool_groups.keys()]
-
-    @property
-    def active_tool_group(self) -> str | None:
-        """The currently selected ``active_tool_group`` for the active agent."""
-        if self._active is None:
-            return None
-        return self._active.definition.active_tool_group
-
     def set_on_change(self, callback) -> None:
         """Register a callable fired with the new active agent (or None)."""
         self._on_change.append(callback)
@@ -110,40 +92,6 @@ class AgentRegistry:
             return False
         self.set_active(target.name)
         return True
-
-    def cycle(self) -> LoadedAgent | None:
-        """Cycle through ``[None, *names]`` alphabetically and return the new active."""
-        cycle = [None, *(self.by_name(n) for n in self.names)]
-        if not self.agents:
-            return None
-        try:
-            idx = cycle.index(self._active)
-        except ValueError:
-            idx = -1
-        new = cycle[(idx + 1) % len(cycle)]
-        self._active = new
-        for cb in self._on_change:
-            with contextlib.suppress(Exception):
-                cb(new)
-        return new
-
-    def cycle_tool_group(self) -> str | None:
-        """Cycle through ``tool_group_cycle`` for the active agent."""
-        cycle = self.tool_group_cycle
-        if not cycle:
-            return None
-        current = self.active_tool_group
-        try:
-            idx = cycle.index(current)
-        except ValueError:
-            idx = -1
-        new_key = cycle[(idx + 1) % len(cycle)]
-        if self._active is not None:
-            self._active.definition.active_tool_group = new_key
-            for cb in self._on_change:
-                with contextlib.suppress(Exception):
-                    cb(self._active)
-        return new_key
 
     def describe(self) -> list[dict]:
         """For ``/agent list`` and headless ``--list-agents``."""

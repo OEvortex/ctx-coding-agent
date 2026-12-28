@@ -1,10 +1,10 @@
 """Provider-agnostic single-turn execution engine.
 
 A thin, transport-free function that runs one LLM turn and yields its events.
-The product/transport loop in :mod:`ctx.loop` owns sessions, UI events,
+The product/transport loop in :mod:`ctx.agent.loop` owns sessions, UI events,
 and persistence; this module owns only the turn itself.
 
-Today this delegates to :func:`ctx.turn.run_single_turn` so behavior is
+Today this delegates to :func:`ctx.agent.turn.run_single_turn` so behavior is
 unchanged. Later phases (stop-condition recovery, mid-turn injection,
 checkpoint/resume, context governance) extend *this* function without touching
 the TUI/headless/sdk callers of the loop.

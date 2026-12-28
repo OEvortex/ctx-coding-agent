@@ -203,11 +203,7 @@ def _install_dir(
         target.symlink_to(source, target_is_directory=True)
     except OSError:
         shutil.copytree(source, target)
-    discovery = _record_names(parsed, root, installed_path=target, profile=profile, store=store)
-    names = tuple(plugin.name for plugin in discovery.plugins if _under(plugin.path, target))
-    if not names:
-        return InstallResult(False, message=f"{source} holds no plugin discovery found")
-    return InstallResult(True, names=names, message=f"installed {', '.join(names)}")
+    return _finish_install(parsed, root, target, label=str(source), profile=profile, store=store)
 
 
 def _install_git(
@@ -232,10 +228,22 @@ def _install_git(
         if target.exists():
             shutil.rmtree(target, ignore_errors=True)
         return InstallResult(False, message=(result.stderr or result.stdout).strip())
+    return _finish_install(parsed, root, target, label=parsed.value, profile=profile, store=store)
+
+
+def _finish_install(
+    parsed: SourceSpec,
+    root: Path,
+    target: Path,
+    *,
+    label: str,
+    profile: str | None,
+    store: PluginStore | None,
+) -> InstallResult:
     discovery = _record_names(parsed, root, installed_path=target, profile=profile, store=store)
     names = tuple(plugin.name for plugin in discovery.plugins if _under(plugin.path, target))
     if not names:
-        return InstallResult(False, message=f"{parsed.value} holds no plugin discovery found")
+        return InstallResult(False, message=f"{label} holds no plugin discovery found")
     return InstallResult(True, names=names, message=f"installed {', '.join(names)}")
 
 

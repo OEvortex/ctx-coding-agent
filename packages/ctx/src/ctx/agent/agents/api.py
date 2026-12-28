@@ -65,24 +65,17 @@ class LoadedAgent:
         name = self.definition.output_type
         if not name or not isinstance(name, str):
             return None
+        import importlib
+
         from pydantic import BaseModel
 
-        target: Any = sys.modules.get(__name__)
-        for part in name.split("."):
-            target = getattr(target, part, None)
-            if target is None:
-                break
-        if not (isinstance(target, type) and issubclass(target, BaseModel)):
-            # Not defined in this module: resolve as a dotted import path.
-            import importlib
-
-            module_name, _, attr = name.rpartition(".")
-            if not module_name:
-                return None
-            try:
-                target = getattr(importlib.import_module(module_name), attr)
-            except Exception:  # noqa: BLE001
-                return None
+        module_name, _, attr = name.rpartition(".")
+        if not module_name:
+            return None
+        try:
+            target: Any = getattr(importlib.import_module(module_name), attr)
+        except Exception:  # noqa: BLE001
+            return None
         if isinstance(target, type) and issubclass(target, BaseModel):
             return target.model_json_schema()
         return None

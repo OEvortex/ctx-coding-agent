@@ -82,8 +82,3 @@ def _write_cache(catalog: CachedCatalog) -> None:
         from ctx.ai.models import invalidate_all_models_cache
 
         invalidate_all_models_cache()
-
-
-# =================================================================================================
-# Fetching
-# =================================================================================================

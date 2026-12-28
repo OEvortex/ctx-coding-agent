@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ctx.agent.agents.api import AgentAPI, LoadedAgent
-from ctx.agent.agents.discovery import find_agent_paths
+from ctx.agent.agents.discovery import agent_stem, find_agent_paths
 from ctx.agent.agents.schema import AgentDef
 from ctx.agent.tools.base import BaseTool
 from ctx.core.paths import get_config_dir
@@ -23,21 +23,9 @@ from ctx.core.paths import get_config_dir
 log = logging.getLogger("agent.agents")
 
 
-def _expected_stem(path: Path) -> str:
-    """The agent name the file/package is expected to declare.
-
-    For a single-file ``foo.py`` the stem is ``foo``; for a package
-    ``foo/__init__.py`` the directory name is ``foo``.
-    """
-    if path.is_dir() or path.name == "__init__.py":
-        return path.parent.name if path.name == "__init__.py" else path.name
-    return path.stem
-
-
 def _wrap_callable_as_tool(fn: Callable[..., Any], fallback_name: str) -> BaseTool:
     """Use the SDK ``@tool`` machinery to wrap a plain callable."""
     from ctx.agent.sdk.tools import tool as sdk_tool
-    from ctx.agent.tools.base import BaseTool
 
     raw = sdk_tool(fn, name=getattr(fn, "__name__", None) or fallback_name)
     assert isinstance(raw, BaseTool)
@@ -55,8 +43,6 @@ def _coerce_raw_tools(raw: list[Any] | None) -> dict[str, BaseTool]:
       a manager-pattern tool.
     * Anything else raises :class:`AgentLoadError`.
     """
-    from ctx.agent.tools.base import BaseTool
-
     if not raw:
         return {}
     out: dict[str, BaseTool] = {}
@@ -89,7 +75,7 @@ def load_agent(path: Path, *, cwd: str, config_dir: Path, on_event: Any = None) 
     the active event bus. If ``on_event`` is None, handlers are kept on
     the :class:`LoadedAgent` and must be wired later by the caller.
     """
-    expected = _expected_stem(path)
+    expected = agent_stem(path)
 
     module_name = f"ctx_agent_{abs(hash(path.as_posix()))}"
     spec = importlib.util.spec_from_file_location(module_name, str(path))

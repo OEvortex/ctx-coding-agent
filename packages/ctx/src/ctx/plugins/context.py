@@ -254,11 +254,7 @@ class Context:
         return self.require("telemetry")
 
 
-class _Missing:
-    __slots__ = ()
-
-
-_MISSING = _Missing()
+_MISSING = object()
 
 
 __all__ = ["STANDARD_KEYS", "Context"]

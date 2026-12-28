@@ -1,7 +1,6 @@
 """DeepAI Code (deepai.org) provider — standalone wire-protocol client.
 
-Mirrors the installed ``deepai-code`` 0.3.61 CLI and the Go reference gateway
-in ``~/DeepAICode2API/internal/deepai``. It talks plain HTTPS to the upstream:
+Mirrors the installed ``deepai-code`` 0.3.61 CLI. It talks plain HTTPS to the upstream:
 
 - API origin is ``https://api2.deepai.org`` by default (``T3CODE_DEEPAI_API2=false``
   selects ``https://api.deepai.org``); browser sign-in pages stay pinned to

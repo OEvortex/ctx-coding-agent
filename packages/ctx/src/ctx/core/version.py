@@ -44,8 +44,3 @@ else:
         VERSION = version(PACKAGE_NAME)
     except PackageNotFoundError:
         VERSION = _FALLBACK_VERSION
-
-
-def format_version() -> str:
-    """Human-friendly version label for display (e.g. ``v0.2.3`` / ``v-editable``)."""
-    return "v-editable" if VERSION == "editable" else f"v{VERSION}"

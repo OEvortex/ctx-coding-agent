@@ -169,7 +169,7 @@ if TYPE_CHECKING:
 # than at ``import ctx.sdk`` time — same trick ``ctx`` and ``ctx.ai`` use.
 # ---------------------------------------------------------------------------
 
-_LAZY_SOURCES = ("ctx.ai",)
+_LAZY_SOURCES = ("ctx.ai", "ctx.code.headless")
 
 
 def __getattr__(name: str) -> Any:
@@ -178,7 +178,7 @@ def __getattr__(name: str) -> Any:
             module = importlib.import_module(module_name)
         except ModuleNotFoundError as exc:
             # ``ctx.code`` ships in ctx-agent; skip it when absent.
-            if exc.name != module_name:
+            if not (module_name == exc.name or module_name.startswith(f"{exc.name}.")):
                 raise
             continue
         if (value := getattr(module, name, None)) is not None:

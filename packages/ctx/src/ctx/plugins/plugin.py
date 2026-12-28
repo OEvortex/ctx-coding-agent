@@ -97,29 +97,20 @@ def as_plugin(obj: Any) -> Plugin:
     if isinstance(obj, type) and issubclass(obj, Service):
         return as_plugin(obj())
     apply = getattr(obj, "apply", None)
-    if apply is not None:
-        name = getattr(obj, "name", None) or getattr(obj, "__name__", None) or "plugin"
-        inject = getattr(obj, "inject", ()) or ()
-        config = getattr(obj, "Config", None) or getattr(obj, "config", None)
-        return Plugin(
-            name=str(name),
-            apply=apply,
-            inject=tuple(inject),
-            config=config,
-            required=bool(getattr(obj, "required", False)),
-        )
-    if callable(obj):
-        name = getattr(obj, "__name__", "plugin")
-        inject = getattr(obj, "inject", ()) or ()
-        config = getattr(obj, "Config", None) or getattr(obj, "config", None)
-        return Plugin(
-            name=str(name),
-            apply=obj,
-            inject=tuple(inject),
-            config=config,
-            required=bool(getattr(obj, "required", False)),
-        )
-    raise TypeError(f"{obj!r} is not a plugin: it has no apply and is not callable")
+    if apply is None:
+        if not callable(obj):
+            raise TypeError(f"{obj!r} is not a plugin: it has no apply and is not callable")
+        apply = obj
+    name = getattr(obj, "name", None) or getattr(obj, "__name__", None) or "plugin"
+    inject = getattr(obj, "inject", ()) or ()
+    config = getattr(obj, "Config", None) or getattr(obj, "config", None)
+    return Plugin(
+        name=str(name),
+        apply=apply,
+        inject=tuple(inject),
+        config=config,
+        required=bool(getattr(obj, "required", False)),
+    )
 
 
 def apply_plugin(spec: Plugin, ctx: Any, config: Any) -> Any:

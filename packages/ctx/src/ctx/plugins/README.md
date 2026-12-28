@@ -2,8 +2,7 @@
 
 The plugin kernel: one composition is a list of addressable plugin rows.
 
-Read [../docs/plugins.md](../../docs/plugins.md) for the full contract. This page
-covers the public surface of the package itself.
+This page covers the public surface of the package itself.
 
 ## Layout
 
@@ -18,8 +17,7 @@ covers the public surface of the package itself.
 | `profile.py` | Profiles, bundles, `load_profile`, `dump_config` |
 | `bootstrap.py` | `boot`, `active_host`, `active_context`, `reset` — the running composition |
 | `install.py` | The `ctx plugin install` gate: compatibility check, exact-pair exemptions |
-| `bus.py` | `EventBus` — the bus-shaped view of the composition's `EventHub` the agent loop emits through |
-| `tui.py` | `TUIChannel` + `install`/`uninstall` — the TUI as a `ctx.ui` provider |
+| `bus.py` | `ExtensionBus` — the bus-shaped view of the composition's `EventHub` the agent loop emits through |
 | `services.py` | The typed façades: `ToolService`, `LLMService`, `SessionService`, … |
 | `builtins/` | CTX's own subsystems as rows: `services/` provide `ctx.<key>`, `tools/` register one tool each |
 | `errors.py` | `PluginError` and its subclasses |
@@ -101,8 +99,7 @@ Nothing here imports `ctx.code`. `context.py`, `events.py`, `plugin.py`,
 `services.py`, `profile.py`, and `builtins/` reach upward deliberately.
 
 There is no extension system: everything that wants to add a tool, a command,
-an event handler, or a service is a plugin row in a profile. See
-[docs/plugins.md](../../docs/plugins.md).
+an event handler, or a service is a plugin row in a profile.
 
 ## The agent loop as stages
 

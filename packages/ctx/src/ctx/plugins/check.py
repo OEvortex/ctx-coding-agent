@@ -12,9 +12,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ctx.core.version import VERSION
-from ctx.plugins.discover import _module_name, _plugin_from_module, import_entry
+from ctx.plugins.discover import _module_name, import_entry
 from ctx.plugins.install import _satisfies
-from ctx.plugins.manifest import ManifestError, read_manifest
+from ctx.plugins.loader import plugin_from_module
+from ctx.plugins.manifest import PLUGIN_MANIFEST, ManifestError, read_manifest
 
 
 @dataclass(frozen=True)
@@ -37,7 +38,7 @@ def check_plugin(folder: Path | str) -> list[CheckFinding]:
     try:
         manifest = read_manifest(directory)
     except ManifestError as exc:
-        findings.append(CheckFinding("error", directory / "ctx.plugin.json", str(exc)))
+        findings.append(CheckFinding("error", directory / PLUGIN_MANIFEST, str(exc)))
         manifest = None
 
     if manifest is None:
@@ -65,22 +66,18 @@ def check_plugin(folder: Path | str) -> list[CheckFinding]:
             findings.append(
                 CheckFinding(
                     "warning",
-                    directory / "ctx.plugin.json",
+                    directory / PLUGIN_MANIFEST,
                     f"manifest name {manifest.name!r} differs from the folder "
                     f"name {directory.name!r}",
                 )
             )
         if not manifest.description:
-            findings.append(
-                CheckFinding("warning", directory / "ctx.plugin.json", "no description")
-            )
+            findings.append(CheckFinding("warning", directory / PLUGIN_MANIFEST, "no description"))
 
     if requires is not None and not _satisfies(VERSION, requires):
         findings.append(
             CheckFinding(
-                "error",
-                directory / "ctx.plugin.json",
-                f"requires ctx {requires}, running {VERSION}",
+                "error", directory / PLUGIN_MANIFEST, f"requires ctx {requires}, running {VERSION}"
             )
         )
 
@@ -90,7 +87,7 @@ def check_plugin(folder: Path | str) -> list[CheckFinding]:
 
     try:
         module = import_entry(entry_path, _module_name(name))
-        spec = _plugin_from_module(module, name)
+        spec = plugin_from_module(module, name)
         if not spec.name:
             findings.append(CheckFinding("warning", entry_path, "plugin has no name"))
     except Exception as exc:  # noqa: BLE001 - reporting is the point

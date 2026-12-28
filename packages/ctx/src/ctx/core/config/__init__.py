@@ -65,7 +65,6 @@ from .schema import (  # noqa: F401 (re-exports)
 )
 
 log = logging.getLogger("ai.config")
-_config_warnings: list[str] = []
 _config_var: ContextVar[Config | None] = ContextVar("ctx_config", default=None)
 
 
@@ -251,17 +250,6 @@ def set_model_provider_filter(provider: str) -> Config:
         cleaned = ""
 
     return _update_config_value(cleaned, "ui", "model_provider_filter")
-
-
-def config_dump() -> dict[str, Any]:
-    """The raw persisted config as a plain dict (for ``ctx config list``)."""
-    return _read_config_data(_ensure_config_file())
-
-
-def reset_config() -> None:
-    """Reset config to uninitialized state (next get_config() will reload from file)."""
-    _config_var.set(None)
-    _config_warnings.clear()
 
 
 def set_last_selected(

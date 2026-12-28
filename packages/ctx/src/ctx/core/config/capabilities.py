@@ -25,8 +25,3 @@ def get_config_dir() -> Path:
 
 
 AVAILABLE_BINARIES = _detect_available_binaries()
-
-
-def update_available_binaries() -> None:
-    AVAILABLE_BINARIES.clear()
-    AVAILABLE_BINARIES.update(_detect_available_binaries())

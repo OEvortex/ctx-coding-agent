@@ -94,7 +94,7 @@ class PluginManager:
     def enabled(self) -> list[DiscoveredPlugin]:
         return self.discovery().plugins
 
-    def rows(self, *, isolate: bool = True) -> list[tuple[Row, Plugin]]:
+    def rows(self) -> list[tuple[Row, Plugin]]:
         """Discover, load, and turn enabled plugins into host rows."""
         rows: list[tuple[Row, Plugin]] = []
         for plugin in self.discovery().plugins:

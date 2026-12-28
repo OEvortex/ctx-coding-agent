@@ -1,1 +1,1 @@
-"""Git and GitHub integration: branch metadata, the ``gh`` CLI wrapper, and GitHub App auth."""
+"""Git and GitHub integration: commit attribution, GitHub App auth, and workspace snapshots."""

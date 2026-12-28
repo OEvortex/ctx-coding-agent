@@ -30,7 +30,6 @@ from .entries import (
     SUBAGENT_USAGE_CUSTOM_TYPE,
     CompactionEntry,
     CustomMessageEntry,
-    HarnessStateEntry,
     LeafEntry,
     MessageEntry,
     ModelChangeEntry,
@@ -54,22 +53,6 @@ def _now_iso() -> str:
 
 def _entry_from_data(data: dict[str, Any]) -> SessionEntry | None:
     """Build one entry from its stored JSON, or ``None`` for unknown types."""
-    if not ENTRY_TYPES:
-        ENTRY_TYPES.update(
-            {
-                "message": MessageEntry,
-                "thinking_level_change": ThinkingLevelChangeEntry,
-                "model_change": ModelChangeEntry,
-                "compaction": CompactionEntry,
-                "custom_message": CustomMessageEntry,
-                "harness_state": HarnessStateEntry,
-                "session_info": SessionInfoEntry,
-                "leaf": LeafEntry,
-                "snapshot": SnapshotEntry,
-                "revert": RevertEntry,
-                "runtime_checkpoint": RuntimeCheckpointEntry,
-            }
-        )
     model = ENTRY_TYPES.get(str(data.get("type")))
     if model is None:
         return None
@@ -147,14 +130,10 @@ class SessionMessageCounts:
     tool_calls: int = 0
     tool_results: int = 0
 
-    @property
-    def total_messages(self) -> int:
-        return self.user_messages + self.assistant_messages
-
 
 class Session:
     """
-    Manages conversation persistence as append-only JSONL.
+    Manages conversation persistence in the shared database (append-only entries).
 
     Usage:
         # Create new session with initial model/thinking level
@@ -1217,21 +1196,6 @@ class Session:
             return f"/{skill_name}"
 
         return f"/{skill_name} {query}"
-
-    @classmethod
-    def build_session_info(cls, path: Path) -> SessionInfo | None:
-        """One session's summary, straight from the row the picker sorts by."""
-        row = store.session_meta(str(path))
-        if row is None:
-            if not Path(path).exists():
-                return None
-            from ._legacy import import_session_file
-
-            import_session_file(Path(path))
-            row = store.session_meta(str(path))
-        from ._legacy import _info_from_row
-
-        return _info_from_row(row) if row else None
 
     @classmethod
     def in_memory(

@@ -7,7 +7,7 @@ Mirrors the OpenAI Agents SDK shape but uses Ctx's existing Pydantic
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from ctx.agent.sdk.approvals import ToolApprovalItem
@@ -140,6 +140,3 @@ RunItem = (
     | ReasoningItem
     | ToolApprovalItem
 )
-
-
-_field = field  # re-exported for type-checkers

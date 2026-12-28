@@ -44,7 +44,7 @@ def hook_files(cwd: str, extra_dirs: list[str] | None = None) -> list[Path]:
     return [root / HOOK_FILENAME for root in roots if (root / HOOK_FILENAME).is_file()]
 
 
-def _run_command(command: str, cwd: str, event: str, payload: dict[str, Any]) -> None:
+def _run_command(command: str, cwd: str, event: str) -> None:
     tokens = shlex.split(command)
     if not tokens:
         return
@@ -99,17 +99,17 @@ def apply(ctx, config: Config):
             if event not in ec.ALL_EVENTS:
                 log.warning("hook file %s: unknown event %r", path, event)
                 continue
-            _register_one(ctx, event, entry, cwd, path)
+            _register_one(ctx, event, entry, cwd)
             loaded += 1
     log.debug("loaded %d hooks from %s", loaded, cwd)
 
 
-def _register_one(ctx: Any, event: str, entry: dict[str, Any], cwd: str, path: Path) -> None:
+def _register_one(ctx: Any, event: str, entry: dict[str, Any], cwd: str) -> None:
     command = entry.get("command")
     if command:
 
         def handler(_event: str, _payload: Any, *, _command: str = command) -> Any:
-            _run_command(_command, cwd, event, {})
+            _run_command(_command, cwd, event)
             return None
 
         ctx.on(event, handler)
@@ -131,7 +131,7 @@ def _register_one(ctx: Any, event: str, entry: dict[str, Any], cwd: str, path: P
     prompt = entry.get("prompt")
     if prompt:
 
-        def handler(_event: str, payload: Any, *, _prompt: str = prompt) -> Any:
+        def handler(_event: str, _payload: Any, *, _prompt: str = prompt) -> Any:
             ui = ctx.get("ui")
             if ui is not None:
                 ui.notify(_prompt)

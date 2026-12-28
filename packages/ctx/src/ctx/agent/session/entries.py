@@ -8,11 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import (
-    BaseModel,
-    field_validator,  # noqa: F401
-)
-from pydantic import Field as _Field  # noqa: F401  (kept for entry fields below)
+from pydantic import BaseModel
 
 from ctx.protocol.types import Message
 
@@ -208,4 +204,16 @@ class SessionTokenTotals:
         )
 
 
-ENTRY_TYPES: dict[str, type[SessionEntry]] = {}
+ENTRY_TYPES: dict[str, type[SessionEntry]] = {
+    "message": MessageEntry,
+    "thinking_level_change": ThinkingLevelChangeEntry,
+    "model_change": ModelChangeEntry,
+    "compaction": CompactionEntry,
+    "custom_message": CustomMessageEntry,
+    "harness_state": HarnessStateEntry,
+    "session_info": SessionInfoEntry,
+    "leaf": LeafEntry,
+    "snapshot": SnapshotEntry,
+    "revert": RevertEntry,
+    "runtime_checkpoint": RuntimeCheckpointEntry,
+}

@@ -220,30 +220,27 @@ class ModelFetchService:
 class SessionService:
     """``ctx.sessions`` — the durable session log."""
 
-    def generate_id(self) -> str:
+    @staticmethod
+    def _session() -> Any:
         from ctx.agent.session import Session
 
-        return Session.generate_id()
+        return Session
+
+    def generate_id(self) -> str:
+        return self._session().generate_id()
 
     def dir(self, cwd: str) -> Any:
-        from ctx.agent.session import Session
-
-        return Session.get_sessions_dir(cwd)
+        return self._session().get_sessions_dir(cwd)
 
     def create(self, cwd: str, **kwargs: Any) -> Any:
-        from ctx.agent.session import Session
-
-        return Session(session_id=Session.generate_id(), cwd=cwd, **kwargs)
+        session = self._session()
+        return session(session_id=session.generate_id(), cwd=cwd, **kwargs)
 
     def load(self, path: str) -> Any:
-        from ctx.agent.session import Session
-
-        return Session.load(path)
+        return self._session().load(path)
 
     def list(self, cwd: str) -> builtins.list[Any]:
-        from ctx.agent.session import Session
-
-        return Session.list(cwd)
+        return self._session().list(cwd)
 
 
 # --------------------------------------------------------------------------
@@ -478,9 +475,10 @@ class ProjectionService:
         if key not in self._states:
             self._states[key] = unit.init()
         state = self._states[key]
-        for event in list(events)[len(cursor) :]:
+        pending = list(events)[len(cursor) :]
+        for event in pending:
             state = unit.apply(state, event)
-        cursor.extend(list(events)[len(cursor) :])
+        cursor.extend(pending)
         self._states[key] = state
         return state
 

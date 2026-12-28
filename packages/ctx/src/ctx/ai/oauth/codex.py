@@ -76,8 +76,6 @@ def _decode_jwt_payload(token: str) -> dict[str, Any] | None:
         if len(parts) != 3:
             return None
         payload = parts[1]
-        if payload is None:
-            return None
         padded = payload + "=" * (-len(payload) % 4)
         decoded = base64.urlsafe_b64decode(padded.encode()).decode()
         return json.loads(decoded)
@@ -475,7 +473,6 @@ async def _poll_device_token(device_auth_id: str, user_code: str, interval: int)
 async def login_with_device_code(
     on_user_code: Any | None = None, originator: str | None = None
 ) -> CodexCredentials:
-    originator = originator or os.getenv("CODEX_INTERNAL_ORIGINATOR_OVERRIDE", _DEFAULT_ORIGINATOR)
     device = await _request_device_code()
     verification_url = "https://auth.openai.com/codex/device"
     user_code = device.get("user_code") or device.get("usercode", "")

@@ -38,22 +38,6 @@ class DispatchMode(StrEnum):
     BAIL = "bail"
 
 
-class _Disposer:
-    """A callable teardown that also carries the registration it removes."""
-
-    __slots__ = ("fn", "label")
-
-    def __init__(self, fn: Callable[[], Any], label: str = "") -> None:
-        self.fn = fn
-        self.label = label
-
-    def __call__(self) -> Any:
-        return self.fn()
-
-    def __repr__(self) -> str:  # pragma: no cover - diagnostics only
-        return f"<disposer {self.label}>"
-
-
 _CO_VARKEYWORDS = 0x08
 
 
@@ -240,4 +224,4 @@ class EventHub:
         return await chain(0, args, kwargs)
 
 
-__all__ = ["DispatchMode", "EventHub", "Handler", "_Disposer"]
+__all__ = ["DispatchMode", "EventHub", "Handler"]
