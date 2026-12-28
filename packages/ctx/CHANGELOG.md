@@ -94,6 +94,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   override wins), and a check-in only takes a thread hop when it is actually
   due; the call proof runs inline since it is pure hashing.
 
+- **Dynamic model catalogs are memoized** — `ctx.ai.dynamic_models.cache`
+  caches the parsed provider catalog (and negative lookups) instead of decoding
+  the sqlite payload on every model lookup, keyed on the store reader, and
+  invalidates on write; `clear_catalog_cache()` drops it for tests or
+  out-of-band writes. `prepare_for_run` for a model outside the static catalog
+  dropped from ~155 ms to under 1 ms per call.
+
 ### Removed
 
 - **Unreferenced git and harness helpers** — `ctx.git.gh_cli` (the unused `gh pr list`
