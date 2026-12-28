@@ -598,6 +598,7 @@ _PLAIN_GRAMMAR = Grammar(
 )
 
 
+@lru_cache(maxsize=16384)
 def _block_state(line: str, grammar: Grammar | None, state: int = _BLOCK_NONE) -> int:
     """The block state ``line`` ends in, given the one it started in.
 
@@ -605,7 +606,13 @@ def _block_state(line: str, grammar: Grammar | None, state: int = _BLOCK_NONE) -
     triple-quoted string. Both are scanned quote- and comment-aware so a
     ``/*`` inside a string, or a triple quote inside a comment, does not open
     a block that never closes.
+
+    Memoized per (line, grammar, starting state): a panel asks for the state
+    after every line on every frame, and a line with no block opener in it
+    never changes the state it started in.
     """
+    if state == _BLOCK_NONE and "/*" not in line and '"""' not in line and "'''" not in line:
+        return _BLOCK_NONE
     comments = grammar.line_comments if grammar is not None else _COMMENT_PREFIXES
     source = line
     i = 0

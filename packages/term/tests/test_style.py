@@ -172,6 +172,107 @@ def test_apply_style_aligns_text_a_widget_already_padded():
     assert ansi.width(right) == 10
 
 
+def test_style_resolves_a_frame_in_one_map_build(monkeypatch):
+    """A frame asks for every widget's style; the map is built once, not per widget."""
+    from ctx.term import style as style_mod
+
+    class Leaf(Widget):
+        pass
+
+    class Many(Screen):
+        def compose(self):
+            self.leaves = [Leaf(id=f"leaf{index}", classes="on") for index in range(40)]
+            return self.leaves
+
+    class ManyApp(App):
+        CSS = ".on { color: #ff0000; }"
+
+    root = Many()
+    app = ManyApp(root)
+    builds = 0
+    real = style_mod._node_map
+
+    def counting(node):
+        nonlocal builds
+        builds += 1
+        return real(node)
+
+    monkeypatch.setattr(style_mod, "_node_map", counting)
+    assert [leaf.computed_style(width=80).fg for leaf in root.leaves] == ["#ff0000"] * 40
+    assert builds == 1
+
+    # A repaint that changed a class must see the new style from a fresh map.
+    root.leaves[0].add_class("hot")
+    assert builds == 1  # not resolved yet
+    root.leaves[0].computed_style(width=80)
+    assert builds == 2
+    assert app.stylesheet._styles  # the cache was repopulated for the new revision
+
+
+def test_style_cache_tracks_focus_and_class_changes():
+    class Leaf(Widget):
+        can_focus = True
+
+    class Row(Screen):
+        def compose(self):
+            self.leaf = Leaf(id="leaf", classes="on")
+            return [self.leaf]
+
+    class FocusApp(App):
+        CSS = ".on { color: #ff0000; } .on:focus { color: #00ff00; } .on.hot { background: #000; }"
+
+    root = Row()
+    app = FocusApp(root)
+    leaf = root.leaf
+    assert leaf.computed_style(width=40).fg == "#ff0000"
+    assert app.focus(leaf)
+    assert leaf.computed_style(width=40).fg == "#00ff00"
+    leaf.blur()
+    assert leaf.computed_style(width=40).fg == "#ff0000"
+    leaf.add_class("hot")
+    assert leaf.computed_style(width=40).bg == "#000"
+    leaf.remove_class("hot")
+    assert leaf.computed_style(width=40).bg == ""
+
+
+def test_cached_style_matches_uncached_resolution():
+    class Leaf(Widget):
+        pass
+
+    class Wrapper(Leaf):
+        pass
+
+    class Nest(Screen):
+        pass
+
+    def build() -> Nest:
+        root = Nest()
+        first = Leaf(id="first", classes="on")
+        wrapper = Wrapper(id="wrapper", classes="on")
+        inner = Leaf(id="inner", classes="on")
+        wrapper.children = [inner]
+        inner.parent = wrapper
+        root.children = [first, wrapper]
+        first.parent = wrapper.parent = root
+        return root
+
+    css = "Screen { color: #010203; } .on { color: #ff0000; } #wrapper { padding: 1 2; }"
+
+    class NestApp(App):
+        CSS = css
+
+    app = NestApp(Screen())
+    attached = build()
+    for widget in attached.walk():
+        widget.app = app
+    cached = [widget.computed_style(width=60) for widget in attached.walk()]
+
+    plain = Stylesheet(css, cols=60)
+    detached = build()
+    uncached = [plain.style_for(widget, width=60) for widget in detached.walk()]
+    assert cached == uncached
+
+
 def test_theme_variables_refresh_when_the_theme_changes(monkeypatch):
     from dataclasses import replace
 

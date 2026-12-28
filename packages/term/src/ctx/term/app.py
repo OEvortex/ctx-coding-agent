@@ -78,6 +78,10 @@ class App:
         self._notifications: list[Notification] = []
         self.painter = Painter()
         self.dirty = True
+        #: Bumped whenever a repaint may carry a new computed style, so the
+        #: stylesheet can keep its widget map across a frame that retints
+        #: every node (focus, classes, disabled state, screen stack).
+        self._style_revision = 0
         self.stylesheet = Stylesheet(self.CSS)
         self._screens.append(screen or Screen())
         self._screens[0]._mount(self, None)
@@ -160,6 +164,7 @@ class App:
 
     def refresh(self, *, layout: bool = False) -> None:
         self.dirty = True
+        self._style_revision += 1
 
     def notify(self, message: str, *, title: str = "", severity: str = "info") -> Notification:
         notification = Notification(message, title=title, severity=severity)
@@ -363,12 +368,31 @@ class App:
                         term.write(self.painter.paint(rows, cols))
                 if term.eof:
                     break
-                time.sleep(0.02)
+                self._idle_wait(term)
             return 0
         except KeyboardInterrupt:
             return 0
         finally:
             self.on_unmount()
+
+    def _idle_wait(self, term: Any) -> None:
+        """Wait for input or the next timer, for at most one 20 ms tick.
+
+        The loop used to sleep a flat 20 ms, so a keystroke that landed just
+        after the read waited out the rest of the tick. A terminal that can
+        wait on its descriptor wakes on the key itself; the timeout still
+        bounds how long a resize can go unnoticed.
+        """
+        timeout = 0.02
+        now = self._clock()
+        for timer in self._timers:
+            if timer.active:
+                timeout = min(timeout, max(0.0, timer._next - now))
+        waiter = getattr(term, "_wait_readable", None)
+        if callable(waiter):
+            waiter(timeout)
+        else:
+            time.sleep(timeout)
 
     def _notify_resize(self, cols: int, rows: int) -> None:
         message = Resize(cols, rows)

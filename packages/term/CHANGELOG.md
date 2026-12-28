@@ -203,6 +203,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   style) instead of rebuilding them per node; `chrome.Log.rows`,
   `viewport.visible` and selection painting, and `table` got the same
   treatment.
+- **Faster stylesheet, paint and composer paths** — `Stylesheet.style_for`
+  reuses its node map across a frame that retints every node (200-widget frame
+  651 ms → 22 ms); `App` parks on the terminal descriptor for its idle tick
+  instead of a flat 20 ms sleep (input latency ~20 ms → ~0); markdown inline
+  parsing resumes from the last settled position for a growing paragraph; the
+  code-fence highlighter memoizes its per-line block state;
+  `ansi.width_upto` stops measuring a row once it overflows and `canvas._fit`
+  uses it; and `composer.render` wraps the prompt once per frame instead of
+  three times.
 
 ### Fixed
 - **Terminal helpers survive non-fd streams and bad environments** —

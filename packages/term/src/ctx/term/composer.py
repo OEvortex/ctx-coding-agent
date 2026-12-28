@@ -97,15 +97,31 @@ def wrap(text: str, cols: int, *, indent: int = INDENT) -> list[tuple[int, int]]
     return rows
 
 
-def caret(text: str, cursor: int, cols: int, *, indent: int = INDENT) -> tuple[int, int]:
-    """``(visual row index, terminal column 0-based)`` of the caret."""
-    rows = wrap(text, cols, indent=indent)
+def _caret_in(rows: list[tuple[int, int]], text: str, cursor: int, indent: int) -> tuple[int, int]:
+    """``caret`` from rows already wrapped."""
     for index, (start, end) in enumerate(rows):
         if cursor <= end:
             prefix = text[start:cursor]
             return index, indent + ansi.width(prefix)
     last_start = rows[-1][0]
     return len(rows) - 1, indent + ansi.width(text[last_start:cursor])
+
+
+def _window_in(
+    rows: list[tuple[int, int]], text: str, cursor: int, max_rows: int, indent: int
+) -> tuple[int, int, int]:
+    """``window`` from rows already wrapped."""
+    caret_row, _ = _caret_in(rows, text, cursor, indent)
+    visible = max(1, max_rows)
+    total = len(rows)
+    if total <= visible:
+        return total, caret_row, 0
+    return total, caret_row, max(0, min(caret_row - visible + 1, total - visible))
+
+
+def caret(text: str, cursor: int, cols: int, *, indent: int = INDENT) -> tuple[int, int]:
+    """``(visual row index, terminal column 0-based)`` of the caret."""
+    return _caret_in(wrap(text, cols, indent=indent), text, cursor, indent)
 
 
 def window(
@@ -116,13 +132,7 @@ def window(
     A composer can hold more lines than it shows, so paging inside it needs the
     same numbers the drawing code uses.
     """
-    rows = wrap(text, cols, indent=indent)
-    caret_row, _ = caret(text, cursor, cols, indent=indent)
-    visible = max(1, max_rows)
-    total = len(rows)
-    if total <= visible:
-        return total, caret_row, 0
-    return total, caret_row, max(0, min(caret_row - visible + 1, total - visible))
+    return _window_in(wrap(text, cols, indent=indent), text, cursor, max_rows, indent)
 
 
 def clamp(text: str, cols: int, max_rows: int, scroll: int, *, indent: int = INDENT) -> int:
@@ -163,6 +173,7 @@ def render(
     continuation: str = CONTINUATION,
     indent: int = INDENT,
     scrollbar: bool = False,
+    rows: list[tuple[int, int]] | None = None,
 ) -> tuple[list[str], int, int]:
     """Styled composer rows plus the caret's ``(row, column)`` inside them.
 
@@ -174,13 +185,16 @@ def render(
     if secret:
         # A pasted secret must not echo; the caret still sits after the mask.
         text = "•" * len(text)
+    # One wrap per frame: the visible rows, the caret and the scroll window
+    # all read from the same layout.
+    if rows is None:
+        rows = wrap(text, cols, indent=indent)
     visible = max(1, max_rows)
-    total, cur_row, follow = window(text, cursor, cols, max_rows, indent=indent)
-    _, cur_col = caret(text, cursor, cols, indent=indent)
+    total, cur_row, follow = _window_in(rows, text, cursor, max_rows, indent)
+    _, cur_col = _caret_in(rows, text, cursor, indent)
     first = follow
     if scroll is not None and total > visible:
         first = max(0, min(scroll, total - visible))
-    rows = wrap(text, cols, indent=indent)
     visible_rows = rows[first : first + visible]
     out: list[str] = []
     for index, (start, end) in enumerate(visible_rows):
@@ -452,24 +466,23 @@ class Composer:
         """
         self._view = (cols, max_rows, indent)
         layout = "•" * len(self.text) if secret else self.text
-        _, _, follow = window(layout, self.cursor, cols, max_rows, indent=indent)
-        first = (
-            clamp(layout, cols, max_rows, self.scroll, indent=indent)
-            if self._scroll_pinned
-            else follow
-        )
+        rows = wrap(layout, cols, indent=indent)
+        if self._scroll_pinned:
+            first = max(0, min(int(self.scroll), max(0, len(rows) - max(1, max_rows))))
+        else:
+            first = _window_in(rows, layout, self.cursor, max_rows, indent)[2]
         self._store_scroll(first, pinned=self._scroll_pinned)
         out, caret_row, caret_col = render(
-            self.text,
+            layout,
             self.cursor,
             cols,
             max_rows,
-            secret=secret,
             scroll=first,
             prompt=prompt,
             continuation=continuation,
             indent=indent,
             scrollbar=scrollbar,
+            rows=rows,
         )
         return out, caret_row, caret_col
 

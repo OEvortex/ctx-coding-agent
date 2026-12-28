@@ -484,6 +484,43 @@ def width(text: str) -> int:
     return total
 
 
+def width_upto(text: str, limit: int) -> int:
+    """``width(text)`` when it is at most *limit*, else ``limit + 1``.
+
+    A painter clipping an over-wide row only needs to know that it does not
+    fit: measuring the whole row first made a 50 000-cell styled row cost
+    20 ms per frame. Same accounting as :func:`width` (tabs, VS16, ZWJ),
+    stopping as soon as the row is known to overflow.
+    """
+    if text.isascii() and text.isprintable():
+        return len(text) if len(text) <= limit else limit + 1
+    plain = text if Escape.ESC not in text else strip_ansi(text)
+    if plain.isascii() and plain.isprintable() and "\t" not in plain:
+        return len(plain) if len(plain) <= limit else limit + 1
+    total = 0
+    previous = 1
+    joined = False
+    for ch in plain:
+        if ch == "\t":
+            total += TAB_CELLS - (total % TAB_CELLS)
+            previous, joined = 1, False
+        elif ch == "\ufe0f":
+            if previous == 1:
+                total += 1
+            previous, joined = 2, False
+        elif ch == "\u200d":
+            previous, joined = 1, True
+        else:
+            cells = 0 if joined else char_width(ch)
+            joined = False
+            total += cells
+            if cells:
+                previous = cells
+        if total > limit:
+            return limit + 1
+    return total
+
+
 #: ``width`` under its historical private name: the test conftest and
 #: ``center`` clear or read the width memo through it, and both names are the
 #: same cache.
@@ -520,9 +557,10 @@ def _clip_cached(text: str, limit: int) -> str:
     """``clip`` memoized: a streamed table or diff clips the same cells again."""
     if Escape.ESC not in text and "\t" not in text and text.isascii() and text.isprintable():
         return text if len(text) <= limit else text[:limit]
-    if width(text) <= limit:
+    if width_upto(text, limit) <= limit:
         # A row that already fits -- the common case when painting -- costs one
-        # width scan instead of a per-unit walk.
+        # width scan instead of a per-unit walk, and an over-wide one stops
+        # scanning the moment it is known to overflow.
         return text
     out: list[str] = []
     used = 0
@@ -594,7 +632,7 @@ def ellipsis(text: str, limit: int) -> str:
 
 @lru_cache(maxsize=8192)
 def _clip_ellipsis_cached(text: str, limit: int) -> str:
-    if width(text) <= limit:
+    if width_upto(text, limit) <= limit:
         return text
     mark = "…"
     mark_cells = width(mark)
@@ -616,7 +654,7 @@ def trim_start(text: str, limit: int) -> str:
     """
     if limit <= 0:
         return ""
-    if width(text) <= limit:
+    if width_upto(text, limit) <= limit:
         return text
     mark = "…"
     mark_cells = width(mark)

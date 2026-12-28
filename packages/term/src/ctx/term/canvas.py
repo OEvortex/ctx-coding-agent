@@ -88,7 +88,7 @@ def _fit(row: str, cols: int) -> str:
         row = ansi.sanitize_line(row)
     if not row:
         return " " * cols
-    cells = ansi.width(row)
+    cells = ansi.width_upto(row, cols)
     # Both of these are the result of the clip+pad pair below, without
     # measuring the row a second time to fill it.
     if cells == cols:

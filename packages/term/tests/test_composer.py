@@ -267,6 +267,30 @@ class TestComposerScrolling:
         assert c.move_row(-2, 20) is True
         assert c.cursor == 1
 
+    def test_render_and_rows_wrap_the_buffer_once_per_frame(self, monkeypatch):
+        from ctx.term import composer as composer_mod
+
+        calls: list[str] = []
+        real = composer_mod.wrap
+
+        def counting(text, *args, **kwargs):
+            calls.append(text)
+            return real(text, *args, **kwargs)
+
+        monkeypatch.setattr(composer_mod, "wrap", counting)
+        text = "word " * 120
+        composer_mod.render(text, len(text), 60, 6)
+        assert len(calls) == 1
+        calls.clear()
+        c = Composer(text)
+        c.cursor = len(text)
+        c.rows(60, 6)
+        assert len(calls) == 1
+        c.scroll.up(60, 6)
+        calls.clear()
+        c.rows(60, 6)
+        assert len(calls) == 1
+
     def test_clear_resets_scroll(self):
         c = _ten_lines()
         c.scroll.bottom(20, 3)

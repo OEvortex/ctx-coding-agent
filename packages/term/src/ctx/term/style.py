@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import fields, replace
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from . import ansi, layout, theme
@@ -19,7 +20,10 @@ Style = _Style
 __all__ = ["Style", "Stylesheet", "apply_style", "content_rect", "item_for", "theme_variables"]
 
 
+@lru_cache(maxsize=4096)
 def _inherited(parent: Style) -> Style:
+    """The non-inherited slots cleared: one per distinct parent style value,
+    which a frame asks for once per child of the same parent."""
     return replace(
         parent,
         display="",
@@ -68,6 +72,25 @@ def _inherited(parent: Style) -> Style:
         bl=0,
         border_color="",
     )
+
+
+@lru_cache(maxsize=2048)
+def _computed(base: Style, normal: Any, important: Any) -> Style:
+    """``base`` with a node's own rules applied, width clamped to min/max.
+
+    Siblings that share a base style and the same matching rules resolve once:
+    the dataclass copies behind ``_apply`` are what a frame of repeated
+    children used to pay per child.
+    """
+    style = _apply(base, normal.merge(important))
+    if style.width is not None:
+        resolved = style.width
+        if style.min_width is not None:
+            resolved = max(resolved, style.min_width)
+        if style.max_width is not None:
+            resolved = min(resolved, style.max_width)
+        style = style.with_(width=resolved)
+    return style
 
 
 def apply_style(rows: Sequence[str], style: Style, width: int | None = None) -> list[str]:
@@ -125,20 +148,36 @@ def theme_variables(active: Any = None) -> dict[str, str]:
     return variables
 
 
+#: ``(tag, types)`` per widget class: constant for the class, so the MRO walk
+#: is paid once instead of once per node per rebuilt map.
+@lru_cache(maxsize=256)
+def _class_names(cls: type) -> tuple[str, str]:
+    return (
+        cls.__name__.lower(),
+        " ".join(name.__name__.lower() for name in cls.__mro__ if name is not object),
+    )
+
+
 def _node_map(root: Widget) -> tuple[_Node, dict[int, _Node]]:
     nodes: dict[int, _Node] = {}
 
     def build(widget: Widget, parent: _Node | None) -> _Node:
+        tag, types = _class_names(type(widget))
+        classes = widget.classes
         node = _Node(
-            tag=type(widget).__name__.lower(),
+            tag=tag,
             attrs={
                 "id": widget.id or "",
-                "class": " ".join(sorted(widget.classes)),
+                "class": (
+                    ""
+                    if not classes
+                    else next(iter(classes))
+                    if len(classes) == 1
+                    else " ".join(sorted(classes))
+                ),
                 "focus": "1" if widget.has_focus else "",
                 "disabled": "1" if getattr(widget, "disabled", False) else "",
-                "types": " ".join(
-                    cls.__name__.lower() for cls in type(widget).__mro__ if cls is not object
-                ),
+                "types": types,
             },
             parent=parent,
         )
@@ -161,38 +200,74 @@ class Stylesheet:
         self._theme = theme.current()
         self.variables = {**theme_variables(self._theme), **self._extra}
         self._engines: dict[int, _Stylesheet] = {}
+        #: The tree the node map below was built for, keyed by ``(root id,
+        #: app style revision)``. A frame asks for the style of every widget
+        #: it paints; building the whole map per widget made one frame
+        #: quadratic in the widget count.
+        self._map_key: tuple[int, int] | None = None
+        self._nodes: dict[int, _Node] = {}
+        self._styles: dict[tuple[int, int], Style] = {}
 
     def _engine(self, cols: int) -> _Stylesheet:
         if theme.current() is not self._theme:
             self._theme = theme.current()
             self.variables = {**theme_variables(self._theme), **self._extra}
             self._engines.clear()
+            self._styles.clear()
         if cols not in self._engines:
             self._engines[cols] = _Stylesheet(self.css, cols=cols, variables=self.variables)
         return self._engines[cols]
 
     def style_for(self, widget: Widget, *, width: int | None = None) -> Style:
+        cols = self.cols if width is None else max(1, int(width))
         root = widget
         while root.parent is not None:
             root = root.parent
-        _root_node, nodes = _node_map(root)
-        node = nodes.get(id(widget))
-        if node is None:
-            return Style()
-        normal, important = self._engine(
-            self.cols if width is None else max(1, int(width))
-        ).overrides_for(node)
+        app = widget.app
+        revision = getattr(app, "_style_revision", None) if app is not None else None
+        if revision is None:
+            # An unmounted widget tree has no revision to trust, so its map is
+            # built for this call only.
+            return self._resolve(widget, _node_map(root)[1], cols, {}, cache=False)
+        key = (id(root), revision)
+        if key != self._map_key:
+            self._map_key = key
+            self._nodes = _node_map(root)[1]
+            self._styles.clear()
+        return self._resolve(widget, self._nodes, cols, self._styles, cache=True)
+
+    def _resolve(
+        self,
+        widget: Widget,
+        nodes: dict[int, _Node],
+        cols: int,
+        memo: dict[tuple[int, int], Style],
+        *,
+        cache: bool,
+    ) -> Style:
+        """The widget's style, resolving its ancestors in one pass down the chain."""
+        chain: list[Widget] = []
+        node_widget: Widget | None = widget
+        while node_widget is not None:
+            chain.append(node_widget)
+            node_widget = node_widget.parent
+        engine = self._engine(cols)
         base = Style()
-        if widget.parent is not None:
-            base = _inherited(self.style_for(widget.parent, width=width))
-        style = _apply(base, normal.merge(important))
-        if style.width is not None:
-            resolved = style.width
-            if style.min_width is not None:
-                resolved = max(resolved, style.min_width)
-            if style.max_width is not None:
-                resolved = min(resolved, style.max_width)
-            style = style.with_(width=resolved)
+        style = Style()
+        for item in reversed(chain):
+            cache_key = (id(item), cols)
+            found = memo.get(cache_key) if cache else None
+            if found is None:
+                node = nodes.get(id(item))
+                if node is None:
+                    found = Style()
+                else:
+                    normal, important = engine.overrides_for(node)
+                    found = _computed(base, normal, important)
+                if cache:
+                    memo[cache_key] = found
+            style = found
+            base = _inherited(found)
         return style
 
 

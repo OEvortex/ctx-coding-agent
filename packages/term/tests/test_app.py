@@ -340,6 +340,26 @@ def test_run_terminal_delivers_resize_to_nested_children():
     assert resizes == [("parent", 120, 30), ("child", 120, 30)]
 
 
+def test_idle_wait_parks_on_the_terminal_for_at_most_one_tick():
+    app = App()
+    timeouts: list[float] = []
+
+    class Waiting:
+        def _wait_readable(self, timeout: float) -> bool:
+            timeouts.append(timeout)
+            return True
+
+    app._idle_wait(Waiting())
+    assert len(timeouts) == 1
+    assert 0.0 < timeouts[0] <= 0.02
+    # A pending timer that fires sooner than the tick bounds the wait too.
+    app.set_timer(0.005, lambda: None)
+    timeouts.clear()
+    app._idle_wait(Waiting())
+    assert len(timeouts) == 1
+    assert timeouts[0] <= 0.005
+
+
 def test_run_terminal_decodes_early_input_from_startup_probe():
     seen: list[str] = []
 

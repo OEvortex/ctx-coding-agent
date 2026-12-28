@@ -204,6 +204,119 @@ def _log_rows():
     return lambda: log.rows(COLS)
 
 
+def _app_render_repeated_children():
+    """A screen of 100 widgets repainted: each one asks for its computed style.
+
+    The style pass rebuilt the widget map for every widget and every ancestor,
+    which made one frame quadratic in the widget count (651 ms for 200 widgets
+    before the cache). Measured ~20 ms for 100 after it; 250 ms still fails the
+    quadratic path while leaving room for a loaded machine.
+    """
+    from ctx.term.app import App, Screen
+    from ctx.term.widget import Widget
+
+    class Leaf(Widget):
+        def render(self, cols: int, rows: int) -> list[str]:
+            return ["row " + "x" * max(0, cols - 4) for _ in range(max(0, rows))]
+
+    class Tree(Screen):
+        CSS = "Screen { display: column; } .leaf { color: #ff0000; }"
+
+        def compose(self):
+            return [Leaf(classes="leaf") for _ in range(100)]
+
+    class SheetApp(App):
+        CSS = Tree.CSS
+
+    app = SheetApp(Tree())
+    app.stylesheet.cols = 100
+
+    def frame():
+        app.refresh()
+        app.screen.render_styled(100, 40)
+
+    return frame
+
+
+def _streamed_reply_with_inline_markup():
+    """A 16 KB paragraph with inline spans, a delta longer on every frame.
+
+    Re-parsing the whole paragraph for each frame put this at ~2.2 ms; the
+    incremental parse leaves only the unsettled tail, measured ~0.28 ms.
+    """
+    words = [
+        "the",
+        "quick",
+        "brown",
+        "fox",
+        "jumps",
+        "over",
+        "the",
+        "lazy",
+        "dog",
+        "terminal",
+        "row",
+        "cell",
+        "width",
+        "render",
+        "**bold**",
+        "`code`",
+        "*italic*",
+    ]
+    text = " ".join(words[index % len(words)] for index in range(2300))
+    state = {"n": 0}
+
+    def frame():
+        state["n"] += 1
+        markdown.render(f"{text} {'x' * state['n']}", 100, streaming=True)
+
+    return frame
+
+
+def _over_wide_styled_row():
+    """One 9.6 KB styled row clipped to 120 cells: ~3.9 ms before width_upto, ~0.19 ms after."""
+    from ctx.term import theme
+
+    row = theme.current().dim_style + ("abc \u2502 " * 1600) + "\x1b[0m"
+    tick = [0]
+
+    def frame():
+        tick[0] += 1
+        canvas._fit(row + str(tick[0]), 120)
+
+    return frame
+
+
+def _code_panel_streaming():
+    """A 120-line python panel, one line longer each frame.
+
+    The per-line block-state scan cost ~5.7 ms a frame before it was memoized;
+    measured ~0.11 ms after.
+    """
+    body = [f"    value = compute_{i}(request) + {i}  # step {i} of the loop" for i in range(120)]
+    state = {"n": 0}
+
+    def frame():
+        state["n"] += 1
+        markdown.code_panel([*body, f"    x_{state['n']} = {state['n']}"], "python", 100)
+
+    return frame
+
+
+def _composer_frame():
+    """A long composer buffer drawn once: ~0.16 ms now, ~0.64 ms when render
+    wrapped the buffer once for the window, once for the caret and once for
+    the rows."""
+    from ctx.term import composer
+
+    text = (
+        "please refactor the paint loop so the frame diff is computed once per tick and "
+        "the sidebar rows are reused when nothing changed; keep the composer caret visible "
+    ) * 3
+    text = text.strip()
+    return lambda: composer.render(text, len(text), 60, 6)
+
+
 #: (name, factory for the callable, iterations, budget in microseconds).
 BUDGETS = [
     ("canvas quiet frame 50x100", _painter_quiet, 200, 120.0),
@@ -214,6 +327,20 @@ BUDGETS = [
     # the old 500 us ceiling sat inside the noise; 3x the 360 us median still
     # fails an order-of-magnitude regression.
     ("canvas all-new-rows frame", _painter_all_new, 100, 1200.0),
+    # A 16 KB paragraph with inline markup growing by a delta per frame:
+    # ~0.28 ms now, ~2.2 ms when every frame re-parsed from the paragraph start.
+    ("markdown.render streaming inline paragraph", _streamed_reply_with_inline_markup, 5, 1500.0),
+    # An over-wide styled row: ~0.19 ms with the bounded width scan, ~3.9 ms
+    # when the painter measured all 9.6 KB before clipping it.
+    ("canvas over-wide styled row", _over_wide_styled_row, 5, 1000.0),
+    # One new line per frame on a 120-line panel: ~0.11 ms memoized, ~5.7 ms
+    # when each line walked its own block state on every frame.
+    ("markdown code panel streaming", _code_panel_streaming, 5, 1500.0),
+    # A long composer buffer: one wrap a frame instead of four.
+    ("composer.render long buffer", _composer_frame, 20, 500.0),
+    # A repainted 100-widget screen: ~20 ms measured, quadratic (650 ms+ for
+    # 200 widgets) if the stylesheet builds its widget map per lookup again.
+    ("app.render_styled 100 widgets", _app_render_repeated_children, 3, 250000.0),
     ("ansi.wrap plain paragraph", lambda: lambda: ansi.wrap(_PLAIN, 40), 200, 120.0),
     ("ansi.wrap styled paragraph", lambda: lambda: ansi.wrap(_STYLED, 40), 100, 600.0),
     (
