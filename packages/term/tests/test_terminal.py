@@ -988,3 +988,65 @@ class TestMousePixels:
         term._activate_mouse_pixels()
         assert "?1016h" not in out.getvalue()
         assert term._pixel_mouse_active is False
+
+
+def test_exit_survives_a_dead_tty(monkeypatch):
+    def dead(_fd, _when, _attrs):
+        raise termios.error(5, "Input/output error")
+
+    monkeypatch.setattr(termios, "tcsetattr", dead)
+    with _fake_tty() as (term, out):
+        term.enter()
+        term.exit()
+    assert "?1049l" in out.getvalue()
+
+
+def test_dead_stdout_write_is_swallowed_and_stream_released_on_exit():
+    class FlushFails:
+        def __init__(self):
+            self.writes = 0
+            self.closed = False
+
+        def write(self, data):
+            self.writes += 1
+            return len(data)
+
+        def flush(self):
+            raise OSError(5, "Input/output error")
+
+        def close(self):
+            self.closed = True
+
+    out = FlushFails()
+    term = Terminal(stdin=io.StringIO("x"), stdout=out)
+    term._running = True
+    term.write("frame")
+    assert out.writes == 1
+    term.write("second frame")  # skipped once the stream is known dead
+    assert out.writes == 1
+    term.exit()
+    assert out.closed is True
+
+
+def test_closed_pty_does_not_leave_a_dirty_stdout_buffer():
+    """A pty closed mid-run must not fail sys.stdout's shutdown flush (exit 120)."""
+    master, slave = pty.openpty()
+    out = os.fdopen(os.dup(slave), "w", encoding="utf-8", buffering=1)
+
+    class Stdin:
+        def fileno(self):
+            return slave
+
+    term = Terminal(stdin=Stdin(), stdout=out)
+    try:
+        term.enter()
+        os.close(master)
+        master = -1
+        term.write("frame \u2502\r\n")
+        term.write("frame 2 \u2502\r\n")
+        term.exit()
+        assert out.closed is True
+    finally:
+        if master != -1:
+            os.close(master)
+        os.close(slave)

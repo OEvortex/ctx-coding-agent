@@ -166,8 +166,9 @@ TERM=xterm-256color ~/.capy/work/.venv-bench/bin/python ~/.capy/work/compare_sot
 Both libraries render the *same* fixtures from `benchmarks/corpus.py` at the
 same width, through the same timer: `rich` into a `Console(file=StringIO(),
 width=100, force_terminal=True, color_system="truecolor")`, and `textual`
-through a real `App.run_test()` at 100x50, timing one full compositor repaint
-plus the bytes it serialises to.
+through a real textual app's `run_test()` at 100x50 (this package's headless
+equivalent is `ctx.term.testing.run_test(app, cols=..., rows=...)`), timing one
+full compositor repaint plus the bytes it serialises to.
 
 Measured with rich 15.0.0 and textual 8.2.8, median of three whole runs of the
 same script:

@@ -79,6 +79,26 @@ def render(
     trailing columns are dropped rather than the row overflowing. Empty input
     returns ``[]``.
     """
+    return [
+        line
+        for block in _blocks(
+            rows, cols, headers=headers, align=align, style=style, theme=theme, wrap=wrap
+        )
+        for line in block
+    ]
+
+
+def _blocks(
+    rows: Sequence[Sequence[str]],
+    cols: int,
+    *,
+    headers: bool = False,
+    align: str | Sequence[str] = "l",
+    style: str | TableStyle = "light",
+    theme: _theme.Theme | None = None,
+    wrap: bool = True,
+) -> list[list[str]]:
+    """Each rendered row's lines, header and its rule leading when ``headers``."""
     if style not in _BORDERS:
         raise ValueError(f"Unknown table style {style!r}. Choose from: {', '.join(_BORDERS)}")
     width = max(1, int(cols))
@@ -105,19 +125,19 @@ def render(
     head = grid[0] if headers else None
     body = grid[1:] if headers else grid
 
-    out: list[str] = []
+    blocks: list[list[str]] = []
     if head is not None:
-        out.extend(
+        blocks.append(
             _join(head, widths, aligns, t, separator=vertical, color=t.tag_style, wrap=wrap)
         )
         if across:
             rule = [f"{t.divider_style}{ansi.repeat(across, w)}{ansi.RESET}" for w in widths]
-            out.append(f"{t.divider_style}{junction}{ansi.RESET}".join(rule))
+            blocks.append([f"{t.divider_style}{junction}{ansi.RESET}".join(rule)])
     for row in body:
-        out.extend(_join(row, widths, aligns, t, separator=vertical, color="", wrap=wrap))
+        blocks.append(_join(row, widths, aligns, t, separator=vertical, color="", wrap=wrap))
     if style == "none":
-        return [row.rstrip() for row in out]
-    return out
+        return [[line.rstrip() for line in block] for block in blocks]
+    return blocks
 
 
 def _column_widths(grid: list[list[str]], index: int) -> list[int]:
@@ -184,6 +204,17 @@ def _fit(naturals: list[int], available: int) -> list[int]:
         return list(naturals)
     widths = [max(1, natural * available // total) for natural in naturals]
     spare = available - sum(widths)
+    if spare < 0:
+        # The one-cell floor can push the row past the pane; take the cells
+        # back from the widest columns until it fits.
+        excess = -spare
+        while excess > 0:
+            widest = max(range(len(widths)), key=lambda i: (widths[i], -i))
+            if widths[widest] <= 1:
+                break
+            widths[widest] -= 1
+            excess -= 1
+        return widths
     order = sorted(range(len(naturals)), key=lambda i: (-(naturals[i] * available % total), i))
     while spare > 0:
         grew = False

@@ -215,9 +215,12 @@ def shorten_path(path: str, width: int, home: str | None = None) -> str:
         if ansi.width(joined) <= width:
             return joined
     tail = segments[-1]
-    if width == 1:
+    mark_cells = ansi.width("…")
+    if width < mark_cells:
+        return ""
+    if width == mark_cells:
         return "…"
-    return "…" + _tail(tail, width - 1)
+    return "…" + _tail(tail, width - mark_cells)
 
 
 def truncate_words(text: str, width: int) -> str:
@@ -234,12 +237,15 @@ def truncate_words(text: str, width: int) -> str:
         return ""
     if ansi.width(text) <= width:
         return text
-    if width == 1:
+    mark_cells = ansi.width("…")
+    if width < mark_cells:
+        return ""
+    if width == mark_cells:
         return "…"
     kept = ""
     for word in text.split():
         trial = f"{kept} {word}" if kept else word
-        if ansi.width(trial) + 1 <= width:
+        if ansi.width(trial) + mark_cells <= width:
             kept = trial
         else:
             break
@@ -250,22 +256,4 @@ def truncate_words(text: str, width: int) -> str:
 
 def _tail(text: str, cells: int) -> str:
     """The last ``cells`` cells of ``text``, never splitting a wide glyph."""
-    if cells <= 0:
-        return ""
-    kept: list[str] = []
-    used = 0
-    anchored = False
-    for char in reversed(text):
-        size = ansi.char_width(char)
-        if size == 0:
-            # A combining mark belongs to the base after it; keep it only when
-            # that base itself was kept.
-            if anchored:
-                kept.append(char)
-            continue
-        if used + size > cells:
-            break
-        kept.append(char)
-        used += size
-        anchored = True
-    return "".join(reversed(kept))
+    return ansi._suffix_cells(text, cells)

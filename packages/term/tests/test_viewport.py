@@ -529,3 +529,13 @@ class TestFollowFlag:
         v.add(StubBlock(lines=["only"]))
         v.visible(40, 10)
         assert v.at_bottom is True and v.follow is True
+
+    def test_tiny_heights_keep_the_top_window_contiguous(self):
+        v = Viewport()
+        for i in range(10):
+            v.add(StubBlock(lines=[f"r{i}"]))
+        for height in (2, 3):
+            v.scroll.up(99, 80, height)
+            rows = [row.strip() for row in v.visible(80, height)]
+            assert rows[: height - 1] == [f"r{i}" for i in range(height - 1)]
+            assert rows[-1] == ""

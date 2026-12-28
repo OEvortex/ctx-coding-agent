@@ -47,7 +47,9 @@ styled text.
 | Code points | Cells |
 |---|---|
 | ASCII, most other characters | 1 |
-| Combining marks, U+200B/C/D, U+2060, U+20E3 (keycap), U+FEFF, variation selectors, skin tones | 0 |
+| Non-spacing/enclosing marks (`Mn`/`Me`, incl. combining class 0), U+200B/C/D, U+2060, U+20E3 (keycap), U+FEFF, variation selectors, skin tones, Hangul medial/final jamo, tag characters (U+E0000–U+E007F) | 0 |
+| Invisible format controls (`Cf`): directional marks, isolates, interlinear annotations | 0 |
+| Visible format controls: soft hyphen, Arabic number/sign marks, Syriac abbreviation mark | 1 (or ambiguous policy) |
 | East-Asian `W`/`F` | 2 |
 | East-Asian `A` (ambiguous: `·`, `─`, `│`, `●`, `→`) | 2 or 1, depending on policy below |
 
@@ -73,7 +75,9 @@ them in two, which doubles every rule you print. `ansi.py:236` decides:
    from `Terminal.probe_ambiguous()`. Pass `None` to unpin.
 2. `VX_AMBIGUOUS_WIDTH`: `wide`/`double`/`2`, or `narrow`/`single`/`1`.
 3. Locale: first set of `LC_ALL`/`LC_CTYPE`/`LANG` with language
-   `ja`/`zh`/`ko` → wide.
+   `ja`/`zh`/`ko` → wide. An `LC_CTYPE=C.UTF-8` that Python's C-locale
+   coercion (or `uv run`) injects is skipped when `LANG` is set, so a
+   requested-but-uninstalled CJK locale is not misread as narrow.
 4. Narrow.
 
 `ambiguous_pinned()` tells you whether 1 or 2 already decided it, so
@@ -86,8 +90,8 @@ results are cached, and pinning clears that cache).
 | Function | What it does |
 |---|---|
 | `clip(text, limit)` | At most `limit` cells, cut on a unit boundary — never splits a wide glyph, a tab stop, or a ZWJ sequence. If the cut lands inside a style or OSC 8 link, the closer is appended so the rest of the string can't restyle whatever follows. `limit <= 0` → `""`. |
-| `ellipsis(text, limit)` | Fits → unchanged. `limit == 1` → `"…"`. Otherwise `clip(text, limit-1) + "…"`. |
-| `trim_start(text, limit)` | The mirror of `ellipsis`: the last `limit` cells with a leading `…`, so a path keeps its file name. Styling or a hyperlink open at the cut is re-opened on the tail. Fits → unchanged; a limit too narrow for the mark → `""`. |
+| `ellipsis(text, limit)` | Fits → unchanged. Otherwise the mark is measured (`…` costs 2 cells in an ambiguous-wide terminal): `limit` too narrow → `""`, exact fit → `"…"`, else `clip(text, limit - mark) + "…"`. |
+| `trim_start(text, limit)` | The mirror of `ellipsis`: the last `limit` cells with a leading `…`, so a path keeps its file name. Styling or a hyperlink open at the cut is re-opened on the tail. A cut inside a cluster drops the orphaned joiner/mark rather than hanging it after `…`. Fits → unchanged; a limit too narrow for the mark → `""`. |
 | `center(text, width)` | Leading spaces so `text` sits in the middle of `width` cells; the trailing cells are the caller's to fill. Text wider than `width` is trimmed, never overflowed. |
 | `pad(text, target)` | Spaces to `target` cells. Never clips. |
 | `repeat(ch, cells)` | Fill `cells` cells with `ch`: `cells // char_width(ch)` copies plus spaces for the remainder. Use this for rules, not `"─" * cols`. |
@@ -106,11 +110,12 @@ ansi.fit([20, 5], 5)  # None (floors 3+3 > 5)
 ### Wrapping
 
 - `wrap(text, limit)` — word wrap by paragraphs. Empty paragraph → one
-  `""` row. SGR state at a break is re-emitted on the next row. A word
-  longer than the row hard-splits on unit boundaries. `limit <= 0` →
-  `[text]`.
-- `hard_wrap(text, limit)` — character-wise, for code and paths. Not
-  ANSI-aware: escapes count as width-1 characters. Plain text only.
+  `""` row. SGR state in effect at a break is re-emitted on the next row,
+  including rows split out of an over-long word. A word longer than the
+  row hard-splits on unit boundaries. `limit <= 0` → `[text]`.
+- `hard_wrap(text, limit)` — character-wise, for code and paths. Escapes
+  are copied with zero width and never split across rows; each row
+  re-opens the SGR still in effect there. Newlines start a new row.
 - `wrap_cached` / `hard_wrap_cached` — memoized versions, tuples back,
   treat as read-only. The cache keys on the styled text, so a theme
   change gives different keys, not stale rows.
@@ -120,8 +125,8 @@ ansi.fit([20, 5], 5)  # None (floors 3+3 > 5)
 - `osc8(url, text)` — OSC 8 hyperlink around `text`. URL is sanitized
   (printable, no ESC/backslash); nothing left → `text` returned plain.
 - `link_at(text, col)` — destination covering display column `col`, or
-  `None`. Note it walks per-character `char_width`, without the ZWJ/VS16
-  joining `width()` does.
+  `None`. Columns follow `width()`'s accounting: tabs, ZWJ clusters and
+  VS16 promotion land where the terminal paints them.
 - `mark_matches(text, spans)` — reverse-video `(start, end)`
   character spans (indices into the escape-stripped text) with SGR 27
   off-switches, so colours around the match survive.
@@ -135,9 +140,23 @@ inline-code slot. Unknown tags and unmatched closers pass through
 literally. Unclosed openers style to the end of the string.
 
 Hex tags parse: `[#ff0000]x[/#ff0000]` becomes a colour SGR through
-`ansi.fg` (truecolor where `COLORTERM` says so, else the nearest xterm-256
-index). A `[color=#…]` tag, with the `=` in it, still comes out literal —
+`ansi.fg`. A `[color=#…]` tag, with the `=` in it, still comes out literal —
 the tag regex has no `=` arm.
+
+### Colour capability (`ansi.fg`, `ansi.bg`, `ansi.colors`)
+
+`colors()` reports the best colour depth the environment advertises:
+`1 << 24` when `COLORTERM` is `truecolor`/`24bit` or `TERM` contains
+`direct`; `256` for a `256color` TERM or a modern emulator (`kitty`,
+`wezterm`, `ghostty`, `alacritty`, `foot`, `vte`, and similar
+`TERM_PROGRAM`s); otherwise the basic `16`.
+
+- `fg(color, *, bold=False)` / `bg(color)` emit truecolor, `38;5;N`/`48;5;N`,
+  or the nearest of the basic 16 (`30`–`37`/`90`–`97`, `40`–`47`/`100`–`107`).
+- Under `NO_COLOR` (or `TERM=dumb`, unless `FORCE_COLOR`/`CLICOLOR_FORCE`
+  wins, matching `theme.color_enabled()`) they emit nothing — `fg` keeps a
+  bare bold when asked. `style.apply_style` inherits this, so CSS colours
+  disappear while bold/underline/italic stay.
 
 ## `layout` — flex and grid in cells
 
@@ -364,8 +383,8 @@ so a helper that shortens a CJK string shortens what the terminal draws.
 | `ordinal(n)` | `"1st"`, `"2nd"`, `"3rd"`, `"4th"` | Last-two-digits rule, so `11th`–`13th` are right. A negative keeps its sign. |
 | `plural(n, word, plural_word=None)` | `"turn"` / `"turns"` | Noun only. `n == 1` keeps `word`; otherwise `plural_word`, or a regular plural (`-y` → `-ies`, `s`/`x`/`z`/`ch`/`sh` → `-es`). Irregulars must be passed. |
 | `count(n, word, plural_word=None)` | `"0 lines"`, `"1 line"`, `"1000 tokens"` | `plural` with the number in front; a whole number drops its `.0`. |
-| `shorten_path(path, width, home=None)` | `"~/…/term"`, `"…/code.py"` | At most `width` cells, most-specific end kept: `~` first, then leading segments behind `…/`, then the tail behind `…`. Never splits a wide glyph; `width <= 0` → `""`. |
-| `truncate_words(text, width)` | `"the quick…"` | Cuts between words to `width` cells, ellipsis costs one; an over-wide first word is clipped inside itself. |
+| `shorten_path(path, width, home=None)` | `"~/…/term"`, `"…/code.py"` | At most `width` cells, most-specific end kept: `~` first, then leading segments behind `…/`, then the tail behind `…`. Never splits a wide glyph or ZWJ cluster; `width <= 0` → `""`; a `width` narrower than the measured `…` → `""`. |
+| `truncate_words(text, width)` | `"the quick…"` | Cuts between words to `width` cells, with the measured ellipsis cost (two cells in ambiguous-wide terminals); an over-wide first word is clipped inside itself. |
 
 `plain_line(text)` — one line of markdown flattened to its words: code-span
 contents kept, other `*`/`_` markers stripped. A line with no `*`, `_`, or

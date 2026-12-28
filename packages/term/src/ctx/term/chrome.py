@@ -724,6 +724,15 @@ class Log:
         return list(self._lines)
 
     @property
+    def height(self) -> int:
+        """Rows the pane paints, as last set by its host."""
+        return self._height
+
+    @height.setter
+    def height(self, rows: int) -> None:
+        self._height = max(1, int(rows))
+
+    @property
     def count(self) -> int:
         return len(self._lines)
 

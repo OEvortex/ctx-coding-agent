@@ -997,3 +997,20 @@ class TestAnOpenFenceKeepsItsLines:
         assert markdown.code_panel([*body, "x" * 40], "", 100) == self._cold(
             [*body, "x" * 40], "", 100
         )
+
+
+def test_narrow_widths_keep_every_construct_inside_cols():
+    source = (
+        "- item with text\n"
+        "  1. nested ordered item\n"
+        "- [ ] a task\n"
+        "> a quoted line\n\n"
+        "Reference[^a].\n\n"
+        "[^a]: A note.\n\n"
+        "终端日志 😀 and prose\n\n"
+        "```py\nprint(1)\n```\n"
+    )
+    for cols in range(1, 10):
+        rows = markdown.render(source, cols)
+        assert rows, cols
+        assert all(ansi.width(row) <= cols for row in rows), (cols, rows)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, fields, replace
 from typing import Any
@@ -460,8 +461,24 @@ def style(role: str, *, bold: bool = False) -> str:
 def _carries_bold(value: str) -> bool:
     """Whether any SGR sequence in ``value`` already turns bold on."""
     for seq in value.split(Escape.CSI)[1:]:
-        if seq.endswith("m") and "1" in seq[:-1].split(";"):
-            return True
+        if not seq.endswith("m"):
+            continue
+        params = seq[:-1].split(";")
+        index = 0
+        while index < len(params):
+            param = params[index]
+            # 38/48/58 introduce an extended colour; their arguments (5;n or
+            # 2;r;g;b) include bare 1s that are colours, not the bold flag.
+            if param in ("38", "48", "58") and index + 1 < len(params):
+                if params[index + 1] == "5":
+                    index += 3
+                    continue
+                if params[index + 1] == "2":
+                    index += 5
+                    continue
+            if param == "1":
+                return True
+            index += 1
     return False
 
 
@@ -548,12 +565,164 @@ def _plain(theme: Theme) -> Theme:
     )
 
 
+_ANSI16_RGB = (
+    (0, 0, 0),
+    (128, 0, 0),
+    (0, 128, 0),
+    (128, 128, 0),
+    (0, 0, 128),
+    (128, 0, 128),
+    (0, 128, 128),
+    (192, 192, 192),
+    (128, 128, 128),
+    (255, 0, 0),
+    (0, 255, 0),
+    (255, 255, 0),
+    (0, 0, 255),
+    (255, 0, 255),
+    (0, 255, 255),
+    (255, 255, 255),
+)
+_XTERM_LEVELS = (0, 95, 135, 175, 215, 255)
+_SGR_RE = re.compile(rf"{Escape.ESC}\[([0-9;]*)m")
+
+
+_DEPTH_TERMS = ("kitty", "wezterm", "ghostty", "alacritty", "foot", "contour", "rio", "vte")
+_DEPTH_PROGRAMS = ("iterm", "wezterm", "ghostty", "vscode", "apple_terminal", "hyper", "rio")
+
+
+def _env_colour_depth() -> int:
+    """Colour depth from the environment, for the first import before ansi is ready."""
+    term = os.environ.get("TERM", "").strip().lower()
+    colorterm = os.environ.get("COLORTERM", "").strip().lower()
+    program = os.environ.get("TERM_PROGRAM", "").strip().lower()
+    if colorterm in ("truecolor", "24bit") or "direct" in term:
+        return 1 << 24
+    if (
+        "256" in term
+        or "256" in colorterm
+        or any(marker in term for marker in _DEPTH_TERMS)
+        or any(marker in program for marker in _DEPTH_PROGRAMS)
+    ):
+        return 256
+    return 16
+
+
+def _colour_depth() -> int:
+    """The terminal colour depth advertised by the environment (16/256/24-bit)."""
+    from ctx.term import ansi
+
+    colors = getattr(ansi, "colors", None)
+    # During the first import ansi may still be waiting on theme; use the same
+    # environment rules directly then, and its detection thereafter.
+    return colors() if callable(colors) else _env_colour_depth()
+
+
+def _index_rgb(index: int) -> tuple[int, int, int]:
+    if index < 16:
+        return _ANSI16_RGB[index]
+    if index < 232:
+        n = index - 16
+        return (_XTERM_LEVELS[n // 36], _XTERM_LEVELS[(n // 6) % 6], _XTERM_LEVELS[n % 6])
+    grey = 8 + 10 * (index - 232)
+    return grey, grey, grey
+
+
+def _ansi16_sgr(rgb: tuple[int, int, int], *, background: bool = False) -> int:
+    index = min(
+        range(16),
+        key=lambda i: sum((a - b) ** 2 for a, b in zip(_ANSI16_RGB[i], rgb, strict=True)),
+    )
+    base = 40 if background else 30
+    return base + index if index < 8 else base + 60 + index - 8
+
+
+def _downgrade_style(value: str, depth: int) -> str:
+    """Rewrite extended SGR colours in ``value`` for a ``depth``-colour terminal."""
+    if not value or f"{Escape.ESC}[" not in value or depth >= 256:
+        return value
+
+    def convert(match: re.Match[str]) -> str:
+        body = match.group(1)
+        if not body:
+            return match.group(0)
+        tokens = body.split(";")
+        out: list[str] = []
+        i = 0
+        while i < len(tokens):
+            token = tokens[i]
+            if token in ("38", "48") and i + 1 < len(tokens):
+                background = token == "48"
+                mode = tokens[i + 1]
+                if mode == "5" and i + 2 < len(tokens) and tokens[i + 2].isdigit():
+                    rgb = _index_rgb(int(tokens[i + 2]))
+                    out.append(str(_ansi16_sgr(rgb, background=background)))
+                    i += 3
+                    continue
+                if (
+                    mode == "2"
+                    and i + 4 < len(tokens)
+                    and all(part.isdigit() for part in tokens[i + 2 : i + 5])
+                ):
+                    rgb = (int(tokens[i + 2]), int(tokens[i + 3]), int(tokens[i + 4]))
+                    out.append(str(_ansi16_sgr(rgb, background=background)))
+                    i += 5
+                    continue
+            out.append(token)
+            i += 1
+        return Escape.SGR.format(";".join(out))
+
+    return _SGR_RE.sub(convert, value)
+
+
+def _adapt_theme(theme: Theme, depth: int) -> Theme:
+    """``theme`` with every extended SGR colour fitted to ``depth``."""
+    if depth >= 256:
+        return theme
+
+    def fit(value: str) -> str:
+        return _downgrade_style(value, depth)
+
+    styles = {name: fit(getattr(theme, name)) for name in _STYLE_FIELDS}
+    syntax = replace(
+        theme.syntax, **{f.name: fit(getattr(theme.syntax, f.name)) for f in fields(theme.syntax)}
+    )
+    swarm = replace(
+        replace(
+            theme.swarm,
+            **{
+                f.name: fit(getattr(theme.swarm, f.name))
+                for f in fields(theme.swarm)
+                if f.name != "people"
+            },
+        ),
+        people=tuple(fit(person) for person in theme.swarm.people),
+    )
+    if (
+        all(getattr(theme, name) == value for name, value in styles.items())
+        and syntax == theme.syntax
+        and swarm == theme.swarm
+    ):
+        return theme
+    return replace(theme, **styles, syntax=syntax, swarm=swarm)
+
+
+def _fit_environment(theme: Theme) -> Theme:
+    if not color_enabled():
+        return _plain(theme)
+    return _adapt_theme(theme, _colour_depth())
+
+
 def apply_theme(theme: Theme | None = None) -> Theme:
     global _active
-    _active = theme or resolve_theme()
-    if not color_enabled():
-        _active = _plain(_active)
+    _active = _fit_environment(theme or resolve_theme())
     # Every block's rows carry the styles of the theme they were built with, so
     # switching palettes has to invalidate all of them, not just repaint.
     cache.bump_generation()
     return _active
+
+
+# A host that never calls apply_theme() still gets the environment's colour
+# policy -- plain under NO_COLOR/TERM=dumb, and the terminal's colour depth --
+# for the default palette it paints from.
+_active = _fit_environment(_active)

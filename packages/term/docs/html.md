@@ -44,9 +44,13 @@ Blocks: `h1`–`h6`, `p`, `div`, `section`, `article`, `header`, `footer`,
 `strong`, `i`/`em`/`cite`, `u`, `s`/`del`/`strike`, `code`/`kbd`/`samp`,
 `mark`, `small`, `sub`, `sup`, `abbr`, `q`.
 
-- Unknown tags render their children as blocks.
+- Unknown tags render their children as blocks. `div`, `section`, `article`,
+  `header`, `footer`, and `main` render block children as blocks too; with
+  only inline content they render one paragraph. `<br>` breaks lines inside
+  those blocks and list items.
 - `head`, `script`, `template`, `noscript` are skipped. `style` content
-  becomes CSS, never text. Void: `br`, `hr`, `img`, `input`, `meta`, `link`.
+  becomes CSS, never text — including a `style` tag nested in `head`.
+  Void: `br`, `hr`, `img`, `input`, `meta`, `link`.
 - Entities decode. `hidden` attribute forces `display:none` (appended to
   any inline style). Whitespace collapses outside `pre`.
 - H1 is underlined; H1/H2 get a rule under them. Nothing else does.
@@ -72,12 +76,12 @@ inline `!important`.
 
 ## CSS subset
 
-Selectors: tag, `.class`, `#id`, `*`, compounds (`p.a`), descendant,
-child (`>`), comma lists. Specificity is faked with numbers (id 100,
-class/pseudo 10, tag 1; `:where` adds 0, `:not`/`:is`/`:has` add their
-best argument). Attribute selectors and `+`/`~` don't parse — the tokens
-just vanish and the compound matches more than it should, so don't use
-them.
+Selectors: tag, `.class`, `#id`, `[attr]` (presence and
+`=`/`~=`/`|=`/`^=`/`$=`/`*=`, optional `i` flag), `*`, compounds
+(`p.a[data-x]`), descendant, child (`>`), adjacent/general sibling (`+`,
+`~`), comma lists. Specificity is faked with numbers (id 100,
+class/attribute/pseudo 10, tag 1; `:where` adds 0, `:not`/`:is`/`:has`
+add their best argument).
 
 Pseudo-classes: `:first-child`, `:last-child`, `:only-child`,
 `:nth-child`, `:nth-last-child`, `:first-of-type`, `:last-of-type`,
@@ -100,12 +104,15 @@ capitalize — capitalize is `str.title()`), `display` (`none` prunes the
 subtree; `block`; `inline` makes a block tag render its children inline;
 `inline-block` → block; `flex`/`grid` and their inline forms),
 `visibility` (`hidden`/`collapse` prune), `margin`/`padding` (shorthand,
-sides, and `-block`/`-inline` longhands), `border` shorthand,
-`border-color` and friends, `hidden`, and the flex/grid set below.
+sides, and `-block`/`-inline` longhands), `border` shorthand (`none`
+clears it), `border-color` and friends, `hidden`, and the flex/grid set
+below. `background` takes the color token out of its shorthand.
 Anything else is ignored, quietly.
 
 Colours: 12 names (`red green blue yellow orange purple cyan magenta
 grey gray white black`), `#rrggbb`, or an SGR escape passed through as-is.
+Named/hex colours go through `ansi.fg`/`ansi.bg`, so the terminal's
+advertised depth (truecolor, 256, 16) and `NO_COLOR` are respected.
 Anything else is no colour. `var(--x, fallback)` resolves recursively up
 to depth 5, including `--x` declared in an inline style.
 
@@ -114,10 +121,11 @@ tall. `%` = percent of `cols`, even vertically. Negatives clamp to 0.
 
 Margins between blocks collapse to
 `max(prev bottom, next top, 1 if the last row isn't blank)`, capped at 3
-blank rows. A uniform `border` gets `│` rails on both sides and eats one
-cell of padding inside each. `border-top` and friends are parsed into
-fields and then... nothing. They have no visual effect right now
-(`border-top` alone renders as plain text).
+blank rows; horizontal margins indent and narrow the block. A uniform
+`border` gets `│` rails on both sides, pads rows to the box width so the
+right rail lines up, and eats one cell of padding inside each. `border-top`
+and friends are parsed into fields and then... nothing. They have no
+visual effect right now (`border-top` alone renders as plain text).
 
 Flex/grid: `display:flex`/`inline-flex` with `flex-direction` (reversals
 included; `wrap-reverse` is accepted and treated as `wrap`),

@@ -29,7 +29,7 @@ import termios
 import time
 from dataclasses import dataclass
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 DEFAULT_FG = (205, 214, 244)
 DEFAULT_BG = (24, 24, 30)
@@ -82,8 +82,7 @@ _BRAILLE_DOTS = ((0x01, 0x08), (0x02, 0x10), (0x04, 0x20), (0x40, 0x80))
 
 def xterm256(index: int) -> tuple[int, int, int]:
     if index < 16:
-        base = (0, 128, 255)
-        return (base[(index >> 2) & 1], base[(index >> 1) & 1], base[index & 1])
+        return (BASIC + BRIGHT)[index]
     if index < 232:
         index -= 16
         r, index = divmod(index, 36)
@@ -241,9 +240,26 @@ class Screen:
             i += 1
 
 
-def raster(screen: Screen, cell_w: int, cell_h: int) -> Image.Image:
+def _load_font(path: str | None, cell_h: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = [
+        path,
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+    ]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            return ImageFont.truetype(candidate, max(8, cell_h - 4))
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def raster(screen: Screen, cell_w: int, cell_h: int, font_path: str | None = None) -> Image.Image:
     out = Image.new("RGB", (screen.cols * cell_w, screen.rows * cell_h), DEFAULT_BG)
     draw = ImageDraw.Draw(out)
+    font = _load_font(font_path, cell_h)
     for y, row in enumerate(screen.grid):
         for x, cell in enumerate(row):
             ox, oy = x * cell_w, y * cell_h
@@ -283,7 +299,7 @@ def raster(screen: Screen, cell_w: int, cell_h: int) -> Image.Image:
                                 fill=cell.fg,
                             )
             elif cell.ch != " ":
-                draw.text((ox, oy), cell.ch, fill=cell.fg)
+                draw.text((ox, oy), cell.ch, fill=cell.fg, font=font)
     return out
 
 
@@ -363,6 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--raw", default=None, help="also save the raw ANSI stream")
     parser.add_argument("--cell-w", type=int, default=9)
     parser.add_argument("--cell-h", type=int, default=18)
+    parser.add_argument("--font", default=None, help="monospace TrueType font for rasterizing")
     args = parser.parse_args(argv)
 
     if args.from_raw:
@@ -383,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
 
     screen = Screen(args.rows, args.cols)
     screen.feed(raw.decode("utf-8", "replace"))
-    raster(screen, args.cell_w, args.cell_h).save(args.out)
+    raster(screen, args.cell_w, args.cell_h, args.font).save(args.out)
     print(f"saved {args.out} ({args.cols}x{args.rows} cells, {len(raw)} bytes)")
     return 0
 

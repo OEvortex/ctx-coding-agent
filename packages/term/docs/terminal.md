@@ -100,9 +100,11 @@ to guess, and a shell prompt never inherits `ctx`'s title.
 | `early_input: bytes` | Starts `b""`. The toolkit never writes it. Hosts stash bytes read during a startup probe here; the Ctx CLI appends probe leftovers and its app consumes and clears them before the first decode. |
 | `eof: bool` (property) | Latched once stdin hits EOF or a pty hangup (`EIO`). Check it instead of guessing from empty reads. |
 
-#### `enter() -> None` (`terminal.py:499`)
+#### `enter() -> None` (`terminal.py:688`)
 
-POSIX path: save `termios` attrs, `tty.setraw(fd)`, write the alternate
+POSIX path: reconfigure stdin/stdout text streams to UTF-8 (so a C/POSIX
+locale, ASCII or cp1252 stdout cannot silently drop a frame on encode),
+save `termios` attrs, `tty.setraw(fd)`, write the alternate
 screen sequence (1049, hide cursor, bracketed paste 2004, mouse 1000+1002+1003+1015+1006,
 autowrap off, clear+home). The option matrix above says what that
 sequence drops when an option is off.
@@ -112,14 +114,22 @@ terminal file description, so `O_NONBLOCK` would also apply to stdout and
 `flush()` would start failing mid-frame. `select()` is what stops reads
 blocking.
 
-Windows path (`terminal.py:525`): save both console modes, set VT input +
+Windows path (`terminal.py:727`): save both console modes, set VT input +
 raw input on stdin and VT processing with wrap off on stdout (Win32 via
 `ctypes`), reconfigure both streams to UTF-8, then the same escape
-sequence as POSIX.
+sequence as POSIX. Legacy consoles and pty wrappers (MSYS/mintty, winpty)
+that expose no Win32 console handle raise `TerminalError`.
 
-Both paths hook cleanup once: `atexit` plus `SIGTERM`/`SIGHUP`/`SIGBREAK`
-where the platform has them. Cleanup restores the terminal, then calls the
-previous handler or re-raises with the default handler.
+If setup fails after raw mode/console modes are set, `enter()` rolls the
+terminal back before re-raising: callers never get a raw-mode terminal from
+a failed `with` entry.
+
+Both paths hook cleanup once: `atexit` plus `SIGTERM`/`SIGINT`/`SIGHUP`/
+`SIGBREAK` where the platform has them (Windows has no `SIGHUP`; Linux has
+no `SIGBREAK`). If handler installation fails (for example `enter()` is
+called from a non-main thread), a later `enter()` on the main thread retries.
+Cleanup restores the terminal, then calls the previous handler or re-raises
+with the default handler.
 
 Raises `TerminalError` if there's no POSIX support, stdin isn't a TTY, or
 (Windows) there's no usable console. The non-TTY messages say to use
@@ -196,7 +206,10 @@ One `BEL`. Silent on a non-tty / `TERM=dumb` / `NO_COLOR` like the rest.
 #### `write(data: str) -> None`
 
 Write + flush. `BrokenPipeError`/`OSError` are swallowed; a dead terminal
-shouldn't crash the host on the way out.
+shouldn't crash the host on the way out. Once a write hits `OSError` (a pty
+closed mid-run, a broken pipe), the stream is marked dead: later writes are
+skipped, and `exit()` closes the stream so CPython's shutdown flush does not
+raise "Exception ignored on flushing sys.stdout" and exit 120.
 
 #### `read_available(max_bytes: int = 65536) -> bytes`
 
@@ -212,7 +225,7 @@ A `NamedTuple` of `(rows, cols)`. Tries the `TIOCGWINSZ` ioctl (POSIX) or the co
 (Windows), then `shutil.get_terminal_size()`, then `LINES`/`COLUMNS`, then
 24×80. A zero from any source falls through to the next.
 
-#### `probe_ambiguous(*, timeout: float = 0.15) -> tuple[int | None, bytes]` (`terminal.py:797`)
+#### `probe_ambiguous(*, timeout: float = 0.15) -> tuple[int | None, bytes]` (`terminal.py:1130`)
 
 How wide this terminal draws `│` — every rule/box glyph in the toolkit is
 East-Asian Ambiguous, 1 cell normally and 2 on terminals set to draw them
@@ -359,6 +372,12 @@ failures swallowed. Returns `None` always; there's no success signal.
 | Wayland | `wl-copy`, `xclip`, `xsel` |
 | X11 | `xclip`, `xsel` |
 
+`copy_text` encodes the payload as UTF-8 with replacement for characters that
+cannot be encoded (a lone surrogate from a stroke-unsafe filename becomes `?`)
+rather than raising. `read_text()` decodes with replacement and drops exactly
+one trailing `\n`/`\r\n`; every tool invocation is an argv list with a 5 s
+timeout and a payload on stdin, never through a shell.
+
 ### `read_text() -> str | None`
 
 The clipboard's text, or `None`. Tries the platform's paste tools in the
@@ -401,7 +420,22 @@ of it, kept because `ctx.code.attachments` imports the old spelling.
 ### `read_image() -> tuple[bytes, str] | None`
 
 `(bytes, mime)` from the clipboard image, or `None`. macOS dumps PNG via
-`osascript` to a temp file (deleted after). Windows reads PNG via
+`osascript` to a temp file (deleted after); the temp path is escaped before it
+is embedded in the AppleScript string so spaces, quotes, backslashes and
+non-ASCII directory names survive. Windows reads PNG via
 PowerShell `Get-Clipboard` (base64, 10 s). Wayland: `wl-paste --type
 image/png`. X11: ask `xclip` for `TARGETS`, take the first `image/*` that
 captures. MIME is sniffed from magic bytes — PNG, JPEG, GIF, WebP, BMP.
+
+### Platform compatibility
+
+| Platform | Runtime path | Verification |
+|---|---|---|
+| Linux x86_64 | POSIX `termios`/`tty`/`select`/`fcntl`, X11/Wayland clipboard | Live pty/tmux runs |
+| macOS | POSIX terminal path, `pbpaste`/`pbcopy`/`osascript` clipboard | Code-path/emulated only |
+| Windows | Win32 console via `ctypes` (`ENABLE_VIRTUAL_TERMINAL_INPUT` / `ENABLE_VIRTUAL_TERMINAL_PROCESSING`, codepage 65001), `clip`/PowerShell clipboard | Code-path/emulated only |
+
+Windows requires a VT-capable console (Windows Terminal or modern conhost);
+there is no `SIGHUP`/`SIGWINCH` there (resize is polled through `size()`).
+Streams are reconfigured to UTF-8 on both POSIX and Windows so C/POSIX and
+cp1252 locales do not drop non-ASCII frames.

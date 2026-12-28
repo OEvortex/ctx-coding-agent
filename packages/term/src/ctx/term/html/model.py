@@ -55,14 +55,8 @@ def _paint(value: str, *, bg: bool = False) -> str:
         return ""
     if value.startswith(Escape.ESC):
         return value
-    value = _NAMED_COLORS.get(value.strip().lower(), value)
-    if not value.startswith("#") or len(value) != 7:
-        return ""
-    try:
-        r, g, b = (int(value[i : i + 2], 16) for i in (1, 3, 5))
-    except ValueError:
-        return ""
-    return (Escape.BG_TRUE if bg else Escape.FG_TRUE).format(r, g, b)
+    color = _NAMED_COLORS.get(value.strip().lower(), value)
+    return ansi.bg(color) if bg else ansi.fg(color)
 
 
 def _align_cell(text: str, width: int, align: str) -> str:
@@ -129,6 +123,12 @@ class _Style:
     width: int | None = None
     min_width: int | None = None
     max_width: int | None = None
+    height: int | None = None
+    min_height: int | None = None
+    max_height: int | None = None
+    overflow: str = ""
+    overflow_x: str = ""
+    overflow_y: str = ""
     col_gap: int = 0
     row_gap: int = 0
     grid_cols: str = ""
@@ -214,6 +214,12 @@ class _Overrides:
     width: int | None = None
     min_width: int | None = None
     max_width: int | None = None
+    height: int | None = None
+    min_height: int | None = None
+    max_height: int | None = None
+    overflow: str | None = None
+    overflow_x: str | None = None
+    overflow_y: str | None = None
     col_gap: int | None = None
     row_gap: int | None = None
     grid_cols: str | None = None

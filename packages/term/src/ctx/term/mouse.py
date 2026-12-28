@@ -391,7 +391,9 @@ class Tracker:
         if parsed.action == "release":
             return self._release(parsed, target)
         if parsed.action.startswith("wheel"):
-            return [Pointer(PointerKind.WHEEL, target, parsed)]
+            return [
+                Pointer(PointerKind.WHEEL, target if target is not None else self._hover, parsed)
+            ]
         return []
 
     # -- internals ---------------------------------------------------------

@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
+from collections.abc import Mapping
 from functools import lru_cache
 
 from ctx.term import theme as _theme
@@ -73,7 +74,7 @@ def _xterm256(red: int, green: int, blue: int) -> int:
     return 16 + 36 * r + 6 * g + b if cube_error <= grey_error else 232 + grey
 
 
-def truecolor(env: dict[str, str] | None = None) -> bool:
+def truecolor(env: Mapping[str, str] | None = None) -> bool:
     """Whether the terminal takes 24-bit colour (``COLORTERM`` or a *direct* TERM)."""
     environ = os.environ if env is None else env
     if environ.get("COLORTERM", "").strip().lower() in ("truecolor", "24bit"):
@@ -81,30 +82,110 @@ def truecolor(env: dict[str, str] | None = None) -> bool:
     return "direct" in environ.get("TERM", "").lower()
 
 
+#: TERM substrings of emulators whose terminfo advertises 256 colours even when
+#: the variable carries no ``256color`` suffix (kitty, WezTerm, ...).
+_MODERN_TERMS = ("kitty", "wezterm", "ghostty", "alacritty", "foot", "contour", "rio", "vte")
+#: The same for TERM_PROGRAM, which iTerm/VS Code set instead of a modern TERM.
+_MODERN_PROGRAMS = ("iterm", "wezterm", "ghostty", "vscode", "apple_terminal", "hyper", "rio")
+
+
+def colors(env: Mapping[str, str] | None = None) -> int:
+    """Colour depth the terminal advertises: 16, 256, or 24-bit (``1 << 24``).
+
+    ``COLORTERM``/``-direct`` TERM mean 24-bit; a ``256color`` TERM or one of
+    the modern emulators means the xterm-256 palette; everything else —
+    ``xterm``, ``vt100``, ``linux``, ``screen`` — only gets the basic 16.
+    """
+    environ = os.environ if env is None else env
+    if truecolor(environ):
+        return 1 << 24
+    term = environ.get("TERM", "").strip().lower()
+    colorterm = environ.get("COLORTERM", "").strip().lower()
+    program = environ.get("TERM_PROGRAM", "").strip().lower()
+    if (
+        "256" in term
+        or "256" in colorterm
+        or any(marker in term for marker in _MODERN_TERMS)
+        or any(marker in program for marker in _MODERN_PROGRAMS)
+    ):
+        return 256
+    return 16
+
+
+#: The basic 16-colour ANSI palette, in SGR index order.
+_ANSI16 = (
+    (0, 0, 0),
+    (128, 0, 0),
+    (0, 128, 0),
+    (128, 128, 0),
+    (0, 0, 128),
+    (128, 0, 128),
+    (0, 128, 128),
+    (192, 192, 192),
+    (128, 128, 128),
+    (255, 0, 0),
+    (0, 255, 0),
+    (255, 255, 0),
+    (0, 0, 255),
+    (255, 0, 255),
+    (0, 255, 255),
+    (255, 255, 255),
+)
+
+
+def _ansi16(red: int, green: int, blue: int) -> int:
+    """The nearest basic-16 palette index (0-7 normal, 8-15 bright)."""
+    return min(
+        range(16),
+        key=lambda i: sum(
+            (a - b) ** 2 for a, b in zip(_ANSI16[i], (red, green, blue), strict=True)
+        ),
+    )
+
+
+def _sgr16(index: int, *, background: bool = False) -> str:
+    base = 40 if background else 30
+    code = base + index if index < 8 else base + 60 + index - 8
+    return Escape.SGR.format(str(code))
+
+
 def fg(color: str, *, bold: bool = False) -> str:
     """A foreground SGR from ``#rrggbb`` (or ``rgb``), truecolor when available.
 
-    Falls back to the nearest xterm-256 index, which every terminal from the
-    last decade understands. An unparseable colour yields ``""`` (or a bare
-    bold) so a caller can concatenate the result unconditionally.
+    Falls back to the nearest xterm-256 index, or the nearest of the basic 16
+    colours when the terminal only advertises those (``TERM=xterm``/``vt100``/
+    ``linux``). Nothing is emitted under ``NO_COLOR``/``TERM=dumb`` (unless
+    ``FORCE_COLOR`` says otherwise, matching :func:`ctx.term.theme.color_enabled`).
+    An unparseable colour yields ``""`` (or a bare bold) so a caller can
+    concatenate the result unconditionally.
     """
     rgb = _rgb(color)
     if rgb is None:
         return BOLD if bold else ""
+    if not _theme.color_enabled():
+        return BOLD if bold else ""
     mode = "1;" if bold else ""
-    if truecolor():
+    depth = colors()
+    if depth >= 1 << 24:
         return Escape.SGR.format(f"{mode}38;2;{rgb[0]};{rgb[1]};{rgb[2]}")
-    return Escape.SGR.format(f"{mode}38;5;{_xterm256(*rgb)}")
+    if depth >= 256:
+        return Escape.SGR.format(f"{mode}38;5;{_xterm256(*rgb)}")
+    index = _ansi16(*rgb)
+    code = 30 + index if index < 8 else 90 + index - 8
+    return Escape.SGR.format(f"{mode}{code}")
 
 
 def bg(color: str) -> str:
     """A background SGR from ``#rrggbb`` (or ``rgb``), truecolor when available."""
     rgb = _rgb(color)
-    if rgb is None:
+    if rgb is None or not _theme.color_enabled():
         return ""
-    if truecolor():
+    depth = colors()
+    if depth >= 1 << 24:
         return Escape.BG_TRUE.format(*rgb)
-    return Escape.BG_256.format(_xterm256(*rgb))
+    if depth >= 256:
+        return Escape.BG_256.format(_xterm256(*rgb))
+    return _sgr16(_ansi16(*rgb), background=True)
 
 
 # -- widths ------------------------------------------------------------------
@@ -215,6 +296,26 @@ TAB_CELLS = 8
 #: two cells, not three). Counted as one, each one shifts the rest of the
 #: row left.
 _ZERO_WIDTH = frozenset({0x200B, 0x200C, 0x200D, 0x2060, 0x20E3, 0xFEFF})
+#: Format characters (``Cf``) that terminals draw or advance over like a glyph
+#: and so are not zero-width: a soft hyphen, the Arabic/Syriac sign letters and
+#: Syriac abbreviation mark. Every other ``Cf`` -- directional marks, isolates,
+#: word joiner, tag characters, interlinear annotations -- takes no cell.
+_VISIBLE_FORMAT = frozenset(
+    {
+        0x00AD,
+        0x0600,
+        0x0601,
+        0x0602,
+        0x0603,
+        0x0604,
+        0x0605,
+        0x06DD,
+        0x070F,
+        0x0890,
+        0x0891,
+        0x08E2,
+    }
+)
 #: Variation selectors: 15 asks for text presentation, 16 for emoji (2 cells).
 _VS15 = 0xFE0E
 _VS16 = 0xFE0F
@@ -285,6 +386,15 @@ def ambiguous() -> bool:
         value = os.environ.get(name, "")
         if not value:
             continue
+        # Python's C-locale coercion (and ``uv run``) writes ``LC_CTYPE=C.UTF-8``
+        # itself so a missing CJK locale does not crash startup; that is not a
+        # user choosing C, so let the remaining variables decide.
+        if (
+            name == "LC_CTYPE"
+            and value.strip().lower() in ("c.utf-8", "c.utf8")
+            and os.environ.get("LANG", "")
+        ):
+            continue
         return value.split(".")[0].split("_")[0].lower() in _CJK_LANGUAGES
     return False
 
@@ -307,8 +417,18 @@ def char_width(ch: str) -> int:
     if code in _ZERO_WIDTH or _VS15 <= code <= _VS16 or 0x1F3FB <= code <= 0x1F3FF:
         # Skin-tone modifiers ride on the previous glyph's cells.
         return 0
-    if unicodedata.combining(ch):
-        # Combining marks cluster onto the previous cell wherever they live.
+    if 0x1160 <= code <= 0x11FF or 0xD7B0 <= code <= 0xD7FF:
+        # Hangul medial/final jamo cluster onto the leading jamo, so a
+        # decomposed (NFD) syllable is one glyph wide, not three characters.
+        return 0
+    category = unicodedata.category(ch)
+    if category in ("Mn", "Me"):
+        # Non-spacing and enclosing marks cluster onto the previous cell
+        # wherever they live, including the many whose combining class is 0.
+        return 0
+    if category == "Cf" and code not in _VISIBLE_FORMAT:
+        # Directional marks, isolates, tag characters (subdivision flags) and
+        # the rest of the invisible format controls advance no cell.
         return 0
     east_asian = unicodedata.east_asian_width(ch)
     if east_asian in ("W", "F"):
@@ -585,6 +705,14 @@ def _suffix_cells(text: str, cells: int) -> str:
             cut = index
             break
         drop += cw
+    while cut < len(tokens):
+        piece, cw = tokens[cut]
+        if cw or piece.startswith(Escape.ESC):
+            break
+        # The cut landed inside a cluster (a joiner, variation selector or
+        # combining mark whose base was dropped); start at the next glyph
+        # instead of hanging the mark off the ellipsis.
+        cut += 1
     # Replay the style and hyperlink still open where the tail starts.
     replay: list[str] = []
     link_at_cut = ""
@@ -667,6 +795,7 @@ def link_at(text: str, col: int) -> str | None:
         return None
     uri: str | None = None
     cell = 0
+    previous, joined = 1, False
     i = 0
     while i < len(text):
         if text[i] == Escape.ESC:
@@ -682,10 +811,24 @@ def link_at(text: str, col: int) -> str | None:
             if match:
                 i = match.end()
                 continue
-        size = char_width(text[i])
-        if uri is not None and cell <= col < cell + size:
+        ch = text[i]
+        if ch == "\t":
+            size = TAB_CELLS - (cell % TAB_CELLS)
+            next_previous, next_joined = 1, False
+        elif ch == "\ufe0f":
+            size = 1 if previous == 1 else 0
+            next_previous, next_joined = 2, False
+        elif ch == "\u200d":
+            size = 0
+            next_previous, next_joined = 1, True
+        else:
+            size = 0 if joined else char_width(ch)
+            next_previous = size if size else previous
+            next_joined = False
+        if uri is not None and size and cell <= col < cell + size:
             return uri
         cell += size
+        previous, joined = next_previous, next_joined
         i += 1
     return None
 
@@ -870,12 +1013,13 @@ def _wrap_rich(
         cur_w = 0
         word: list[str] = []
         word_w = 0
+        word_style: list[str] = []
         active: list[str] = []
         i = 0
         previous, joined = 1, False
     else:
-        _, i, cur, cur_w, word, word_w, active, laid, previous, joined = state
-        cur, word, active = list(cur), list(word), list(active)
+        _, i, cur, cur_w, word, word_w, word_style, active, laid, previous, joined = state
+        cur, word, active, word_style = list(cur), list(word), list(active), list(word_style)
         if rows is None:
             rows = []
         del rows[laid:]
@@ -899,6 +1043,7 @@ def _wrap_rich(
                 cur_w,
                 tuple(word),
                 word_w,
+                tuple(word_style),
                 tuple(active),
                 len(rows),
                 previous,
@@ -907,7 +1052,7 @@ def _wrap_rich(
             snap_rows = len(rows)
         if cur_w and cur_w + 1 + word_w > limit:
             rows.append("".join(cur))
-            cur = list(active)
+            cur = list(word_style)
             cur_w = 0
         if cur_w + word_w > limit:
             # A single unbreakable word wider than the row, whether or not
@@ -916,9 +1061,17 @@ def _wrap_rich(
             # characters, and runs of plain text, which are split back into
             # cells here because this is where the row actually breaks.
             word_previous, word_joined = 1, False
+            # The style in effect at each split comes from the escapes the
+            # word itself carries, not ``active``: by the time a paragraph's
+            # last word is flushed, a trailing reset has already cleared it.
+            row_style = list(word_style)
             for piece in word:
                 if piece.startswith(Escape.ESC):
                     cur.append(piece)
+                    if piece == RESET:
+                        row_style.clear()
+                    elif piece.endswith("m"):
+                        row_style.append(piece)
                     continue
                 for unit in piece:
                     if unit == "\ufe0f":
@@ -937,7 +1090,7 @@ def _wrap_rich(
                         # breaking first would emit an empty row in front of
                         # it -- a blank line no caller can explain.
                         rows.append("".join(cur))
-                        cur = list(active)
+                        cur = list(row_style)
                         cur_w = 0
                     cur.append(unit)
                     cur_w += cw
@@ -960,6 +1113,8 @@ def _wrap_rich(
             m = ANSI_RE.match(paragraph, i) or OSC_RE.match(paragraph, i)
             if m:
                 seq = m.group(0)
+                if not word:
+                    word_style = list(active)
                 word.append(seq)
                 if seq == RESET:
                     active.clear()
@@ -984,6 +1139,8 @@ def _wrap_rich(
                 end += 1
             if word_w == 0 and cur_w and cur_w + 1 > limit:
                 flush(i)
+            if not word:
+                word_style = list(active)
             word.append(paragraph[i:end])
             word_w += end - i
             previous, joined = 1, False
@@ -1005,6 +1162,8 @@ def _wrap_rich(
         if cw and cur_w + word_w + cw > limit and word_w == 0 and cur_w:
             # No room left on this row for the first unit of a word.
             flush(i)
+        if not word:
+            word_style = list(active)
         word.append(ch)
         word_w += cw
         previous, joined = next_previous, next_joined

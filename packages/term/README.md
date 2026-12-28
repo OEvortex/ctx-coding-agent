@@ -153,6 +153,17 @@ examples for every public symbol):
 | Module | Responsibility |
 | --- | --- |
 | [`terminal`](src/ctx/term/terminal.py) | Raw mode (POSIX termios or Windows VT console), bracketed keys, window size, alternate screen |
+| [`app`](src/ctx/term/app.py) | `App`, `Screen`, `ModalScreen`, focus, bindings, timers, and message dispatch |
+| [`widget`](src/ctx/term/widget.py) | Retained `Widget` base with compose/mount lifecycle and focus hooks |
+| [`reactive`](src/ctx/term/reactive.py) | Reactive properties, validators, and watchers |
+| [`style`](src/ctx/term/style.py) | Widget CSS matching, theme variables, box model, and layout items |
+| [`widgets`](src/ctx/term/widgets/__init__.py) | Containers, adapters, display/input/selection widgets, and widget messages |
+| [`events`](src/ctx/term/events.py) | Message and input event classes with handler-name dispatch |
+| [`binding`](src/ctx/term/binding.py) | Key-to-action bindings for widgets, screens, and apps |
+| [`timer`](src/ctx/term/timer.py) | One-shot and repeating runtime timers |
+| [`worker`](src/ctx/term/worker.py) | Background worker threads, cancellation, and completion messages |
+| [`testing`](src/ctx/term/testing.py) | Headless `Pilot`, key/mouse injection, widget queries, and snapshots |
+| [`devtools`](src/ctx/term/devtools.py) | Widget-tree inspection and a small in-app debug console |
 | [`keys`](src/ctx/term/keys.py) | stdin bytes → key events, including all three mouse wire encodings |
 | [`mouse`](src/ctx/term/mouse.py) | Pointer routing: capture, drag threshold, hover transitions and click chains |
 | [`ansi`](src/ctx/term/ansi.py) | Cell widths, wrapping, clipping, SGR styles |

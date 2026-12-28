@@ -391,7 +391,15 @@ def _panel_line(
     key = (line, state)
     laid = memo.get(key)
     if laid is None:
-        wrapped = ansi.hard_wrap_cached(line.expandtabs(4), max(1, cols - 2)) if line else ("",)
+        width = max(1, cols - 2)
+        wrapped = (
+            tuple(
+                ansi.ellipsis(chunk, width)
+                for chunk in ansi.hard_wrap_cached(line.expandtabs(4), width)
+            )
+            if line
+            else ("",)
+        )
         painted = []
         chunk_state = state
         grammar = _GRAMMARS.get(language.strip().lower()) if language else None
@@ -440,7 +448,7 @@ def code_panel(body: list[str], language: str, cols: int) -> list[str]:
 def _panel_header(language: str, panel: int) -> str:
     language = ansi.strip_ansi(language).replace(Escape.ESC, "")
     label = ansi.clip(language, panel - 4) if language else ""
-    if language and not label:
+    if language and not label and panel >= 4:
         label = "?"
     if not label:
         return f"{ansi.dim()}{ansi.repeat('─', panel)}{ansi.RESET}"

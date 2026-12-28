@@ -100,7 +100,7 @@ def read_image() -> tuple[bytes, str] | None:
 
 
 def copy_text(text: str) -> None:
-    encoded = base64.b64encode(text.encode("utf-8")).decode()
+    encoded = base64.b64encode(text.encode("utf-8", errors="replace")).decode()
     if sys.stdout is not None:
         with contextlib.suppress(OSError, ValueError):
             sys.stdout.write(Escape.OSC52.format(encoded))
@@ -196,6 +196,17 @@ def _capture_image(command: list[str]) -> tuple[bytes, str] | None:
     return data, mime_type
 
 
+def _applescript_string(path: str) -> str:
+    """Escape a path for an AppleScript string literal (backslash and quote)."""
+    return (
+        path.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+
+
 def _mac_image() -> tuple[bytes, str] | None:
     """Dump the clipboard's PNG flavor to a temp file via AppleScript."""
     if shutil.which("osascript") is None:
@@ -204,7 +215,7 @@ def _mac_image() -> tuple[bytes, str] | None:
     fd, path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     script = (
-        f'set outFile to POSIX file "{path}"\n'
+        f'set outFile to POSIX file "{_applescript_string(path)}"\n'
         "set fh to open for access outFile with write permission\n"
         "set eof fh to 0\n"
         "write (the clipboard as \u00abclass PNGf\u00bb) to fh\n"

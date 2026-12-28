@@ -19,6 +19,17 @@ it. Conventions used on those pages:
 | Module | Page | Public symbols |
 |---|---|---|
 | `ctx.term.terminal` | [terminal.md](terminal.md) | `Terminal`, `TerminalError`, `TerminalSize`, `keyboard_protocol_supported`, `pointer_shapes_supported` |
+| `ctx.term.app` | [runtime.md](runtime.md) | `App`, `Screen`, `ModalScreen` |
+| `ctx.term.widget` | [runtime.md](runtime.md) | `Widget` |
+| `ctx.term.reactive` | [runtime.md](runtime.md) | `Reactive`, `reactive` |
+| `ctx.term.style` | [style.md](style.md) | `Style`, `Stylesheet`, `theme_variables`, `content_rect`, `item_for` |
+| `ctx.term.widgets` | [controls.md](controls.md) | containers, scrolling, adapters, display/input/selection widgets, and widget messages |
+| `ctx.term.events` | [runtime.md](runtime.md) | `Message`, `Key`, `Mouse`, `Resize`, `Mount`, `Unmount`, `Focus`, `Blur`, `ScreenResume`, `ScreenSuspend`, `handler_name` |
+| `ctx.term.binding` | [runtime.md](runtime.md) | `Binding`, `BindingSpec`, `as_binding` |
+| `ctx.term.timer` | [runtime.md](runtime.md) | `Timer` |
+| `ctx.term.worker` | [runtime.md](runtime.md) | `Worker`, `WorkerDone`, `WorkerFailed`, `WorkerCancelled` |
+| `ctx.term.testing` | [testing.md](testing.md) | `Pilot`, `run_test` |
+| `ctx.term.devtools` | [testing.md](testing.md) | `inspector`, `render_tree`, `DevConsole` |
 | `ctx.term.web` | [web.md](web.md) | `WebTerminal`, `WebServer`, `serve` |
 | `ctx.term.keys` | [keys.md](keys.md) | `Decoder`, `Event`, `Bindings`, `parse`, `encode`, `normalize`, `set_keyboard_protocol` |
 | `ctx.term.mouse` | [mouse.md](mouse.md) | `MouseAction`, `PointerKind`, `Event`, `parse`, `set_cell_size`, `Tracker`, `Pointer`, `Router`, `Region`, `ClickChain`, `from_sgr`, `from_urxvt`, `from_x10` |

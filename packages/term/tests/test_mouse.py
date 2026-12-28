@@ -86,6 +86,13 @@ def test_wheel_is_reported_with_the_hovered_target():
     assert tracker.handle("garbage") == []
 
 
+def test_wheel_without_a_hit_test_carries_the_hovered_target():
+    tracker = Tracker()
+    tracker.handle("mouse:hover:5:3", "panel")
+    (wheel,) = tracker.handle("mouse:wheeldown:5:3")
+    assert wheel.target == "panel"
+
+
 def test_router_routes_to_topmost_region():
     from ctx.term.mouse import Router
 
@@ -97,8 +104,10 @@ def test_router_routes_to_topmost_region():
     assert hits == [("top", "mouse:left:4:2")]
     assert router.dispatch("mouse:left:1:1") is True
     assert hits[-1] == ("base", "mouse:left:1:1")
-    assert router.hit(9, 4).name == "base"
-    assert router.hit(2, 1).name == "top"
+    base_hit = router.hit(9, 4)
+    top_hit = router.hit(2, 1)
+    assert base_hit is not None and base_hit.name == "base"
+    assert top_hit is not None and top_hit.name == "top"
     assert router.hit(20, 20) is None
 
 

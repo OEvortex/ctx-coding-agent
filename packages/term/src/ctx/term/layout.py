@@ -325,6 +325,7 @@ def row(
     across its line; ``stretch`` (the default) makes it the line's height.
     Rects come back in the input order, however ``order`` sorted placement.
     """
+    width = max(0, int(width))
     entries = _entries(items, horizontal=True)
     rects: list[Rect] = [Rect() for _ in entries]
     if not entries:
@@ -379,6 +380,9 @@ def column(
     and ``justify`` over it; without it the column is exactly as tall as its
     items. ``align`` positions items across the width (``stretch`` fills it).
     """
+    width = max(0, int(width))
+    if height is not None:
+        height = max(0, int(height))
     entries = _entries(items, horizontal=False)
     rects: list[Rect] = [Rect() for _ in entries]
     if not entries:
@@ -533,6 +537,7 @@ def grid_tracks(
     Fixed/percent tracks take their cells first; ``fr`` tracks (and ``auto``
     tracks without a measured ``auto_widths`` entry) share the rest.
     """
+    width = max(0, int(width))
     tokens = _expand_tracks(_split_top(str(template)), width, gap)
     n = len(tokens)
     if n == 0:
@@ -655,6 +660,7 @@ def grid(
     (and the row equivalents, 1-based lines). A row is as tall as its tallest
     item. ``justify_items`` defaults to ``align_items``.
     """
+    width = max(0, int(width))
     col_gap = gap if column_gap is None else column_gap
     row_gap_v = gap if row_gap is None else row_gap
     if isinstance(columns, int):

@@ -999,10 +999,9 @@ class Viewport:
         self.search_index = (self.search_index + delta) % len(self.search_matches)
         match = self.search_matches[self.search_index]
         total = self.total(width)
-        body = max(1, height - 1)
-        tail_space = max(1, body - self._pinned_rows)
+        _pinned, tail_space, max_scroll = self._view_geometry(height, total)
         end = min(total, match[0] + max(1, tail_space // 2) + 1)
-        self.scroll = Scroll(self, max(0, min(self._max_scroll(width, height), total - end)))
+        self.scroll = Scroll(self, max(0, min(max_scroll, total - end)))
         self._set_follow()
         return match
 
@@ -1068,9 +1067,8 @@ class Viewport:
             window += [""] * (body - len(rows))
             where += [None] * (body - len(rows))
         else:
-            pinned = min(self._pinned_rows, body - 1, len(rows))
-            tail_space = max(1, body - pinned)
-            self.scroll = Scroll(self, max(0, min(self.scroll, self._max_scroll(width, height))))
+            pinned, tail_space, max_scroll = self._view_geometry(height, len(rows))
+            self.scroll = Scroll(self, max(0, min(self.scroll, max_scroll)))
             if self.scroll == 0 and not self.follow:
                 self._set_follow()
             end = len(rows) - self.scroll
@@ -1194,6 +1192,18 @@ class Viewport:
 
     # -- scrolling ---------------------------------------------------------
 
+    def _view_geometry(self, height: int, total: int) -> tuple[int, int, int]:
+        """Pinned rows, scrolling tail rows, and the furthest scroll offset.
+
+        The pinned head shrinks when the view is too short for it, so ``body``
+        rows always stay filled and the maximum offset matches what
+        :meth:`_paint` can actually paint.
+        """
+        body = max(1, height - 1)
+        pinned = min(self._pinned_rows, max(0, body - 1), total)
+        tail_space = max(1, body - pinned)
+        return pinned, tail_space, max(0, total - pinned - tail_space)
+
     def _max_scroll(self, width: int, height: int) -> int:
         """The furthest back the window goes without leaving the transcript.
 
@@ -1201,9 +1211,7 @@ class Viewport:
         fills the rest, so a bound computed differently would either hide the
         first rows or let the view drift into blank space.
         """
-        body = max(1, height - 1)
-        tail_space = max(1, body - self._pinned_rows)
-        return max(0, len(self.lines(width)) - self._pinned_rows - tail_space)
+        return self._view_geometry(height, len(self.lines(width)))[2]
 
     def _set_follow(self) -> None:
         if self.scroll <= 0:
@@ -1300,14 +1308,13 @@ class Viewport:
         row = next((start for start, owner, _local in self._segments if owner is block), None)
         if row is None:
             return False
-        body = max(1, height - 1)
-        tail_space = max(1, body - self._pinned_rows)
+        _pinned, tail_space, max_scroll = self._view_geometry(height, len(rows))
         if align == "top":
             end = row + tail_space
         elif align == "center":
             end = row + tail_space - (tail_space - 1) // 2
         else:
             end = row + 1
-        self.scroll = Scroll(self, max(0, min(self._max_scroll(width, height), len(rows) - end)))
+        self.scroll = Scroll(self, max(0, min(max_scroll, len(rows) - end)))
         self._set_follow()
         return True

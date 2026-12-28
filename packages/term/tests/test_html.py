@@ -2,8 +2,15 @@
 
 import re
 
+import pytest
 from ctx.term import ansi, theme
 from ctx.term.html import CSS, HTML, HTMLView, b, link, mark, raw, render, selectors
+
+
+@pytest.fixture(autouse=True)
+def _truecolor(monkeypatch):
+    monkeypatch.setenv("COLORTERM", "truecolor")
+
 
 #: The only escapes the renderer itself has any business emitting: SGR styling
 #: and OSC 8 links.
@@ -231,7 +238,9 @@ class TestBoxModel:
     def test_border_draws_side_rails(self):
         rows = plain_rows("<div style='border:1px'>boxed</div>", 40)
         text = "\n".join(rows)
-        assert "│ boxed │" in text
+        assert "│ boxed" in text
+        assert rows[0].startswith("│") and rows[0].endswith("│")
+        assert ansi.width(rows[0]) == 40
 
     def test_border_uses_border_color(self):
         rows = render("<div style='border:1px; border-color:#ff6b6b'>x</div>", 40)

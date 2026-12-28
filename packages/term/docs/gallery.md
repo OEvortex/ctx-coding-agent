@@ -20,8 +20,8 @@ uv run python packages/term/examples/gallery.py --capture --styled     # keep SG
 
 | Option | Does |
 |---|---|
-| `--cols N` | frame width in cells (default 100, floor 24) |
-| `--rows N` | frame height in rows (default 30, floor 10) |
+| `--cols N` | fixed frame width in cells (default: terminal width live, 100 elsewhere; floor 24) |
+| `--rows N` | fixed frame height in rows (default: terminal height live, 30 elsewhere; floor 10) |
 | `--capture` | print one frame per pane as plain text and exit; needs no terminal |
 | `--styled` | with `--capture`, keep SGR styling and OSC 8 links instead of stripping them |
 

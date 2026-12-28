@@ -208,13 +208,16 @@ class Painter:
                 body.append(_move(index) + Escape.ERASE_LINE)
 
         if cursor is not None:
-            # A row is written padded to the full width, so every row write
-            # leaves the cursor on that row's last cell. The caret has to be
-            # placed again whenever anything was repainted -- not only when it
-            # moved -- or it is dragged along with the rows and ends up sitting
-            # on the last cell of the last dirty row, which is a solid block
-            # over the footer's last character.
-            cursor = (min(cursor[0], height - 1), min(cursor[1], max(0, cols - 1)))
+            if height <= 0 or cols <= 0:
+                cursor = None
+            else:
+                # A row is written padded to the full width, so every row write
+                # leaves the cursor on that row's last cell. The caret has to be
+                # placed again whenever anything was repainted -- not only when
+                # it moved -- or it is dragged along with the rows and ends up
+                # sitting on the last cell of the last dirty row, which is a
+                # solid block over the footer's last character.
+                cursor = (min(cursor[0], height - 1), min(cursor[1], cols - 1))
 
         tail: list[str] = []
         if cursor is None:
@@ -432,14 +435,23 @@ def _window(row: str, start: int, width: int) -> str:
         return ""
     if Escape.ESC not in row and row.isascii() and row.isprintable():
         return row[start : start + width]
-    if start == 0 and "\t" not in row and ansi.width(row) <= width:
-        return row
+    if (
+        start == 0
+        and "\t" not in row
+        and "\u200d" not in row
+        and "\ufe0f" not in row
+        and ansi.width(row) <= width
+    ):
+        return _sealed(row)
     out: list[str] = []
     style: list[str] = []
     link = ""
     cell = 0
     used = 0
     started = False
+    skipping = False
+    done = False
+    pending_zwj: list[str] = []
     for piece, cells in _units(row):
         if piece.startswith(Escape.ESC):
             if piece == ansi.RESET:
@@ -454,25 +466,85 @@ def _window(row: str, start: int, width: int) -> str:
             continue
         if cells == -1:
             cells = ansi.TAB_CELLS - (cell % ansi.TAB_CELLS)
+        if done and (cells or piece == "\ufe0f"):
+            # The window is full, but a cluster may continue in zero-width
+            # pieces (ZWJ, a joined emoji, combining marks): finishing it
+            # keeps a glyph whole at the right edge instead of truncating it
+            # to a different glyph. The first cell-bearing piece ends it.
+            break
+        if piece == "\ufe0f" and skipping:
+            filler = min(cells, width - used)
+            if filler > 0:
+                out.append(" " * filler)
+                used += filler
+                if used >= width:
+                    break
+            cell += cells
+            continue
+        if piece == "\ufe0f" and not started:
+            # A variation selector belongs to the glyph before it. At a cut
+            # boundary that glyph is gone, so the orphan is dropped instead of
+            # promoting whatever sits next to the window; the cell it counted
+            # for stays a blank.
+            if cell + cells <= start:
+                cell += cells
+                continue
+            started = True
+            filler = min(cells, width)
+            if filler > 0:
+                out.append(" " * filler)
+                used = filler
+                if used >= width:
+                    break
+            cell += cells
+            skipping = True
+            continue
         if not started:
             if cell + cells <= start:
                 cell += cells
                 continue
             started = True
             if cell < start:
+                if piece == "\t":
+                    # A tab that ran across the left edge still advances
+                    # blanks up to its stop.
+                    filler = min(cells - (start - cell), width)
+                    out.append(" " * filler)
+                    used = filler
+                    cell += cells
+                    if used >= width:
+                        break
+                    continue
                 # The glyph straddles the left edge: its half-covered cell is
-                # a space, and the glyph itself is dropped whole.
-                filler = start - cell
+                # a space, and the glyph itself is dropped whole. Anything
+                # zero-width that follows belongs to the dropped glyph, not the
+                # filler space.
+                filler = min(start - cell, width)
                 out.append(" " * filler)
                 used = filler
                 cell += cells
+                if used >= width:
+                    break
+                skipping = True
                 continue
             out.append(link + "".join(style))
         if cells == 0:
-            # A joiner, a variation selector, a combining mark: it rides on
-            # the glyph before it and takes no cell of its own.
+            if skipping:
+                continue
+            if piece == "\u200d":
+                # Keep a joiner only when the glyph it joins is itself kept:
+                # a dangling joiner would glue the cell after the window.
+                pending_zwj.append(piece)
+                continue
+            if pending_zwj:
+                out.extend(pending_zwj)
+                pending_zwj.clear()
             out.append(piece)
             continue
+        pending_zwj.clear()
+        if skipping:
+            skipping = False
+            out.append(link + "".join(style))
         room = width - used
         if cells > room:
             out.append(" " * room)
@@ -481,7 +553,7 @@ def _window(row: str, start: int, width: int) -> str:
         used += cells
         cell += cells
         if used >= width:
-            break
+            done = True
     text = "".join(out)
     if link:
         text += Escape.HYPERLINK_CLOSE
@@ -510,6 +582,9 @@ def _runs(text: str) -> list[tuple[int, int, str]]:
             continue
         if width == -1:
             width = ansi.TAB_CELLS - (cell % ansi.TAB_CELLS)
+        if piece == "\ufe0f" and not buffer:
+            cell += width
+            continue
         if width == 0:
             if buffer:
                 buffer.append(piece)

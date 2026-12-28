@@ -146,6 +146,7 @@ _PROBE_GLYPH = "\u2502"
 
 _ACTIVE_TERMINALS: set[Terminal] = set()
 _SIGNALS_HOOKED = False
+_ATEXIT_REGISTERED = False
 _OLD_SIGNAL_HANDLERS: dict[int, Any] = {}
 
 # -- Windows console (Win32) ---------------------------------------------------
@@ -415,7 +416,8 @@ class _WindowsConsole:
 
 def _close_terminals() -> None:
     for term in list(_ACTIVE_TERMINALS):
-        term.exit()
+        with contextlib.suppress(Exception):
+            term.exit()
 
 
 def _handle_signal(sig: int, frame: Any) -> None:
@@ -557,19 +559,26 @@ def keyboard_protocol_supported() -> bool:
 
 
 def _hook_signals() -> None:
-    global _SIGNALS_HOOKED
+    global _ATEXIT_REGISTERED, _SIGNALS_HOOKED
+    if not _ATEXIT_REGISTERED:
+        atexit.register(_close_terminals)
+        _ATEXIT_REGISTERED = True
     if _SIGNALS_HOOKED:
         return
-    _SIGNALS_HOOKED = True
-    atexit.register(_close_terminals)
     # SIGHUP/SIGBREAK do not exist on every platform (Windows has no SIGHUP);
     # hook whichever this platform offers.
+    hooked = False
     for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
         sig = getattr(signal, name, None)
         if sig is None:
             continue
         with contextlib.suppress(ValueError, OSError):
             _OLD_SIGNAL_HANDLERS[sig] = signal.signal(sig, _handle_signal)
+            hooked = True
+    # signal.signal() raises in a non-main thread; leave the flag clear so a
+    # later enter() on the main thread still hooks the handlers.
+    if hooked:
+        _SIGNALS_HOOKED = True
 
 
 class TerminalSize(NamedTuple):
@@ -652,6 +661,8 @@ class Terminal:
         #: The pointer shape currently requested, so exit can restore default.
         self._pointer_set: str | None = None
         self._pixel_mouse_active = False
+        #: A write hit a dead tty/pipe: stop writing and release the stream on exit.
+        self._stdout_broken = False
 
     def _is_windows(self) -> bool:
         return _on_windows()
@@ -689,6 +700,11 @@ class Terminal:
             raise TerminalError(
                 "stdin is not a terminal; use -p/--prompt for piped or redirected input"
             )
+        # Raw mode delivers UTF-8 bytes and the frame is UTF-8; an ASCII/C
+        # locale or cp1252 console would otherwise fail to encode it and drop
+        # the whole frame. Reconfigure before writing anything.
+        self._set_utf8(self.stdin)
+        self._set_utf8(self.stdout)
         _hook_signals()
         self._saved_attrs = termios.tcgetattr(self._fd)
         tty.setraw(self._fd)
@@ -700,9 +716,15 @@ class Terminal:
         # apply to stdout. A full output buffer then makes flush() raise and
         # the whole frame is silently dropped, leaving torn, half-painted
         # screens. select() below already guarantees a read cannot block.
-        self._activate_keyboard_protocol()
-        self.write(self._enter_sequences())
-        self._activate_mouse_pixels()
+        try:
+            self._activate_keyboard_protocol()
+            self.write(self._enter_sequences())
+            self._activate_mouse_pixels()
+        except BaseException:
+            # Roll back the raw mode and escapes: __exit__ does not run when
+            # __enter__ raises.
+            self.exit()
+            raise
 
     def _enter_windows(self) -> None:
         if not _stdin_is_tty(self.stdin, self._fd):
@@ -725,9 +747,13 @@ class Terminal:
         self._set_utf8(self.stdout)
         self._running = True
         _ACTIVE_TERMINALS.add(self)
-        self._activate_keyboard_protocol()
-        self.write(self._enter_sequences())
-        self._activate_mouse_pixels()
+        try:
+            self._activate_keyboard_protocol()
+            self.write(self._enter_sequences())
+            self._activate_mouse_pixels()
+        except BaseException:
+            self.exit()
+            raise
 
     def _enter_sequences(self) -> str:
         """The screen/paste/mouse/focus escapes :meth:`enter` writes.
@@ -825,6 +851,7 @@ class Terminal:
             self._pixel_mouse_active = False
         if replay is not None and not self.alternate_screen and self.write_scrollback(replay):
             self.write(Escape.CURSOR_SHOW)
+        self._release_broken_stdout()
         if self._is_windows():
             if self._win_saved is not None:
                 with contextlib.suppress(Exception):
@@ -832,7 +859,8 @@ class Terminal:
                 self._win_saved = None
             return
         if self._saved_attrs is not None and termios is not None:
-            termios.tcsetattr(self._fd, termios.TCSADRAIN, self._saved_attrs)
+            with contextlib.suppress(termios.error, OSError, ValueError):
+                termios.tcsetattr(self._fd, termios.TCSADRAIN, self._saved_attrs)
             self._saved_attrs = None
 
     def __enter__(self) -> Terminal:
@@ -1033,14 +1061,31 @@ class Terminal:
 
     # -- io ----------------------------------------------------------------
 
+    def _release_broken_stdout(self) -> None:
+        """Close a stream whose tty died, so exit does not flush into EIO.
+
+        CPython flushes ``sys.stdout`` at shutdown; a half-full buffer on a
+        closed pty raises "Exception ignored on flushing sys.stdout" and exits
+        120. Closing marks the wrapper closed and drops its pending bytes.
+        """
+        if not self._stdout_broken or self.stdout is None:
+            return
+        self._stdout_broken = False
+        with contextlib.suppress(Exception):
+            self.stdout.close()
+
     def write(self, data: str) -> None:
-        if self.stdout is None:
+        if self.stdout is None or self._stdout_broken:
             return
         try:
             self.stdout.write(data)
             self.stdout.flush()
-        except (AttributeError, BrokenPipeError, OSError, ValueError):
+        except (AttributeError, ValueError):
             pass
+        except OSError:
+            # Broken pipe / EIO on a closed pty: stop writing rather than
+            # filling the buffer or leaving it for interpreter shutdown.
+            self._stdout_broken = True
 
     def read_available(self, max_bytes: int = 65536) -> bytes:
         """Non-blocking read of whatever is pending on stdin.

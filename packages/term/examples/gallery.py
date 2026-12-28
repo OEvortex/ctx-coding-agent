@@ -1204,8 +1204,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="gallery", description="Every ctx.term renderer on one screen."
     )
-    parser.add_argument("--cols", type=int, default=100, help="fixed frame width (default 100)")
-    parser.add_argument("--rows", type=int, default=30, help="fixed frame height (default 30)")
+    parser.add_argument(
+        "--cols",
+        type=int,
+        default=None,
+        help="fixed frame width (default: terminal width, or 100)",
+    )
+    parser.add_argument(
+        "--rows",
+        type=int,
+        default=None,
+        help="fixed frame height (default: terminal height, or 30)",
+    )
     parser.add_argument(
         "--capture",
         action="store_true",
@@ -1217,7 +1227,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--web", action="store_true", help="serve the gallery in a browser")
     parser.add_argument("--port", type=int, default=8000, help="with --web, port to listen on")
     args = parser.parse_args(argv)
-    cols, rows = max(24, args.cols), max(10, args.rows)
+    cols = max(24, args.cols if args.cols is not None else 100)
+    rows = max(10, args.rows if args.rows is not None else 30)
+    fixed = args.cols is not None or args.rows is not None
     if args.capture:
         print(capture_text(cols, rows, styled=args.styled))
         return 0
@@ -1225,7 +1237,7 @@ def main(argv: list[str] | None = None) -> int:
         from ctx.term import web
 
         def session(term: web.WebTerminal) -> int:
-            return run_live(Gallery(cols=cols, rows=rows), term=term)
+            return run_live(Gallery(cols=cols, rows=rows, fixed=fixed), term=term)
 
         web.serve(session, port=args.port, title="ctx.term gallery")
         return 0
@@ -1233,7 +1245,7 @@ def main(argv: list[str] | None = None) -> int:
         gallery = Gallery(cols=cols, rows=rows)
         print("\n".join(ansi.strip_ansi(row) for row in gallery.frame()))
         return 0
-    gallery = Gallery(cols=cols, rows=rows, fixed=True)
+    gallery = Gallery(cols=cols, rows=rows, fixed=fixed)
     return run_live(gallery)
 
 

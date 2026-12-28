@@ -1,7 +1,8 @@
 """Canvas painter: absolute row writes and changed-row diffing."""
 
 import pytest
-from ctx.term.canvas import Painter
+from ctx.term import ansi
+from ctx.term.canvas import Layer, Painter, compose
 
 
 class TestPainter:
@@ -287,3 +288,42 @@ class TestFrozenFrames:
             painter.paint(rows, cols, cursor) for rows, cols, cursor in CANVAS_SCRIPTS[name]
         ]
         assert produced == CANVAS_OUTPUTS[name]
+
+
+class TestComposeClippingWidths:
+    """A composed row is always exactly the frame width, whatever glyphs the
+    layers carry and however they are cut at the frame edges."""
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "👩️本\u200d",
+            "❤\x1b[0m💻éé\x1b[31m\u200d",
+            "\u200d\u200d👩b️️❤本",
+            "\t本本  ",
+            "a\u200d本",
+        ],
+    )
+    def test_cut_windows_keep_the_frame_width(self, source):
+        for cols in (1, 2, 3, 5, 9, 13):
+            for x in (-3, -1, 0, 2, 5):
+                for opaque in (True, False):
+                    frame = compose(
+                        [Layer([" " * cols]), Layer([source], x=x, y=0, opaque=opaque)], cols, 1
+                    )
+                    assert ansi.width(frame[0]) == cols, (source, cols, x, opaque, frame[0])
+
+    def test_a_windowed_layer_closes_its_open_style(self):
+        frame = compose([Layer(["plain text"]), Layer(["\x1b[31mAB"], x=2, y=0)], 12)
+        assert frame[0] == "pl\x1b[31mAB\x1b[0mn text  "
+
+    def test_style_is_reopened_after_a_straddled_wide_glyph(self):
+        frame = compose([Layer(["\x1b[31m日本"], x=-1, y=0)], 3, 1)
+        assert "\x1b[31m本" in frame[0]
+        assert ansi.width(frame[0]) == 3
+
+
+def test_zero_height_frame_never_places_a_cursor():
+    out = Painter().paint([], 5, cursor=(0, 0))
+    assert "\x1b[0;" not in out
+    assert "\x1b[?25h" not in out

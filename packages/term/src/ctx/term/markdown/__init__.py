@@ -585,10 +585,17 @@ def _footnote_rows(bodies: dict[str, str], numbers: dict[str, int], cols: int) -
     for key, number in numbers.items():
         marker = f"{ansi.dim()}[{number}]{ansi.RESET}"
         width = max(1, cols - ansi.width(marker) - 1)
-        body = ansi.wrap_cached(_inline(bodies.get(key, "")), width) or [""]
+        body = _wrap_fit(_inline(bodies.get(key, "")), width)
         for index, row in enumerate(body):
-            rows.append(f"{marker} {row}" if index == 0 else " " * (ansi.width(marker) + 1) + row)
+            line = f"{marker} {row}" if index == 0 else " " * (ansi.width(marker) + 1) + row
+            rows.append(ansi.clip(line, cols))
     return rows
+
+
+def _wrap_fit(text: str, cols: int) -> list[str]:
+    """Word-wrap to ``cols``, cutting a glyph wider than the row."""
+    width = max(0, int(cols))
+    return [ansi.ellipsis(row, width) for row in ansi.wrap_cached(text, width)] or [""]
 
 
 def _image_label(alt: str, src: str) -> str:
@@ -651,13 +658,13 @@ def _checkbox(indent: int, mark: str, body: str, done: bool, cols: int) -> list[
     tail = ansi.RESET if done else ""
     marker = f"{t.dim_style}{mark}{ansi.RESET} "
     prefix_w = indent + ansi.width(mark) + 1
-    rows = ansi.wrap_cached(body, max(1, cols - prefix_w))
+    rows = _wrap_fit(body, max(1, cols - prefix_w))
     out: list[str] = []
     for index, row in enumerate(rows):
         if index == 0:
-            out.append(f"{lead}{marker}{style}{row}{tail}")
+            out.append(ansi.clip(f"{lead}{marker}{style}{row}{tail}", cols))
         else:
-            out.append(" " * prefix_w + f"{style}{row}{tail}")
+            out.append(ansi.clip(" " * prefix_w + f"{style}{row}{tail}", cols))
     return out
 
 
@@ -667,13 +674,13 @@ def _bullet(indent: int, body: str, cols: int) -> list[str]:
     marker_text = f"{task} " if task else "• "
     marker = f"{ansi.dim()}{marker_text}{ansi.RESET}"
     prefix_w = indent + ansi.width(marker_text)
-    rows = ansi.wrap_cached(body, max(1, cols - prefix_w))
+    rows = _wrap_fit(body, max(1, cols - prefix_w))
     out = []
     for i, r in enumerate(rows):
         if i == 0:
-            out.append(lead + marker + r)
+            out.append(ansi.clip(lead + marker + r, cols))
         else:
-            out.append(" " * prefix_w + r)
+            out.append(ansi.clip(" " * prefix_w + r, cols))
     return out
 
 
@@ -684,13 +691,13 @@ def _ordered(indent: int, number: str, body: str, cols: int) -> list[str]:
     pad = " " * (field - len(marker_text))
     marker = f"{pad}{ansi.dim()}{marker_text}{ansi.RESET}"
     prefix_w = indent + field + 1
-    rows = ansi.wrap_cached(body, max(1, cols - prefix_w))
+    rows = _wrap_fit(body, max(1, cols - prefix_w))
     out = []
     for i, r in enumerate(rows):
         if i == 0:
-            out.append(lead + marker + " " + r)
+            out.append(ansi.clip(lead + marker + " " + r, cols))
         else:
-            out.append(" " * prefix_w + r)
+            out.append(ansi.clip(" " * prefix_w + r, cols))
     return out
 
 
@@ -703,11 +710,13 @@ def _quote_block(
 ) -> list[str]:
     """Render quoted content with a dim rail, supporting nested markdown."""
     rail = f"{ansi.dim()}│ {ansi.RESET}"
-    inner_width = max(1, cols - 2)
+    if cols <= 2:
+        return [ansi.clip(rail.rstrip(), max(0, cols))]
+    inner_width = cols - 2
     inner = render("\n".join(lines_in), inner_width, streaming=streaming, images=images)
     if not inner:
         return [rail.rstrip()]
-    return [f"{rail}{r}" if r else rail.rstrip() for r in inner]
+    return [ansi.clip(f"{rail}{r}", cols) if r else rail.rstrip() for r in inner]
 
 
 #: vx draws a horizontal rule narrower than the transcript
@@ -1088,7 +1097,7 @@ def _render(
             # A display grid is emitted verbatim: its rows carry NBSP padding
             # and a hanging indent that ``strip``/reflow would destroy.
             for chunk in "".join(paragraph).split(DISPLAY_BREAK):
-                rows.extend(ansi.wrap_cached(_inline(chunk), cols) or [""])
+                rows.extend(_wrap_fit(_inline(chunk), cols))
             paragraph = []
             return
         joined = " ".join(x.strip() for x in paragraph)
@@ -1099,7 +1108,7 @@ def _render(
                 if rows and rows[-1] != "":
                     rows.append("")
                 continue
-            rows.extend(ansi.wrap_cached(_inline(chunk), cols) or [""])
+            rows.extend(_wrap_fit(_inline(chunk), cols))
 
     def flush_table() -> None:
         nonlocal table_rows
@@ -1117,7 +1126,7 @@ def _render(
                 for chunk in joined.split(_BR_LINE):
                     chunk = chunk.strip()
                     if chunk:
-                        rows.extend(ansi.wrap_cached(_inline(chunk), cols) or [""])
+                        rows.extend(_wrap_fit(_inline(chunk), cols))
                     elif rows and rows[-1] != "":
                         rows.append("")
                 continue
@@ -1198,7 +1207,7 @@ def _render(
             if is_table_sep and not table_rows:
                 # Orphan separator without a header row; render as plain text.
                 flush_paragraph()
-                rows.extend(ansi.wrap_cached(_inline(stripped), cols) or [""])
+                rows.extend(_wrap_fit(_inline(stripped), cols))
                 continue
             flush_paragraph()
             table_rows.append(line)
@@ -1239,7 +1248,7 @@ def _render(
                 styled = f"{ansi.BOLD}{ansi.UNDERLINE}{body}{ansi.UNDERLINE_OFF}{ansi.DIM_OFF}"
             else:
                 styled = f"{ansi.BOLD}{body}{ansi.DIM_OFF}"
-            rows.extend(ansi.wrap_cached(styled, cols))
+            rows.extend(_wrap_fit(styled, cols))
             continue
 
         sm = _SETEXT_RE.match(line)
@@ -1257,7 +1266,7 @@ def _render(
                     body = f"{ansi.BOLD}{ansi.UNDERLINE}{body}{ansi.UNDERLINE_OFF}{ansi.DIM_OFF}"
                 else:
                     body = f"{ansi.BOLD}{body}{ansi.DIM_OFF}"
-                rows.extend(ansi.wrap_cached(body, cols))
+                rows.extend(_wrap_fit(body, cols))
             continue
 
         if _RULE_RE.match(line) or _HR_HTML_RE.match(line.strip()):

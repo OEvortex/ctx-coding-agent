@@ -19,6 +19,12 @@ and painting.
 
 - [api-reference.md](api-reference.md) — index of every public symbol, exception, and env var.
 - [terminal.md](terminal.md) — `Terminal`, `Decoder`, clipboard.
+- [runtime.md](runtime.md) — `App`, `Screen`, `Widget`, messages, bindings, and timers.
+- [style.md](style.md) — widget CSS, theme variables, box model, and layout items.
+- [containers.md](containers.md) — layout containers, scrolling, tabs, collapsibles, and overlays.
+- [controls.md](controls.md) — display, input, and selection widgets.
+- [rich.md](rich.md) — data tables, trees, logs, markdown, diffs, bars, and feedback widgets.
+- [testing.md](testing.md) — headless Pilot, widget queries, snapshots, and developer tools.
 - [web.md](web.md) — serve a ctx.term TUI in a browser via `WebTerminal`, a stdlib WebSocket server, and xterm.js.
 - [keys.md](keys.md) — key events, chords and the kitty keyboard protocol, mouse reports.
 - [mouse.md](mouse.md) — `Tracker`: pointer capture, drag, hover and click chains.
