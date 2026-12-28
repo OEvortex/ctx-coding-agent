@@ -589,6 +589,11 @@ class VxApp(_CommandBase):
 
         from ctx.code.cli import trace
 
+        if (k.get("provider") or "").lower() == "agentastic":
+            from ctx.ai.oauth.agentastic import prewarm_agentastic_credentials
+
+            await prewarm_agentastic_credentials()
+
         trace("runtime constructed")
         result = self.runtime.initialize(
             resume_session=k["resume_session"], continue_recent=k["continue_recent"]

@@ -211,6 +211,11 @@ async def run_headless(
     except Exception:
         logging.getLogger(__name__).debug("permission mode override failed", exc_info=True)
 
+    if (initial_provider or "").lower() == "agentastic":
+        from ctx.ai.oauth.agentastic import prewarm_agentastic_credentials
+
+        await prewarm_agentastic_credentials()
+
     init = runtime.initialize()
     if init.provider_error:
         print(f"error: {init.provider_error}", file=sys.stderr)

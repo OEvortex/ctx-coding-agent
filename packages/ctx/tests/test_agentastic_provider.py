@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 
 import pytest
 from ctx.ai.oauth import agentastic
@@ -13,10 +15,20 @@ from ctx.ai.sdk.base import GenerationConfig, Message
 from ctx.ai.sdk.openai_responses import OpenAIResponsesSDK
 
 
+async def _unexpected_http(*args, **kwargs):
+    raise AssertionError("unexpected HTTP request")
+
+
+async def _fixed_anon_key(*args, **kwargs):
+    return "anon-key"
+
+
 @pytest.fixture(autouse=True)
 def _reset_agentastic_caches(monkeypatch, tmp_path):
     monkeypatch.setattr(agentastic, "_anon_key_cache", None)
     monkeypatch.setattr(agentastic, "_installation_id", None)
+    monkeypatch.setattr(agentastic, "_anon_discovery_error", None)
+    monkeypatch.setattr(agentastic, "_anon_discovery_retry_at", 0.0)
     monkeypatch.setattr(agentastic, "get_config_dir", lambda: tmp_path / "cfg")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
@@ -96,9 +108,9 @@ class TestCatalog:
 
 class TestCredentials:
     def test_login_creates_and_saves_a_guest_session(self, monkeypatch):
-        monkeypatch.setattr(agentastic, "discover_anon_key", lambda: "anon-key")
+        monkeypatch.setattr(agentastic, "_discover_anon_key", _fixed_anon_key)
 
-        def fake_http(url, *, method="GET", payload=None, headers=None):
+        async def fake_http(url, *, method="GET", payload=None, headers=None, timeout=None):
             assert url.endswith("/signup")
             assert method == "POST"
             assert payload == {"data": {}, "gotrue_meta_security": {}}
@@ -116,7 +128,7 @@ class TestCredentials:
                 ),
             )
 
-        monkeypatch.setattr(agentastic, "_http_request", fake_http)
+        monkeypatch.setattr(agentastic, "_http_request_async", fake_http)
         creds = agentastic.login()
         assert creds.access == "A1"
         assert creds.refresh == "R1"
@@ -136,7 +148,7 @@ class TestCredentials:
         agentastic.save_agentastic_credentials(creds)
         seen = {}
 
-        def fake_http(url, *, method="GET", payload=None, headers=None):
+        async def fake_http(url, *, method="GET", payload=None, headers=None, timeout=None):
             seen["url"] = url
             seen["payload"] = payload
             return (
@@ -144,7 +156,7 @@ class TestCredentials:
                 json.dumps({"access_token": "A2", "refresh_token": "R2", "expires_in": 60000}),
             )
 
-        monkeypatch.setattr(agentastic, "_http_request", fake_http)
+        monkeypatch.setattr(agentastic, "_http_request_async", fake_http)
         refreshed = agentastic.refresh_agentastic_token_sync(creds)
         assert refreshed.access == "A2"
         assert refreshed.refresh == "R2"
@@ -155,11 +167,10 @@ class TestCredentials:
         assert reloaded.access == "A2"
 
     def test_sync_token_auto_logs_in_when_no_session_exists(self, monkeypatch):
-        monkeypatch.setattr(agentastic, "discover_anon_key", lambda: "anon-key")
-        monkeypatch.setattr(
-            agentastic,
-            "_http_request",
-            lambda *a, **k: (
+        monkeypatch.setattr(agentastic, "_discover_anon_key", _fixed_anon_key)
+
+        async def fake_http(url, *, method="GET", payload=None, headers=None, timeout=None):
+            return (
                 200,
                 json.dumps(
                     {
@@ -169,8 +180,9 @@ class TestCredentials:
                         "user": {"id": "u", "is_anonymous": True},
                     }
                 ),
-            ),
-        )
+            )
+
+        monkeypatch.setattr(agentastic, "_http_request_async", fake_http)
         assert agentastic.get_valid_agentastic_token_sync() == "AUTO"
         assert get_dynamic_api_key("agentastic") == "AUTO"
         assert agentastic.load_agentastic_credentials() is None
@@ -219,6 +231,126 @@ class TestCredentials:
         saved = agentastic.load_agentastic_credentials()
         assert saved is not None
         assert saved.access == "REAL_TOKEN"
+
+
+class TestAuthResilience:
+    def test_fallback_chain_respects_the_overall_deadline(self, monkeypatch):
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(agentastic.time, "monotonic", lambda: clock["now"])
+        monkeypatch.setattr(agentastic, "_AUTH_CHAIN_DEADLINE", 5.0)
+        monkeypatch.setattr(
+            agentastic,
+            "_auth_bases",
+            lambda: ["https://a.test", "https://b.test", "https://c.test"],
+        )
+        calls = []
+
+        async def fake_http(url, *, method="GET", payload=None, headers=None, timeout=None):
+            calls.append((url, timeout))
+            clock["now"] += 5.0
+            raise TimeoutError("timed out")
+
+        monkeypatch.setattr(agentastic, "_http_request_async", fake_http)
+        creds = agentastic.AgentasticCredentials(
+            access="A", refresh="R", expires=0, anon_key="anon-key"
+        )
+        with pytest.raises(RuntimeError, match="timed out"):
+            agentastic.refresh_agentastic_token_sync(creds)
+        assert len(calls) == 1
+        assert calls[0][1] == 5.0
+
+    def test_failed_discovery_is_negatively_cached(self, monkeypatch):
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(agentastic.time, "monotonic", lambda: clock["now"])
+        monkeypatch.setattr(agentastic, "_ANON_DISCOVERY_COOLDOWN", 60.0)
+        calls = []
+
+        async def fake_http(url, *, method="GET", payload=None, headers=None, timeout=None):
+            calls.append(url)
+            raise OSError("offline")
+
+        monkeypatch.setattr(agentastic, "_http_request_async", fake_http)
+        with pytest.raises(RuntimeError, match="Could not discover"):
+            agentastic.discover_anon_key()
+        with pytest.raises(RuntimeError, match="recent failure"):
+            agentastic.discover_anon_key()
+        assert len(calls) == 1
+        clock["now"] += 61.0
+        with pytest.raises(RuntimeError, match="Could not discover"):
+            agentastic.discover_anon_key()
+        assert len(calls) == 2
+
+    def test_discovery_reuses_the_key_from_a_saved_session(self, monkeypatch):
+        agentastic.save_agentastic_credentials(
+            agentastic.AgentasticCredentials(
+                access="A", refresh="R", expires=0, anon_key="saved-anon-key"
+            )
+        )
+        monkeypatch.setattr(agentastic, "_http_request_async", _unexpected_http)
+        assert agentastic.discover_anon_key() == "saved-anon-key"
+
+    def test_concurrent_refresh_rotates_the_token_once(self, monkeypatch):
+        creds = agentastic.AgentasticCredentials(
+            access="A1", refresh="R1", expires=0, anon_key="anon-key"
+        )
+        agentastic.save_agentastic_credentials(creds)
+        calls = []
+        first_started = threading.Event()
+
+        async def fake_http(url, *, method="GET", payload=None, headers=None, timeout=None):
+            calls.append(payload)
+            first_started.set()
+            time.sleep(0.05)
+            return (
+                200,
+                json.dumps({"access_token": "A2", "refresh_token": "R2", "expires_in": 60000}),
+            )
+
+        monkeypatch.setattr(agentastic, "_http_request_async", fake_http)
+        results = []
+        errors = []
+
+        def worker() -> None:
+            try:
+                results.append(agentastic.refresh_agentastic_token_sync(creds))
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        first = threading.Thread(target=worker)
+        second = threading.Thread(target=worker)
+        first.start()
+        assert first_started.wait(2)
+        second.start()
+        first.join(2)
+        second.join(2)
+        assert errors == []
+        assert len(calls) == 1
+        assert {refreshed.access for refreshed in results} == {"A2"}
+
+    @pytest.mark.asyncio
+    async def test_prewarm_offloads_and_warms_the_sync_lookup(self, monkeypatch):
+        monkeypatch.setattr(agentastic, "_discover_anon_key", _fixed_anon_key)
+        thread_names = []
+
+        async def fake_http(url, *, method="GET", payload=None, headers=None, timeout=None):
+            thread_names.append(threading.current_thread().name)
+            return (
+                200,
+                json.dumps(
+                    {
+                        "access_token": "WARM",
+                        "refresh_token": "R",
+                        "expires_in": 60000,
+                        "user": {"id": "u", "is_anonymous": True},
+                    }
+                ),
+            )
+
+        monkeypatch.setattr(agentastic, "_http_request_async", fake_http)
+        assert await agentastic.prewarm_agentastic_credentials() == "WARM"
+        assert thread_names and thread_names[0] != threading.main_thread().name
+        monkeypatch.setattr(agentastic, "_http_request_async", _unexpected_http)
+        assert agentastic.get_valid_agentastic_token_sync() == "WARM"
 
 
 class TestResponsesRequest:
