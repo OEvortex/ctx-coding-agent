@@ -74,22 +74,24 @@ _TOOL_LINES: tuple[tuple[str, str, str], ...] = (
     (
         "bash",
         "- `bash` — builds, tests, git, package managers, and shell commands whose\n"
-        "  output is short enough to read.",
-        "- `bash` — builds, tests, git, package managers, and shell commands.",
+        "  output is short enough to read. Never use it in place of a dedicated tool.",
+        "- `bash` — builds, tests, git, package managers, and shell commands; not a\n"
+        "  substitute for dedicated tools.",
     ),
     (
         "run_python",
-        "- `run_python` — use builtin tools first; reach for `run_python` when you can do\n"
-        "  better in Python or need something builtin tools cannot do (parsing, computation,\n"
-        "  loops, multi-step chaining). It is a persistent CPython VM with full module,\n"
-        "  filesystem and network access, and exposes the other tools as async functions\n"
-        "  (`text = await read(path=...)`) so you can call tools in a chain from inside a\n"
-        "  program; `api(...)` lists tool signatures. Its namespace **persists** (names,\n"
-        "  imports and helpers survive to the next call, and each result ends with a\n"
-        "  `state:` line saying what is live), and only the returned value enters the chat.",
-        "- `run_python` — use when builtin tools are not enough or Python does it better;\n"
-        "  exposes the other tools as async functions for chaining, and keeps its names\n"
-        "  between calls.",
+        "- `run_python` — use builtin tools first; reach for `run_python` only when you\n"
+        "  can do the job better in Python or need something builtin tools cannot do\n"
+        "  (parsing, computation, loops, or combining several tool results). Never wrap a\n"
+        "  single read, search, edit, bash or web call in `run_python`; call that tool\n"
+        "  directly. It is a persistent CPython VM with full module, filesystem and\n"
+        "  network access, and exposes other tools as async functions for those\n"
+        "  multi-step programs; `api(...)` lists tool signatures. Its namespace\n"
+        "  **persists** (names, imports and helpers survive to the next call, and each\n"
+        "  result ends with a `state:` line saying what is live), and only the returned\n"
+        "  value enters the chat.",
+        "- `run_python` — only for real Python work or multi-step chains; never wrap a\n"
+        "  single builtin tool call. Keeps its names between calls.",
     ),
     (
         "web",
@@ -132,20 +134,51 @@ _TOOL_SUBSTITUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("web", ("curl", "wget")),
 )
 
+
 #: How to compose calls. Stated once here rather than in each tool's
 #: ``prompt_guidelines`` and again in its bullet.
-_CALLING_TOOLS = """\
-Calling tools:
-- Fire independent calls together in one turn; go one at a time only when a
-  call's arguments depend on another's output.
-- Prefer the builtin tools first. Use `run_python` when you can do the job
-  better in Python or need something builtin tools cannot do — you can also call
-  the other tools in a chain as async functions inside `run_python`
-  (`await read(...)`, `await search(...)`).
-- Prefer a targeted read (line range) or a narrow search over dumping a whole
-  file or tree.
-- Never guess a signature, dict key, CLI flag, or test path; confirm it with
-  `search` or `read` first."""
+def _calling_tools(names: set[str] | None) -> str:
+    lines = [
+        "Calling tools:",
+        "- Fire independent calls together in one turn; go one at a time only when a",
+        "  call's arguments depend on another's output.",
+    ]
+    actions = [
+        (tool, purpose)
+        for tool, purpose in (
+            ("read", "files"),
+            ("search", "matches"),
+            ("index", "definitions"),
+            ("apply_patch", "edits"),
+            ("web", "URLs"),
+            ("bash", "builds, tests, git and other commands"),
+        )
+        if names is None or tool in names
+    ]
+    wrappers = [f"`{tool}`" for tool in ("bash", "run_python") if names is None or tool in names]
+    if actions:
+        route = "- Prefer the builtin tools first. Use the specific tool for the job: "
+        route += _and_list([f"`{tool}` for {purpose}" for tool, purpose in actions]) + "."
+        if wrappers:
+            route += f" Never use {' or '.join(wrappers)} to wrap a single dedicated tool call."
+        lines.append(route)
+    if names is None or "run_python" in names:
+        lines.extend(
+            [
+                "- Use `run_python` when you can do the job better in Python or need",
+                "  something builtin tools cannot do — computation, parsing, loops, or",
+                "  combining several tool results. Do not use it to perform one tool action.",
+            ]
+        )
+    lines.extend(
+        [
+            "- Prefer a targeted read (line range) or a narrow search over dumping a whole",
+            "  file or tree.",
+            "- Never guess a signature, dict key, CLI flag, or test path; confirm it with",
+            "  `search` or `read` first.",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def _and_list(items: list[str]) -> str:
@@ -165,9 +198,16 @@ def _routing_line(names: set[str] | None) -> str:
         )
     named = _and_list([f"`{tool}`" for tool in tools])
     commands = _and_list([f"`{cmd}`" for cmd in shell])
+    wrappers = [tool for tool in ("bash", "run_python") if names is None or tool in names]
+    suffix = ""
+    if wrappers:
+        suffix = (
+            f" Calling {' or '.join(f'`{tool}`' for tool in wrappers)} for a single "
+            "action one of those tools performs is a routing error."
+        )
     return textwrap.fill(
         f"Route by what the work is: {named} stand{'' if len(tools) > 1 else 's'} in for "
-        f"{commands}, and the shell runs only what those cannot do.",
+        f"{commands}, and the shell runs only what those cannot do.{suffix}",
         width=79,
     )
 
@@ -183,7 +223,7 @@ def _tools_body(names: set[str] | None = None, *, lite: bool = False) -> str:
             "arguments depend on another's output."
         )
     intro = "The request's tool schemas carry the exact arguments; this is which to reach for."
-    return f"{intro}\n\n{bullets}\n\n{_routing_line(names)}\n\n{_CALLING_TOOLS}"
+    return f"{intro}\n\n{bullets}\n\n{_routing_line(names)}\n\n{_calling_tools(names)}"
 
 
 VX_CORE: tuple[PromptBlock, ...] = (

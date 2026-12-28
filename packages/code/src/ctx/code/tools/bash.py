@@ -123,11 +123,14 @@ def _decode_output(data: bytes) -> str:
         return data.decode(_fallback_encoding(), errors="replace")
 
 
+_CONTROL_TRANSLATION = {code: None for code in range(32) if code not in (9, 10)}
+
+
 def _sanitize_output(text: str) -> str:
     text = ANSI_ESCAPE_RE.sub("", text)
-    text = text.replace("\r\n", "\n").replace("\r", "")
-    text = "".join(c for c in text if c >= " " or c in "\t\n")
-    return text
+    if "\r" in text:
+        text = text.replace("\r\n", "\n").replace("\r", "")
+    return text.translate(_CONTROL_TRANSLATION)
 
 
 class TruncationResult:

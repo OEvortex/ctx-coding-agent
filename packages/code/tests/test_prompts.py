@@ -206,6 +206,13 @@ class TestToolRouting:
             or "Use `run_python` when you can do the job better" in text
         )
 
+    def test_single_tool_calls_are_not_wrapped_in_universal_tools(self):
+        text = " ".join(prompts.VX_BASE.split())
+        assert "Never use `bash` or `run_python` to wrap a single dedicated tool call" in text
+        assert "Never wrap a single read, search, edit, bash or web call" in text
+        assert "await read(" not in text
+        assert "await bash(" not in text
+
     def test_long_background_task_waits_for_completion_instead_of_polling(self):
         text = prompts.VX_BASE.lower()
         assert "vx resumes with output on completion" in text
