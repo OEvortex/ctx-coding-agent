@@ -200,7 +200,11 @@ class TestToolRouting:
 
     def test_combining_results_routes_to_run_python(self):
         text = " ".join(prompts.VX_BASE.split())
-        assert "write one `run_python` program instead" in text
+        assert "Prefer the builtin tools" in text
+        assert (
+            "use `run_python` when you can do the job better" in text.lower()
+            or "Use `run_python` when you can do the job better" in text
+        )
 
     def test_long_background_task_waits_for_completion_instead_of_polling(self):
         text = prompts.VX_BASE.lower()

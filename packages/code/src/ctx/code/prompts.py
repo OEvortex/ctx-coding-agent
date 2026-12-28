@@ -79,17 +79,17 @@ _TOOL_LINES: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "run_python",
-        "- `run_python` — write a real Python program whenever one step needs more than one\n"
-        "  tool result: `files = await search(...)` then read the hits, aggregate test output,\n"
-        "  parse a log, walk a directory. It is a persistent CPython VM with full module,\n"
-        "  filesystem and network access, and its tools are async functions\n"
-        "  (`text = await read(path=...)`); `api(...)` lists tool signatures. Its namespace\n"
-        "  **persists** (names, imports and helpers survive to the next call, and each\n"
-        "  result ends with a `state:` line saying what is live), and only the returned\n"
-        "  value enters the chat. Prefer one program over a chain of calls whose outputs\n"
-        "  you would only combine by hand.",
-        "- `run_python` — one program that combines several tool results and keeps its\n"
-        "  names between calls.",
+        "- `run_python` — use builtin tools first; reach for `run_python` when you can do\n"
+        "  better in Python or need something builtin tools cannot do (parsing, computation,\n"
+        "  loops, multi-step chaining). It is a persistent CPython VM with full module,\n"
+        "  filesystem and network access, and exposes the other tools as async functions\n"
+        "  (`text = await read(path=...)`) so you can call tools in a chain from inside a\n"
+        "  program; `api(...)` lists tool signatures. Its namespace **persists** (names,\n"
+        "  imports and helpers survive to the next call, and each result ends with a\n"
+        "  `state:` line saying what is live), and only the returned value enters the chat.",
+        "- `run_python` — use when builtin tools are not enough or Python does it better;\n"
+        "  exposes the other tools as async functions for chaining, and keeps its names\n"
+        "  between calls.",
     ),
     (
         "web",
@@ -138,8 +138,10 @@ _CALLING_TOOLS = """\
 Calling tools:
 - Fire independent calls together in one turn; go one at a time only when a
   call's arguments depend on another's output.
-- When several results have to be combined — filtered, counted, joined, read in
-  a loop — write one `run_python` program instead of making the calls one by one.
+- Prefer the builtin tools first. Use `run_python` when you can do the job
+  better in Python or need something builtin tools cannot do — you can also call
+  the other tools in a chain as async functions inside `run_python`
+  (`await read(...)`, `await search(...)`).
 - Prefer a targeted read (line range) or a narrow search over dumping a whole
   file or tree.
 - Never guess a signature, dict key, CLI flag, or test path; confirm it with

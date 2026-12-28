@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- **Tool guidance now prefers builtin tools before `run_python`** — updated the
+  system prompt (`# Tools` and `Calling tools:`) and the `run_python` tool
+  description so models reach for builtin tools first and use `run_python` when
+  Python can do the job better or when builtin tools cannot; the async tool API
+  inside `run_python` remains documented for chaining tool calls.
+
 ### Added
 - **Pure-Python `mini_ts` outline parser replaces `tree-sitter`** — removed the
   `tree-sitter` and `tree-sitter-language-pack` dependencies from `ctx-agent`
