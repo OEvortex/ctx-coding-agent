@@ -15,6 +15,12 @@ from .mini_ts import Node, parse_outline
 from .specs import ALTERNATES, Spec, spec_for, spec_for_language, suffix_of
 
 TREE_SITTER = False
+_ts = None
+_get_language = None
+
+
+def _tree_sitter() -> bool:
+    return False
 
 
 def _mini_to_items(nodes: list[Node]) -> list[Item]:

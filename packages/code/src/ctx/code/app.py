@@ -57,7 +57,7 @@ from ctx.code.tui.terminal import TerminalDrawer
 from ctx.code.tui.viewport import Viewport
 from ctx.term import ansi, chrome, theme
 from ctx.term.canvas import Painter
-from ctx.term.composer import caret, window, prompt, render, wrap
+from ctx.term.composer import caret, render, window, wrap
 from ctx.term.keys import Decoder
 from ctx.term.menu import Option, Picker
 from ctx.term.mouse import Router, parse

@@ -94,7 +94,8 @@ class IndexTool(BaseTool[IndexParams]):
         "of the file's tokens: first look at unfamiliar code, then `read` the lines you picked. "
         "`focus` returns only definitions matching a regex (cheapest 'where is X'); `at` "
         "returns the body of the item at a line; `budget` caps the answer and says what was "
-        "left out. Python via ast, other languages via built-in mini-ts outline parser. For code patterns use "
+        "left out. Python via ast, other languages via built-in mini-ts outline parser. "
+        "For code patterns use "
         "`search` mode='ast'."
     )
 

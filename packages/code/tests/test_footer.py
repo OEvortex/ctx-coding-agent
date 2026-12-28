@@ -5,8 +5,8 @@ from typing import ClassVar
 
 from ctx.code.tui import footer
 from ctx.term.composer import caret, render, window, wrap
-from ctx.term.utility import Escape
 from ctx.term.menu import Option
+from ctx.term.utility import Escape
 
 _STRIP = re.compile(rf"{Escape.ESC}\[[0-9;]*m")
 

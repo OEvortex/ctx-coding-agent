@@ -7,8 +7,8 @@ from typing import cast
 import pytest
 from ctx.code.app import VxApp, _fit_size
 from ctx.term import ansi, theme
-from ctx.term.utility import Escape
 from ctx.term.terminal import Terminal
+from ctx.term.utility import Escape
 
 
 def _clean_env(monkeypatch):

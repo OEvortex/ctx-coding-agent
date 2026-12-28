@@ -4,8 +4,8 @@ from typing import ClassVar
 
 from ctx.code.tui import blocks
 from ctx.term import ansi
-from ctx.term.utility import Escape
 from ctx.term.formatting import format_tokens
+from ctx.term.utility import Escape
 
 
 class TestFormatTokens:
