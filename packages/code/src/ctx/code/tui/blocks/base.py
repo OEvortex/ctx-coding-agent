@@ -13,6 +13,7 @@ from ctx.code.brand import ITALIC_BRAND
 from ctx.code.tui.ext import seam
 from ctx.term import ansi, cache, formatting, markdown
 from ctx.term import theme as _theme
+from ctx.term.markdown import code as _md_code
 
 #: vx's assistant gutter: two columns of breathing room on every reply row.
 GUTTER = 2
@@ -160,6 +161,88 @@ class UserTurn(Block):
 
 
 _FENCE_LINE_RE = re.compile(r"(?m)^ {0,3}(`{3,}|~{3,})([^\n]*)$")
+_FENCE_HEAD_RE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
+#: Lines that begin an independently rendered top-level markdown block.
+_BLOCK_LINE_RE = re.compile(r"^ {0,3}(?:#{1,6}[ \t]|[-*+\u2022][ \t]|\d{1,3}[.)][ \t])")
+
+
+#: The scanner's committed state before any text: no open fence or math, and
+#: no previous line to be indented code.
+_CLEAN_SCAN = (None, 0, 0, 0, 0, "")
+
+
+def _open_fence_offset(text: str) -> int | None:
+    """Where a top-level fence still open at the end of ``text`` begins."""
+    marker: str | None = None
+    start = 0
+    pos = 0
+    for line in text.split("\n"):
+        match = _FENCE_HEAD_RE.match(line)
+        if marker is None:
+            if match:
+                marker = match.group("marker")
+                start = pos
+        elif (
+            match
+            and match.group("marker")[0] == marker[0]
+            and len(match.group("marker")) >= len(marker)
+            and not match.group("info").strip()
+        ):
+            marker = None
+        pos += len(line) + 1
+    return start if marker is not None else None
+
+
+def _scan_boundary(text: str, pos: int, state: tuple, best: int) -> tuple[int, int, tuple]:
+    """Advance the settled-boundary scan over complete lines from ``pos``.
+
+    Returns the last safe boundary, the start of the unfinished final line,
+    and the construct state there. An unfinished line is not scanned: its
+    fence or math tokens are not final until its newline arrives. Each line is
+    scanned once as it completes, so a long streamed block costs O(new text).
+    """
+    marker, dollars, parens, brackets, begins, previous = state
+    end = len(text)
+    while True:
+        newline = text.find("\n", pos, end)
+        if newline == -1:
+            break
+        line = text[pos:newline]
+        if not line:
+            if (
+                marker is None
+                and not dollars % 2
+                and not parens
+                and not brackets
+                and not begins
+                and not previous.startswith("    ")
+            ):
+                stop = newline + 1
+                while stop < end and text[stop] == "\n":
+                    stop += 1
+                best = stop
+                pos = stop
+                continue
+        else:
+            match = _FENCE_LINE_RE.match(line)
+            if match is not None:
+                fence = match.group(1)
+                if marker is None:
+                    marker = fence
+                elif (
+                    fence[0] == marker[0]
+                    and len(fence) >= len(marker)
+                    and not match.group(2).strip()
+                ):
+                    marker = None
+            # Display math and TeX environments can span blank lines.
+            dollars += line.count("$$")
+            parens += line.count("\\(") - line.count("\\)")
+            brackets += line.count("\\[") - line.count("\\]")
+            begins += line.count("\\begin{") - line.count("\\end{")
+            previous = line
+        pos = newline + 1
+    return best, pos, (marker, dollars, parens, brackets, begins, previous)
 
 
 def _settled_boundary(text: str, start: int = 0) -> int:
@@ -172,53 +255,291 @@ def _settled_boundary(text: str, start: int = 0) -> int:
     blank line ends a paragraph, table, or quote in the renderer, which is
     what makes the split safe; the checks reject the constructs that can
     span one.
-
-    ``start`` is an offset already known to be such a split, and searching from
-    it is exact: every check below is a property of the state since the last
-    open construct, which is closed at ``start``. A streaming block passes the
-    boundary it settled last frame so the scan covers only the text that
-    arrived since -- scanning the whole reply was O(reply) per frame, and on a
-    20 KB answer it cost more than the rest of the frame together.
     """
-    end = len(text)
-    while True:
-        at = text.rfind("\n\n", start, end)
-        if at == -1:
-            return start
-        stop = at + 2
-        while stop < len(text) and text[stop] == "\n":
-            stop += 1
-        if _boundary_settled(text, at, start):
-            return stop
-        end = at
+    best, _pos, _state = _scan_boundary(text, start, _CLEAN_SCAN, start)
+    return best
 
 
-def _boundary_settled(text: str, at: int, start: int = 0) -> bool:
-    """Whether the blank-line run at *at* is a safe render split."""
-    prefix = text[start:at]
-    # Inside a fence, blank lines are code content, not separators.
-    marker: str | None = None
-    for m in _FENCE_LINE_RE.finditer(prefix):
-        fence = m.group(1)
-        if marker is None:
-            marker = fence
-        elif fence[0] == marker[0] and len(fence) >= len(marker) and not m.group(2).strip():
-            marker = None
-    if marker is not None:
-        return False
-    # Display math and TeX environments can span blank lines.
-    if prefix.count("$$") % 2:
-        return False
-    if prefix.count("\\(") != prefix.count("\\)"):
-        return False
-    if prefix.count("\\[") != prefix.count("\\]"):
-        return False
-    if prefix.count("\\begin{") != prefix.count("\\end{"):
-        return False
-    # An indented code block continues across blank lines, and its trailing
-    # blank lines are panel content, so no split may touch one.
-    line_start = prefix.rfind("\n") + 1
-    return not prefix[line_start:].startswith("    ")
+class _StreamingMarkdown:
+    """Incremental markdown layout for text that grows at its end.
+
+    Shared by the streaming assistant reply and the compaction card: finished
+    paragraphs (and the complete lines of an open fence or a run of list
+    items) are laid out once and kept, so each frame paints only what
+    arrived since the last one.
+    """
+
+    def __init__(self) -> None:
+        self._settled_text: str | None = None
+        self._settled_end = 0
+        self._settled_width = 0
+        self._settled_gen = -1
+        self._settled_rows: list[str] = []
+        self._fence_cache: tuple | None = None
+        self._fence_scan: tuple | None = None
+        self._boundary_scan: tuple | None = None
+        self._line_chunks: tuple | None = None
+
+    def rows(self, text: str, body_width: int, suffix: str = "") -> list[str]:
+        """Settled prefix from the cache, still-arriving tail rendered fresh.
+
+        Re-rendering the whole reply on every frame made each frame cost
+        O(reply) -- and the loop stalls, tokens back up, and the next frame
+        costs more: the transcript froze for hundreds of milliseconds at a
+        stretch in the middle of long replies while the SDK streamed on.
+        When the settled prefix grows, only the newly settled chunk renders
+        and its rows append to the cached ones, so each character is
+        rendered once as part of the prefix, not once per paragraph.
+
+        The boundary search starts where it settled last frame, so the scan
+        covers the text that arrived since rather than the whole reply.
+        """
+        generation = cache.generation()
+        settled_text = self._settled_text
+        settled_end = self._settled_end
+        reusable = (
+            settled_text is not None
+            and body_width == self._settled_width
+            and generation == self._settled_gen
+            and settled_end <= len(text)
+            and text.startswith(settled_text)
+        )
+        scan = self._boundary_scan
+        if scan is not None and text.startswith(scan[1]):
+            scan_pos, prefix, best, scan_state = scan
+            old_pos = scan_pos
+            boundary, scan_pos, scan_state = _scan_boundary(text, scan_pos, scan_state, best)
+            if scan_pos != old_pos:
+                prefix = text[:scan_pos]
+        else:
+            boundary, scan_pos, scan_state = _scan_boundary(text, 0, _CLEAN_SCAN, 0)
+            prefix = text[:scan_pos]
+        object.__setattr__(self, "_boundary_scan", (scan_pos, prefix, boundary, scan_state))
+        full = text + suffix if suffix else text
+        if boundary <= 0:
+            return self._tail_rows(full, 0, body_width)
+        settled = self._settled_rows if reusable else []
+        # Cache bookkeeping, not content: bypass the revision bump when
+        # storing, or the viewport's captured signature never matches again
+        # and the block re-renders every frame anyway.
+        if not reusable or boundary < settled_end:
+            settled = markdown.render(text[:boundary], body_width)
+            self._store_settled(text, boundary, body_width, generation, settled)
+        elif boundary > settled_end:
+            chunk = markdown.render(text[settled_end:boundary], body_width)
+            if chunk:
+                settled = [*settled, "", *chunk] if settled else chunk
+            self._store_settled(text, boundary, body_width, generation, settled)
+        tail = self._tail_rows(full, boundary, body_width)
+        if settled and tail:
+            return [*settled, "", *tail]
+        return settled + tail
+
+    def _tail_rows(self, text: str, boundary: int, body_width: int) -> list[str]:
+        """Rows for the still-arriving tail, incrementally by block.
+
+        A reply that streams a long code block never reaches a blank-line
+        boundary inside the fence, so re-rendering the whole tail every frame
+        cost O(block) per token and the frame time grew with the answer. The
+        fence's complete lines are laid out once and kept, and a streamed list
+        or run of headings is laid out item by item for the same reason: only
+        the piece still arriving is painted again.
+        """
+        tail = text[boundary:]
+        if not tail:
+            return []
+        if "```" in tail or "~~~" in tail:
+            cached = self._fence_scan
+            if (
+                cached is not None
+                and tail.startswith(cached[0])
+                and tail[len(cached[0]) :].startswith(cached[2])
+            ):
+                fence_at = cached[1]
+            else:
+                fence_at = _open_fence_offset(tail)
+                if fence_at is None:
+                    object.__setattr__(self, "_fence_scan", None)
+                else:
+                    opener = tail[fence_at:].split("\n", 1)[0]
+                    object.__setattr__(self, "_fence_scan", (tail[:fence_at], fence_at, opener))
+            if fence_at is not None:
+                fence_rows = self._open_fence_rows(tail[fence_at:], body_width)
+                if fence_rows is not None:
+                    head = tail[:fence_at]
+                    if not head.strip():
+                        return fence_rows
+                    head_rows = markdown.render(head, body_width, streaming=True)
+                    blank = head.rstrip(" \t").endswith("\n\n")
+                    return [*head_rows, *([""] if blank else []), *fence_rows]
+                object.__setattr__(self, "_fence_scan", None)
+        chunked = self._line_chunk_rows(text, boundary, body_width, tail)
+        if chunked is not None:
+            return chunked
+        return markdown.render(tail, body_width, streaming=True)
+
+    def _line_chunk_rows(
+        self, text: str, boundary: int, body_width: int, tail: str
+    ) -> list[str] | None:
+        """Rows for a streamed run of independent line blocks, cached per line.
+
+        Top-level list items, headings and ordered items each render on their
+        own, so a streamed list lays out only the item still arriving while the
+        finished items stay cached. Constructs whose layout spans lines -- a
+        fence, display math, a table or reference definitions -- fall back to a
+        whole-tail render.
+        """
+        if "```" in tail or "~~~" in tail or "$$" in tail or "\\(" in tail or "]:" in tail:
+            return None
+        generation = cache.generation()
+        cached = self._line_chunks
+        prefix: str | None = None
+        if (
+            cached is not None
+            and cached[0] == boundary
+            and cached[1] == body_width
+            and cached[2] == generation
+            and cached[4] <= len(text)
+            and text.startswith(cached[3])
+        ):
+            chunk_start, rows, pos = cached[5], list(cached[6]), cached[4]
+            prefix = cached[3]
+            old_pos = pos
+        else:
+            chunk_start, rows, pos = boundary, [], boundary
+            old_pos = -1
+        end = len(text)
+        split = False
+        while True:
+            newline = text.find("\n", pos, end)
+            if newline == -1:
+                break
+            line = text[pos:newline]
+            if pos > chunk_start and _BLOCK_LINE_RE.match(line):
+                rows.extend(markdown.render(text[chunk_start:pos], body_width))
+                chunk_start = pos
+                split = True
+            pos = newline + 1
+        if prefix is None or pos != old_pos:
+            prefix = text[:pos]
+        object.__setattr__(
+            self,
+            "_line_chunks",
+            (boundary, body_width, generation, prefix, pos, chunk_start, tuple(rows)),
+        )
+        if not split and not rows:
+            return None
+        return [*rows, *markdown.render(text[chunk_start:], body_width, streaming=True)]
+
+    def _open_fence_rows(self, fence_text: str, cols: int) -> list[str] | None:
+        """Rows for a fence still open at the end of ``fence_text``, or None.
+
+        Mirrors ``markdown.code.code_panel`` over the lines that have arrived:
+        complete lines are laid out once and memoized on the block, and only
+        the partial last line is re-painted per frame.
+        """
+        if "\r" in fence_text:
+            return None
+        first, newline, rest = fence_text.partition("\n")
+        match = _FENCE_HEAD_RE.match(first)
+        if match is None:
+            return None
+        info = match.group("info")
+        marker = match.group("marker")
+        language = info.strip().split(" ")[0] if info.strip() else ""
+        lowered = language.strip().lower()
+        if lowered and lowered in markdown.fence_renderers():
+            return None
+        body_lines = rest.split("\n") if newline else [""]
+        complete = body_lines[:-1] if newline else []
+        partial = body_lines[-1]
+
+        def closes(line: str) -> bool:
+            m = _FENCE_HEAD_RE.match(line)
+            return bool(
+                m
+                and m.group("marker")[0] == marker[0]
+                and len(m.group("marker")) >= len(marker)
+                and not m.group("info").strip()
+            )
+
+        if closes(partial):
+            return None
+        theme = _theme.current()
+        version = _md_code._version
+        generation = cache.generation()
+        memo = _md_code._panel_memo(language, theme, cols, version)
+        grammar = _md_code._GRAMMARS.get(lowered) if language else None
+        cached = self._fence_cache
+        rows: list[str]
+        state: int
+        max_code: int
+        done: int
+        complete_prefix = ""
+        if (
+            cached is not None
+            and cached[0] == cols
+            and cached[1] == generation
+            and cached[2] == version
+            and cached[3] == language
+            and cached[4] == first
+            and rest.startswith(cached[5])
+            and len(complete) >= cached[6]
+        ):
+            _, _, _, _, _, complete_prefix, done, rows, state, max_code = cached
+            rows = list(rows)
+        else:
+            done = 0
+            rows = []
+            state = _md_code._BLOCK_NONE
+            max_code = 0
+        for line in complete[done:]:
+            if closes(line):
+                return None
+            line_rows, line_width = _md_code._panel_line(line, language, theme, cols, memo, state)
+            rows.extend(line_rows)
+            if line_width > max_code:
+                max_code = line_width
+            state = _md_code._block_state(line, grammar, state)
+        done = len(complete)
+        partial_rows, partial_width = _md_code._panel_line(
+            partial, language, theme, cols, memo, state
+        )
+        label_width = min(ansi.width(language), max(0, cols - 4)) if language else 0
+        panel = min(cols, max(6, max_code, partial_width, label_width + 4))
+        if not complete_prefix or done != len(complete):
+            complete_prefix = rest[: len(rest) - len(partial) - (1 if newline else 0)]
+        object.__setattr__(
+            self,
+            "_fence_cache",
+            (
+                cols,
+                generation,
+                version,
+                language,
+                first,
+                complete_prefix,
+                done,
+                tuple(rows),
+                state,
+                max_code,
+            ),
+        )
+        return [
+            _md_code._panel_header(language, panel),
+            *rows,
+            *partial_rows,
+            f"{ansi.dim()}{ansi.repeat('─', panel)}{ansi.RESET}",
+        ]
+
+    def _store_settled(
+        self, text: str, boundary: int, body_width: int, generation: int, rows: list[str]
+    ) -> None:
+        object.__setattr__(self, "_settled_text", text[:boundary])
+        object.__setattr__(self, "_settled_end", boundary)
+        object.__setattr__(self, "_settled_width", body_width)
+        object.__setattr__(self, "_settled_gen", generation)
+        object.__setattr__(self, "_settled_rows", rows)
 
 
 @dataclass
@@ -230,11 +551,12 @@ class Assistant(Block):
     #: Live blocks render incrementally (settled prefix cached, tail fresh);
     #: a finished block always renders whole, so its rows are exact.
     streaming: bool = False
-    _settled_text: str | None = field(default=None, repr=False, compare=False)
-    _settled_end: int = field(default=0, repr=False, compare=False)
-    _settled_width: int = field(default=0, repr=False, compare=False)
-    _settled_gen: int = field(default=-1, repr=False, compare=False)
-    _settled_rows: list[str] = field(default_factory=list, repr=False, compare=False)
+    #: Incremental layout state for the live stream: settled prefix rows,
+    #: open-fence lines and complete list items, so each frame paints only
+    #: what arrived since the last one.
+    _stream: _StreamingMarkdown = field(
+        default_factory=_StreamingMarkdown, repr=False, compare=False
+    )
     #: Focused genui program inside this reply (-1 when the block is not focused).
     genui_program: int = -1
     _genui_sources: list[str] = field(default_factory=list, repr=False, compare=False)
@@ -326,7 +648,7 @@ class Assistant(Block):
             return memo
         body_width = max(1, width - GUTTER)
         if self.streaming:
-            rendered = self._streaming_rows(body_width)
+            rendered = self._stream.rows(self.text, body_width)
         elif "```" in self.text:
             rendered = self._genui_rows(body_width)
         else:
@@ -334,60 +656,6 @@ class Assistant(Block):
         if not rendered:
             return []
         return self._remember(width, _gutter(rendered, width))
-
-    def _streaming_rows(self, body_width: int) -> list[str]:
-        """Settled prefix from the cache, still-arriving tail rendered fresh.
-
-        Re-rendering the whole reply on every frame made each frame cost
-        O(reply) -- and the loop stalls, tokens back up, and the next frame
-        costs more: the transcript froze for hundreds of milliseconds at a
-        stretch in the middle of long replies while the SDK streamed on.
-        When the settled prefix grows, only the newly settled chunk renders
-        and its rows append to the cached ones, so each character is
-        rendered once as part of the prefix, not once per paragraph.
-
-        The boundary search starts where it settled last frame, so the scan
-        covers the text that arrived since rather than the whole reply.
-        """
-        text = self.text
-        generation = cache.generation()
-        settled_text = self._settled_text
-        settled_end = self._settled_end
-        reusable = (
-            settled_text is not None
-            and body_width == self._settled_width
-            and generation == self._settled_gen
-            and settled_end <= len(text)
-            and text.startswith(settled_text)
-        )
-        boundary = _settled_boundary(text, settled_end if reusable else 0)
-        if boundary <= 0:
-            return markdown.render(text, body_width, streaming=True)
-        settled = self._settled_rows if reusable else []
-        # Cache bookkeeping, not content: bypass the revision bump when
-        # storing, or the viewport's captured signature never matches again
-        # and the block re-renders every frame anyway.
-        if not reusable or boundary < settled_end:
-            settled = markdown.render(text[:boundary], body_width)
-            self._store_settled(text, boundary, body_width, generation, settled)
-        elif boundary > settled_end:
-            chunk = markdown.render(text[settled_end:boundary], body_width)
-            if chunk:
-                settled = [*settled, "", *chunk] if settled else chunk
-            self._store_settled(text, boundary, body_width, generation, settled)
-        tail = markdown.render(text[boundary:], body_width, streaming=True)
-        if settled and tail:
-            return [*settled, "", *tail]
-        return settled + tail
-
-    def _store_settled(
-        self, text: str, boundary: int, body_width: int, generation: int, rows: list[str]
-    ) -> None:
-        object.__setattr__(self, "_settled_text", text[:boundary])
-        object.__setattr__(self, "_settled_end", boundary)
-        object.__setattr__(self, "_settled_width", body_width)
-        object.__setattr__(self, "_settled_gen", generation)
-        object.__setattr__(self, "_settled_rows", rows)
 
 
 @lru_cache(maxsize=8192)

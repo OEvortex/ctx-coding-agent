@@ -417,3 +417,49 @@ class TestHistoryReplay:
         assert not any(
             isinstance(b, blocks.Assistant) and "Objective" in b.text for b in app.viewport.blocks
         )
+
+
+class TestStreamingBody:
+    """The compacting card lays out the growing handoff incrementally, exactly."""
+
+    DOC = (
+        "## 1. Objective & Constraints\n\n- Finish the thing in `x.py`.\n\n"
+        "```python\nvalue = 1\n\nother = 2\n```\n\n"
+        "- a bullet\n- another bullet\n\n"
+        "Closing paragraph."
+    )
+
+    def test_streamed_body_matches_a_whole_render_at_every_prefix(self):
+        from ctx.term import markdown
+
+        card = blocks.CompactionCard(
+            text="", compacting=True, started=time.monotonic(), before=1000, window=4000
+        )
+        box = max(24, 80 - 2)
+        inner = max(1, box - 4)
+        for end in range(0, len(self.DOC) + 1, 3):
+            card.text = self.DOC[:end]
+            caret = "▏" if card.text and not card.text.endswith("\n") else ""
+            got = card._stream.rows(card.text, inner, suffix=caret)
+            assert got == markdown.render(card.text + caret, inner, streaming=True), end
+
+    def test_a_streamed_fence_lays_each_line_out_once(self, monkeypatch):
+        from ctx.term.markdown import code as md_code
+
+        calls = 0
+        original = md_code._block_state
+
+        def counted(line, grammar, state=md_code._BLOCK_NONE):
+            nonlocal calls
+            calls += 1
+            return original(line, grammar, state)
+
+        monkeypatch.setattr(md_code, "_block_state", counted)
+        doc = "```python\n" + "".join(f"x_{i} = {i}\n" for i in range(80))
+        card = blocks.CompactionCard(
+            text="", compacting=True, started=time.monotonic(), before=1000, window=4000
+        )
+        for end in range(0, len(doc) + 1, 9):
+            card.text = doc[:end]
+            card.rows(80)
+        assert calls < 1200

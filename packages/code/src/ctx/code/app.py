@@ -144,6 +144,23 @@ class _RunDone:
 #: Classes whose command mixins are already grafted.
 _GRAFTED: set[type] = set()
 
+#: ``ctx.core`` imported once, on the first event.
+_CORE: Any = None
+
+
+def _core() -> Any:
+    """The event module, resolved once.
+
+    The ``from ctx.core import ...`` statement cost ~7 µs per event; at a few
+    hundred tokens a second that is a visible slice of every event drain.
+    """
+    global _CORE
+    if _CORE is None:
+        import ctx.core as core
+
+        _CORE = core
+    return _CORE
+
 
 def _graft_commands(cls: type, mixin: type) -> None:
     """Copy a command mixin's methods onto ``cls``, first time only.
@@ -182,6 +199,10 @@ class VxApp(_CommandBase):
         boot_args: Any = None,
     ) -> None:
         self.cwd = cwd
+        self._cwd_abs = os.path.abspath(cwd)
+        #: Last computed target-prompt for ``_last_user_prompt`` and the block
+        #: tail it was read from, so a frame does not rescan the transcript.
+        self._last_prompt_cache: tuple[tuple[int, int], str | None] | None = None
         #: argv for the deferred plugin boot (see ``_init_runtime``).
         self._boot_args = boot_args
         self._init_kwargs: dict[str, Any] = dict(
@@ -774,6 +795,11 @@ class VxApp(_CommandBase):
                     self._handle_key(ev)
         finally:
             self._batching = False
+        if events:
+            # Keys that only edit the composer (typing, cursor moves) do not
+            # ask for a frame themselves; without this the echo waited for the
+            # next ticker tick, capping typing at the idle 20 fps.
+            self._draw_wanted = True
         self._flush_draw()
 
     def _flush_draw(self) -> None:
@@ -1696,6 +1722,13 @@ class VxApp(_CommandBase):
             return
         if self._menu is not None and self._menu.get("kind") == "slash":
             return
+        if "@" not in self._input:
+            # ``parse_at`` walks back from the caret to the start of the row;
+            # doing that on every keystroke made typing into a long prompt
+            # quadratic. No ``@`` anywhere means there is no token to parse.
+            if self._menu is not None and self._menu.get("kind") == "atpath":
+                self._menu = None
+            return
         parsed = parse_at(self._input, self._cursor)
         if parsed is None:
             if self._menu is not None and self._menu.get("kind") == "atpath":
@@ -2395,33 +2428,7 @@ class VxApp(_CommandBase):
             from ctx.code.cli import trace
 
             trace("first event arrived")
-        from ctx.core import (
-            AgentEndEvent,
-            AskUserEvent,
-            BackgroundTaskCompletedEvent,
-            CompactionEndEvent,
-            CompactionProgressEvent,
-            CompactionStartEvent,
-            ErrorEvent,
-            HostNoticeEvent,
-            InterruptedEvent,
-            RetryEvent,
-            TextDeltaEvent,
-            TextEndEvent,
-            TextStartEvent,
-            ThinkingDeltaEvent,
-            ThinkingEndEvent,
-            ThinkingStartEvent,
-            ToolApprovalEvent,
-            ToolArgsDeltaEvent,
-            ToolEndEvent,
-            ToolOutputDeltaEvent,
-            ToolResultEvent,
-            ToolStartEvent,
-            TurnEndEvent,
-            TurnStartEvent,
-            WarningEvent,
-        )
+        core = _core()
 
         if isinstance(ev, _RunDone):
             self._finish_live()
@@ -2433,14 +2440,14 @@ class VxApp(_CommandBase):
                 self._queue_open = False
             return
 
-        if isinstance(ev, TurnStartEvent):
+        if isinstance(ev, core.TurnStartEvent):
             # A model call begins: reset the per-request clocks so ttft and tps
             # describe this request, not the last one.
             self._tel_turn_start = time.monotonic()
             self._tel_first_token = None
             self._tps_meter.begin(self._tel_turn_start)
             return
-        if isinstance(ev, ThinkingStartEvent):
+        if isinstance(ev, core.ThinkingStartEvent):
             self._break_group()
             self._run_label = "thinking"
             if self._live_thinking is None:
@@ -2448,13 +2455,13 @@ class VxApp(_CommandBase):
                 self._thinking_started = time.monotonic()
                 self.viewport.add(self._live_thinking)
             return
-        if isinstance(ev, ThinkingDeltaEvent):
+        if isinstance(ev, core.ThinkingDeltaEvent):
             self._tel_note_output(ev.delta)
             if self._live_thinking is not None:
                 self._live_thinking.text += ev.delta
                 self.viewport.touch()
             return
-        if isinstance(ev, ThinkingEndEvent):
+        if isinstance(ev, core.ThinkingEndEvent):
             # The block stays behind as the transcript's record of the reasoning
             # and folds to `ui.thinking_lines` rows now the stream is over, the
             # way ctx collapses a finished thinking block.
@@ -2465,11 +2472,11 @@ class VxApp(_CommandBase):
             self._live_thinking = None
             self._thinking_started = None
             return
-        if isinstance(ev, TextStartEvent):
+        if isinstance(ev, core.TextStartEvent):
             self._break_group()
             self._assistant_block()
             return
-        if isinstance(ev, TextDeltaEvent):
+        if isinstance(ev, core.TextDeltaEvent):
             self._break_group()
             block = self._assistant_block()
             block.text += ev.delta
@@ -2477,7 +2484,7 @@ class VxApp(_CommandBase):
             self._run_label = "responding"
             self.viewport.touch()
             return
-        if isinstance(ev, TextEndEvent):
+        if isinstance(ev, core.TextEndEvent):
             block = self._assistant_block()
             if ev.text and not block.text:
                 block.text = ev.text
@@ -2487,7 +2494,7 @@ class VxApp(_CommandBase):
             block.streaming = False
             self._live_assistant = None
             return
-        if isinstance(ev, ToolStartEvent):
+        if isinstance(ev, core.ToolStartEvent):
             block = _make_tool_status_block(ev.tool_name)
             self._tool_blocks[ev.tool_call_id] = block
             self._tool_started[ev.tool_call_id] = time.monotonic()
@@ -2508,7 +2515,7 @@ class VxApp(_CommandBase):
             self.viewport.touch()
             self._run_label = f"running {ev.tool_name}"
             return
-        if isinstance(ev, ToolArgsDeltaEvent):
+        if isinstance(ev, core.ToolArgsDeltaEvent):
             delta = getattr(ev, "delta", "")
             if isinstance(delta, str):
                 self._tel_note_output(delta)
@@ -2527,7 +2534,7 @@ class VxApp(_CommandBase):
                         self._stream_patch(ev.tool_call_id, block, snapshot)
                     self.viewport.touch()
             return
-        if isinstance(ev, ToolEndEvent):
+        if isinstance(ev, core.ToolEndEvent):
             block = self._tool_blocks.get(ev.tool_call_id)
             if block is not None:
                 if ev.arguments:
@@ -2536,11 +2543,11 @@ class VxApp(_CommandBase):
                 if display:
                     _populate_tool_block_display(block, _short(_strip_markup(display), 70))
             return
-        if isinstance(ev, ToolOutputDeltaEvent):
+        if isinstance(ev, core.ToolOutputDeltaEvent):
             # A call's row already says what it ran and how it ended; the stream
             # itself is for the model, not a wall of text in the transcript.
             return
-        if isinstance(ev, ToolResultEvent):
+        if isinstance(ev, core.ToolResultEvent):
             block = self._tool_blocks.get(ev.tool_call_id)
             result = ev.result
             ok = True
@@ -2598,24 +2605,24 @@ class VxApp(_CommandBase):
                             ev.tool_call_id, blocks.DiffOutput(lines=lines, path=path)
                         )
             return
-        if isinstance(ev, ToolApprovalEvent):
+        if isinstance(ev, core.ToolApprovalEvent):
             self._request_approval(ev)
             return
-        if isinstance(ev, AskUserEvent):
+        if isinstance(ev, core.AskUserEvent):
             self._break_group()
             self._request_ask_user(ev)
             return
-        if isinstance(ev, CompactionStartEvent):
+        if isinstance(ev, core.CompactionStartEvent):
             self._start_compaction(
                 before=ev.tokens_before, window=ev.context_window, trigger=ev.trigger
             )
             return
-        if isinstance(ev, CompactionProgressEvent):
+        if isinstance(ev, core.CompactionProgressEvent):
             # ``text`` arrived with realtime streaming; getattr keeps an
             # older harness (no field) on the checklist-only path.
             self._progress_compaction(ev.chars, ev.sections_started, getattr(ev, "text", ""))
             return
-        if isinstance(ev, CompactionEndEvent):
+        if isinstance(ev, core.CompactionEndEvent):
             self._finish_compaction(
                 before=ev.tokens_before or None,
                 after=ev.tokens_after,
@@ -2624,38 +2631,38 @@ class VxApp(_CommandBase):
                 reason=ev.reason,
             )
             return
-        if isinstance(ev, RetryEvent):
+        if isinstance(ev, core.RetryEvent):
             self._notice(
                 f"retrying {ev.attempt}/{ev.total_attempts} in {ev.delay:.0f}s — {ev.error}",
                 tone="warning",
             )
             return
-        if isinstance(ev, ErrorEvent):
+        if isinstance(ev, core.ErrorEvent):
             self._notice(str(ev.error), tone="error")
             return
-        if isinstance(ev, WarningEvent):
+        if isinstance(ev, core.WarningEvent):
             self._notice(str(ev.warning), tone="warning")
             return
-        if isinstance(ev, InterruptedEvent):
+        if isinstance(ev, core.InterruptedEvent):
             self._finish_live()
             if not self._interrupt_noticed:
                 self._interrupt_noticed = True
                 self._notice("interrupted", tone="cancelled")
             return
-        if isinstance(ev, HostNoticeEvent):
+        if isinstance(ev, core.HostNoticeEvent):
             self._notice(str(ev.text))
             return
-        if isinstance(ev, BackgroundTaskCompletedEvent):
+        if isinstance(ev, core.BackgroundTaskCompletedEvent):
             # This completion is for the harness/UI event stream, not a user-facing TUI notice.
             return
-        if isinstance(ev, TurnEndEvent):
+        if isinstance(ev, core.TurnEndEvent):
             usage = ev.assistant_message.usage if ev.assistant_message else None
             if usage:
                 self._usage["in"] += usage.input_tokens
                 self._usage["out"] += usage.output_tokens
             self._tel_finish_turn(usage)
             return
-        if isinstance(ev, AgentEndEvent):
+        if isinstance(ev, core.AgentEndEvent):
             self._finish_live()
             self._schedule_title()
             # The quiet clock starts when the turn ends, not when it began.
@@ -3772,11 +3779,18 @@ class VxApp(_CommandBase):
 
     def _last_user_prompt(self) -> str | None:
         """The last human turn, which is the only targeting signal the ad API takes."""
-        for block in reversed(self.viewport.blocks):
+        items = self.viewport.blocks
+        key = (len(items), id(items[-1]) if items else 0)
+        if self._last_prompt_cache is not None and self._last_prompt_cache[0] == key:
+            return self._last_prompt_cache[1]
+        found = None
+        for block in reversed(items):
             text = getattr(block, "text", None)
             if isinstance(block, blocks.UserTurn) and isinstance(text, str) and text.strip():
-                return text.strip()
-        return None
+                found = text.strip()
+                break
+        self._last_prompt_cache = (key, found)
+        return found
 
     def _hint(self, cols: int) -> str:
         rt = self.runtime
@@ -3800,7 +3814,7 @@ class VxApp(_CommandBase):
             right = f"composer {first + 1}-{first + visible} of {total} \u00b7 pgup/pgdn"
             if self._is_running:
                 right = f"{right} \u00b7 esc to interrupt"
-        workspace = os.path.abspath(self.cwd)
+        workspace = self._cwd_abs
         # Use vx's own permission mode for the hint row
         perm_mode = self._permission_runtime.mode
         return footer.hint_row(

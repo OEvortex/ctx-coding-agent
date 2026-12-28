@@ -280,6 +280,66 @@ class TestAssistantStreaming:
         block.streaming = False
         assert block.rows(60) == blocks.Assistant(text=self.DOC).rows(60)
 
+    def test_streamed_fence_with_blank_lines_matches_whole_render(self):
+        doc = (
+            "Intro:\n\n```python\n"
+            + "".join(f'def f{i}(x):\n    """doc {i}"""\n    return x + {i}\n\n' for i in range(4))
+            + "```\n"
+        )
+        block = blocks.Assistant(text="", streaming=True)
+        for end in range(0, len(doc) + 1, 5):
+            prefix = doc[:end]
+            block.text = prefix
+            whole = blocks.Assistant(text=prefix, streaming=False)
+            assert block.rows(50) == whole.rows(50), end
+
+    def test_a_reply_that_is_only_an_open_fence_streams_exactly(self):
+        doc = "```python\n" + "".join(f"value_{i} = {i}\n" for i in range(8))
+        block = blocks.Assistant(text="", streaming=True)
+        for end in range(1, len(doc) + 1):
+            prefix = doc[:end]
+            block.text = prefix
+            whole = blocks.Assistant(text=prefix, streaming=False)
+            assert block.rows(40) == whole.rows(40), end
+
+    def test_streamed_list_matches_whole_render_at_every_prefix(self):
+        doc = "".join(f"- item {i} with **bold** text\n" for i in range(10)) + "\nclosing"
+        block = blocks.Assistant(text="", streaming=True)
+        for end in range(1, len(doc) + 1, 3):
+            prefix = doc[:end]
+            block.text = prefix
+            whole = blocks.Assistant(text=prefix, streaming=False)
+            assert block.rows(40) == whole.rows(40), end
+
+    def test_streaming_a_closed_fence_then_a_new_one_matches_whole_render(self):
+        doc = "```\nfirst\n```\n\nbetween\n```\nsecond\n"
+        block = blocks.Assistant(text="", streaming=True)
+        for end in range(1, len(doc) + 1, 2):
+            prefix = doc[:end]
+            block.text = prefix
+            whole = blocks.Assistant(text=prefix, streaming=False)
+            assert block.rows(40) == whole.rows(40), end
+
+    def test_a_streamed_fence_lays_each_complete_line_out_once(self, monkeypatch):
+        from ctx.term.markdown import code as md_code
+
+        calls = 0
+        original = md_code._block_state
+
+        def counted(line, grammar, state=md_code._BLOCK_NONE):
+            nonlocal calls
+            calls += 1
+            return original(line, grammar, state)
+
+        monkeypatch.setattr(md_code, "_block_state", counted)
+        doc = "```python\n" + "".join(f"x_{i} = {i}\n" for i in range(120)) + "```\n"
+        block = blocks.Assistant(text="", streaming=True)
+        for end in range(0, len(doc) + 1, 7):
+            block.text = doc[:end]
+            block.rows(60)
+        # A full re-render per frame would call the state scan O(lines*frames).
+        assert calls < 1500
+
 
 def test_notice_has_a_gutter_and_a_fold_chip():
     note = blocks.Notice(body="rate limited", tone="warning", detail="429 Too Many Requests")

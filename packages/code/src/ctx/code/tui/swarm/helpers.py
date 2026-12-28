@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import zlib
+from functools import lru_cache
 
 from ctx.code.tui.ext import seam
 from ctx.term import ansi, formatting, theme
@@ -64,12 +65,16 @@ SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 BARS = "▁▂▃▄▅▆▇█"
 
 
-def _family(name: str) -> tuple[str, str]:
-    key = (name or "").strip().lower()
+@lru_cache(maxsize=256)
+def _family_of(key: str) -> tuple[str, str]:
     for prefix, glyph, slot in TOOL_FAMILIES:
         if key == prefix or key.startswith(prefix):
             return glyph, slot
     return "⚙", "tool"
+
+
+def _family(name: str) -> tuple[str, str]:
+    return _family_of((name or "").strip().lower())
 
 
 @seam("swarm.tool_glyph")
@@ -152,13 +157,17 @@ def person_style(name: str, index: int | None = None) -> str:
     return people[slot % len(people)]
 
 
-def _styled(text: str) -> str:
-    """Mentions in the accent: they are the doorbell, so they read as one."""
-    t = theme.current()
+@lru_cache(maxsize=512)
+def _styled_with(text: str, accent: str) -> str:
     out: list[str] = []
     for piece in MENTION_RE.split(text):
         if piece.startswith("@"):
-            out.append(f"{ansi.RESET}{t.swarm.accent}{piece}{ansi.RESET}")
+            out.append(f"{ansi.RESET}{accent}{piece}{ansi.RESET}")
         else:
             out.append(piece)
     return "".join(out)
+
+
+def _styled(text: str) -> str:
+    """Mentions in the accent: they are the doorbell, so they read as one."""
+    return _styled_with(text, theme.current().swarm.accent)

@@ -365,6 +365,8 @@ def on_overlay(fn: Overlay) -> Callable[[], None]:
 
 def frame_rows(frame: Frame) -> list[str]:
     """Every contributed row, in registration order."""
+    if not _FRAME_ROWS:
+        return []
     out: list[str] = []
     for fn in list(_FRAME_ROWS):
         try:
@@ -376,6 +378,8 @@ def frame_rows(frame: Frame) -> list[str]:
 
 def status_segments(frame: Frame) -> list[str]:
     """Every contributed segment, in registration order, empties dropped."""
+    if not _STATUS_SEGMENTS:
+        return []
     out: list[str] = []
     for fn in list(_STATUS_SEGMENTS):
         try:
@@ -390,6 +394,8 @@ def status_segments(frame: Frame) -> list[str]:
 
 def tick(frame: Frame) -> None:
     """Give every contributor its turn at the clock."""
+    if not _TICKS:
+        return
     for fn in list(_TICKS):
         try:
             fn(frame)
@@ -399,6 +405,8 @@ def tick(frame: Frame) -> None:
 
 def overlay(frame: Frame, rows: list[str]) -> list[str]:
     """Run the assembled frame past every overlay; ``None`` from one is a skip."""
+    if not _OVERLAYS:
+        return rows
     out = rows
     for fn in list(_OVERLAYS):
         try:

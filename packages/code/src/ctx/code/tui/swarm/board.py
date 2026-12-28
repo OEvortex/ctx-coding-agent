@@ -552,13 +552,16 @@ class SwarmBoard:
                 mark = f"{t.swarm.ok}✓{ansi.RESET}"
                 took = f"{t.dim_style}{duration(event.secs):>5}{ansi.RESET}"
             tail = f"{took} {mark}"
-        room = max(4, width - ansi.width(lead) - ansi.width(tail) - 1)
+        lead_w = ansi.width(lead)
+        tail_w = ansi.width(tail) if tail else 0
+        room = max(4, width - lead_w - tail_w - 1)
         text = _styled(event.detail) if event.kind == "say" else event.detail
         body_style = t.hint_style if newest else t.statusline_style
-        body = f"{body_style}{ansi.ellipsis(text, room)}{ansi.RESET}"
-        row = f"{lead}{body}"
-        if tail and ansi.width(row) + ansi.width(tail) + 1 <= width:
-            row = ansi.pad(row, width - ansi.width(tail)) + tail
+        clipped = ansi.ellipsis(text, room)
+        row = f"{lead}{body_style}{clipped}{ansi.RESET}"
+        if tail and lead_w + ansi.width(clipped) + tail_w + 1 <= width:
+            row = ansi.pad(row, width - tail_w) + tail
+            return row
         return ansi.clip(row, width)
 
     # -- one member's panel ------------------------------------------------

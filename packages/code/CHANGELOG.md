@@ -175,6 +175,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   summary does not end the task); the output block separates mid-work commentary
   from the final answer; safety notes that authorization persists once granted.
   Same block structure, 7.4k characters, still under the 10k guard.
+- **TUI input and streaming performance** — typed input now paints the frame
+  immediately after the last key in a batch instead of waiting for the next
+  ticker tick (typing echo median 51 ms → 0.2 ms), the `@` path menu skips
+  prompt scanning when no `@` is present, `ctx.core` event classes resolve once,
+  and the footer caches its last-prompt and cwd lookups. Streaming assistant
+  replies and the compaction card render markdown incrementally at line
+  granularity, re-laying only the new tail of open fences, lists and items
+  (streamed 12 KB code-block frame median 8.5 ms → 0.16 ms). The shell trace,
+  swarm board, patch-preview and extension contributor paths avoid per-frame
+  full scans and empty-list copies. Added `scripts/tui_perf.py`, a PTY and
+  in-process performance harness, with tests under `packages/code/tests/`.
 
 ### Added
 - **`vx gh-app` maintenance command** — GitHub App setup, status, tokens and

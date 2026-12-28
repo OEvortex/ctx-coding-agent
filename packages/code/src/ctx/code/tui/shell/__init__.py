@@ -60,7 +60,7 @@ class JobView:
     log_path: str = ""
     waiting_for_input: str = ""
     #: Typed trace lines for a ``run_python`` view; empty for a command.
-    trace: tuple[tuple[str, str], ...] = ()
+    trace: tuple[tuple[str, str], ...] | list[tuple[str, str]] = ()
 
     @property
     def running(self) -> bool:
@@ -84,6 +84,11 @@ class ShellView:
 
     jobs: list[JobView] = field(default_factory=list)
     cwd: str = ""
+    #: ``(version, ordered)`` for the last sort: one render asks for the
+    #: ordering in the strip, the roster, and the output column alike.
+    _ordered_cache: tuple[tuple, list[JobView]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @property
     def exists(self) -> bool:
@@ -97,7 +102,13 @@ class ShellView:
 
     def ordered(self) -> list[JobView]:
         """Running first, then the ones that just ended, newest first in a state."""
-        return sorted(self.jobs, key=lambda job: (STATE_ORDER.get(job.status, 9), -job.started))
+        version = (len(self.jobs), *((job.status, job.started) for job in self.jobs))
+        cached = self._ordered_cache
+        if cached is not None and cached[0] == version:
+            return cached[1]
+        ordered = sorted(self.jobs, key=lambda job: (STATE_ORDER.get(job.status, 9), -job.started))
+        self._ordered_cache = (version, ordered)
+        return ordered
 
     def job(self, job_id: str) -> JobView | None:
         return next((job for job in self.jobs if job.id == job_id), None)
@@ -367,7 +378,7 @@ class ShellBoard:
         height -= 1
         if job is None or height <= 0:
             return rows
-        lines = list(job.lines)
+        lines = job.lines
         if not lines:
             rows.append(f"{t.dim_style}  no output yet{ansi.RESET}")
             return rows
@@ -377,7 +388,7 @@ class ShellBoard:
             if self.follow
             else max(0, min(self.scroll, len(lines) - room))
         )
-        shown = lines[first : first + room]
+        shown = list(lines[first : first + room])
         while len(shown) < room:
             shown.append("")
         rows.extend(
@@ -507,6 +518,34 @@ class ShellBoard:
         return out
 
 
+#: Job -> the tuple of its tail lines, keyed by job id and refreshed only when
+#: the job has appended. The shell page redraws at ticker speed, and copying
+#: the last 2,000 lines of every job per frame was pure refuse.
+_LINES_CACHE: dict[int, tuple[Any, int, int, str, tuple[str, ...]]] = {}
+
+
+def _tail_lines(job: Any) -> tuple[str, ...]:
+    key = id(job)
+    total = job.total
+    lines = getattr(job, "lines", ())
+    count = len(lines)
+    last = lines[-1] if count else ""
+    cached = _LINES_CACHE.get(key)
+    if (
+        cached is not None
+        and cached[0] is job
+        and cached[1] == total
+        and cached[2] == count
+        and cached[3] == last
+    ):
+        return cached[4]
+    tail = tuple(job.tail(2000))
+    if len(_LINES_CACHE) >= 64:
+        _LINES_CACHE.clear()
+    _LINES_CACHE[key] = (job, total, count, last, tail)
+    return tail
+
+
 def snapshot_from_registry(registry: Any = None, *, cwd: str = "") -> ShellView:
     """Read the live job registry into the page's own shape.
 
@@ -529,12 +568,12 @@ def snapshot_from_registry(registry: Any = None, *, cwd: str = "") -> ShellView:
                 ended=getattr(job, "ended", None),
                 exit_code=job.exit_code,
                 lines_total=job.total,
-                lines=tuple(job.tail(2000)),
+                lines=_tail_lines(job),
                 unread=job.unread(),
                 owner=job.owner,
                 log_path=str(job.log_path or ""),
                 waiting_for_input=job.asked_for_input or "",
-                trace=tuple(getattr(job, "trace", ()) or ()),
+                trace=getattr(job, "trace", ()) or (),
             )
         )
     return ShellView(jobs=jobs, cwd=cwd)
