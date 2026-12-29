@@ -94,9 +94,7 @@ class _Widgets:
             style = theme.selected_completion_style
         icon_name = _arg(args, 5) if not icon_only else None
         prefix = f"{_icon(icon_name)} " if icon_name else ""
-        text = (
-            f" {self._focus_marker(index)}{prefix}{ansi.clip_ellipsis(label, max(1, width - 6))} "
-        )
+        text = f" {self._focus_marker(index)}{prefix}{ansi.ellipsis(label, max(1, width - 6))} "
         rows = [ansi.clip(f"{style}{text}{ansi.RESET}", width)]
         if icon_only and _arg(args, 2):
             rows = [
@@ -159,7 +157,7 @@ class _Widgets:
                 visible[line_idx] = line[:col] + "\u258c" + line[col:]
             for li, text_line in enumerate(visible):
                 lead = marker if li == 0 else "  "
-                clipped = ansi.clip_ellipsis(text_line, max(1, width - ansi.width(lead)))
+                clipped = ansi.ellipsis(text_line, max(1, width - ansi.width(lead)))
                 rows.append(f"{lead}{style}{clipped}{ansi.RESET}")
             self.ctx.set_rect(index, len(rows), width)
             return rows
@@ -170,7 +168,7 @@ class _Widgets:
                 body = shown[:pos] + "\u258c" + shown[pos:]
         else:
             body = ("\u258c" + (placeholder or "\u2026")) if focused else (placeholder or "\u2026")
-        clipped = ansi.clip_ellipsis(body, max(1, width - ansi.width(marker)))
+        clipped = ansi.ellipsis(body, max(1, width - ansi.width(marker)))
         line = f"{marker}{style}{clipped}{ansi.RESET}"
         rows.extend(ansi.wrap(line, width) or [line])
         self.ctx.set_rect(index, len(rows), width)

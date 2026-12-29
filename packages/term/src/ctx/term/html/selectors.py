@@ -6,7 +6,14 @@ import re
 from dataclasses import dataclass, replace
 
 from .model import _Node, _Overrides
-from .properties import _COMMENT_RE, _RULE_RE, _declarations, _overrides_from, _resolve
+from .properties import (
+    _COMMENT_RE,
+    _RULE_RE,
+    _declarations,
+    _overrides_from,
+    _resolve,
+    _strip_at_rules,
+)
 
 
 def _element_siblings(node: _Node) -> list[_Node]:
@@ -14,7 +21,15 @@ def _element_siblings(node: _Node) -> list[_Node]:
     if node.parent is None:
         return [node]
     siblings = [child for child in node.parent.children if child.tag is not None]
-    return siblings if node in siblings else [node]
+    return siblings if any(sibling is node for sibling in siblings) else [node]
+
+
+def _previous_element_siblings(node: _Node) -> list[_Node]:
+    siblings = _element_siblings(node)
+    for index, sibling in enumerate(siblings):
+        if sibling is node:
+            return list(reversed(siblings[:index]))
+    return []
 
 
 def _sibling_index(node: _Node, *, same_type: bool = False) -> tuple[int, int]:
@@ -22,10 +37,10 @@ def _sibling_index(node: _Node, *, same_type: bool = False) -> tuple[int, int]:
     siblings = _element_siblings(node)
     name = getattr(node, "tag", None)
     group = [s for s in siblings if not same_type or s.tag == name]
-    try:
-        return group.index(node) + 1, len(group)
-    except ValueError:
-        return 1, len(group)
+    for index, sibling in enumerate(group):
+        if sibling is node:
+            return index + 1, len(group)
+    return 1, len(group)
 
 
 def _nth_matches(index: int, expr: str) -> bool:
@@ -152,7 +167,9 @@ def _match_pseudo(name: str, arg: str, node: _Node) -> bool:
 
             collect(node)
         return any(inner.matches(candidate) for candidate in candidates)
-    # :hover/:focus/:active/:target/:lang(...) and anything unrecognised:
+    if name == "focus":
+        return bool(node.attrs.get("focus"))
+    # :hover/:active/:target/:lang(...) and anything unrecognised:
     # parsed (so its rule is harmless) but never true of a static render.
     return False
 
@@ -169,10 +186,16 @@ class _Part:
     ident: str = ""
     classes: frozenset[str] = frozenset()
     pseudos: tuple[_Pseudo, ...] = ()
+    attrs: tuple[str, ...] = ()
 
     @property
     def specificity(self) -> int:
-        score = (100 if self.ident else 0) + 10 * len(self.classes) + (1 if self.tag else 0)
+        score = (
+            (100 if self.ident else 0)
+            + 10 * len(self.classes)
+            + 10 * len(self.attrs)
+            + (1 if self.tag else 0)
+        )
         for pseudo in self.pseudos:
             if pseudo.name == "where":
                 continue
@@ -191,20 +214,24 @@ class _Part:
         if node.tag is None:
             return False
         if self.tag and self.tag != node.tag:
-            return False
+            types = set(node.attrs.get("types", "").split())
+            if self.tag not in types:
+                return False
         if self.ident and node.attrs.get("id", "") != self.ident:
             return False
         classes = set(node.attrs.get("class", "").split())
         if self.classes and not self.classes <= classes:
             return False
-        return all(_match_pseudo(pseudo.name, pseudo.arg, node) for pseudo in self.pseudos)
+        return all(_match_attr(condition, node) for condition in self.attrs) and all(
+            _match_pseudo(pseudo.name, pseudo.arg, node) for pseudo in self.pseudos
+        )
 
 
 @dataclass(frozen=True)
 class _Selector:
     parts: tuple[_Part, ...]
     specificity: int
-    combinators: tuple[str, ...] = ()  # between parts: " " descendant, ">" child
+    combinators: tuple[str, ...] = ()  # between parts: " " descendant, ">" child, "+"/"~" sibling
     pseudo_element: str = ""
 
     def matches(self, node: _Node) -> bool:
@@ -219,6 +246,13 @@ class _Selector:
             combinator = self.combinators[index - 1] if index - 1 < len(self.combinators) else " "
             if combinator == ">":
                 return rec(index - 1, current.parent)
+            if combinator == "+":
+                previous = _previous_element_siblings(current)
+                return rec(index - 1, previous[0] if previous else None)
+            if combinator == "~":
+                return any(
+                    rec(index - 1, previous) for previous in _previous_element_siblings(current)
+                )
             ancestor = current.parent
             while ancestor is not None:
                 if rec(index - 1, ancestor):
@@ -230,12 +264,51 @@ class _Selector:
 
 
 _COMPOUND_TOKEN_RE = re.compile(
-    r"::[a-zA-Z-]+|:[a-zA-Z-]+(?:\((?:[^()]|\([^()]*\))*\))?|[.#][\w-]+|\*|[a-zA-Z][\w-]*"
+    r"::[a-zA-Z-]+|:[a-zA-Z-]+(?:\((?:[^()]|\([^()]*\))*\))?"
+    r"|\[[^\]]*\][.#]?[\w-]*|[.#][\w-]+|\*|[a-zA-Z][\w-]*"
+)
+_ATTR_RE = re.compile(
+    r"""^\s*([\w:-]+)\s*(?:([~|^$*]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+))(?:\s+([iIsS]))?)?\s*$"""
 )
 
 
+def _match_attr(condition: str, node: _Node) -> bool:
+    match = _ATTR_RE.match(condition)
+    if match is None:
+        return False
+    name = match.group(1).lower()
+    op = match.group(2) or ""
+    if name not in node.attrs:
+        return False
+    if not op:
+        return True
+    value = match.group(3)
+    if value is None:
+        value = match.group(4)
+    if value is None:
+        value = match.group(5) or ""
+    if match.group(6) and match.group(6).lower() == "i":
+        value = value.lower()
+        actual = node.attrs[name].lower()
+    else:
+        actual = node.attrs[name]
+    if op == "=":
+        return actual == value
+    if op == "~=":
+        return value in actual.split()
+    if op == "|=":
+        return actual == value or actual.startswith(value + "-")
+    if op == "^=":
+        return bool(value) and actual.startswith(value)
+    if op == "$=":
+        return bool(value) and actual.endswith(value)
+    if op == "*=":
+        return bool(value) and value in actual
+    return False
+
+
 def _parse_compound(text: str) -> _Part:
-    tag, ident, classes, pseudos = "", "", set(), []
+    tag, ident, classes, pseudos, attrs = "", "", set(), [], []
     for match in _COMPOUND_TOKEN_RE.finditer(text):
         piece = match.group(0)
         if piece == "*":
@@ -251,13 +324,23 @@ def _parse_compound(text: str) -> _Part:
                 )
             else:
                 pseudos.append(_Pseudo(body.strip().lower()))
+        elif piece.startswith("["):
+            end = piece.find("]")
+            attrs.append(piece[1:end].strip())
+            rest = piece[end + 1 :]
+            for tail in re.finditer(r"[.#][\w-]+", rest):
+                token = tail.group(0)
+                if token.startswith("#"):
+                    ident = token[1:]
+                else:
+                    classes.add(token[1:])
         elif piece.startswith("#"):
             ident = piece[1:]
         elif piece.startswith("."):
             classes.add(piece[1:])
         else:
             tag = piece.lower()
-    return _Part(tag, ident, frozenset(classes), tuple(pseudos))
+    return _Part(tag, ident, frozenset(classes), tuple(pseudos), tuple(attrs))
 
 
 def _combinators(text: str) -> tuple[list[str], list[str]]:
@@ -266,6 +349,7 @@ def _combinators(text: str) -> tuple[list[str], list[str]]:
     combinators: list[str] = []
     buf: list[str] = []
     depth = 0
+    bracket = 0
     pending: str | None = None
 
     def flush() -> None:
@@ -288,11 +372,19 @@ def _combinators(text: str) -> tuple[list[str], list[str]]:
             depth = max(0, depth - 1)
             buf.append(ch)
             continue
-        if depth == 0 and ch == ">":
-            flush()
-            pending = ">"
+        if ch == "[":
+            bracket += 1
+            buf.append(ch)
             continue
-        if depth == 0 and ch.isspace():
+        if ch == "]":
+            bracket = max(0, bracket - 1)
+            buf.append(ch)
+            continue
+        if depth == 0 and bracket == 0 and ch in ">+~":
+            flush()
+            pending = ch
+            continue
+        if depth == 0 and bracket == 0 and ch.isspace():
             flush()
             if pending is None and parts:
                 pending = " "
@@ -327,15 +419,17 @@ def _parse_selector(text: str) -> _Selector | None:
 class _Stylesheet:
     """Minimal CSS: selectors, specificity, ``!important`` and variables."""
 
-    def __init__(self, css: str = "", cols: int = 80) -> None:
+    def __init__(
+        self, css: str = "", cols: int = 80, variables: dict[str, str] | None = None
+    ) -> None:
         self._cols = cols
-        self.variables: dict[str, str] = {}
+        self.variables: dict[str, str] = dict(variables or {})
         self.rules: list[tuple[_Selector, int, _Overrides, _Overrides, str]] = []
         self._parse(css)
 
     def _parse(self, css: str) -> None:
         parsed: list[tuple[str, dict[str, tuple[str, bool]]]] = []
-        for match in _RULE_RE.finditer(_COMMENT_RE.sub("", css)):
+        for match in _RULE_RE.finditer(_strip_at_rules(_COMMENT_RE.sub("", css))):
             parsed.append((match.group(1), _declarations(match.group(2))))
         for _, declarations in parsed:
             for prop, (value, _) in declarations.items():

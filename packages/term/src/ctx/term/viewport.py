@@ -14,18 +14,22 @@ here imports the agent, the CLI, or an application's config.
 
 from __future__ import annotations
 
-import re
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from functools import lru_cache
 from typing import Any, Protocol
 
 from ctx.term import ansi, cache
 from ctx.term import theme as _theme
+from ctx.term.utility import ANY_ESCAPE_RE, Escape
 
-#: An SGR/CSI sequence or an OSC string, for walking a row by cells.
-_ESCAPE_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+class ScrollAlign(StrEnum):
+    TOP = "top"
+    CENTER = "center"
+    BOTTOM = "bottom"
 
 
 class Block(Protocol):
@@ -214,7 +218,7 @@ MATCH_PLAIN: tuple[tuple[str, str], ...] = ((ansi.BOLD, ansi.DIM_OFF),)
 
 def _sgr_attrs(sequence: str) -> set[str]:
     """The style attributes an SGR sequence turns on (colours ignored)."""
-    if not sequence.startswith("\x1b[") or not sequence.endswith("m"):
+    if not sequence.startswith(Escape.CSI) or not sequence.endswith("m"):
         return set()
     attrs: set[str] = set()
     for part in sequence[2:-1].replace(":", ";").split(";"):
@@ -225,7 +229,7 @@ def _sgr_attrs(sequence: str) -> set[str]:
 
 def _apply_sgr(active: set[str], sequence: str) -> None:
     """Fold one SGR sequence into the set of attributes lit on the next cell."""
-    if not sequence.startswith("\x1b[") or not sequence.endswith("m"):
+    if not sequence.startswith(Escape.CSI) or not sequence.endswith("m"):
         return
     codes = sequence[2:-1].replace(":", ";").split(";")
     for part in codes:
@@ -296,8 +300,8 @@ def _overlay_cached(
     picked_at: set[str] = set()
     index = plain_index = 0
     while index < len(text):
-        if text[index] == "\x1b":
-            match = _ESCAPE_RE.match(text, index)
+        if text[index] == Escape.ESC:
+            match = ANY_ESCAPE_RE.match(text, index)
             if match:
                 sequence = match.group(0)
                 out.append(sequence)
@@ -568,7 +572,7 @@ class Selection:
             width = ansi.width(rows[screen])
             low = start_col if doc == start_row else 0
             high = end_col if doc == end_row else width + 1
-            if low <= 0 and high > width and "\x1b[" not in rows[screen]:
+            if low <= 0 and high > width and Escape.CSI not in rows[screen]:
                 # The whole row is selected on plain text: no cell walk needed.
                 out[screen] = f"{styles[0][0]}{rows[screen]}{styles[0][1]}"
             else:
@@ -995,10 +999,9 @@ class Viewport:
         self.search_index = (self.search_index + delta) % len(self.search_matches)
         match = self.search_matches[self.search_index]
         total = self.total(width)
-        body = max(1, height - 1)
-        tail_space = max(1, body - self._pinned_rows)
+        _pinned, tail_space, max_scroll = self._view_geometry(height, total)
         end = min(total, match[0] + max(1, tail_space // 2) + 1)
-        self.scroll = Scroll(self, max(0, min(self._max_scroll(width, height), total - end)))
+        self.scroll = Scroll(self, max(0, min(max_scroll, total - end)))
         self._set_follow()
         return match
 
@@ -1064,9 +1067,8 @@ class Viewport:
             window += [""] * (body - len(rows))
             where += [None] * (body - len(rows))
         else:
-            pinned = min(self._pinned_rows, body - 1, len(rows))
-            tail_space = max(1, body - pinned)
-            self.scroll = Scroll(self, max(0, min(self.scroll, self._max_scroll(width, height))))
+            pinned, tail_space, max_scroll = self._view_geometry(height, len(rows))
+            self.scroll = Scroll(self, max(0, min(self.scroll, max_scroll)))
             if self.scroll == 0 and not self.follow:
                 self._set_follow()
             end = len(rows) - self.scroll
@@ -1190,6 +1192,18 @@ class Viewport:
 
     # -- scrolling ---------------------------------------------------------
 
+    def _view_geometry(self, height: int, total: int) -> tuple[int, int, int]:
+        """Pinned rows, scrolling tail rows, and the furthest scroll offset.
+
+        The pinned head shrinks when the view is too short for it, so ``body``
+        rows always stay filled and the maximum offset matches what
+        :meth:`_paint` can actually paint.
+        """
+        body = max(1, height - 1)
+        pinned = min(self._pinned_rows, max(0, body - 1), total)
+        tail_space = max(1, body - pinned)
+        return pinned, tail_space, max(0, total - pinned - tail_space)
+
     def _max_scroll(self, width: int, height: int) -> int:
         """The furthest back the window goes without leaving the transcript.
 
@@ -1197,9 +1211,7 @@ class Viewport:
         fills the rest, so a bound computed differently would either hide the
         first rows or let the view drift into blank space.
         """
-        body = max(1, height - 1)
-        tail_space = max(1, body - self._pinned_rows)
-        return max(0, len(self.lines(width)) - self._pinned_rows - tail_space)
+        return self._view_geometry(height, len(self.lines(width)))[2]
 
     def _set_follow(self) -> None:
         if self.scroll <= 0:
@@ -1276,7 +1288,7 @@ class Viewport:
     def scroll_to_block(
         self,
         index: int | Block,
-        align: str = "top",
+        align: str | ScrollAlign = "top",
         width: int | None = None,
         height: int | None = None,
     ) -> bool:
@@ -1296,14 +1308,13 @@ class Viewport:
         row = next((start for start, owner, _local in self._segments if owner is block), None)
         if row is None:
             return False
-        body = max(1, height - 1)
-        tail_space = max(1, body - self._pinned_rows)
+        _pinned, tail_space, max_scroll = self._view_geometry(height, len(rows))
         if align == "top":
             end = row + tail_space
         elif align == "center":
             end = row + tail_space - (tail_space - 1) // 2
         else:
             end = row + 1
-        self.scroll = Scroll(self, max(0, min(self._max_scroll(width, height), len(rows) - end)))
+        self.scroll = Scroll(self, max(0, min(max_scroll, len(rows) - end)))
         self._set_follow()
         return True

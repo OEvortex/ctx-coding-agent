@@ -12,10 +12,13 @@ or an OSC 8 link and the scan below fails.
 
 from __future__ import annotations
 
+import importlib.util
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from ctx.term import ansi
@@ -46,9 +49,40 @@ PANES = (
 COLS, ROWS = 90, 26
 
 
+#: Variables that flip the gallery's output: ``--capture`` promises the same
+#: bytes on every run, but the graphics pane still asks whether the terminal is
+#: truecolor, and the theme follows ``NO_COLOR``/``VX_THEME``. Scrub them so the
+#: subprocess sees a fixed environment: the in-process ``hermetic_env`` fixture
+#: is function-scoped and runs *after* the module-scoped ``capture`` fixture
+#: built its frame, so it cannot pin the subprocess on its own.
+_SCRUB_NV = (
+    "COLORTERM",
+    "NO_COLOR",
+    "FORCE_COLOR",
+    "CLICOLOR_FORCE",
+    "COLORFGBG",
+    "VX_THEME",
+    "VX_AMBIGUOUS_WIDTH",
+    "VX_REDUCED_MOTION",
+)
+
+
+def _capture_env() -> dict[str, str]:
+    env = dict(os.environ)
+    for name in _SCRUB_NV:
+        env.pop(name, None)
+    env["TERM"] = "xterm-256color"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(GALLERY), *args], capture_output=True, text=True, timeout=20
+        [sys.executable, str(GALLERY), *args],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        env=_capture_env(),
     )
 
 
@@ -114,9 +148,40 @@ def test_without_a_tty_it_paints_one_plain_frame() -> None:
     assert {ansi.width(line) for line in lines} == {72}
 
 
+@pytest.mark.parametrize(("requested", "expected"), [(10, 24), (24, 24), (31, 31)])
+def test_capture_rows_match_the_floored_requested_width(requested: int, expected: int) -> None:
+    result = _run("--capture", "--cols", str(requested))
+    assert result.returncode == 0, result.stderr
+    rows = [line for line in result.stdout.splitlines() if not line.startswith("--- frame")]
+    assert {ansi.width(row) for row in rows} == {expected}
+
+
 def test_the_docs_still_embed_the_documented_panes() -> None:
     # The page embeds the first three frames; the rest are its table's job.
     # Re-embedding after a frame change is the docs owner's commit.
     page = DOCS.read_text(encoding="utf-8")
     for name in PANES[:3]:
         assert f": {name} 100x40 ---" in page, f"docs/gallery.md lost its {name} frame"
+
+
+def test_live_gallery_tracks_the_terminal_unless_given_a_size(monkeypatch) -> None:
+    spec = importlib.util.spec_from_file_location("gallery_under_test", GALLERY)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+
+    class _TTY:
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(module, "sys", SimpleNamespace(stdin=_TTY(), stdout=_TTY()))
+    monkeypatch.setenv("TERM", "xterm-256color")
+    seen: list = []
+    monkeypatch.setattr(module, "run_live", lambda gallery, term=None: seen.append(gallery) or 0)
+
+    module.main([])
+    assert seen[-1].fixed is False
+    module.main(["--cols", "120"])
+    assert seen[-1].fixed is True
+    assert (seen[-1].cols, seen[-1].rows) == (120, 30)

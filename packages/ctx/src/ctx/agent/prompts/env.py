@@ -29,7 +29,7 @@ def _find_project_root(start: Path) -> Path:
 def _format_env_details(cwd: str) -> str:
     cwd_path = Path(cwd)
     project_root = _find_project_root(cwd_path)
-    os_release = platform.system() or "unknown"
+    os_release = "unknown"
     with contextlib.suppress(Exception):
         os_release = f"{platform.system()} {platform.release()}".strip()
 

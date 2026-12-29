@@ -6,8 +6,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from ctx.protocol.types import TextContent, ToolResultMessage
-
 
 @dataclass
 class GuardrailFunctionOutput:
@@ -69,20 +67,6 @@ class _OutputGuardrailData:
 
 
 @dataclass
-class _ToolInputGuardrailData:
-    context: Any
-    tool_name: str
-    tool_arguments: str | None
-
-
-@dataclass
-class _ToolOutputGuardrailData:
-    context: Any
-    tool_name: str
-    tool_result: Any
-
-
-@dataclass
 class ToolGuardrailSpec:
     """Normalized description of a single tool-level guardrail."""
 
@@ -110,23 +94,5 @@ def normalize_tool_guardrail_specs(items: list[Any]) -> list[ToolGuardrailSpec]:
     return specs
 
 
-# Convenience: a tool result helper for guardrail replacement.
-def _replace_tool_result_text(result: ToolResultMessage, new_text: str) -> ToolResultMessage:
-    """Return a copy of ``result`` with its text content replaced by ``new_text``."""
-    return ToolResultMessage(
-        tool_call_id=result.tool_call_id,
-        tool_name=result.tool_name,
-        content=[TextContent(text=new_text)],
-        ui_summary=result.ui_summary,
-        ui_details=result.ui_details,
-        ui_details_full=result.ui_details_full,
-        is_error=result.is_error,
-        file_changes=result.file_changes,
-    )
-
-
 _ = _InputGuardrailData
 _ = _OutputGuardrailData
-_ = _ToolInputGuardrailData
-_ = _ToolOutputGuardrailData
-_ = _replace_tool_result_text

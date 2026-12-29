@@ -11,6 +11,13 @@ import re
 
 from .tex import _ROW_SEP_RE
 
+#: Environment families shared by the inline and display renderers.
+MATRIX_ENVS = frozenset(
+    {"matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix"}
+)
+ARRAY_ENVS = frozenset({"array", "tabular", "longtable"})
+CASES_ENVS = frozenset({"cases", "dcases", "rcases", "scases", "lcases"})
+
 
 def _convert_math_impl(tex: str) -> str:
     """Late-bound proxy: ``convert`` imports this module, so bind the symbol at call time."""

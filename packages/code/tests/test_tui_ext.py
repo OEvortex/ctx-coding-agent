@@ -16,6 +16,7 @@ from ctx.code.tui import (  # noqa: F401
     width_policy,
 )
 from ctx.code.tui.viewport import Viewport
+from ctx.term.utility import Escape
 
 
 @pytest.fixture(autouse=True)
@@ -150,7 +151,7 @@ class TestTargets:
     def test_after_activate_a_patch_applies_at_once(self):
         ext.activate()
         ext.patch_attr("ctx.code.tui.panels:_strip", lambda _n: lambda _t: "flat")
-        assert panels._strip("\x1b[31mred\x1b[0m") == "flat"
+        assert panels._strip(f"{Escape.ESC}[31mred{Escape.RESET}") == "flat"
 
     def test_target_must_name_a_module_and_attribute(self):
         with pytest.raises(KeyError):

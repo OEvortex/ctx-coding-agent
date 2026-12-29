@@ -121,6 +121,9 @@ class Job:
     #: How a job with no process of its own is stopped -- a ``run_python`` trace running
     #: on this event loop takes a cooperative abort, never a signal.
     stop_hook: Callable[[], None] | None = field(default=None, repr=False)
+    #: True for a row that is only there to be watched: a foreground run or a
+    #: ``run_python`` trace is not a task the model polls, so it posts no notices.
+    transient: bool = False
     #: The same stream as ``lines``, but typed (``meta``/``code``/``out``/``call``/``ret``/
     #: ``result``/``status``), so a view can compose it instead of printing a grey tail.
     #: Empty for a real command: its output has no structure beyond stdout and stderr.
@@ -221,6 +224,10 @@ class Job:
         """One model notice when the job's output turns into a question."""
         if self.status != "running" or self._stopping or self.asked_for_input is not None:
             return
+        if self.transient:
+            # A foreground run is not a task: a prompt in its output is not news
+            # the model can act on, because nothing can be fed to it.
+            return
         hint = looks_like_a_prompt(self._recent)
         if hint is None:
             return
@@ -312,7 +319,7 @@ class JobRegistry:
         return [job for job in self.jobs.values() if job.status == "running"]
 
     def latest_running(self) -> Job | None:
-        running = self.running()
+        running = [job for job in self.running() if not job.transient]
         return running[-1] if running else None
 
     def new_id(self) -> str:
@@ -434,17 +441,18 @@ class JobRegistry:
             job.status = "stopped"
         else:
             job.status = "done" if getattr(job.proc, "returncode", None) == 0 else "failed"
-            NOTICES.post(
-                JobNotice(
-                    kind=FINISHED,
-                    job_id=job.id,
-                    text=(
-                        f"Task {job.id} finished with status {job.status_word()} "
-                        f"(exit {job.exit_code}) after {job.elapsed():.0f}s: {job.command}\n"
-                        f"Log: {job.log_path}\n" + "\n".join(job.tail(20))
-                    ).rstrip(),
+            if not job.transient:
+                NOTICES.post(
+                    JobNotice(
+                        kind=FINISHED,
+                        job_id=job.id,
+                        text=(
+                            f"Task {job.id} finished with status {job.status_word()} "
+                            f"(exit {job.exit_code}) after {job.elapsed():.0f}s: {job.command}\n"
+                            f"Log: {job.log_path}\n" + "\n".join(job.tail(20))
+                        ).rstrip(),
+                    )
                 )
-            )
         # The footer is for the log file: a status reply is about the command's
         # own output, not about vx narrating its bookkeeping.
         job._log_write(f"\n[vx] {job.id} {job.status} · exit {job.exit_code}\n")
@@ -484,7 +492,7 @@ class JobRegistry:
         # hook: the page's `k` has to reach the interpreter, not a signal.
         if job.stop_hook is not None:
             job.stop_hook()
-        job.note("[vx] sent SIGTERM to the process group")
+        job.note("[vx] stopped" if job.proc is None else "[vx] sent SIGTERM to the process group")
         with contextlib.suppress(Exception):
             # Best effort, like the helper itself: a process handle that is
             # already gone must not leave the job running with nobody to stop

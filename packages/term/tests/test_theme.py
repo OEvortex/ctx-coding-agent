@@ -1,5 +1,10 @@
 """Theme resolution, the light palette, the registry and colour policy."""
 
+import os
+import re
+import subprocess
+import sys
+
 import pytest
 from ctx.term import cache, theme
 
@@ -240,3 +245,105 @@ class TestDiffSlots:
         assert applied.diff_added_bg_style == ""
         assert applied.diff_removed_bg_style == ""
         assert applied.diff_gutter_style == ""
+
+
+def test_bold_is_not_masked_by_a_one_in_an_extended_colour(colour):
+    from dataclasses import replace
+
+    old = theme.current()
+    try:
+        plain_one = replace(theme.VX_DARK, dim_style="\x1b[38;5;1m")
+        theme.apply_theme(plain_one)
+        assert theme.style("dim_style", bold=True) == "\x1b[1m\x1b[38;5;1m"
+        truecolor = replace(theme.VX_DARK, dim_style="\x1b[38;2;1;1;1m")
+        theme.apply_theme(truecolor)
+        assert theme.style("dim_style", bold=True) == "\x1b[1m\x1b[38;2;1;1;1m"
+        already = replace(theme.VX_DARK, dim_style="\x1b[1;38;5;1m")
+        theme.apply_theme(already)
+        assert theme.style("dim_style", bold=True) == "\x1b[1;38;5;1m"
+    finally:
+        theme.apply_theme(old)
+
+
+def _default_slot(env_overrides):
+    env = dict(os.environ)
+    for name in ("NO_COLOR", "FORCE_COLOR", "CLICOLOR_FORCE", "VX_THEME", "COLORFGBG"):
+        env.pop(name, None)
+    env.update(env_overrides)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from ctx.term import theme; print(repr(theme.current().statusline_style))",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def test_default_active_theme_is_plain_under_no_color():
+    assert _default_slot({"TERM": "xterm-256color", "NO_COLOR": "1"}) == "''"
+
+
+def test_default_active_theme_is_plain_under_dumb_term():
+    assert _default_slot({"TERM": "dumb"}) == "''"
+
+
+def test_default_active_theme_keeps_colour_on_a_colour_terminal():
+    assert _default_slot({"TERM": "xterm-256color"}) != "''"
+
+
+def _all_style_slots(applied):
+    slots = [getattr(applied, name) for name in theme._STYLE_FIELDS]
+    slots += [getattr(applied.syntax, f.name) for f in theme.fields(applied.syntax)]
+    slots += [
+        getattr(applied.swarm, f.name) for f in theme.fields(applied.swarm) if f.name != "people"
+    ]
+    slots += list(applied.swarm.people)
+    return slots
+
+
+def test_basic_colour_terminal_downgrades_theme_slots(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.delenv("COLORTERM", raising=False)
+    applied = theme.apply_theme(theme.VX_DARK)
+    assert "38;5;" not in applied.statusline_style
+    assert "38;5;" not in applied.diff_gutter_style
+    assert "48;2;" not in applied.diff_added_bg_style
+    assert re.fullmatch(r"\x1b\[(3[0-7]|9[0-7])m", applied.statusline_style)
+    assert re.fullmatch(r"\x1b\[(40|4[1-7]|10[0-7])m", applied.diff_added_bg_style)
+    for slot in _all_style_slots(applied):
+        assert (
+            "38;2;" not in slot
+            and "38;5;" not in slot
+            and "48;2;" not in slot
+            and "48;5;" not in slot
+        )
+
+
+def test_truecolor_theme_slots_downgrade_on_a_16_colour_terminal(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.delenv("COLORTERM", raising=False)
+    built = theme.make_theme("folio", {"fg": "#102030", "bg": "#ffffff", "accent": "#ff0000"})
+    assert built is not None
+    applied = theme.apply_theme(built)
+    for slot in _all_style_slots(applied):
+        assert "38;2;" not in slot and "48;2;" not in slot
+
+
+def test_force_color_keeps_the_basic_palette_on_a_16_colour_term(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.delenv("COLORTERM", raising=False)
+    applied = theme.apply_theme(theme.VX_DARK)
+    assert re.fullmatch(r"\x1b\[(3[0-7]|9[0-7])m", applied.statusline_style)
+
+
+def test_default_active_theme_downgrades_on_a_basic_colour_terminal():
+    slot = _default_slot({"TERM": "xterm"})
+    assert "38;5;" not in slot

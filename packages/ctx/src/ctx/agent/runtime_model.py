@@ -18,6 +18,23 @@ from ctx.protocol.types import UserMessage
 log = logging.getLogger("agent.runtime")
 
 
+def _supported_thinking_levels(
+    model: str, model_provider: str | None, provider: BaseProvider
+) -> list[str]:
+    """The thinking levels this model can express on ``provider``."""
+    from ctx.ai.thinking import resolve_thinking_levels
+
+    info = get_model(model, model_provider)
+    if info is None:
+        return list(provider.thinking_levels)
+    return resolve_thinking_levels(
+        reasoning=info.supports_thinking,
+        thinking_level_map=info.thinking_level_map,
+        provider_levels=provider.thinking_levels,
+        style=getattr(provider, "reasoning_style", None),
+    )
+
+
 class _ModelSelection:
     """Model/thinking selection, mixed into :class:`ConversationRuntime`."""
 
@@ -113,22 +130,9 @@ class _ModelSelection:
             # the previous model's context window.
             self._apply_model_info(self.agent)
 
-        if self.extensions is not None:
-            try:
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    self._pending_agent_event_tasks = [
-                        loop.create_task(
-                            self.extensions.emit(
-                                MODEL_SELECT,
-                                model=model.id,
-                                previous_model=previous_model,
-                                source="set",
-                            )
-                        )
-                    ]
-            except RuntimeError:
-                pass
+        self._emit_in_background(
+            MODEL_SELECT, model=model.id, previous_model=previous_model, source="set"
+        )
 
         # The delegate_subagent tool's parent context needs a fresh snapshot whenever
         # the model changes.
@@ -158,19 +162,7 @@ class _ModelSelection:
         if self.session:
             self.session.set_thinking_level(level)
 
-        if self.extensions is not None:
-            try:
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    self._pending_agent_event_tasks = [
-                        loop.create_task(
-                            self.extensions.emit(
-                                THINKING_LEVEL_SELECT, level=level, previous_level=previous_level
-                            )
-                        )
-                    ]
-            except RuntimeError:
-                pass
+        self._emit_in_background(THINKING_LEVEL_SELECT, level=level, previous_level=previous_level)
 
         # Refresh the delegate_subagent tool's parent context so sub-agents inherit
         # the new thinking level on the next dispatch.
@@ -182,6 +174,19 @@ class _ModelSelection:
             self.thinking_level,
             agent=self.active_agent.definition.name if self.active_agent else None,
         )
+
+    def _emit_in_background(self, event: str, **payload: Any) -> None:
+        """Emit an observational event without blocking the caller."""
+        if self.extensions is None:
+            return
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                self._pending_agent_event_tasks = [
+                    loop.create_task(self.extensions.emit(event, **payload))
+                ]
+        except RuntimeError:
+            pass
 
     def set_session_name(self, name: str) -> None:
         if self.session is not None:
@@ -217,27 +222,8 @@ class _ModelSelection:
             return
         getattr(agent, method)(message)
 
-    def get_session_name(self) -> str | None:
-        if self.session is not None:
-            return self.session.name
-        return None
-
     def set_model(self, model: str) -> None:
         self.model = model
-
-    @property
-    def model_supports_thinking(self) -> bool:
-        """Whether the currently selected model advertises reasoning/thinking
-        support. Models without it should not show a multi-level picker; the
-        only meaningful level is ``"none"`` (i.e. just don't think).
-        """
-        info = get_model(self.model, self.model_provider)
-        if info is None:
-            # Unknown model: assume it might support thinking so the user
-            # can still attempt to set a level. Providers that don't
-            # accept the param will 400 and the user sees the error.
-            return True
-        return bool(info.supports_thinking)
 
     @property
     def effective_thinking_levels(self) -> list[str]:
@@ -252,18 +238,7 @@ class _ModelSelection:
         """
         if self.provider is None:
             return []
-
-        from ctx.ai.thinking import resolve_thinking_levels
-
-        info = get_model(self.model, self.model_provider)
-        if info is None:
-            return list(self.provider.thinking_levels)
-        return resolve_thinking_levels(
-            reasoning=info.supports_thinking,
-            thinking_level_map=info.thinking_level_map,
-            provider_levels=self.provider.thinking_levels,
-            style=getattr(self.provider, "reasoning_style", None),
-        )
+        return _supported_thinking_levels(self.model, self.model_provider, self.provider)
 
     def _clamp_to_supported(
         self, level: str, *, model: str, model_provider: str | None, provider: BaseProvider
@@ -278,18 +253,7 @@ class _ModelSelection:
         showing a level that was not in effect. Clamp against the same set the
         picker offers so the displayed level is always the one that is sent.
         """
-        from ctx.ai.thinking import resolve_thinking_levels
-
-        info = get_model(model, model_provider)
-        if info is None:
-            levels = list(provider.thinking_levels)
-        else:
-            levels = resolve_thinking_levels(
-                reasoning=info.supports_thinking,
-                thinking_level_map=info.thinking_level_map,
-                provider_levels=provider.thinking_levels,
-                style=getattr(provider, "reasoning_style", None),
-            )
+        levels = _supported_thinking_levels(model, model_provider, provider)
         if not levels or level in levels:
             return level
         return clamp_thinking_level(level, levels)

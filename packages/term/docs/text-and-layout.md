@@ -1,12 +1,32 @@
 # Text, layout, fuzzy, formatting
 
-Source: `ansi.py`, `layout.py`, `fuzzy.py`, `formatting.py` in
+Source: `ansi.py`, `utility.py`, `layout.py`, `fuzzy.py`, `formatting.py` in
 `packages/term/src/ctx/term/`. Pure functions on strings and cell counts.
 No terminal, no painting.
 
 ```python
-from ctx.term import ansi, layout, fuzzy, formatting
+from ctx.term import ansi, utility, layout, fuzzy, formatting
 ```
+
+## `utility` — terminal escape sequences and patterns
+
+`utility.Escape` is the single `StrEnum` for ANSI, CSI, OSC and protocol
+sequences used across the package. `utility.Ascii` holds ASCII control
+characters. Parameterised values are format templates:
+
+```python
+from ctx.term.utility import Ascii, Escape
+
+assert Escape.RESET == "\x1b[0m"
+assert Ascii.BEL == "\x07"
+assert Escape.HYPERLINK_CLOSE == "\x1b]8;;\x1b\\"
+assert Escape.CURSOR_POSITION.format(2, 3) == "\x1b[2;3H"
+```
+
+Shared compiled patterns such as `ANSI_RE`, `OSC_RE`, `ANY_ESCAPE_RE`,
+`SGR_RE`, `CELL_SIZE_RE`, `CPR_RE`, `DA1_RE`, and `KITTY_CAPS_RE` live in the
+same module. `ansi.RESET`, `ansi.BOLD`, `canvas` sync/cursor values and terminal
+mode strings all reference this enum.
 
 ## `ansi` — widths, clipping, wrapping
 
@@ -27,7 +47,9 @@ styled text.
 | Code points | Cells |
 |---|---|
 | ASCII, most other characters | 1 |
-| Combining marks, U+200B/C/D, U+2060, U+20E3 (keycap), U+FEFF, variation selectors, skin tones | 0 |
+| Non-spacing/enclosing marks (`Mn`/`Me`, incl. combining class 0), U+200B/C/D, U+2060, U+20E3 (keycap), U+FEFF, variation selectors, skin tones, Hangul medial/final jamo, tag characters (U+E0000–U+E007F) | 0 |
+| Invisible format controls (`Cf`): directional marks, isolates, interlinear annotations | 0 |
+| Visible format controls: soft hyphen, Arabic number/sign marks, Syriac abbreviation mark | 1 (or ambiguous policy) |
 | East-Asian `W`/`F` | 2 |
 | East-Asian `A` (ambiguous: `·`, `─`, `│`, `●`, `→`) | 2 or 1, depending on policy below |
 
@@ -38,10 +60,10 @@ styled text.
 cells. Plain ASCII without tabs takes a `len()` fast path.
 
 ```python
-ansi.width("hello")                      # 5
-ansi.width("你好")                        # 4
-ansi.width("\x1b[1mhi\x1b[0m")           # 2
-ansi.strip_ansi("\x1b[1mhi\x1b[0m")      # 'hi'
+ansi.width("hello")  # 5
+ansi.width("你好")  # 4
+ansi.width("\x1b[1mhi\x1b[0m")  # 2
+ansi.strip_ansi("\x1b[1mhi\x1b[0m")  # 'hi'
 ```
 
 ### Ambiguous-width policy
@@ -53,7 +75,9 @@ them in two, which doubles every rule you print. `ansi.py:236` decides:
    from `Terminal.probe_ambiguous()`. Pass `None` to unpin.
 2. `VX_AMBIGUOUS_WIDTH`: `wide`/`double`/`2`, or `narrow`/`single`/`1`.
 3. Locale: first set of `LC_ALL`/`LC_CTYPE`/`LANG` with language
-   `ja`/`zh`/`ko` → wide.
+   `ja`/`zh`/`ko` → wide. An `LC_CTYPE=C.UTF-8` that Python's C-locale
+   coercion (or `uv run`) injects is skipped when `LANG` is set, so a
+   requested-but-uninstalled CJK locale is not misread as narrow.
 4. Narrow.
 
 `ambiguous_pinned()` tells you whether 1 or 2 already decided it, so
@@ -66,31 +90,32 @@ results are cached, and pinning clears that cache).
 | Function | What it does |
 |---|---|
 | `clip(text, limit)` | At most `limit` cells, cut on a unit boundary — never splits a wide glyph, a tab stop, or a ZWJ sequence. If the cut lands inside a style or OSC 8 link, the closer is appended so the rest of the string can't restyle whatever follows. `limit <= 0` → `""`. |
-| `clip_ellipsis(text, limit)` | Fits → unchanged. `limit == 1` → `"…"`. Otherwise `clip(text, limit-1) + "…"`. |
-| `truncate_start(text, limit)` | The mirror of `clip_ellipsis`: the last `limit` cells with a leading `…`, so a path keeps its file name. Styling or a hyperlink open at the cut is re-opened on the tail. Fits → unchanged; a limit too narrow for the mark → `""`. |
+| `ellipsis(text, limit)` | Fits → unchanged. Otherwise the mark is measured (`…` costs 2 cells in an ambiguous-wide terminal): `limit` too narrow → `""`, exact fit → `"…"`, else `clip(text, limit - mark) + "…"`. |
+| `trim_start(text, limit)` | The mirror of `ellipsis`: the last `limit` cells with a leading `…`, so a path keeps its file name. Styling or a hyperlink open at the cut is re-opened on the tail. A cut inside a cluster drops the orphaned joiner/mark rather than hanging it after `…`. Fits → unchanged; a limit too narrow for the mark → `""`. |
 | `center(text, width)` | Leading spaces so `text` sits in the middle of `width` cells; the trailing cells are the caller's to fill. Text wider than `width` is trimmed, never overflowed. |
 | `pad(text, target)` | Spaces to `target` cells. Never clips. |
 | `repeat(ch, cells)` | Fill `cells` cells with `ch`: `cells // char_width(ch)` copies plus spaces for the remainder. Use this for rules, not `"─" * cols`. |
-| `fit_widths(widths, available, *, minimum=3)` | Shrink columns into `available` cells, widest first. Floors are `min(minimum, width)`; empty columns count as 1. Returns widths, `[]` for none, or `None` when the floors don't fit. |
+| `fit(widths, available, *, minimum=3)` | Shrink columns into `available` cells, widest first. Floors are `min(minimum, width)`; empty columns count as 1. Returns widths, `[]` for none, or `None` when the floors don't fit. |
 
 ```python
-ansi.clip("\x1b[1mhello world\x1b[0m", 5)   # '\x1b[1mhello\x1b[0m'
-ansi.clip_ellipsis("hello world", 8)        # 'hello w…'
-ansi.truncate_start("src/ctx/term/ansi.py", 12)  # '…erm/ansi.py'
-ansi.center("hi", 6)                        # '  hi'
-ansi.repeat("─", 10)                        # 10 glyphs narrow, 5 glyphs + 5 spaces wide-ambiguous
-ansi.fit_widths([20, 5, 5], 20)             # [10, 5, 5]
-ansi.fit_widths([20, 5], 5)                 # None (floors 3+3 > 5)
+ansi.clip("\x1b[1mhello world\x1b[0m", 5)  # '\x1b[1mhello\x1b[0m'
+ansi.ellipsis("hello world", 8)  # 'hello w…'
+ansi.trim_start("src/ctx/term/ansi.py", 12)  # '…erm/ansi.py'
+ansi.center("hi", 6)  # '  hi'
+ansi.repeat("─", 10)  # 10 glyphs narrow, 5 glyphs + 5 spaces wide-ambiguous
+ansi.fit([20, 5, 5], 20)  # [10, 5, 5]
+ansi.fit([20, 5], 5)  # None (floors 3+3 > 5)
 ```
 
 ### Wrapping
 
 - `wrap(text, limit)` — word wrap by paragraphs. Empty paragraph → one
-  `""` row. SGR state at a break is re-emitted on the next row. A word
-  longer than the row hard-splits on unit boundaries. `limit <= 0` →
-  `[text]`.
-- `hard_wrap(text, limit)` — character-wise, for code and paths. Not
-  ANSI-aware: escapes count as width-1 characters. Plain text only.
+  `""` row. SGR state in effect at a break is re-emitted on the next row,
+  including rows split out of an over-long word. A word longer than the
+  row hard-splits on unit boundaries. `limit <= 0` → `[text]`.
+- `hard_wrap(text, limit)` — character-wise, for code and paths. Escapes
+  are copied with zero width and never split across rows; each row
+  re-opens the SGR still in effect there. Newlines start a new row.
 - `wrap_cached` / `hard_wrap_cached` — memoized versions, tuples back,
   treat as read-only. The cache keys on the styled text, so a theme
   change gives different keys, not stale rows.
@@ -100,13 +125,13 @@ ansi.fit_widths([20, 5], 5)                 # None (floors 3+3 > 5)
 - `osc8(url, text)` — OSC 8 hyperlink around `text`. URL is sanitized
   (printable, no ESC/backslash); nothing left → `text` returned plain.
 - `link_at(text, col)` — destination covering display column `col`, or
-  `None`. Note it walks per-character `char_width`, without the ZWJ/VS16
-  joining `width()` does.
+  `None`. Columns follow `width()`'s accounting: tabs, ZWJ clusters and
+  VS16 promotion land where the terminal paints them.
 - `mark_matches(text, spans)` — reverse-video `(start, end)`
   character spans (indices into the escape-stripped text) with SGR 27
   off-switches, so colours around the match survive.
 
-### `markup_to_ansi(text)` (`ansi.py:826`)
+### `markup(text)` (`ansi.py:826`)
 
 `[dim]x[/dim]` → ANSI. Attributes: `bold dim italic underline blink
 reverse strike`. Named colours all collapse to the theme's `dim_style`
@@ -115,20 +140,34 @@ inline-code slot. Unknown tags and unmatched closers pass through
 literally. Unclosed openers style to the end of the string.
 
 Hex tags parse: `[#ff0000]x[/#ff0000]` becomes a colour SGR through
-`ansi.fg` (truecolor where `COLORTERM` says so, else the nearest xterm-256
-index). A `[color=#…]` tag, with the `=` in it, still comes out literal —
+`ansi.fg`. A `[color=#…]` tag, with the `=` in it, still comes out literal —
 the tag regex has no `=` arm.
+
+### Colour capability (`ansi.fg`, `ansi.bg`, `ansi.colors`)
+
+`colors()` reports the best colour depth the environment advertises:
+`1 << 24` when `COLORTERM` is `truecolor`/`24bit` or `TERM` contains
+`direct`; `256` for a `256color` TERM or a modern emulator (`kitty`,
+`wezterm`, `ghostty`, `alacritty`, `foot`, `vte`, and similar
+`TERM_PROGRAM`s); otherwise the basic `16`.
+
+- `fg(color, *, bold=False)` / `bg(color)` emit truecolor, `38;5;N`/`48;5;N`,
+  or the nearest of the basic 16 (`30`–`37`/`90`–`97`, `40`–`47`/`100`–`107`).
+- Under `NO_COLOR` (or `TERM=dumb`, unless `FORCE_COLOR`/`CLICOLOR_FORCE`
+  wins, matching `theme.color_enabled()`) they emit nothing — `fg` keeps a
+  bare bold when asked. `style.apply_style` inherits this, so CSS colours
+  disappear while bold/underline/italic stay.
 
 ## `layout` — flex and grid in cells
 
 Geometry only. You get `Rect`s, you paint into them yourself. `layout.py:28`
-exports `Item`, `Rect`, `flex`, `flex_column`, `flex_row`, `grid`,
+exports `Item`, `Rect`, `flex`, `column`, `row`, `grid`,
 `grid_tracks`.
 
 ```python
-layout.flex_row([2, layout.Item(2, grow=1)], 10, gap=1)
+layout.row([2, layout.Item(2, grow=1)], 10, gap=1)
 # [Rect(x=0, y=0, width=2, height=1), Rect(x=3, y=0, width=7, height=1)]
-layout.grid_tracks("10ch 1fr 2fr", 40)   # [10, 10, 20]
+layout.grid_tracks("10ch 1fr 2fr", 40)  # [10, 10, 20]
 ```
 
 ### `Rect(x=0, y=0, width=0, height=0)` (frozen)
@@ -144,7 +183,7 @@ sides, clamped at 0.
 | `grow` | `0.0` | Free space shared in this proportion. |
 | `shrink` | `1.0` | Shrink weight is `shrink × base size`. |
 | `basis` | `None` | Flex base; `None` means width (row) or height (column). |
-| `min_width` | `0` | Floor on the **main axis, both directions**. In a column it floors the height — `flex_column([Item(height=1, min_width=3), Item(height=5)], 10, height=4)` gives the first item height 3. |
+| `min_width` | `0` | Floor on the **main axis, both directions**. In a column it floors the height — `column([Item(height=1, min_width=3), Item(height=5)], 10, height=4)` gives the first item height 3. |
 | `max_width` | `None` | Horizontal only. Column heights are unbounded. |
 | `order` | `0` | Placement order. Rects still come back in input order. |
 | `col_start`, `col_end`, `row_start`, `row_end` | `None` | 1-based grid lines. Span is `end − start` when both set. |
@@ -153,26 +192,26 @@ sides, clamped at 0.
 Plain ints work anywhere an `Item` does, and convert to
 `Item(width=int, height=1)`. In a row that's the item's width. In a
 column it's the cross-axis width (invisible under the default `stretch`)
-with height 1 — `flex_column([2, 3], 10, gap=1)` gives two height-1
+with height 1 — `column([2, 3], 10, gap=1)` gives two height-1
 full-width rects. Use `Item(height=…)` for columns.
 
 ### Flex
 
 ```python
-flex_row(items, width, *, gap=0, row_gap=None, justify="flex-start",
+row(items, width, *, gap=0, row_gap=None, justify="flex-start",
          align="stretch", wrap=False) -> list[Rect]
-flex_column(items, width, *, height=None, gap=0, justify="flex-start",
+column(items, width, *, height=None, gap=0, justify="flex-start",
             align="stretch") -> list[Rect]
 flex(items, width, height=None, *, direction="row", gap=0, row_gap=None,
      column_gap=None, justify="flex-start", align="stretch", wrap=False) -> list[Rect]
 ```
 
-- `flex_row`: left to right in `width`. `wrap=True` sends overflowing
+- `row`: left to right in `width`. `wrap=True` sends overflowing
   items (measured at basis size, before grow/shrink) to a new line,
   `row_gap` rows apart (`row_gap=None` → use `gap`). Line height is the
   tallest item on it; `stretch` (the default `align`) makes every item
   that tall.
-- `flex_column`: top to bottom, `width` wide. `height=None` → exactly as
+- `column`: top to bottom, `width` wide. `height=None` → exactly as
   tall as the items plus gaps. `align` is horizontal here.
 - `flex`: `direction` is `row`, `row-reverse`, `column`, or
   `column-reverse`. Anything else raises `ValueError`. Reversals return
@@ -220,8 +259,8 @@ The natural width of a thing in cells: the widest line, measured with
 `ansi.width`, so escapes and two-cell glyphs count correctly. `""` is 0.
 
 ```python
-layout.measure("日本語")          # 6
-layout.measure("a\nbbbb\ncc")    # 4
+layout.measure("日本語")  # 6
+layout.measure("a\nbbbb\ncc")  # 4
 ```
 
 ### `split(cols, tracks, *, gap=0, y=0, height=1) -> list[tuple[str, Rect]]` (`layout.py:796`)
@@ -264,7 +303,7 @@ the 10 left over; below that there is nothing to share, the fixed track is
 clipped to the window, and every track still starts inside the frame. No
 width ever sums past 80/40/20/1.
 
-### `overlay(base, modal, *, cols=None, rows=None, x=None, y=None, width=None, height=None, opaque=True) -> list[Layer]` (`layout.py:833`)
+### `modal(base, modal, *, cols=None, rows=None, x=None, y=None, width=None, height=None, opaque=True) -> list[Layer]` (`layout.py:833`)
 
 The `canvas.compose` input for a modal over a full-screen base: the base as a
 layer at `0,0` the size of the frame, the modal centred on it (anchored to
@@ -273,13 +312,21 @@ the base's own size, `width`/`height` to the modal's `measure` and its row
 count.
 
 ```python
-base = ["The build finished in 12s. 三つのテストが失敗しました。",
-        "  ✓ distilled 1,204 files",
-        "  ✗ 日本語のログ行はここに続きます、とても長い行",
-        "Ask: should I retry?", "", "又、別の質問があります。"]
-modal = ["╭─ confirm ──────────╮", "│ 重试失败的构建？   │",
-         "│  [y] yes   [n] no  │", "╰────────────────────╯"]
-print("\n".join(canvas.compose(layout.overlay(base, modal))))
+base = [
+    "The build finished in 12s. 三つのテストが失敗しました。",
+    "  ✓ distilled 1,204 files",
+    "  ✗ 日本語のログ行はここに続きます、とても長い行",
+    "Ask: should I retry?",
+    "",
+    "又、別の質問があります。",
+]
+modal = [
+    "╭─ confirm ──────────╮",
+    "│ 重试失败的构建？   │",
+    "│  [y] yes   [n] no  │",
+    "╰────────────────────╯",
+]
+print("\n".join(canvas.compose(layout.modal(base, modal))))
 ```
 
 ```text
@@ -300,7 +347,7 @@ composition does at the edges, and for `opaque=False`.
 
 Subsequence matching ported from pi-mono, scores flipped so higher wins.
 
-`fuzzy_match(query, text) -> (score, positions)`. Case-insensitive.
+`match(query, text) -> (score, positions)`. Case-insensitive.
 Empty query → `(1.0, [])`. Not a subsequence → `(0.0, ())` (`NO_MATCH`).
 A contiguous substring is tried first — greedy walking anchors
 `"claude-opus-5"` on the `c` in *anthropic* and never reaches the real
@@ -312,14 +359,14 @@ pays +100, where token edges are only whitespace, `/`, `:` — a `-`/`.`/
 `"claude-opus-5-fast"` gets no bonus.
 
 ```python
-fuzzy.fuzzy_match("opus", "anthropic/claude-opus-5")   # (32.6, (17, 18, 19, 20))
+fuzzy.match("opus", "anthropic/claude-opus-5")  # (32.6, (17, 18, 19, 20))
 ```
 
-`fuzzy_filter(items, query, get_text)` splits the query on whitespace
+`filter(items, query, get_text)` splits the query on whitespace
 and `/`, every token must match, scores sum, sort is descending with
 ties keeping input order. Empty query → `list(items)` unchanged.
 
-`menu.Menu` filters on `f"{label} {detail}"` — metadata isn't searched.
+`menu.Picker` filters on each option's label and description — tags aren't searched.
 
 ## `formatting` (`formatting.py`)
 
@@ -336,8 +383,8 @@ so a helper that shortens a CJK string shortens what the terminal draws.
 | `ordinal(n)` | `"1st"`, `"2nd"`, `"3rd"`, `"4th"` | Last-two-digits rule, so `11th`–`13th` are right. A negative keeps its sign. |
 | `plural(n, word, plural_word=None)` | `"turn"` / `"turns"` | Noun only. `n == 1` keeps `word`; otherwise `plural_word`, or a regular plural (`-y` → `-ies`, `s`/`x`/`z`/`ch`/`sh` → `-es`). Irregulars must be passed. |
 | `count(n, word, plural_word=None)` | `"0 lines"`, `"1 line"`, `"1000 tokens"` | `plural` with the number in front; a whole number drops its `.0`. |
-| `shorten_path(path, width, home=None)` | `"~/…/term"`, `"…/code.py"` | At most `width` cells, most-specific end kept: `~` first, then leading segments behind `…/`, then the tail behind `…`. Never splits a wide glyph; `width <= 0` → `""`. |
-| `truncate_words(text, width)` | `"the quick…"` | Cuts between words to `width` cells, ellipsis costs one; an over-wide first word is clipped inside itself. |
+| `shorten_path(path, width, home=None)` | `"~/…/term"`, `"…/code.py"` | At most `width` cells, most-specific end kept: `~` first, then leading segments behind `…/`, then the tail behind `…`. Never splits a wide glyph or ZWJ cluster; `width <= 0` → `""`; a `width` narrower than the measured `…` → `""`. |
+| `truncate_words(text, width)` | `"the quick…"` | Cuts between words to `width` cells, with the measured ellipsis cost (two cells in ambiguous-wide terminals); an over-wide first word is clipped inside itself. |
 
 `plain_line(text)` — one line of markdown flattened to its words: code-span
 contents kept, other `*`/`_` markers stripped. A line with no `*`, `_`, or

@@ -28,24 +28,16 @@ class Context:
 
     @classmethod
     def load(cls, cwd: str) -> Context:
-        sync_builtin_skills()
-        agents_files = load_agent_mds(cwd)
-        skills_result = load_skills(cwd)
-        builtin_result = load_builtin_cmd_skills()
-
-        skills = merge_registered_skills(skills_result.skills, builtin_result.skills)
-        warnings = [(w.path, w.message) for w in skills_result.warnings]
-        warnings.extend((w.path, w.message) for w in builtin_result.warnings)
-
-        return cls(cwd=cwd, agents_files=agents_files, skills=skills, skill_warnings=warnings)
+        context = cls(cwd=cwd)
+        context.reload()
+        return context
 
     def reload(self) -> None:
         sync_builtin_skills()
-        agents_files = load_agent_mds(self.cwd)
         skills_result = load_skills(self.cwd)
         builtin_result = load_builtin_cmd_skills()
 
-        self.agents_files = agents_files
+        self.agents_files = load_agent_mds(self.cwd)
         self.skills = merge_registered_skills(skills_result.skills, builtin_result.skills)
         self.skill_warnings = [(w.path, w.message) for w in skills_result.warnings]
         self.skill_warnings.extend((w.path, w.message) for w in builtin_result.warnings)

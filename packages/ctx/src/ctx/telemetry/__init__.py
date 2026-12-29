@@ -1,13 +1,8 @@
 """Tracing package: ``Trace`` / ``Span`` primitives + processor chain."""
 
-from ctx.telemetry.processor import (  # noqa: F401
-    TraceProcessor,
-    get_default_processors,
-    set_default_processors,
-)
+from ctx.telemetry.processor import TraceProcessor, get_default_processors
 
-# Re-export the public tracing API from the top-level ``ctx.sdk.tracing``
-# module path used by the runner and user code.
+# Re-export the public tracing API for the runner, user code, and ``ctx.sdk``.
 from ctx.telemetry.tracing_impl import (
     DEFAULT_WORKFLOW_NAME,
     Span,

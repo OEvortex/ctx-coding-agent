@@ -17,6 +17,7 @@ from ctx.code.tools.reduce.text import (
     strip_ansi,
     truncate,
 )
+from ctx.term.utility import Escape
 
 PYTEST_FAIL = """\
 ============================= test session starts ==============================
@@ -150,7 +151,7 @@ def _clean_reduce_state():
 
 
 def test_text_primitives():
-    assert strip_ansi("\x1b[31mred\x1b[0m") == "red"
+    assert strip_ansi(f"{Escape.ESC}[31mred{Escape.RESET}") == "red"
     assert truncate("abcdef", 5) == "abcd…"
     assert truncate("abc", 5) == "abc"
     assert collapse_repeats(["a", "a", "a", "b"]) == ["a", "a ×3", "b"]

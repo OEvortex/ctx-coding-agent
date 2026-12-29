@@ -100,11 +100,6 @@ class TerminalDrawer:
 
     # -- the frame ---------------------------------------------------------
 
-    def over(self, y: int) -> bool:
-        """True when the 1-based row ``y`` is inside the drawer."""
-        rect = self.rect
-        return rect is not None and rect[1] <= y - 1 < rect[1] + rect[3]
-
     def wheel(self, action: str) -> bool:
         """Scroll the drawer when the wheel is over it; ``False`` otherwise."""
         panel = self.panel

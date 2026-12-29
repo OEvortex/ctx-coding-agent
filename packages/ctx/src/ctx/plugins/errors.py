@@ -39,3 +39,7 @@ class EventModeError(PluginError):
 
 class PatchError(PluginError):
     """A patch layer is malformed, or targets a row that does not exist."""
+
+
+class RequiredPluginError(PluginError):
+    """A plugin the composition cannot run without failed to mount."""

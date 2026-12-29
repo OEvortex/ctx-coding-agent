@@ -13,6 +13,7 @@ from ctx.code.tools.bash import (
     _sanitize_output,
     _truncate_tail,
 )
+from ctx.term.utility import Escape
 
 
 @pytest_asyncio.fixture
@@ -25,11 +26,11 @@ async def bash_tool():
 
 class TestSanitize:
     def test_strips_ansi_and_control(self):
-        raw = "\x1b[31mred\x1b[0m\r\nnext\x07bell"
+        raw = f"{Escape.ESC}[31mred{Escape.RESET}\r\nnext{Escape.BEL}bell"
         out = _sanitize_output(raw)
-        assert "\x1b" not in out
+        assert Escape.ESC not in out
         assert "\r" not in out
-        assert "\x07" not in out
+        assert Escape.BEL not in out
         assert "red" in out and "next" in out
 
 

@@ -19,8 +19,6 @@ from urllib.request import Request, urlopen
 logger = logging.getLogger(__name__)
 
 MODELS_DEV_API_URL = "https://models.dev/api.json"
-#: Where the catalog used to live, kept only so an old install can be met.
-LEGACY_CACHE_FILE = "models_dev_limits.json"
 CACHE_TTL_SECONDS = 24 * 60 * 60  # 24 hours
 # How often a long-lived process re-attempts a refresh after its cache went
 # stale, so a session older than the TTL still picks up new models/efforts.

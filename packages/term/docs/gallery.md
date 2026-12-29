@@ -4,7 +4,7 @@
 eleven panes -- one per module -- and a tab strip to switch between them. It
 paints itself with the library it demonstrates: the strip is `chrome.tabs`, a
 pane with columns is `ctx.term.layout.split`, and the chrome pane floats a
-card over its body with `layout.overlay` and `ctx.term.canvas.compose`.
+card over its body with `layout.modal` and `ctx.term.canvas.compose`.
 
 Everything below is the demo's own output, captured with `--capture` -- not a
 mock-up.
@@ -20,8 +20,8 @@ uv run python packages/term/examples/gallery.py --capture --styled     # keep SG
 
 | Option | Does |
 |---|---|
-| `--cols N` | frame width in cells (default 100, floor 24) |
-| `--rows N` | frame height in rows (default 30, floor 10) |
+| `--cols N` | fixed frame width in cells (default: terminal width live, 100 elsewhere; floor 24) |
+| `--rows N` | fixed frame height in rows (default: terminal height live, 30 elsewhere; floor 10) |
 | `--capture` | print one frame per pane as plain text and exit; needs no terminal |
 | `--styled` | with `--capture`, keep SGR styling and OSC 8 links instead of stripping them |
 
@@ -69,14 +69,14 @@ and `esc` only stops quitting while a markdown selection is live.
 | 2 | `mermaid` | `ctx.term.mermaid` (`render`), the `mermaid` fence hook in `ctx.term.markdown` |
 | 3 | `diff` | `ctx.term.diff` (`render` card and unified, `render_patch` split) |
 | 4 | `table` | `ctx.term.table` (wrap on/off, shrink) |
-| 5 | `chrome` | `ctx.term.chrome` (`box`, `card`, `progress`, `spinner`, `tabs`, `status_line`, `chip_row`, `centered_pill`), `layout.overlay`, `canvas.compose` |
+| 5 | `chrome` | `ctx.term.chrome` (`box`, `card`, `progress`, `spinner`, `tabs`, `status`, `chips`, `pill`), `layout.modal`, `canvas.compose` |
 | 6 | `numbers` | `ctx.term.formatting`, `chrome.sparkline`, `chrome.digits`, `ctx.term.table` |
 | 7 | `menu` | `ctx.term.menu` |
 | 8 | `genui` | `ctx.term.genui` |
 | 9 | `graphics` | `ctx.term.graphics` (blocks, png) |
 | 10 | `files` | `chrome.Tree`, `chrome.box`, `layout.split` |
-| 11 | `stream` | `chrome.Log`, `chrome.sparkline`, `chrome.digits`, `layout.split`, `layout.overlay` + `canvas.compose` |
-| -- | the frame | `chrome.tabs` strip, `chrome.status_line` header and footer |
+| 11 | `stream` | `chrome.Log`, `chrome.sparkline`, `chrome.digits`, `layout.split`, `layout.modal` + `canvas.compose` |
+| -- | the frame | `chrome.tabs` strip, `chrome.status` header and footer |
 
 ## Frames
 
@@ -216,7 +216,7 @@ ctx.term gallery                                               100x40 · alterna
   ── ± packages/term/src/ctx/term/keys.py ──────────────────────────────────────────────────────────
                                        ··· 611 lines unchanged                                      
   612                                             │ 612                                             
-  613   def _kitty_sequence(seq: str) -> KeyEvent │ 613   def _kitty_sequence(seq: str) -> KeyEvent 
+  613   def _kitty_sequence(seq: str) -> Event │ 613   def _kitty_sequence(seq: str) -> Event 
   614       """A ``CSI`` parameter string in      │ 614       """A ``CSI`` parameter string in      
                                                   │ 615 +     if not seq:  # the matcher reports a  
                                                   │     ↪     malformed CSI as an empty parameter   
@@ -295,8 +295,8 @@ columns shrink in proportion, cells wrap · 1-9 0 / n p panes · q quits        
 ### 5. chrome
 
 `ctx.term.chrome`: `box`, `card`, `progress`, `spinner`, `tabs`,
-`status_line`, `chip_row` and `centered_pill`. The card is floated over the
-body with `ctx.term.layout.overlay` and `ctx.term.canvas.compose` instead of
+`status`, `chips` and `pill`. The card is floated over the
+body with `ctx.term.layout.modal` and `ctx.term.canvas.compose` instead of
 splicing rows, and the spinner advances on the host's clock.
 
 ```text
@@ -313,16 +313,16 @@ ctx.term gallery                                               100x40 · alterna
                                                         │ outline    card    split                 │
 ╭─ chrome.card ────────────────────────────── inset ─╮  ╰──────────────────────────────────────────╯
 │                                                    │                                              
-│ 1,565 tests green in packages/term                 │  — layout.overlay → canvas.compose           
+│ 1,565 tests green in packages/term                 │  — layout.modal → canvas.compose      
 │ card() adds room box() leaves out                  │  ············································
 │                                                    │  ··╭─ canvas.compose ───────────────╮········
 ╰─ one blank row each edge ──────────────────────────╯  ··│                                │········
                                                         ··│ a card on top                  │········
 build  ██████████████░░░░░░  72%                        ··│ placed at x=2, y=1             │········
 tests  ████████████████████  98%                                                                    
-docs   ██████░░░░░░░░░░░░░░  31%                        chrome.status_line                right note
-spinner ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏                               ⧉ tree  ⧉ log  ⧉ tabs   chrome.chip_row   
-                                                              chrome.centered_pill — clickable      
+docs   ██████░░░░░░░░░░░░░░  31%                        chrome.status                right note
+spinner ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏                               ⧉ tree  ⧉ log  ⧉ tabs   chrome.chips   
+                                                              chrome.pill — clickable      
                                                                                                     
                                                                                                     
                                                                                                     

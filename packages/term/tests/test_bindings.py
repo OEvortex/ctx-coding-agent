@@ -3,7 +3,7 @@
 import ctx.term.keys as keys
 import pytest
 from ctx.term import ansi
-from ctx.term.keys import Bindings, KeyDecoder
+from ctx.term.keys import Bindings, Decoder
 
 
 class Clock:
@@ -80,15 +80,15 @@ class TestLookup:
 
     def test_lookup_by_event(self):
         b = registry()
-        assert b.lookup(keys.KeyEvent("left", frozenset({"ctrl", "alt"}))) == "previous word"
+        assert b.lookup(keys.Event("left", frozenset({"ctrl", "alt"}))) == "previous word"
 
     def test_written_chords_reach_the_row_their_bytes_report(self):
         # "ctrl+shift+a" is registered as "ctrl+a": a terminal sends one ctrl
         # byte for it, so the decoder reports that same row.
         b = registry()
         assert b.lookup(keys.to_event("ctrl+a")) == "select all"
-        assert keys.canonical("ctrl+shift+a") == "ctrl+a"
-        assert keys.canonical("shift+a") == "A"
+        assert keys.normalize("ctrl+shift+a") == "ctrl+a"
+        assert keys.normalize("shift+a") == "A"
         assert b.lookup(keys.to_event("A")) == "insert a"
 
     def test_a_chord_string_is_not_mistaken_for_a_legacy_event(self):
@@ -99,8 +99,8 @@ class TestLookup:
 
     def test_non_keyboard_events_do_not_match(self):
         b = registry()
-        assert b.lookup(keys.KeyEvent("paste", frozenset(), "paste", "x")) is None
-        assert b.lookup(keys.KeyEvent("in", frozenset(), "focus")) is None
+        assert b.lookup(keys.Event("paste", frozenset(), "paste", "x")) is None
+        assert b.lookup(keys.Event("in", frozenset(), "focus")) is None
 
     def test_missing_chord_is_none(self):
         assert Bindings().lookup("ctrl+r") is None
@@ -113,9 +113,9 @@ class TestDecoderRoundTrip:
     decoder when the terminal sends that chord's bytes.
     """
 
-    def decode(self, chord: str, clock: Clock) -> keys.KeyEvent:
-        decoder = KeyDecoder(structured=True)
-        events = decoder.feed(keys.bytes_for_chord(chord))
+    def decode(self, chord: str, clock: Clock) -> keys.Event:
+        decoder = Decoder(structured=True)
+        events = decoder.feed(keys.encode(chord))
         if not events:
             clock.tick()
             events = decoder.flush()
@@ -232,30 +232,30 @@ class TestKittyChords:
     def test_they_come_back_from_their_own_bytes(self, clock):
         b = kitty_registry(kitty=True)
         for chord in b.chords():
-            decoder = KeyDecoder(structured=True, kitty=True)
-            events = decoder.feed(keys.bytes_for_chord(chord, kitty=True))
+            decoder = Decoder(structured=True, kitty=True)
+            events = decoder.feed(keys.encode(chord, kitty=True))
             assert len(events) == 1, chord
             assert b.lookup(events[0]) is not None, chord
 
     def test_the_documented_sequences(self):
-        assert keys.bytes_for_chord("shift+enter", kitty=True) == b"\x1b[13;2u"
-        assert keys.bytes_for_chord("ctrl+enter", kitty=True) == b"\x1b[13;5u"
-        assert keys.bytes_for_chord("shift+1", kitty=True) == b"\x1b[49:33;2;33u"
-        assert keys.bytes_for_chord("f13", kitty=True) == b"\x1b[57376u"
+        assert keys.encode("shift+enter", kitty=True) == b"\x1b[13;2u"
+        assert keys.encode("ctrl+enter", kitty=True) == b"\x1b[13;5u"
+        assert keys.encode("shift+1", kitty=True) == b"\x1b[49:33;2;33u"
+        assert keys.encode("f13", kitty=True) == b"\x1b[57376u"
 
     def test_nothing_collapses_in_kitty_mode(self):
-        assert keys.canonical("shift+a", kitty=True) == "shift+a"
-        assert keys.canonical("A", kitty=True) == "shift+a"
-        assert keys.canonical("ctrl+shift+a", kitty=True) == "ctrl+shift+a"
-        assert keys.canonical("ctrl+i", kitty=True) == "ctrl+i"
-        assert keys.canonical("ctrl+[", kitty=True) == "ctrl+["
-        assert keys.canonical("alt+esc", kitty=True) == "alt+esc"
-        assert keys.canonical("shift+space", kitty=True) == "shift+space"
+        assert keys.normalize("shift+a", kitty=True) == "shift+a"
+        assert keys.normalize("A", kitty=True) == "shift+a"
+        assert keys.normalize("ctrl+shift+a", kitty=True) == "ctrl+shift+a"
+        assert keys.normalize("ctrl+i", kitty=True) == "ctrl+i"
+        assert keys.normalize("ctrl+[", kitty=True) == "ctrl+["
+        assert keys.normalize("alt+esc", kitty=True) == "alt+esc"
+        assert keys.normalize("shift+space", kitty=True) == "shift+space"
 
     def test_a_release_still_finds_its_press_row(self, clock):
         # A host that debounces reads event.event; the row must still resolve.
         b = kitty_registry(kitty=True)
-        decoder = KeyDecoder(structured=True, kitty=True)
+        decoder = Decoder(structured=True, kitty=True)
         (release,) = decoder.feed(b"\x1b[13;2:3u")
         assert release.event == "release"
         assert b.lookup(release) == "insert newline"
@@ -263,7 +263,7 @@ class TestKittyChords:
     def test_still_impossible_chords_are_refused(self):
         for chord in ("f36", "caps_lock", "super+a", "hyper+a", "ctrl+"):
             with pytest.raises(ValueError):
-                keys.parse_chord(chord, kitty=True)
+                keys.parse(chord, kitty=True)
 
     def test_help_rows_print_kitty_chords_at_the_right_width(self, clock):
         b = kitty_registry(kitty=True)
@@ -317,25 +317,25 @@ class TestKittyRoundTripInvariant:
         accepted = refused = 0
         for chord in self.candidates():
             try:
-                event = keys.parse_chord(chord, kitty=True)
+                event = keys.parse(chord, kitty=True)
             except ValueError:
                 refused += 1
                 with pytest.raises(ValueError):
-                    keys.bytes_for_chord(chord, kitty=True)
+                    keys.encode(chord, kitty=True)
                 with pytest.raises(ValueError):
                     Bindings(kitty=True).on(chord)
                 continue
             accepted += 1
-            decoder = KeyDecoder(structured=True, kitty=True)
-            events = decoder.feed(keys.bytes_for_chord(chord, kitty=True))
+            decoder = Decoder(structured=True, kitty=True)
+            events = decoder.feed(keys.encode(chord, kitty=True))
             assert len(events) == 1, chord
             assert events[0].chord == event.chord, chord
-            assert events[0].chord == keys.canonical(chord, kitty=True), chord
+            assert events[0].chord == keys.normalize(chord, kitty=True), chord
         assert accepted > 200 and refused > 0
 
     def test_the_legacy_registry_is_unchanged_by_the_kitty_one(self):
         # Same written chord, both modes: the legacy answer still collapses.
-        assert keys.canonical("ctrl+shift+a") == "ctrl+a"
-        assert keys.canonical("ctrl+shift+a", kitty=True) == "ctrl+shift+a"
+        assert keys.normalize("ctrl+shift+a") == "ctrl+a"
+        assert keys.normalize("ctrl+shift+a", kitty=True) == "ctrl+shift+a"
         with pytest.raises(ValueError):
-            keys.parse_chord("shift+enter")
+            keys.parse("shift+enter")

@@ -5,10 +5,10 @@ Emits strings: printable chars, "enter", "esc", "backspace", "delete",
 "f1".."f12", "ctrl+<char>", "alt+<char>", "focus:in"/"focus:out" for focus
 reports, and "paste:<text>" for bracketed paste.
 
-``KeyDecoder(structured=True)`` reports the same stream as :class:`KeyEvent`
+``Decoder(structured=True)`` reports the same stream as :class:`Event`
 objects instead, so a host can match on a key's name and modifiers without
 splitting strings. :class:`Bindings` is a chord registry on top of that, and
-:func:`parse_chord` / :func:`bytes_for_chord` are its link back to the
+:func:`parse` / :func:`encode` are its link back to the
 decoder: a written chord is accepted only if feeding the bytes a terminal
 sends for it really reports that chord back.
 
@@ -29,6 +29,9 @@ from typing import Any
 
 from ctx.term import ansi
 from ctx.term import theme as _theme
+from ctx.term.mouse import ClickChain, from_sgr, from_urxvt, from_x10
+from ctx.term.mouse import Event as MouseEvent
+from ctx.term.utility import Escape
 
 #: How long a lone ESC or a split UTF-8 prefix is held for the rest of its
 #: sequence before it is emitted on its own. Terminals deliver a sequence's
@@ -86,8 +89,8 @@ _CSI_KEYS = {
 #: loses it. Only sent when the host asked for them (``Terminal(focus_events)``).
 _FOCUS = {"I": "focus:in", "O": "focus:out"}
 
-_PASTE_START = b"\x1b[200~"
-_PASTE_END = b"\x1b[201~"
+_PASTE_START = Escape.PASTE_START.encode()
+_PASTE_END = Escape.PASTE_END.encode()
 
 #: CSI modifier parameters: 2 shift, 3 alt, 5 ctrl, and their sums.
 _MODIFIERS = {
@@ -252,7 +255,7 @@ def _utf8_prefix_len(buf: bytes) -> int:
     return n
 
 
-class KeyDecoder:
+class Decoder:
     """Incremental decoder: feed bytes, get key events out.
 
     Input that may be the start of a split sequence — a lone ESC or an
@@ -260,7 +263,7 @@ class KeyDecoder:
     resolves it as soon as the rest arrives; ``flush`` (call it on a timer)
     emits it on its own if nothing follows.
 
-    With ``structured=True`` the same events come out as :class:`KeyEvent`
+    With ``structured=True`` the same events come out as :class:`Event`
     objects; nothing else about the decoding changes, so a host can switch one
     call site at a time.
 
@@ -276,6 +279,7 @@ class KeyDecoder:
         self._wait_since: float | None = None
         self._structured = structured
         self._kitty = kitty
+        self._mouse_clicks = ClickChain(clock=monotonic)
 
     def _kitty_on(self) -> bool:
         return _KEYBOARD_PROTOCOL if self._kitty is None else self._kitty
@@ -298,18 +302,21 @@ class KeyDecoder:
         events.extend(self._drain())
         return self._out(events)
 
-    def _out(self, events: list[str | KeyEvent]) -> list[Any]:
+    def _out(self, events: list[str | Event]) -> list[Any]:
         if self._structured:
-            return [e if isinstance(e, KeyEvent) else to_event(e) for e in events]
+            return [e if isinstance(e, Event) else to_event(e) for e in events]
         return [e if isinstance(e, str) else _legacy_string(e) for e in events]
 
-    def _expire(self) -> list[str | KeyEvent]:
+    def _expire(self) -> list[str | Event]:
         if self._in_paste or self._wait_since is None:
             return []
         buf = self._buf
-        lone_esc = buf == b"\x1b"
+        lone_esc = buf == Escape.ESC.encode()
         utf8_len = 0 if lone_esc else _utf8_prefix_len(buf)
-        if not lone_esc and utf8_len == 0:
+        alt_utf8 = 0
+        if not lone_esc and utf8_len == 0 and buf.startswith(Escape.ESC.encode()):
+            alt_utf8 = _utf8_prefix_len(buf[1:])
+        if not lone_esc and utf8_len == 0 and alt_utf8 == 0:
             # Waiting on something that cannot be resolved by a timeout
             # (an incomplete CSI, say); drop the stale timestamp.
             self._wait_since = None
@@ -320,11 +327,14 @@ class KeyDecoder:
         if lone_esc:
             self._buf = b""
             return ["esc"]
+        if alt_utf8:
+            self._buf = buf[1 + alt_utf8 :]
+            return ["alt+\ufffd"]
         self._buf = buf[utf8_len:]
         return ["\ufffd"]
 
-    def _drain(self) -> list[str | KeyEvent]:
-        events: list[str | KeyEvent] = []
+    def _drain(self) -> list[str | Event]:
+        events: list[str | Event] = []
         while True:
             ev, consumed = self._parse_one()
             if ev is None:
@@ -337,7 +347,11 @@ class KeyDecoder:
                     events.append(ev)
         return events
 
-    def _parse_one(self) -> tuple[str | KeyEvent | None, bool]:
+    def _mouse_name(self, event: MouseEvent) -> str:
+        """The legacy string for a mouse report, with click chains tracked."""
+        return self._mouse_clicks.track(event).name
+
+    def _parse_one(self) -> tuple[str | Event | None, bool]:
         buf = self._buf
         if not buf:
             return None, False
@@ -374,6 +388,16 @@ class KeyDecoder:
             nxt = buf[1]
             kitty = self._kitty_on()
             if nxt == 0x5B:  # '[' -> CSI
+                if buf.startswith(Escape.X10_MOUSE.encode()):
+                    # X10/default mouse report: ESC [ M + 3 offset bytes.
+                    if len(buf) < 6:
+                        return None, False
+                    raw = buf[3:6]
+                    self._buf = buf[6:]
+                    mouse = from_x10(raw)
+                    if mouse is None:
+                        return "csi:M", True
+                    return self._mouse_name(mouse), True
                 m = _match_csi(buf, allow_colon=kitty)
                 if m is None:
                     return None, False  # incomplete; wait for more bytes
@@ -390,7 +414,13 @@ class KeyDecoder:
                 if modified is not None:
                     return modified, True
                 if seq.startswith("<"):
-                    return _mouse_event(seq), True
+                    mouse = from_sgr(seq)
+                    if mouse is not None:
+                        return self._mouse_name(mouse), True
+                    return f"csi:{seq}", True
+                mouse = from_urxvt(seq)
+                if mouse is not None:
+                    return self._mouse_name(mouse), True
                 return _CSI_KEYS.get(seq, f"csi:{seq}"), True
             if nxt == 0x4F:  # 'O' -> SS3 (some terminals send ESC O A etc.)
                 if len(buf) < 3:
@@ -416,11 +446,20 @@ class KeyDecoder:
                 return _CSI_KEYS.get(ch, f"ss3:{ch}"), True
             # Alt+key: ESC followed by a printable char, control, or another
             # escape sequence (rxvt Meta+key is ESC + the normal sequence).
+            if nxt >= 0x80:
+                # Alt plus a multi-byte character: the UTF-8 sequence may be
+                # split across reads. Hold the ESC instead of consuming it
+                # before the character is complete.
+                text, _ = _decode_utf8(buf, 1)
+                if text is None:
+                    if self._wait_since is None:
+                        self._wait_since = monotonic()
+                    return None, False
             self._buf = buf[1:]
             sub, _ = self._parse_one()
             if sub is None:
                 return None, False
-            if isinstance(sub, KeyEvent):
+            if isinstance(sub, Event):
                 return _with_alt(sub), True
             if not sub:
                 return "", True  # paste marker: consumed, nothing to emit
@@ -452,35 +491,6 @@ class KeyDecoder:
             return None, False
         self._buf = buf[pos:]
         return text, True
-
-
-#: Mouse buttons as SGR reports them, by their low two bits.
-_MOUSE_BUTTONS = {0: "left", 1: "middle", 2: "right"}
-
-
-def _mouse_event(seq: str) -> str:
-    """``<64;10;5M`` -> ``mouse:wheelup:10:5``.
-
-    Wheel reports arrive as buttons 64/65 in the same stream as clicks, so the
-    transcript can scroll under the pointer the way a pager would.
-    """
-    body = seq[1:-1]
-    parts = body.split(";")
-    if len(parts) != 3:
-        return f"csi:{seq}"
-    try:
-        code, x, y = (int(part) for part in parts)
-    except ValueError:
-        return f"csi:{seq}"
-    if code & 0x40:
-        action = "wheelup" if code & 1 == 0 else "wheeldown"
-    elif seq.endswith("m"):
-        action = "release"
-    else:
-        action = _MOUSE_BUTTONS.get(code & 3, "click")
-    if code & 32 and action not in ("wheelup", "wheeldown"):
-        action = "move"
-    return f"mouse:{action}:{x}:{y}"
 
 
 def _match_csi(buf: bytes, *, allow_colon: bool = False) -> tuple[str, int] | None:
@@ -537,7 +547,7 @@ def _kitty_text(field: str) -> str | None:
         return None
 
 
-def _kitty_key(seq: str) -> KeyEvent | None:
+def _kitty_key(seq: str) -> Event | None:
     """``"97:65;2;65u"`` -> shift+a carrying the text ``A``.
 
     The form is ``CSI key[:shifted[:base]] ; mods[:event] ; text u``; only the
@@ -571,24 +581,24 @@ def _kitty_key(seq: str) -> KeyEvent | None:
         # compositor) and reports no key: the text is the whole event.
         if not text:
             return None
-        return KeyEvent(text, mods, "text", text, event)
+        return Event(text, mods, "text", text, event)
 
     name = _KITTY_NAMES.get(code)
     if name is not None:
-        return KeyEvent(name, mods, "key", None, event)
+        return Event(name, mods, "key", None, event)
 
     if 0x20 <= code < 0x110000 and not unicodedata.category(chr(code)).startswith("C"):
         ch = chr(code)
         if "ctrl" in mods:
             # A ctrl chord inserts nothing, exactly as its legacy byte does.
-            return KeyEvent(ch, mods, "key", None, event)
+            return Event(ch, mods, "key", None, event)
         if text is None:
             text = chr(shifted) if shifted is not None and "shift" in mods else ch
-        return KeyEvent(ch, mods, "text", text, event)
+        return Event(ch, mods, "text", text, event)
     return None
 
 
-def _kitty_functional(seq: str) -> KeyEvent | None:
+def _kitty_functional(seq: str) -> Event | None:
     """``"1;5:3A"`` -> ctrl+left released: a functional key with an event type."""
     body, final = seq[:-1], seq[-1]
     if final == "u" or ":" not in body:
@@ -600,17 +610,17 @@ def _kitty_functional(seq: str) -> KeyEvent | None:
     mods, event = parsed
     if final == "Z":
         # The legacy spelling of shift+tab, which the protocol keeps.
-        return KeyEvent("tab", mods | {"shift"}, "key", None, event)
+        return Event("tab", mods | {"shift"}, "key", None, event)
     if final == "~":
         name = _CSI_KEYS.get(f"{code}~") or _KITTY_TILDE.get(code)
     else:
         name = _CSI_KEYS.get(f"{code}{final}") or _CSI_KEYS.get(final)
     if name is None or "+" in name:
         return None
-    return KeyEvent(name, mods, "key", None, event)
+    return Event(name, mods, "key", None, event)
 
 
-def _kitty_sequence(seq: str) -> KeyEvent | None:
+def _kitty_sequence(seq: str) -> Event | None:
     """A ``CSI`` parameter string in either kitty form, or None to fall back."""
     if not seq:  # the matcher reports a malformed CSI as an empty parameter set
         return None
@@ -619,14 +629,14 @@ def _kitty_sequence(seq: str) -> KeyEvent | None:
     return _kitty_functional(seq)
 
 
-def _with_alt(event: KeyEvent) -> KeyEvent:
+def _with_alt(event: Event) -> Event:
     """``ESC`` wrapping an already-decoded kitty event means Alt was held."""
     if event.kind not in ("key", "text"):
         return event
-    return KeyEvent(event.name, event.mods | {"alt"}, event.kind, event.text, event.event)
+    return Event(event.name, event.mods | {"alt"}, event.kind, event.text, event.event)
 
 
-def _legacy_string(event: KeyEvent) -> str:
+def _legacy_string(event: Event) -> str:
     """The string form of a kitty event, for hosts that still read strings.
 
     A press reports the same spelling a legacy terminal would (``"A"``,
@@ -662,7 +672,7 @@ _ALIASES = {
 
 
 @dataclass(frozen=True)
-class KeyEvent:
+class Event:
     """One decoded event: a key press, a paste chunk, focus, or the mouse.
 
     ``kind`` says which: ``"key"`` for a named key (``enter``, ``up``, ``f5``),
@@ -695,14 +705,14 @@ class KeyEvent:
         return "+".join([*mods, name])
 
 
-def to_event(event: str) -> KeyEvent:
-    """The structured form of the string :meth:`KeyDecoder.feed` reports."""
+def to_event(event: str) -> Event:
+    """The structured form of the string :meth:`Decoder.feed` reports."""
     if event.startswith("paste:"):
-        return KeyEvent("paste", frozenset(), "paste", event[len("paste:") :])
+        return Event("paste", frozenset(), "paste", event[len("paste:") :])
     if event.startswith("focus:"):
-        return KeyEvent(event[len("focus:") :], frozenset(), "focus")
+        return Event(event[len("focus:") :], frozenset(), "focus")
     if event.startswith("mouse:"):
-        return KeyEvent(event, frozenset(), "mouse")
+        return Event(event, frozenset(), "mouse")
     mods: set[str] = set()
     rest = event
     while True:
@@ -713,11 +723,11 @@ def to_event(event: str) -> KeyEvent:
         rest = tail
     if len(rest) == 1:
         if "ctrl" in mods:
-            return KeyEvent(rest, frozenset(mods), "key")
-        return KeyEvent(rest, frozenset(mods), "text", rest)
+            return Event(rest, frozenset(mods), "key")
+        return Event(rest, frozenset(mods), "text", rest)
     if rest in _PLAIN_KEYS:
-        return KeyEvent(rest, frozenset(mods), "key")
-    return KeyEvent(event, frozenset(), "unknown")
+        return Event(rest, frozenset(mods), "key")
+    return Event(event, frozenset(), "unknown")
 
 
 def _split_chord(text: str) -> tuple[frozenset[str], str]:
@@ -753,7 +763,7 @@ def _encode_char(ch: str, mods: frozenset[str]) -> bytes | None:
         data = ch.encode()
     if mods - {"alt"}:
         return None
-    return (b"\x1b" if "alt" in mods else b"") + data
+    return (Escape.ESC.encode() if "alt" in mods else b"") + data
 
 
 def _encode_named(base: str, mods: frozenset[str]) -> bytes | None:
@@ -763,24 +773,24 @@ def _encode_named(base: str, mods: frozenset[str]) -> bytes | None:
     if base == "backspace":
         return b"\x7f" if not mods else None
     if base == "esc":
-        return b"\x1b" if not mods else None
+        return Escape.ESC.encode() if not mods else None
     if base == "tab":
         if not mods:
             return b"\t"
-        return b"\x1b[Z" if mods == {"shift"} else None
+        return Escape.SHIFT_TAB.encode() if mods == {"shift"} else None
     param = 1 + ("shift" in mods) + 4 * ("ctrl" in mods)
     if base in _CURSOR_FINAL:
         final = _CURSOR_FINAL[base]
-        seq = f"\x1b[{final}" if param == 1 else f"\x1b[1;{param}{final}"
+        seq = f"{Escape.CSI}{final}" if param == 1 else f"{Escape.CSI}1;{param}{final}"
     elif base in _TILDE_CODE:
         code = _TILDE_CODE[base]
-        seq = f"\x1b[{code}~" if param == 1 else f"\x1b[{code};{param}~"
+        seq = f"{Escape.CSI}{code}~" if param == 1 else f"{Escape.CSI}{code};{param}~"
     elif base in _FUNC_SS3:
         letter = _FUNC_SS3[base]
-        seq = f"\x1bO{letter}" if param == 1 else f"\x1b[1;{param}{letter}"
+        seq = f"{Escape.SS3}{letter}" if param == 1 else f"{Escape.CSI}1;{param}{letter}"
     elif base in _FUNC_TILDE:
         code = _FUNC_TILDE[base]
-        seq = f"\x1b[{code}~" if param == 1 else f"\x1b[{code};{param}~"
+        seq = f"{Escape.CSI}{code}~" if param == 1 else f"{Escape.CSI}{code};{param}~"
     else:
         return None
     return seq.encode()
@@ -798,7 +808,7 @@ def _encode(base: str, mods: frozenset[str]) -> bytes | None:
     data = _encode_named(base, mods - {"alt"})
     if data is None:
         return None
-    return b"\x1b" + data if alt else data
+    return Escape.ESC.encode() + data if alt else data
 
 
 def _encode_kitty(base: str, mods: frozenset[str]) -> bytes | None:
@@ -831,19 +841,19 @@ def _encode_kitty(base: str, mods: frozenset[str]) -> bytes | None:
     key = str(code) if shifted is None else f"{code}:{shifted}"
     mask = 1 + ("shift" in mods) + 2 * ("alt" in mods) + 4 * ("ctrl" in mods)
     if text is None and mask == 1:
-        return f"\x1b[{key}u".encode()
-    params = f"\x1b[{key};{mask}"
+        return Escape.CSI_KEY.format(key).encode()
+    params = f"{Escape.CSI}{key};{mask}"
     if text is not None:
         params += ";" + ":".join(str(ord(ch)) for ch in text)
     return (params + "u").encode()
 
 
-def _decode_one(data: bytes, *, kitty: bool = False) -> KeyEvent | None:
-    decoder = KeyDecoder(structured=True, kitty=kitty)
+def _decode_one(data: bytes, *, kitty: bool = False) -> Event | None:
+    decoder = Decoder(structured=True, kitty=kitty)
     events = decoder.feed(data)
-    if not events and decoder.pending == b"\x1b" and not kitty:
-        return KeyEvent("esc")
-    if len(events) != 1 or not isinstance(events[0], KeyEvent):
+    if not events and decoder.pending == Escape.ESC.encode() and not kitty:
+        return Event("esc")
+    if len(events) != 1 or not isinstance(events[0], Event):
         return None
     return events[0]
 
@@ -852,7 +862,7 @@ def _mode(kitty: bool | None) -> bool:
     return _KEYBOARD_PROTOCOL if kitty is None else kitty
 
 
-def parse_chord(text: str, *, kitty: bool | None = None) -> KeyEvent:
+def parse(text: str, *, kitty: bool | None = None) -> Event:
     """The event a terminal reports for a written chord, e.g. ``"ctrl+shift+a"``.
 
     Normalisation is the decoder's own answer, so it cannot drift: ``shift+a``
@@ -889,19 +899,19 @@ def parse_chord(text: str, *, kitty: bool | None = None) -> KeyEvent:
     return event
 
 
-def bytes_for_chord(text: str, *, kitty: bool | None = None) -> bytes:
-    """The bytes a terminal sends for ``text``; the inverse of :func:`parse_chord`."""
+def encode(text: str, *, kitty: bool | None = None) -> bytes:
+    """The bytes a terminal sends for ``text``; the inverse of :func:`parse`."""
     mode = _mode(kitty)
-    event = parse_chord(text, kitty=mode)
+    event = parse(text, kitty=mode)
     data = _encode_kitty(event.name, event.mods) if mode else _encode(event.name, event.mods)
-    if data is None:  # pragma: no cover - parse_chord round-trips its own answer
+    if data is None:  # pragma: no cover - parse round-trips its own answer
         raise ValueError(f"{text!r} is not a chord the decoder can report")
     return data
 
 
-def canonical(text: str, *, kitty: bool | None = None) -> str:
+def normalize(text: str, *, kitty: bool | None = None) -> str:
     """``"Ctrl+Shift+Left"`` -> ``"ctrl+shift+left"``; raises for a dead chord."""
-    chord = parse_chord(text, kitty=kitty).chord
+    chord = parse(text, kitty=kitty).chord
     if chord is None:  # pragma: no cover - keyboard chords always have one
         raise ValueError(f"{text!r} is not a chord")
     return chord
@@ -915,8 +925,8 @@ class Bindings:
     """A registry of ``chord -> description``, for dispatch and help rows.
 
     ``b = Bindings().on("ctrl+r", "search history")``; the chord is normalised
-    through :func:`parse_chord` on the way in and looked up through
-    :meth:`KeyEvent.chord` on the way out, so the registry and the decoder
+    through :func:`parse` on the way in and looked up through
+    :meth:`Event.chord` on the way out, so the registry and the decoder
     cannot drift apart. Re-registering a chord keeps its place in the list and
     keeps its first description unless the new call passes one (last wins for
     the description, first wins for the order).
@@ -932,12 +942,12 @@ class Bindings:
         self._kitty = kitty
 
     def on(self, chord: str, description: str = "") -> Bindings:
-        key = canonical(chord, kitty=self._kitty)
+        key = normalize(chord, kitty=self._kitty)
         if key not in self._rows or description:
             self._rows[key] = description
         return self
 
-    def lookup(self, event: KeyEvent | str) -> str | None:
+    def lookup(self, event: Event | str) -> str | None:
         if isinstance(event, str):
             event = to_event(event)
         chord = event.chord
@@ -960,10 +970,10 @@ class Bindings:
         paint = _theme.style("tag_style") if _theme.color_enabled() else ""
         rows: list[str] = []
         for chord, description in self._rows.items():
-            key = ansi.clip_ellipsis(chord, keyw)
+            key = ansi.ellipsis(chord, keyw)
             cell = f"{paint}{key}{ansi.RESET}" if paint else key
             row = cell + " " * (keyw - ansi.width(key) + _HELP_GAP)
             if descw > 0:
-                row += ansi.clip_ellipsis(description, descw)
+                row += ansi.ellipsis(description, descw)
             rows.append(ansi.pad(ansi.clip(row, cols), cols))
         return rows

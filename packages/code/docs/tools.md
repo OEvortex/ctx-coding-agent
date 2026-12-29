@@ -1,6 +1,6 @@
 # Tools
 
-The built-in tools vx gives the model, from `DEFAULT_TOOLS` in `packages/code/src/ctx/code/tools/__init__.py`. `/tools` lists whatever is loaded, built-ins first and then one section per MCP server as `server > tool`.
+The built-in tools vx gives the model, from `DEFAULT_TOOLS` in `packages/code/src/ctx/code/tools/__init__.py`. `/tools` lists whatever is loaded: built-ins first, then tools contributed by extensions, agents and skills.
 
 | Tool | What it does |
 |---|---|
@@ -21,6 +21,6 @@ The built-in tools vx gives the model, from `DEFAULT_TOOLS` in `packages/code/sr
 
 `swarm` and `board` are registered `parent_only` (`PARENT_ONLY` in `tools/__init__.py`): the top-level conversation gets them, but an agent vx dispatches does not, so helpers cannot start their own swarm or recurse. Swarm workers still get the ordinary coding tools.
 
-Tools from MCP servers (`/mcp`) and from agents and extensions are added on top of this list at runtime; none of them are built in.
+Tools from extensions and agents (and skills that register tools) are added on top of this list at runtime; none of them are built in.
 
 The argument grammar of each of these tools — the exact `args` shape a constrained decoder may emit — is in [gmm.md](gmm.md), and the grammars themselves are in `packages/code/src/ctx/code/tools/grammars.py`.

@@ -64,6 +64,8 @@ OAuth providers open a browser and print the authorization URL. API keys are ent
 | `/clear` | | Clear the transcript and start a new session **under** the current one (the session tree keeps the parent) |
 | `/session` | | Session picker: saved sessions for this directory as a tree (handoff children nested under parents), with message counts and age. Filterable |
 | `/compact` | `[focus]` | Summarize the context window now; text steers the summary |
+| `/undo` | | Rewind the last prompt: branch the session back to before it, restore every file its turns changed to the state before the first change, and put the prompt back in the composer. **Experimental**: only exists while `/settings` → experimental → snapshots is on |
+| `/redo` | | Reverse the last `/undo`: restore the files and return the branch to the unwound turns. **Experimental**, same toggle |
 | `/handoff` | `<query>` | Create a handoff session seeded with this conversation and pre-fill the composer with `<query>`; press enter to send |
 | `/usage` | | Token usage: this session, rolling month, and lifetime over a year heatmap. Runs in a worker thread because it reads every session log |
 | `/export` | | Write the session to an HTML file in the working directory |
@@ -71,7 +73,7 @@ OAuth providers open a browser and print the authorization URL. API keys are ent
 | `/recap` | | Draft a "where you left off" summary into the composer box |
 | `/attach` | `[path]` | Attach an image to the next prompt. No argument lists pending attachments; `clear`, `none`, `off` drops them. Same list ctrl+v fills |
 
-`/new`, `/clear`, `/compact`, `/session`, and `/handoff` refuse while a turn is running (`cannot <verb> while the agent is running — press esc to interrupt`).
+`/new`, `/clear`, `/compact`, `/undo`, `/redo`, `/session`, and `/handoff` refuse while a turn is running (`cannot <verb> while the agent is running — press esc to interrupt`).
 
 ## Agents
 
@@ -96,30 +98,22 @@ OAuth providers open a browser and print the authorization URL. API keys are ent
 |---|---|---|
 | `/dream` | `[--dry-run \| --reset]` | Review this folder's recent sessions with one model call and propose edits to `AGENTS.md` and on-demand skills (project `.agents/skills/`, global `~/.ctx/`). Shows the plan, asks before writing, backs up to `~/.ctx/dream-backups/`. `--dry-run` previews only; `--reset` clears this folder's review history. Refuses while a turn runs |
 | `/skills` | | List loaded skills grouped by category, `local ·` marking project skills, plus any `skill_warnings` |
-| `/tools` | | List loaded tools: `built-in (n)` first, then one section per MCP server as `server > tool` |
-
-## Extensions
-
-| Command | Arguments | What it does |
-|---|---|---|
-| `/mcp` | | List MCP servers with state and tool count, plus config errors and sign-in URLs. Aliases `list`, `ls` |
-| `/mcp reload` | | Re-read `mcp.json` and reconnect every server |
-| `/mcp reconnect` | `<name>` | Rebuild one server's connection and re-sync tools |
-| `/mcp enable` / `/mcp disable` | `<name>` | Flip `enabled` in the server's `mcp.json` and reconnect |
-| `/mcp signin` | `<name>` | OAuth sign-in for a remote server; prints and opens the URL. Aliases `sign-in`, `login`, `auth` |
-| `/mcp signout` | `<name>` | Clear a server's stored credentials. Aliases `sign-out`, `logout` |
-| `/reload` | | Re-apply config, extensions, agents, tools, skills, hooks, providers, and MCP in place, then report a before/after diff. Refuses while a turn runs |
-| `/update` | | Self-update vx to the latest release; restart to apply |
-
-`/mcp` servers are configured in `mcp.json` under the ctx config dir; the list view prints an example when none exist.
+| `/tools` | | List loaded tools: built-ins first (one `built-in (n)` section), then extensions, agents and skills that contribute tools |
 
 `/dream` runs the consolidation pass in `ctx/core/dream.py`. It digests up to 10 sessions newer than the folder's last review (skipping sessions shorter than 4 messages, the current one, and any that ran `/dream`), asks the active model for a JSON plan, and validates it locally: paths stay on the two harness surfaces, `AGENTS.md` stays under 8000 chars and non-empty, every skill needs a `description:` frontmatter line and a mention in its `AGENTS.md` (a missing trigger line is added automatically), and referenced `scripts/` files must be in the proposal. A plan that fails validation gets one correction round; then it is shown and written only after you pick Yes. Per-folder review state lives in `ctx.db` under the `dream:<hash>` meta key.
+
+## System
+
+| Command | Arguments | What it does |
+|---|---|
+| `/reload` | | Re-apply config, extensions, agents, tools, skills, hooks, providers in place, then report a before/after diff. Refuses while a turn runs |
+| `/update` | | Self-update vx to the latest release; restart to apply |
 
 ## Appearance (via `/settings`)
 
 | Command | Arguments | What it does |
 |---|---|---|
-| `/settings` | | Settings picker: colored-tool-badge, git-context, history (scrollback), notifications, recap, recap-idle, show-shortcuts, permissions, thinking, thinking-lines. Most rows toggle in place and reopen the picker |
+| `/settings` | | Settings picker: colored-tool-badge, git-context, history (scrollback), notifications, recap, recap-idle, show-shortcuts, permissions, thinking, thinking-lines, experimental. Most rows toggle in place and reopen the picker. **experimental** opens a sub-picker with `snapshots` (off by default): turning it on captures workspace snapshots each turn and enables `/undo` and `/redo` |
 | `/notifications` | `[on\|off]` | Toggle notification sounds. Alias `/notification` |
 
 `recap-idle` offers 15s/30s/1m/2m/5m quiet thresholds; `history` offers unlimited or a row cap (default unlimited, 500 rows trims the tail). `git-context` only applies to new conversations or after a restart — the command says so.

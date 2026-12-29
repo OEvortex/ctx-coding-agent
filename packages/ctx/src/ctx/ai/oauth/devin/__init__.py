@@ -28,6 +28,7 @@ from typing import Any, ClassVar
 import aiohttp
 
 from ctx.ai.base import BaseProvider, LLMStream, ProviderConfig
+from ctx.ai.oauth._fetch import model
 from ctx.ai.providers.sanitize import sanitize_surrogates
 from ctx.ai.streaming_json import ToolCallArgumentsStream
 from ctx.protocol.errors import format_error
@@ -686,9 +687,37 @@ class DevinSDKProvider(BaseProvider):
         )
 
 
+def _fetch_devin_models(provider: Any) -> list[Any]:
+    """Sync wrapper over :func:`list_devin_models` for the model-fetch seam."""
+    from ctx.ai.model_cache import FetchedModel
+    from ctx.ai.oauth._fetch import run_in_thread
+
+    raw = run_in_thread(list_devin_models)
+    return [
+        FetchedModel(
+            id=m["id"],
+            name=m.get("name") or m["id"],
+            max_output_tokens=int(m.get("max_tokens") or 0),
+            context_length=int(m.get("context_length") or 0),
+            supports_images=bool(m.get("supports_images")),
+            supports_thinking=bool(m.get("supports_thinking")),
+        )
+        for m in raw
+        if m.get("id")
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Model fetch spec
+# ---------------------------------------------------------------------------
+
+MODEL_FETCH_SPEC = model(slug="devin", fetch=_fetch_devin_models)
+
+
 __all__ = [
     "CLIENT_NAME",
     "CLIENT_VERSION",
+    "MODEL_FETCH_SPEC",
     "DevinCredentials",
     "DevinSDKProvider",
     "get_devin_auth_path",

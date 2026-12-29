@@ -11,11 +11,11 @@ Scrolling large content is built in: :class:`Composer` remembers its scroll
 offset and its last rendered ``(cols, max_rows)`` view. Rendering follows the
 caret until the host calls ``scroll.up()``/``scroll.down()`` (or sets ``scroll``),
 which *pins* the window; the next edit or caret move unpins it and following
-resumes. Hosts that prefer to own the offset keep using :func:`render_rows`
+resumes. Hosts that prefer to own the offset keep using :func:`render`
 with its ``scroll`` argument, which behaves exactly as before.
 
 The prompt glyph and its two-cell continuation are the only chrome here; a host
-that wants a different prompt passes one to :func:`render_rows`.
+that wants a different prompt passes one to :func:`render`.
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ def _clusters(text: str) -> list[tuple[int, int, int]]:
     return out
 
 
-def wrap_input(text: str, cols: int, *, indent: int = INDENT) -> list[tuple[int, int]]:
+def wrap(text: str, cols: int, *, indent: int = INDENT) -> list[tuple[int, int]]:
     """Split ``text`` into visual rows; each row is a ``(start, end)`` range."""
     usable = max(1, cols - indent)
     rows: list[tuple[int, int]] = []
@@ -97,9 +97,8 @@ def wrap_input(text: str, cols: int, *, indent: int = INDENT) -> list[tuple[int,
     return rows
 
 
-def caret_visual(text: str, cursor: int, cols: int, *, indent: int = INDENT) -> tuple[int, int]:
-    """``(visual row index, terminal column 0-based)`` of the caret."""
-    rows = wrap_input(text, cols, indent=indent)
+def _caret_in(rows: list[tuple[int, int]], text: str, cursor: int, indent: int) -> tuple[int, int]:
+    """``caret`` from rows already wrapped."""
     for index, (start, end) in enumerate(rows):
         if cursor <= end:
             prefix = text[start:cursor]
@@ -108,16 +107,11 @@ def caret_visual(text: str, cursor: int, cols: int, *, indent: int = INDENT) -> 
     return len(rows) - 1, indent + ansi.width(text[last_start:cursor])
 
 
-def caret_window(
-    text: str, cursor: int, cols: int, max_rows: int, *, indent: int = INDENT
+def _window_in(
+    rows: list[tuple[int, int]], text: str, cursor: int, max_rows: int, indent: int
 ) -> tuple[int, int, int]:
-    """``(total rows, caret row, first row that keeps the caret visible)``.
-
-    A composer can hold more lines than it shows, so paging inside it needs the
-    same numbers the drawing code uses.
-    """
-    rows = wrap_input(text, cols, indent=indent)
-    caret_row, _ = caret_visual(text, cursor, cols, indent=indent)
+    """``window`` from rows already wrapped."""
+    caret_row, _ = _caret_in(rows, text, cursor, indent)
     visible = max(1, max_rows)
     total = len(rows)
     if total <= visible:
@@ -125,9 +119,25 @@ def caret_window(
     return total, caret_row, max(0, min(caret_row - visible + 1, total - visible))
 
 
-def clamp_scroll(text: str, cols: int, max_rows: int, scroll: int, *, indent: int = INDENT) -> int:
+def caret(text: str, cursor: int, cols: int, *, indent: int = INDENT) -> tuple[int, int]:
+    """``(visual row index, terminal column 0-based)`` of the caret."""
+    return _caret_in(wrap(text, cols, indent=indent), text, cursor, indent)
+
+
+def window(
+    text: str, cursor: int, cols: int, max_rows: int, *, indent: int = INDENT
+) -> tuple[int, int, int]:
+    """``(total rows, caret row, first row that keeps the caret visible)``.
+
+    A composer can hold more lines than it shows, so paging inside it needs the
+    same numbers the drawing code uses.
+    """
+    return _window_in(wrap(text, cols, indent=indent), text, cursor, max_rows, indent)
+
+
+def clamp(text: str, cols: int, max_rows: int, scroll: int, *, indent: int = INDENT) -> int:
     """Clamp a first-visible-row offset to the range ``text`` can scroll."""
-    total = len(wrap_input(text, cols, indent=indent))
+    total = len(wrap(text, cols, indent=indent))
     return max(0, min(int(scroll), max(0, total - max(1, max_rows))))
 
 
@@ -151,7 +161,7 @@ def _with_scrollbar(rows: list[str], cols: int, first: int, total: int, visible:
     return out
 
 
-def render_rows(
+def render(
     text: str,
     cursor: int,
     cols: int,
@@ -163,6 +173,7 @@ def render_rows(
     continuation: str = CONTINUATION,
     indent: int = INDENT,
     scrollbar: bool = False,
+    rows: list[tuple[int, int]] | None = None,
 ) -> tuple[list[str], int, int]:
     """Styled composer rows plus the caret's ``(row, column)`` inside them.
 
@@ -174,16 +185,19 @@ def render_rows(
     if secret:
         # A pasted secret must not echo; the caret still sits after the mask.
         text = "•" * len(text)
+    # One wrap per frame: the visible rows, the caret and the scroll window
+    # all read from the same layout.
+    if rows is None:
+        rows = wrap(text, cols, indent=indent)
     visible = max(1, max_rows)
-    total, cur_row, follow = caret_window(text, cursor, cols, max_rows, indent=indent)
-    _, cur_col = caret_visual(text, cursor, cols, indent=indent)
+    total, cur_row, follow = _window_in(rows, text, cursor, max_rows, indent)
+    _, cur_col = _caret_in(rows, text, cursor, indent)
     first = follow
     if scroll is not None and total > visible:
         first = max(0, min(scroll, total - visible))
-    rows = wrap_input(text, cols, indent=indent)
-    window = rows[first : first + visible]
+    visible_rows = rows[first : first + visible]
     out: list[str] = []
-    for index, (start, end) in enumerate(window):
+    for index, (start, end) in enumerate(visible_rows):
         prefix = prompt if first + index == 0 else continuation
         out.append(prefix + text[start:end])
     while len(out) < visible:
@@ -193,12 +207,12 @@ def render_rows(
     return out, cur_row - first, cur_col
 
 
-def prompt_row(label: str, cols: int) -> str:
+def prompt(label: str, cols: int) -> str:
     """A dim question row above a one-line prompt."""
     from ctx.term import theme as _theme
 
     t = _theme.current()
-    return f"  {t.dim_style}{ansi.clip_ellipsis(label, max(1, cols - 2))}{ansi.RESET}"
+    return f"  {t.dim_style}{ansi.ellipsis(label, max(1, cols - 2))}{ansi.RESET}"
 
 
 class _Page:
@@ -295,7 +309,7 @@ class Scroll(int):
 class Composer:
     """An editable text buffer with a caret and a submitted-prompt history.
 
-    The state is plain data: a host owns rendering (via :func:`render_rows`
+    The state is plain data: a host owns rendering (via :func:`render`
     or :meth:`rows`) and key dispatch, and calls the matching method.
     ``submit`` records the buffer in ``history`` and clears it, so the up arrow
     can walk back through what was sent.
@@ -352,7 +366,7 @@ class Composer:
     def empty(self) -> bool:
         return not self.text
 
-    def take(self) -> tuple[str, str]:
+    def split_at_cursor(self) -> tuple[str, str]:
         """Split the buffer at the caret: ``(before, after)``."""
         return self.text[: self.cursor], self.text[self.cursor :]
 
@@ -375,7 +389,7 @@ class Composer:
         )
 
     def _max_first(self, cols: int, max_rows: int, indent: int) -> int:
-        total = len(wrap_input(self.text, cols, indent=indent))
+        total = len(wrap(self.text, cols, indent=indent))
         return max(0, total - max(1, max_rows))
 
     def _follow_caret(
@@ -385,7 +399,7 @@ class Composer:
         cols, max_rows, indent = self._resolve_view(cols, max_rows, indent)
         if cols is None or max_rows is None:
             raise ValueError("pass cols/max_rows or call rows() first")
-        _, _, first = caret_window(self.text, self.cursor, cols, max_rows, indent=indent)
+        _, _, first = window(self.text, self.cursor, cols, max_rows, indent=indent)
         self._store_scroll(first, pinned=False)
         return self.scroll
 
@@ -397,8 +411,7 @@ class Composer:
             cols, max_rows, indent = self._resolve_view(cols, max_rows, indent)
             if cols is not None and max_rows is not None:
                 self._store_scroll(
-                    clamp_scroll(self.text, cols, max_rows, self.scroll, indent=indent),
-                    pinned=True,
+                    clamp(self.text, cols, max_rows, self.scroll, indent=indent), pinned=True
                 )
             return self.scroll
         return self._follow_caret(cols, max_rows, indent=indent)
@@ -444,33 +457,32 @@ class Composer:
         indent: int = INDENT,
         scrollbar: bool = False,
     ) -> tuple[list[str], int, int]:
-        """Render like :func:`render_rows`, using this composer's scroll state.
+        """Render like :func:`render`, using this composer's scroll state.
 
         Follows the caret unless pinned (see the class docstring); updates
         ``scroll`` to the first row actually shown and remembers the view for
         later ``scroll_*`` calls. A pinned window away from the caret reports
-        a negative caret row, as :func:`render_rows` does.
+        a negative caret row, as :func:`render` does.
         """
         self._view = (cols, max_rows, indent)
         layout = "•" * len(self.text) if secret else self.text
-        _, _, follow = caret_window(layout, self.cursor, cols, max_rows, indent=indent)
-        first = (
-            clamp_scroll(layout, cols, max_rows, self.scroll, indent=indent)
-            if self._scroll_pinned
-            else follow
-        )
+        rows = wrap(layout, cols, indent=indent)
+        if self._scroll_pinned:
+            first = max(0, min(int(self.scroll), max(0, len(rows) - max(1, max_rows))))
+        else:
+            first = _window_in(rows, layout, self.cursor, max_rows, indent)[2]
         self._store_scroll(first, pinned=self._scroll_pinned)
-        out, caret_row, caret_col = render_rows(
-            self.text,
+        out, caret_row, caret_col = render(
+            layout,
             self.cursor,
             cols,
             max_rows,
-            secret=secret,
             scroll=first,
             prompt=prompt,
             continuation=continuation,
             indent=indent,
             scrollbar=scrollbar,
+            rows=rows,
         )
         return out, caret_row, caret_col
 
@@ -481,8 +493,8 @@ class Composer:
         history, which up/down mean when the caret is already on the first or
         last visual row. Unpins scrolling, like every caret move.
         """
-        wrapped = wrap_input(self.text, cols, indent=indent)
-        cur_row, cur_col = caret_visual(self.text, self.cursor, cols, indent=indent)
+        wrapped = wrap(self.text, cols, indent=indent)
+        cur_row, cur_col = caret(self.text, self.cursor, cols, indent=indent)
         target_col = max(0, cur_col - indent)
         target_row = max(0, min(cur_row + int(delta), len(wrapped) - 1))
         start, end = wrapped[target_row]
@@ -509,7 +521,7 @@ class Composer:
         self._unpin()
 
     def insert(self, chunk: str) -> None:
-        before, after = self.take()
+        before, after = self.split_at_cursor()
         self.text = before + chunk + after
         self.cursor += len(chunk)
         self._history_index = None
@@ -518,7 +530,7 @@ class Composer:
     def backspace(self) -> bool:
         if self.cursor == 0:
             return False
-        before, after = self.take()
+        before, after = self.split_at_cursor()
         self.text = before[:-1] + after
         self.cursor -= 1
         self._history_index = None
@@ -528,7 +540,7 @@ class Composer:
     def delete(self) -> bool:
         if self.cursor >= len(self.text):
             return False
-        before, after = self.take()
+        before, after = self.split_at_cursor()
         self.text = before + after[1:]
         self._history_index = None
         self._unpin()

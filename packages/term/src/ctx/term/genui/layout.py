@@ -118,7 +118,7 @@ def _wrap_styled(
     key = (text, cols, style, max_lines)
     cached = _WRAP_CACHE.get(key)
     if cached is None:
-        rendered = ansi.wrap(ansi.markup_to_ansi(_inline_markup(text)), cols) or [""]
+        rendered = ansi.wrap(ansi.markup(_inline_markup(text)), cols) or [""]
         if style:
             rendered = [f"{style}{row}{ansi.RESET}" if row else row for row in rendered]
         if max_lines is not None:
@@ -180,7 +180,7 @@ def _natural_width_uncached(value: object) -> int:
         if name == "Divider":
             return 10
         if name in ("Title", "Text", "Caption", "Label", "Quote"):
-            return ansi.width(ansi.strip_ansi(ansi.markup_to_ansi(_plain(_arg(args, 0)))))
+            return ansi.width(ansi.strip_ansi(ansi.markup(_plain(_arg(args, 0)))))
         if name == "Badge":
             return ansi.width(_plain(value)) + 1
         if name == "Button":

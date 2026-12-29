@@ -6,6 +6,7 @@ and these pure helpers can be imported and tested on their own.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -14,11 +15,9 @@ import time
 from contextlib import suppress
 from typing import Any
 
-from ctx.code.tui import blocks, sidebar
+from ctx.code.tui import blocks
 from ctx.code.tui.blocks.base import _short
 from ctx.term import ansi
-
-_TERMINAL_LINGER_SECONDS = 6.0
 
 
 def _release_boot_memory() -> None:
@@ -101,29 +100,6 @@ def _fit_size(size: tuple[int, int]) -> tuple[int, int]:
     """
     rows, cols = size
     return max(1, rows), max(1, cols)
-
-
-def _job_rows() -> list[sidebar.JobRow]:
-    """The tasks to draw: the running ones, plus any that just finished.
-
-    A finished task lingers for a few seconds so its final state is readable,
-    then drops; with no running and no lingering jobs left the Terminals section
-    hides on its own. The registry keeps finished jobs for ``bash`` status.
-    """
-    from ctx.code.jobs import REGISTRY
-
-    now = time.monotonic()
-    rows: list[sidebar.JobRow] = []
-    for job in REGISTRY.all():
-        running = job.status == "running"
-        recent = job.ended is not None and (now - job.ended) <= _TERMINAL_LINGER_SECONDS
-        if running or recent:
-            rows.append(
-                sidebar.JobRow(
-                    id=job.id, command=job.command, status=job.status, label=job.label()
-                )
-            )
-    return rows
 
 
 #: A row widened to ``width`` visible cells, escapes kept intact. ``app``
@@ -333,22 +309,31 @@ def _stream_patch_sections(
         path = str(op.get("path", op.get("file_path", "")) or "")
         rows: list[tuple[str, str, str]] = []
         new_file = op.get("new_file_content")
+        added = removed = 0
         if isinstance(new_file, str) and new_file:
-            rows = [("+", "", line) for line in _split_patch_text(new_file)]
+            added = _patch_line_count(new_file)
+            rows = [("+", "", line) for line in _tail_patch_lines(new_file, STREAM_MAX_ROWS)]
         else:
             for key, symbol in (("old_str", "-"), ("new_str", "+")):
                 text = op.get(key)
                 if isinstance(text, str) and text:
-                    rows.extend((symbol, "", line) for line in _split_patch_text(text))
+                    count = _patch_line_count(text)
+                    if symbol == "+":
+                        added += count
+                    else:
+                        removed += count
+                    rows.extend(
+                        (symbol, "", line) for line in _tail_patch_lines(text, STREAM_MAX_ROWS)
+                    )
             insert = op.get("insert_line")
             appended = op.get("new_str")
             if insert and isinstance(appended, str) and appended and not rows:
-                rows = [("+", "", line) for line in _split_patch_text(appended)]
+                added = _patch_line_count(appended)
+                rows = [("+", "", line) for line in _tail_patch_lines(appended, STREAM_MAX_ROWS)]
+            rows = rows[-STREAM_MAX_ROWS:]
         if not rows:
             continue
-        added = sum(1 for op_sign, _ln, _text in rows if op_sign == "+")
-        removed = sum(1 for op_sign, _ln, _text in rows if op_sign == "-")
-        sections.append((path, rows[-STREAM_MAX_ROWS:], added, removed))
+        sections.append((path, rows, added, removed))
     return sections
 
 
@@ -360,14 +345,27 @@ def _split_patch_text(text: str) -> list[str]:
     return lines
 
 
+def _patch_line_count(text: str) -> int:
+    return text.count("\n") + (0 if text.endswith("\n") else 1)
+
+
+def _tail_patch_lines(text: str, limit: int) -> list[str]:
+    """The last ``limit`` lines of peeked patch text, without splitting the rest."""
+    if not text or limit <= 0:
+        return []
+    total = _patch_line_count(text)
+    if total <= limit:
+        return _split_patch_text(text)
+    body = text[:-1] if text.endswith("\n") else text
+    return body.rsplit("\n", limit)[-limit:]
+
+
 def _parse_args(args: Any) -> dict:
     """Parse tool args from string or dict."""
     if isinstance(args, dict):
         return args
     if isinstance(args, str):
         try:
-            import json
-
             return json.loads(args) if args.strip().startswith("{") else {"value": args}
         except Exception:  # noqa: BLE001
             return {"value": args}
@@ -455,7 +453,7 @@ def _populate_tool_block_args(block: blocks.Block, tool_name: str, args: Any) ->
         # Generic fallback. The target is taken again on the finished call,
         # because a streamed argument arrives in pieces: the first parse of
         # {"name": "ctx-tmux-test"} sees "ctx" and would keep it otherwise.
-        target = _tool_target(tool_name, args)
+        target = _tool_target(tool_name, a)
         if target:
             block.target = target
 
@@ -479,15 +477,13 @@ def _populate_tool_block_display(block: blocks.Block, display: str) -> None:
 
 
 def _strip_markup(text: str) -> str:
-    return ansi.strip_ansi(ansi.markup_to_ansi(str(text)))
+    return ansi.strip_ansi(ansi.markup(str(text)))
 
 
 def _tool_target(name: str, args: Any) -> str:
     """A short vx-style target: ``src/app.py``, ``zig build``, a pattern…"""
     if isinstance(args, str):
         try:
-            import json
-
             args = json.loads(args) if args.strip().startswith("{") else {"value": args}
         except Exception:  # noqa: BLE001
             args = {"value": args}

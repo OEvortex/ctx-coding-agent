@@ -39,6 +39,7 @@ from ctx.code.commands.base import CommandSupport
 from ctx.code.tui import footer
 from ctx.core.config import get_config, get_recent_models, set_model_provider_filter
 from ctx.term.formatting import format_tokens
+from ctx.term.menu import Option
 
 logger = logging.getLogger(__name__)
 
@@ -214,7 +215,7 @@ class ModelCommands(CommandSupport):
         recent_pairs = get_recent_models()[:5]
         by_pair = {(m.provider, m.id): m for m in models}
 
-        rows: list[footer.MenuItem] = []
+        rows: list[Option] = []
         row_models: list[Model] = []
         seen: set[tuple[str, str]] = set()
         # Recent models are resolved one at a time: a scoped picker does not
@@ -292,7 +293,7 @@ class ModelCommands(CommandSupport):
 
     def _model_item(
         self, model: Model, current_id: str, current_provider: str | None, *, recent: bool = False
-    ) -> footer.MenuItem:
+    ) -> Option:
         """One picker row: name, then provider, an eye when it sees images, limits."""
         is_current = model.id == current_id and model.provider == current_provider
         free_suffix = " (free)" if getattr(model, "is_free", False) else ""
@@ -316,10 +317,10 @@ class ModelCommands(CommandSupport):
             detail_facts.append("free")
         if model.context_window:
             detail_facts.append(f"{format_tokens(model.context_window)} ctx")
-        return footer.MenuItem(
+        return Option(
             label=label,
-            detail=" · ".join(detail_facts),
-            metadata=" · ".join(facts),
+            description=" · ".join(detail_facts),
+            tag=" · ".join(facts),
             value=f"{model.provider}::{model.id}",
         )
 
@@ -359,7 +360,7 @@ class ModelCommands(CommandSupport):
         return levels
 
     def _model_effort_state(
-        self, menu: dict, item: footer.MenuItem, *, wait: bool = False
+        self, menu: dict, item: Option, *, wait: bool = False
     ) -> tuple[list[str], str | None]:
         """(cyclable levels, level to display) for the picker's selected row.
 
@@ -381,7 +382,7 @@ class ModelCommands(CommandSupport):
             current = clamp_thinking_level(base, levels) if base else levels[0]
         return levels, current
 
-    def _model_effort_note(self, menu: dict, item: footer.MenuItem) -> str:
+    def _model_effort_note(self, menu: dict, item: Option) -> str:
         """Why a row has no effort cluster, when the answer is "not advertised".
 
         ``deepai`` is the shipped example: its listing says a model thinks, but
@@ -417,7 +418,7 @@ class ModelCommands(CommandSupport):
         self._draw()
         return True
 
-    def _on_model_pick(self, item: footer.MenuItem) -> None:
+    def _on_model_pick(self, item: Option) -> None:
         # A pending ←/→ effort edit was stashed by _menu_choose before the menu
         # closed; apply it after the switch, like prime-agent's set_model then
         # set_thinking_level. set_thinking_level persists via set_last_selected.
@@ -530,7 +531,7 @@ class ModelCommands(CommandSupport):
                 getattr(rt, "thinking_level", None),
                 getattr(rt, "agent_name", None),
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("persist last-selected model failed", exc_info=True)
         self._ok(f"model changed to {model.id} ({model.provider})", topic="model")
         self._refresh_stats(force=True)
@@ -648,9 +649,9 @@ class ModelCommands(CommandSupport):
 
         active = get_config().ui.model_provider_filter
         items = [
-            footer.MenuItem(
+            Option(
                 label="All providers ✓" if not active else "All providers",
-                detail=(
+                description=(
                     "currently showing every provider in /model"
                     if not active
                     else "show every provider in /model"
@@ -661,10 +662,10 @@ class ModelCommands(CommandSupport):
         for provider in providers:
             enabled = bool(active) and provider.slug == active
             items.append(
-                footer.MenuItem(
+                Option(
                     label=f"{provider.slug} ✓" if enabled else provider.slug,
-                    detail=provider.display_name,
-                    metadata="filter active" if enabled else "",
+                    description=provider.display_name,
+                    tag="filter active" if enabled else "",
                     value=provider.slug,
                 )
             )

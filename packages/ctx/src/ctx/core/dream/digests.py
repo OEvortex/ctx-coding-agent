@@ -133,12 +133,11 @@ def digest_session(
             text = _content_text(content).strip()
             if text:
                 notes.append(_clip(text, NOTE_IN_DIGEST))
-        elif role == "tool_result":
-            if message.get("is_error"):
-                tool_errors += 1
-                tool = str(message.get("tool_name") or "tool")
-                body = _content_text(content) or "(error)"
-                errors.append(f"{tool}: {_clip(body, 260)}")
+        elif role == "tool_result" and message.get("is_error"):
+            tool_errors += 1
+            tool = str(message.get("tool_name") or "tool")
+            body = _content_text(content) or "(error)"
+            errors.append(f"{tool}: {_clip(body, 260)}")
 
     if message_count < DREAM_MIN_MESSAGES:
         return None

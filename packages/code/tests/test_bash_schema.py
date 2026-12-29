@@ -33,8 +33,8 @@ class TestNoDuplicatedProse:
         assert "send_input" not in fields["task_id"]["description"]
 
     def test_there_is_no_terminal_to_promise(self):
-        # The sidebar's "terminals" are drawer views of the same j1/j2 jobs;
-        # there is no separate id space, so the schema must not offer one.
+        # The shell page's rows are drawer views of the same j1/j2 jobs; there
+        # is no separate id space, so the schema must not offer one.
         description, fields = _schema()
         blob = (description + json.dumps(fields)).lower()
         assert "terminal" not in blob

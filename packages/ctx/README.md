@@ -6,7 +6,7 @@
 [![Python](https://img.shields.io/pypi/pyversions/ctx-sdk.svg)](https://pypi.org/project/ctx-sdk/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-`ctx-sdk` is the core agent harness: agent loop, sessions, tools, plugin composition, MCP client, 67 LLM providers, and a Python SDK. The coding agent CLI/TUI is a separate package ([ctx-agent](https://pypi.org/project/ctx-agent/)) built on top.
+`ctx-sdk` is the core agent harness: agent loop, sessions, tools, plugin composition, 67 LLM providers, and a Python SDK. The coding agent CLI/TUI is a separate package ([ctx-agent](https://pypi.org/project/ctx-agent/)) built on top.
 
 ## Quick start
 
@@ -33,10 +33,7 @@ def get_weather(city: str) -> str:
 
 
 agent = Agent(
-    name="Weather bot",
-    instructions="Be concise.",
-    model="gpt-4o-mini",
-    tools=[get_weather],
+    name="Weather bot", instructions="Be concise.", model="gpt-4o-mini", tools=[get_weather]
 )
 
 result = asyncio.run(Runner.run(agent, "Weather in Tokyo?"))
@@ -50,17 +47,10 @@ print(result.final_output)
 | **[@ctx.plugins](src/ctx/plugins)** | The plugin kernel: `Context`, `EventHub`, plugin rows, patch layers, profiles, boot composition |
 | **[@ctx.protocol](src/ctx/protocol)** | Leaf. Message, stream, and tool-contract types. Imports nothing from `ctx` |
 | **[@ctx.telemetry](src/ctx/telemetry)** | Leaf. Spans, processors, console and JSONL exporters |
-| **[@ctx.git](src/ctx/git)** | Git and GitHub integration: `gh` CLI wrapper, GitHub App auth |
+| **[@ctx.git](src/ctx/git)** | Git and GitHub integration: commit attribution, GitHub App auth, workspace snapshots |
 | **[@ctx.core](src/ctx/core)** | Agent events, permission gate, compaction, config schema and paths, theme registry |
 | **[@ctx.ai](src/ctx/ai)** | The LLM layer: provider catalog, OAuth, SDK adapters, model catalog, tool parsing |
 | **[@ctx.agent](src/ctx/agent)** | Product-neutral harness: loop, turn engine, sessions, tool registry, prompts, hooks, goals, SDK |
-
-## Optional dependencies
-
-```bash
-# Terminal UI building blocks
-pip install ctx-sdk[term]
-```
 
 GitHub App authentication needs `cryptography`, which is already a core
 dependency of `ctx-sdk`.

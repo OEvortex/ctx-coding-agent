@@ -403,6 +403,7 @@ class ShellSession:
 
         buf = bytearray()
         emitted = 0
+        search_from = 0
         match: re.Match[bytes] | None = None
         timed_out = False
         cancelled = False
@@ -426,7 +427,12 @@ class ShellSession:
             if not chunk:
                 break
             buf.extend(chunk)
-            hit = pattern.search(bytes(buf))
+            hit = pattern.search(buf, search_from)
+            if hit is None:
+                # Only a suffix can still be the start of an incomplete
+                # sentinel; rescanning the whole accumulated buffer per chunk
+                # makes large output quadratic.
+                search_from = max(search_from, len(buf) - 65536)
             if on_stdout is not None:
                 # Live-emit complete lines only; a partial sentinel tail
                 # rides the next chunk. ``buf`` itself is never trimmed, so

@@ -98,7 +98,7 @@ Docs live with each package.
 | **[@ctx.plugins](packages/ctx/src/ctx/plugins)** | The plugin kernel: `Context`, `EventHub`, plugin rows, patch layers, profiles, boot composition |
 | **[@ctx.protocol](packages/ctx/src/ctx/protocol)** | Leaf. Message, stream, and tool-contract types. Imports nothing from `ctx` |
 | **[@ctx.telemetry](packages/ctx/src/ctx/telemetry)** | Leaf. Spans, processors, console and JSONL exporters |
-| **[@ctx.git](packages/ctx/src/ctx/git)** | Git and GitHub integration: `gh` CLI wrapper, GitHub App auth |
+| **[@ctx.git](packages/ctx/src/ctx/git)** | Git and GitHub integration: commit attribution, GitHub App auth, workspace snapshots |
 | **[@ctx.core](packages/ctx/src/ctx/core)** | Agent events, permission gate, compaction, config schema and paths, theme registry |
 | **[@ctx.ai](packages/ctx/src/ctx/ai)** | The LLM layer: provider catalog, OAuth, SDK adapters, model catalog, tool parsing |
 | **[@ctx.term](packages/term/src/ctx/term)** | Base terminal-UI toolkit: editing, fuzzy matching, overlays, block renderers |

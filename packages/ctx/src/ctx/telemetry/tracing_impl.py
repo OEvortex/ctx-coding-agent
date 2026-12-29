@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextvars
 import functools
 import inspect
+import os
 import time
 import uuid
 from collections.abc import Callable, Generator
@@ -31,18 +32,8 @@ _current_span: contextvars.ContextVar[Span | None] = contextvars.ContextVar(
 
 
 def is_tracing_disabled() -> bool:
-    return _disabled or _env_disabled()
-
-
-def _env_disabled() -> bool:
-    import os
-
-    return os.environ.get("CTX_SDK_DISABLE_TRACING", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    env = os.environ.get("CTX_SDK_DISABLE_TRACING", "").strip().lower()
+    return _disabled or env in ("1", "true", "yes", "on")
 
 
 def disable_tracing() -> None:
@@ -197,7 +188,7 @@ def trace(
     if callable(name):
         return _make_trace_decorator(name)
     if name is _DECORATOR_MODE or name is None:
-        return _make_unnamed_decorator()
+        return _make_trace_decorator
     if not isinstance(name, str):
         name = DEFAULT_WORKFLOW_NAME
     return Trace(name=name, group_id=group_id, metadata=metadata or {})
@@ -205,32 +196,23 @@ def trace(
 
 def _make_trace_decorator(func: Callable[..., Any]) -> Callable[..., Any]:
     """``@trace`` form: trace name is the wrapped function's name."""
-
-    @functools.wraps(func)
-    def _wrap(*args: Any, **kwargs: Any) -> Any:
-        with Trace(name=getattr(func, "__name__", "agent_workflow")):
-            return func(*args, **kwargs)
+    trace_name = getattr(func, "__name__", "agent_workflow")
 
     if inspect.iscoroutinefunction(func):
 
         @functools.wraps(func)
         async def _wrap_async(*args: Any, **kwargs: Any) -> Any:
-            with Trace(name=getattr(func, "__name__", "agent_workflow")):
+            with Trace(name=trace_name):
                 return await func(*args, **kwargs)
 
         return _wrap_async
+
+    @functools.wraps(func)
+    def _wrap(*args: Any, **kwargs: Any) -> Any:
+        with Trace(name=trace_name):
+            return func(*args, **kwargs)
+
     return _wrap
-
-
-def _make_unnamed_decorator() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """``@trace()`` / ``@trace(None)`` form: returns a decorator that
-    uses the wrapped function's name as the trace name.
-    """
-
-    def _decorator(func: Callable[..., Any]) -> Callable[..., Any]:
-        return _make_trace_decorator(func)
-
-    return _decorator
 
 
 __all__ = [

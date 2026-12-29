@@ -18,6 +18,7 @@ from typing import Any
 
 from ctx.term import ansi
 from ctx.term import theme as _theme
+from ctx.term.utility import Escape
 
 #: A highlighter hook: ``(line, language) -> styled line``, or ``None`` to
 #: leave the line to the built-in highlighter.
@@ -390,7 +391,15 @@ def _panel_line(
     key = (line, state)
     laid = memo.get(key)
     if laid is None:
-        wrapped = ansi.hard_wrap_cached(line.expandtabs(4), max(1, cols - 2)) if line else ("",)
+        width = max(1, cols - 2)
+        wrapped = (
+            tuple(
+                ansi.ellipsis(chunk, width)
+                for chunk in ansi.hard_wrap_cached(line.expandtabs(4), width)
+            )
+            if line
+            else ("",)
+        )
         painted = []
         chunk_state = state
         grammar = _GRAMMARS.get(language.strip().lower()) if language else None
@@ -437,9 +446,9 @@ def code_panel(body: list[str], language: str, cols: int) -> list[str]:
 
 
 def _panel_header(language: str, panel: int) -> str:
-    language = ansi.strip_ansi(language).replace("\x1b", "")
+    language = ansi.strip_ansi(language).replace(Escape.ESC, "")
     label = ansi.clip(language, panel - 4) if language else ""
-    if language and not label:
+    if language and not label and panel >= 4:
         label = "?"
     if not label:
         return f"{ansi.dim()}{ansi.repeat('─', panel)}{ansi.RESET}"
@@ -563,7 +572,7 @@ def _highlight_cached(line: str, theme, language: str, state: int | None, versio
 
 
 def _highlight_impl(line: str, theme, language: str, state: int | None = None) -> str:
-    line = ansi.strip_ansi(line).replace("\x1b", "")
+    line = ansi.strip_ansi(line).replace(Escape.ESC, "")
     if _hook is not None:
         styled = _hook(line, language)
         if styled is not None:
@@ -589,6 +598,7 @@ _PLAIN_GRAMMAR = Grammar(
 )
 
 
+@lru_cache(maxsize=16384)
 def _block_state(line: str, grammar: Grammar | None, state: int = _BLOCK_NONE) -> int:
     """The block state ``line`` ends in, given the one it started in.
 
@@ -596,7 +606,13 @@ def _block_state(line: str, grammar: Grammar | None, state: int = _BLOCK_NONE) -
     triple-quoted string. Both are scanned quote- and comment-aware so a
     ``/*`` inside a string, or a triple quote inside a comment, does not open
     a block that never closes.
+
+    Memoized per (line, grammar, starting state): a panel asks for the state
+    after every line on every frame, and a line with no block opener in it
+    never changes the state it started in.
     """
+    if state == _BLOCK_NONE and "/*" not in line and '"""' not in line and "'''" not in line:
+        return _BLOCK_NONE
     comments = grammar.line_comments if grammar is not None else _COMMENT_PREFIXES
     source = line
     i = 0

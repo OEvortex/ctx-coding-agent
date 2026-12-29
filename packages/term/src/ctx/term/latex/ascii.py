@@ -11,6 +11,8 @@ import re
 import unicodedata
 from functools import lru_cache
 
+from ctx.term.utility import SGR_RE, Escape
+
 from .symbols import (
     _ASCII_REPL,
     _SUB_BASE,
@@ -155,8 +157,6 @@ def _unicode_enabled(unicode: bool | None) -> bool:
 
 # Reverse maps are built lazily inside _ascii_fallback from SUPERSCRIPT/SUBSCRIPT.
 
-_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
-
 # KaTeX-style roles from symbols.py: Greek italic, operators/relations/arrows bold.
 _STYLED_CHARS = GREEK_CHARS | OPERATOR_CHARS | RELATION_CHARS | ARROW_CHARS
 
@@ -251,8 +251,8 @@ def _ascii_fallback(text: str) -> str:
     if text.isascii():
         return text
     # Strip ANSI styling injected by other renderers; fallback must be plain.
-    if "\x1b" in text:
-        text = _ANSI_RE.sub("", text)
+    if Escape.ESC in text:
+        text = SGR_RE.sub("", text)
     out: list[str] = []
     pos = 0
     for match in _NON_ASCII_RUN_RE.finditer(text):
@@ -270,9 +270,9 @@ def _style_math(text: str) -> str:
     ANSI sequences are preserved. Plain ASCII and already-styled spans pass
     through.
     """
-    if "\x1b" in text:
-        parts = _ANSI_RE.split(text)
-        escapes = _ANSI_RE.findall(text)
+    if Escape.ESC in text:
+        parts = SGR_RE.split(text)
+        escapes = SGR_RE.findall(text)
         styled = [_style_segment(p) for p in parts]
         out: list[str] = []
         for i, seg in enumerate(styled):

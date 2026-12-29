@@ -148,7 +148,7 @@ renderers (see [markdown.md](markdown.md#fence-renderers)):
 ```python
 from ctx.term import markdown
 
-markdown.fence_renderers()            # ('mermaid',)
+markdown.fence_renderers()  # ('mermaid',)
 markdown.register_fence("myfence", lambda body, cols: ["rendered"])
 markdown.unregister_fence("myfence")
 ```

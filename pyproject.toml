@@ -1,23 +1,15 @@
 [tool.uv.workspace]
 members = ["packages/*"]
 
-[tool.uv]
-
 [tool.uv.sources]
 ctx-sdk = { workspace = true }
 ctx-term = { workspace = true }
-
-[[tool.uv.index]]
-url = "https://pypi.org/simple"
-default = true
 
 [dependency-groups]
 dev = [
  "lark>=1.2",
  "pytest>=9.0.2",
  "pytest-asyncio>=1.3.0",
- "pytest-cov>=6.0.0",
- "pytest-xdist>=3.8.0",
  "ruff>=0.15.8",
  "twine>=5.1.1",
  "ty>=1.4",
@@ -26,12 +18,6 @@ dev = [
 [tool.ruff]
 target-version = "py312"
 line-length = 99
-# Symlinked namespace views of the shared ctx package. The real modules live
-# under packages/code/src/ctx and packages/ctx/src and are linted there.
-extend-exclude = [
-    "packages/ctx/src/ctx/term/",
-    "packages/ctx/src/ctx/code/",
-]
 
 [tool.ruff.lint]
 select = [
@@ -55,17 +41,10 @@ select = [
 "packages/ctx/src/ctx/ai/_httpcore_patch.py" = ["N806", "N812", "SIM117", "RUF002", "RUF003", "B009", "E501"]
 "packages/code/**" = ["RUF001", "RUF003"]
 "packages/term/**" = ["RUF001", "RUF003"]
-# The sandbox bridges host exceptions out of native operations on purpose (BLE001), and its
-# interpreter and guest builtins dispatch on dunder-named members (N802).
-"packages/sandbox/**" = ["N802", "N807", "N815", "BLE001", "N818"]
-# Guest snippets in the sandbox tests are literal one-line programs.
-"packages/sandbox/tests/**" = ["E501"]
 
 [tool.ruff.lint.isort]
 split-on-trailing-comma = false
 
 [tool.ruff.format]
-quote-style = "double"
-indent-style = "space"
 skip-magic-trailing-comma = true
 

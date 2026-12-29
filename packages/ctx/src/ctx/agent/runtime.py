@@ -60,7 +60,7 @@ def _warm_model_catalog() -> None:
         from ctx.ai.models import get_all_models
 
         get_all_models()
-    except Exception:  # noqa: BLE001
+    except Exception:
         log.debug("model catalog warm-up failed", exc_info=True)
 
 
@@ -275,9 +275,7 @@ class ConversationRuntime(_ModelSelection):
         # The todo tool ships in the coding-agent product (ctx-agent); a bare
         # ``ctx`` install simply has no todo list to refresh.
         try:
-            from ctx.code.tools.todo import (
-                register_todo_refresh,  # ty: ignore[missing-module-member]
-            )
+            from ctx.code.tools.todo import register_todo_refresh  # ty: ignore[missing-module-member]
         except ImportError:
             pass
         else:
@@ -349,54 +347,6 @@ class ConversationRuntime(_ModelSelection):
                 # No running loop (tests, headless pre-init); skip.
                 pass
         return resolved
-
-    def cycle_active_agent(self) -> LoadedAgent | None:
-        """Cycle to the next agent (Shift+Tab). Returns the new active one."""
-        new = self.agent_registry.cycle()
-        set_last_selected(
-            self.model,
-            self.model_provider,
-            self.thinking_level,
-            agent=new.definition.name if new else None,
-        )
-        if new is not None and self.extensions is not None:
-            new.wire_handlers(self.extensions)
-        self._apply_active_agent_to_runtime()
-        if self.extensions is not None and new is not None:
-            try:
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    self._pending_agent_event_tasks = [
-                        loop.create_task(
-                            self.extensions.emit("agent_activated", agent=new.definition.name)
-                        )
-                    ]
-            except RuntimeError:
-                pass
-        return new
-
-    def cycle_active_tool_group(self) -> str | None:
-        """Cycle to the next tool group for the active agent. Returns the new group."""
-        group = self.agent_registry.cycle_tool_group()
-        self._apply_active_agent_to_runtime()
-        if self.extensions is not None and group is not None:
-            with contextlib.suppress(Exception):
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    self._pending_agent_event_tasks = [
-                        loop.create_task(
-                            self.extensions.emit(
-                                "tool_group_changed",
-                                agent=(
-                                    self.agent_registry.active.definition.name
-                                    if self.agent_registry.active
-                                    else None
-                                ),
-                                group=group,
-                            )
-                        )
-                    ]
-        return group
 
     def _apply_active_agent_to_runtime(self) -> None:
         """Recompute the active tool set + system prompt for the new agent."""
@@ -515,10 +465,6 @@ class ConversationRuntime(_ModelSelection):
         if self.agent is not None:
             self.agent._system_prompt = new_prompt
 
-    def set_progress_callback(self, cb: Callable[[str, dict], None] | None) -> None:
-        self._progress_callback = cb
-        self._refresh_dispatcher_context()
-
     def _refresh_dispatcher_context(self) -> None:
         """Re-install the dispatcher context used by sub-agent tools.
 
@@ -619,9 +565,7 @@ class ConversationRuntime(_ModelSelection):
         self._unregister_agent_instance()
 
         try:
-            from ctx.code.tools.todo import (
-                unregister_todo_refresh,  # ty: ignore[missing-module-member]
-            )
+            from ctx.code.tools.todo import unregister_todo_refresh  # ty: ignore[missing-module-member]
         except ImportError:
             pass
         else:
@@ -664,7 +608,7 @@ class ConversationRuntime(_ModelSelection):
             key = str(getattr(session, "id", "") or "") or f"agent-{id(agent)}"
             service.register(agent, owner=self, key=key)
             self._agent_instance_key = key
-        except Exception:  # noqa: BLE001
+        except Exception:
             log.debug("agentInstances registration failed", exc_info=True)
 
     def _unregister_agent_instance(self) -> None:
@@ -676,7 +620,7 @@ class ConversationRuntime(_ModelSelection):
             return
         try:
             service.unregister(key)
-        except Exception:  # noqa: BLE001
+        except Exception:
             log.debug("agentInstances unregister failed", exc_info=True)
 
     def resolve_system_prompt(
@@ -1150,65 +1094,6 @@ class ConversationRuntime(_ModelSelection):
             return resolve_provider_api_type(self.model_provider)
         except ValueError:
             return ApiType(ApiType.OPENAI_SDK)
-
-    def apply_provider_settings(
-        self,
-        *,
-        base_url: str | None,
-        openai_compat_auth_mode: AuthMode,
-        anthropic_compat_auth_mode: AuthMode,
-    ) -> list[str]:
-        """Re-apply the provider settings config owns, rebuilding the provider.
-
-        ``reload_config()`` updates the in-memory config, but the live provider
-        was built from the *old* values: an edited ``default_base_url`` or auth
-        mode would change nothing until the provider happened to be recreated
-        by a model switch. This swaps the settings in place and rebuilds only
-        when something actually moved, so a reload that touched no provider
-        settings costs nothing and keeps the session's provider identity.
-
-        The api key is deliberately not touched: it comes from the CLI, the
-        environment, or an OAuth login rather than from ``config.yml``.
-        """
-        changed: list[str] = []
-        if self.base_url != base_url:
-            self.base_url = base_url
-            changed.append("base_url")
-        if self.openai_compat_auth_mode != openai_compat_auth_mode:
-            self.openai_compat_auth_mode = openai_compat_auth_mode
-            changed.append("openai_compat auth")
-        if self.anthropic_compat_auth_mode != anthropic_compat_auth_mode:
-            self.anthropic_compat_auth_mode = anthropic_compat_auth_mode
-            changed.append("anthropic_compat auth")
-        if not changed or self.provider is None:
-            return changed
-
-        provider_config = self._provider_config(
-            model=self.model,
-            provider=self.model_provider,
-            base_url=self.base_url,
-            session_id=self.session.id if self.session else None,
-        )
-        try:
-            api_type = self._current_provider_api_type() or resolve_provider_api_type(
-                self.model_provider or ""
-            )
-            replacement = create_provider(api_type, provider_config)
-        except (ValueError, KeyError) as exc:
-            # The old provider keeps working; an unrecoverable gateway config
-            # surfaces on the next turn as its own error, which is a better
-            # story than a reload that bricks the session.
-            log.warning("Could not rebuild provider from reloaded settings: %s", exc)
-            return changed
-
-        replacement.set_thinking_level(self.thinking_level)
-        self.provider = replacement
-        if self.agent is not None:
-            # The loop reads the provider off itself, so swapping only the
-            # runtime's slot would leave the next turn using the old one.
-            self.agent.provider = replacement
-        self._sync_provider_session_id()
-        return changed
 
     def create_session(self) -> Session:
         selected_model = get_model(self.model, self.model_provider)

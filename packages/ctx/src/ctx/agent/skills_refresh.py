@@ -22,12 +22,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 from dataclasses import dataclass
 
 from ctx.protocol.types import UserMessage
-
-log = logging.getLogger("ai.agent.skills_refresh")
 
 SKILLS_REFRESH_TAG = "ctx:skills-refresh"
 

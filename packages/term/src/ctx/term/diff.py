@@ -29,22 +29,36 @@ from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 
 from ctx.term import ansi, theme
+from ctx.term.utility import Escape
 
 __all__ = [
     "ADDED_TINT",
     "DEFAULT_CONTEXT",
     "REMOVED_TINT",
     "STYLES",
+    "DiffStyle",
     "render",
     "render_patch",
     "render_rows",
 ]
 
+
+class DiffStyle(StrEnum):
+    """Diff painting layout."""
+
+    UNIFIED = "unified"
+    CARD = "card"
+    SPLIT = "split"
+    SOFT = "soft"
+    BAR = "bar"
+
+
 #: The shapes ``style=`` accepts: three that lay the rows out on their own,
 #: and two variants of ``unified`` that mark a row with a tint or a bar.
-STYLES: tuple[str, ...] = ("unified", "card", "split", "soft", "bar")
+STYLES: tuple[str, ...] = tuple(style.value for style in DiffStyle)
 
 #: Unified rows that carry a ruled header (``── ± path ─────``) rather than the
 #: bare ``± path`` label: a style that paints the whole row wants the rule too.
@@ -57,8 +71,8 @@ DEFAULT_CONTEXT = 3
 #: ``diff_added_bg_style``/``diff_removed_bg_style`` of its own. Both
 #: built-ins set the slots, so these only reach a hand-built ``Theme(...)``.
 #: ``styles={"added_bg": ..., "removed_bg": ...}`` overrides them per call.
-ADDED_TINT = "\x1b[48;2;22;52;32m"
-REMOVED_TINT = "\x1b[48;2;58;24;28m"
+ADDED_TINT = Escape.DIFF_ADDED_TINT
+REMOVED_TINT = Escape.DIFF_REMOVED_TINT
 
 #: Cells a tab advances to, the terminal's default tab stop.
 _TAB_CELLS = ansi.TAB_CELLS
@@ -117,7 +131,7 @@ def render(
     cols: int,
     *,
     path: str | None = None,
-    style: str = "unified",
+    style: str | DiffStyle = "unified",
     context: int = DEFAULT_CONTEXT,
     emphasis: bool = False,
     styles: Mapping[str, str] | None = None,
@@ -146,7 +160,7 @@ def render_patch(
     patch: str,
     cols: int,
     *,
-    style: str = "unified",
+    style: str | DiffStyle = "unified",
     context: int = DEFAULT_CONTEXT,
     emphasis: bool = False,
     styles: Mapping[str, str] | None = None,
@@ -172,7 +186,7 @@ def render_rows(
     cols: int,
     *,
     path: str | None = None,
-    style: str = "unified",
+    style: str | DiffStyle = "unified",
     styles: Mapping[str, str] | None = None,
     emphasis: bool = False,
 ) -> list[str]:
@@ -675,7 +689,7 @@ def _gutter_style(active: theme.Theme) -> str:
     return "" if gutter == active.dim_style else gutter
 
 
-def _check_style(style: str) -> None:
+def _check_style(style: str | DiffStyle) -> None:
     if style not in STYLES:
         raise ValueError(f"Unknown diff style {style!r}. Choose from: {', '.join(STYLES)}")
 
@@ -724,7 +738,7 @@ def _bold() -> str:
 def _label(path: str, cols: int, palette: Mapping[str, str]) -> str:
     """``  ± path``: the one-row header the unified style paints."""
     muted, reset = palette["muted"], palette["reset"]
-    return ansi.clip_ellipsis(f"  {muted}± {reset}{_bold()}{_display_path(path)}{reset}", cols)
+    return ansi.ellipsis(f"  {muted}± {reset}{_bold()}{_display_path(path)}{reset}", cols)
 
 
 def _ruled_label(path: str, cols: int, palette: Mapping[str, str]) -> str:
@@ -732,7 +746,7 @@ def _ruled_label(path: str, cols: int, palette: Mapping[str, str]) -> str:
     muted, reset = palette["muted"], palette["reset"]
     prefix = f"  {muted}── ± {reset}{_bold()}{_display_path(path)}{reset}"
     fill = max(0, cols - ansi.width(prefix) - 1)
-    return ansi.clip_ellipsis(f"{prefix} {muted}{ansi.repeat('─', fill)}{reset}", cols)
+    return ansi.ellipsis(f"{prefix} {muted}{ansi.repeat('─', fill)}{reset}", cols)
 
 
 def _gutter_width(rows: Sequence[_Row]) -> int:
@@ -783,14 +797,14 @@ def _fold_text(count: int) -> str:
 def _fold_label(count: int, gutter: int, cols: int, palette: Mapping[str, str]) -> str:
     """``··· N unchanged lines``, aligned under the unified gutter."""
     text = f"{palette['muted']}  {' ' * gutter}   {_fold_text(count)}{palette['reset']}"
-    return ansi.clip_ellipsis(text, cols)
+    return ansi.ellipsis(text, cols)
 
 
 def _gutter_fold(count: int, gutter: int, cols: int, palette: Mapping[str, str]) -> str:
     """A fold row in the shapes that keep a gutter: dots stand in for the number."""
     dots = "·" * min(3, gutter)
     text = f"{palette['muted']}  {dots.rjust(gutter)} │ {_count_text(count)}{palette['reset']}"
-    return ansi.clip_ellipsis(text, cols)
+    return ansi.ellipsis(text, cols)
 
 
 def _boxed_fold(
@@ -798,14 +812,14 @@ def _boxed_fold(
 ) -> str:
     """A fold row inside a card, its dots standing in for the number column."""
     message = f" {'·' * min(3, gutter)} │ {_count_text(count)}"
-    message = ansi.clip_ellipsis(message, inner)
+    message = ansi.ellipsis(message, inner)
     pad = " " * max(0, inner - ansi.width(message))
     return f"  {border}│{message}{pad}│{palette['reset']}"
 
 
 def _centred_fold(text: str, cols: int, muted: str, palette: Mapping[str, str]) -> str:
     """A fold row across the full width, for the side-by-side shape."""
-    text = ansi.clip_ellipsis(text, max(1, cols - 2))
+    text = ansi.ellipsis(text, max(1, cols - 2))
     return f"  {muted}{text.center(max(1, cols - 2))}{palette['reset']}"
 
 
@@ -908,7 +922,7 @@ def _look(row: _Row, palette: Mapping[str, str]) -> tuple[str, str, str]:
 
 def _binary_label(path: str, cols: int, palette: Mapping[str, str]) -> str:
     where = f"± {_display_path(path)} · " if path else ""
-    return ansi.clip_ellipsis(f"  {palette['muted']}{where}binary{palette['reset']}", cols)
+    return ansi.ellipsis(f"  {palette['muted']}{where}binary{palette['reset']}", cols)
 
 
 # -- emphasis ----------------------------------------------------------------
@@ -942,7 +956,7 @@ def _emphasised(rows: Sequence[_Row]) -> tuple[_Row, ...]:
 
 def _mark(old: str, new: str) -> tuple[str, str]:
     """The two texts with their changed middle in reverse video."""
-    if not old or not new or "\x1b" in old or "\x1b" in new:
+    if not old or not new or Escape.ESC in old or Escape.ESC in new:
         return old, new
     old_tokens = _TOKEN_RE.findall(old)
     new_tokens = _TOKEN_RE.findall(new)
@@ -1013,7 +1027,7 @@ def _unified(
     cols: int,
     palette: Mapping[str, str],
     emphasis: bool,
-    style: str = "unified",
+    style: str | DiffStyle = "unified",
 ) -> list[str]:
     """One column: gutter, marker, text -- the transcript's diff shape.
 
@@ -1075,7 +1089,7 @@ def _card(section: _Section, cols: int, palette: Mapping[str, str], emphasis: bo
         title = f" ± {_display_path(section.path)} "
         fill = max(0, inner - ansi.width(title) - 1)
         out.append(
-            ansi.clip_ellipsis(
+            ansi.ellipsis(
                 f"  {muted}╭─{palette['reset']}{_bold()}{title}{palette['reset']}"
                 f"{muted}{ansi.repeat('─', fill)}╮{palette['reset']}",
                 cols,

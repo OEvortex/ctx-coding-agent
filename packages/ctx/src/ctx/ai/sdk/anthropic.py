@@ -15,7 +15,14 @@ import aiohttp
 
 from ctx.ai.provider_hooks import prepare_request
 from ctx.ai.sdk._sse import SSEState, StreamTruncatedError, iter_sse_json
-from ctx.ai.sdk.base import BaseLLMSDK, GenerationConfig, GenerationResponse, Message, ToolCall
+from ctx.ai.sdk.base import (
+    BaseLLMSDK,
+    GenerationConfig,
+    GenerationResponse,
+    Message,
+    ToolCall,
+    _text_of,
+)
 from ctx.ai.sdk.openai import _apply_rejected_params, _flatten_tool_schemas, _rejected_params
 from ctx.ai.thinking import ANTHROPIC_MESSAGES, resolve_reasoning_params
 
@@ -128,18 +135,6 @@ def _downgrade_body(
         logger.warning("Anthropic rejected %r; retrying without it (%s)", key, error_text[:160])
         return new_body
     return None
-
-
-def _text_of(content: Any) -> str:
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(
-            part.get("text", "") if isinstance(part, dict) else str(part) for part in content
-        )
-    return str(content)
 
 
 def _content_to_anthropic(content: str | list[dict[str, Any]]) -> str | list[dict[str, Any]]:

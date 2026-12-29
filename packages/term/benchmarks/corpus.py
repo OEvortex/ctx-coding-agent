@@ -75,7 +75,7 @@ _SNIPPETS = (
     "for index, row in enumerate(rows):\n"
     "    cells = ansi.width(row)\n"
     "    if cells > cols:\n"
-    "        rows[index] = ansi.clip_ellipsis(row, cols)\n",
+    "        rows[index] = ansi.ellipsis(row, cols)\n",
     "class Painter:\n"
     "    def paint(self, rows, cols, cursor=None):\n"
     "        return ''.join(self._row(row, cols) for row in rows)\n",

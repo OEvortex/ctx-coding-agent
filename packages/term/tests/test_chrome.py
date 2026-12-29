@@ -27,97 +27,95 @@ class TestRule:
 
 class TestStatusLine:
     def test_left_only_pads_to_width(self):
-        row = chrome.status_line(cols=20, left="hi")
+        row = chrome.status(cols=20, left="hi")
         assert ansi.width(row) == 20
         assert plain(row).startswith("hi")
 
     def test_right_is_pinned_to_the_edge(self):
-        row = chrome.status_line(cols=20, left="left", right="right")
+        row = chrome.status(cols=20, left="left", right="right")
         assert plain(row).endswith("right")
         assert plain(row).index("right") == 15
         assert ansi.width(row) == 20
 
     def test_long_left_is_clipped(self):
-        row = chrome.status_line(cols=10, left="x" * 40)
+        row = chrome.status(cols=10, left="x" * 40)
         assert ansi.width(row) == 10
         assert "…" in plain(row)
 
     def test_too_wide_right_drops_the_left(self):
-        row = chrome.status_line(cols=6, left="left", right="averylongnote")
+        row = chrome.status(cols=6, left="left", right="averylongnote")
         assert ansi.width(row) <= 6
 
 
 class TestCenteredPill:
     def test_is_centered(self):
-        row = chrome.centered_pill("hello", cols=20)
+        row = chrome.pill("hello", cols=20)
         text = plain(row)
         start = text.index("hello")
         end = start + len("hello")
         assert abs((start + end) / 2 - 10) <= 1
 
     def test_is_clickable_when_a_uri_is_given(self):
-        row = chrome.centered_pill("go", cols=20, uri="vx://go")
+        row = chrome.pill("go", cols=20, uri="vx://go")
         assert ansi.link_at(row, ansi.width(row) // 2) == "vx://go"
 
     def test_plain_without_a_uri(self):
-        row = chrome.centered_pill("go", cols=20)
+        row = chrome.pill("go", cols=20)
         assert ansi.link_at(row, ansi.width(row) // 2) is None
 
     def test_narrow_terminal_clips(self):
-        row = chrome.centered_pill("a very long label", cols=10)
+        row = chrome.pill("a very long label", cols=10)
         assert ansi.width(row) == 10
 
 
 class TestChipRow:
     def test_chips_and_hint(self):
-        row = chrome.chip_row(["one", "two"], cols=60, hint="ctrl+x to drop")
+        row = chrome.chips(["one", "two"], cols=60, hint="ctrl+x to drop")
         text = plain(row)
         assert "⧉ one" in text and "⧉ two" in text
         assert "ctrl+x to drop" in text
 
     def test_hint_alone_without_chips(self):
-        row = chrome.chip_row([], cols=40, hint="nothing yet")
+        row = chrome.chips([], cols=40, hint="nothing yet")
         assert plain(row).strip() == "nothing yet"
 
     def test_clips_to_the_width(self):
-        row = chrome.chip_row(["a" * 50], cols=20, hint="hint")
+        row = chrome.chips(["a" * 50], cols=20, hint="hint")
         assert ansi.width(row) == 20
 
     def test_custom_marker(self):
-        row = chrome.chip_row(["x"], cols=40, marker="• ")
+        row = chrome.chips(["x"], cols=40, marker="• ")
         assert "• x" in plain(row)
 
 
 class TestComposerBlock:
     def test_rule_and_text(self):
-        rows, caret = chrome.input_block("hi", 2, cols=20, max_rows=1)
+        rows, caret = chrome.input("hi", 2, cols=20, max_rows=1)
         assert plain(rows[0]) == "─" * 20
         assert rows[1] == "❯ hi"
         assert caret == (1, 4)
 
     def test_prompt_label_sits_above_the_text(self):
-        rows, caret = chrome.input_block("hi", 2, cols=20, max_rows=1, prompt="Ask")
+        rows, caret = chrome.input("hi", 2, cols=20, max_rows=1, prompt="Ask")
         assert plain(rows[0]) == "─" * 20
         assert plain(rows[1]).strip() == "Ask"
         assert rows[2] == "❯ hi"
         assert caret == (2, 4)
 
     def test_above_rows_sit_between_the_prompt_and_the_text(self):
-        rows, caret = chrome.input_block(
-            "hi", 2, cols=20, max_rows=1, prompt="Ask", above=["⧉ chip"]
-        )
+        rows, caret = chrome.input("hi", 2, cols=20, max_rows=1, prompt="Ask", above=["⧉ chip"])
         assert plain(rows[2]).strip() == "⧉ chip"
         assert rows[3] == "❯ hi"
         assert caret == (3, 4)
 
     def test_secret_masks(self):
-        rows, _caret = chrome.input_block("secret", 6, cols=20, max_rows=1, secret=True)
+        rows, _caret = chrome.input("secret", 6, cols=20, max_rows=1, secret=True)
         assert "•" * 6 in rows[1]
         assert "secret" not in rows[1]
 
     def test_scrolled_away_caret_is_none(self):
         text = "\n".join("x" for _ in range(10))
-        _rows, caret = chrome.input_block(text, 0, cols=20, max_rows=3, scroll=7)
+        _rows, caret = chrome.input(text, 0, cols=20, max_rows=3, scroll=7)
         assert caret is None
 
 

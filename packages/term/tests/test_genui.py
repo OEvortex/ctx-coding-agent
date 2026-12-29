@@ -543,11 +543,13 @@ b = Text(@FormatDate(@AddMonths("2026-12-20T15:56", 1), "datetime"))"""
 
 
 class TestMouse:
-    def test_parse_mouse_event(self):
-        assert genui.parse_mouse_event("mouse:wheelup:10:5") == ("wheelup", 4, 9)
-        assert genui.parse_mouse_event("mouse:left:1:1") == ("left", 0, 0)
-        assert genui.parse_mouse_event("tab") is None
-        assert genui.parse_mouse_event("mouse:left:x:y") is None
+    def test_hover_action_tracks_the_hovered_widget(self):
+        ui = genui.GenUI(SAVINGS)
+        ui.render(60, interactive=True)
+        slider = ui.focusables[0]
+        assert ui.handle_mouse("hover", slider.rect_row, slider.rect_col + 2) is True
+        assert ui.handle_mouse("hover", slider.rect_row, slider.rect_col + 2) is False
+        assert ui.handle_mouse("hover", 0, 0) is True
 
     def test_slider_click_and_drag_by_column(self):
         ui = genui.GenUI(SAVINGS)

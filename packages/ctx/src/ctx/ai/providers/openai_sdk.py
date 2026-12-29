@@ -11,7 +11,11 @@ from ctx.ai import grammar_support
 from ctx.ai.base import BaseProvider, LLMStream, ProviderConfig, resolve_api_key
 from ctx.ai.provider_catalog import get as get_provider_info
 from ctx.ai.provider_catalog import is_oauth_provider
-from ctx.ai.providers.sanitize import convert_user_message, sanitize_surrogates
+from ctx.ai.providers.sanitize import (
+    convert_tool_result,
+    convert_user_message,
+    sanitize_surrogates,
+)
 from ctx.ai.sdk.base import GenerationConfig
 from ctx.ai.sdk.base import Message as SDKMessage
 from ctx.ai.sdk.openai import OpenAISDK, StreamTruncatedError
@@ -20,7 +24,6 @@ from ctx.core.config import config
 from ctx.protocol.errors import format_error
 from ctx.protocol.types import (
     AssistantMessage,
-    ImageContent,
     Message,
     StopReason,
     StreamDone,
@@ -101,16 +104,13 @@ class OpenAISDKProvider(BaseProvider):
 
         for msg in messages:
             if isinstance(msg, UserMessage):
-                result.append(self._convert_user_message(msg))
+                result.append(convert_user_message(msg))
             elif isinstance(msg, AssistantMessage):
                 result.append(self._convert_assistant_message(msg))
             elif isinstance(msg, ToolResultMessage):
-                result.append(self._convert_tool_result(msg))
+                result.append(convert_tool_result(msg))
 
         return result
-
-    def _convert_user_message(self, msg: UserMessage) -> SDKMessage:
-        return convert_user_message(msg)
 
     def _convert_assistant_message(self, msg: AssistantMessage) -> SDKMessage:
         import json
@@ -137,7 +137,7 @@ class OpenAISDKProvider(BaseProvider):
                         if isinstance(obj, dict) and obj.get("type") == "reasoning":
                             metadata.setdefault("reasoning_items", []).append(item.signature)
                             continue
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         logger.debug("encrypted reasoning item parse failed", exc_info=True)
                     # Fallback: treat as generic signature
                     metadata.setdefault("reasoning_items", []).append(item.signature)
@@ -157,21 +157,6 @@ class OpenAISDKProvider(BaseProvider):
             role="assistant",
             content="".join(content_parts) if content_parts else "",
             metadata=metadata or None,
-        )
-
-    def _convert_tool_result(self, msg: ToolResultMessage) -> SDKMessage:
-        text_parts = [item.text for item in msg.content if isinstance(item, TextContent)]
-        has_images = any(isinstance(item, ImageContent) for item in msg.content)
-
-        if text_parts:
-            content = "\n".join(text_parts)
-        elif has_images:
-            content = "(see attached image)"
-        else:
-            content = "(no output)"
-
-        return SDKMessage(
-            role="tool", content=content, metadata={"tool_call_id": msg.tool_call_id}
         )
 
     def _compiles_grammars(self) -> bool:

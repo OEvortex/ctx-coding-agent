@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ctx.ai.oauth._fetch import model
 from ctx.core.paths import get_config_dir
 
 # GitHub OAuth client ID (same as VS Code Copilot extension)
@@ -378,3 +379,39 @@ def get_valid_copilot_token_sync() -> str | None:
     if creds and creds.copilot_token:
         return creds.copilot_token
     return None
+
+
+# ---------------------------------------------------------------------------
+# Model fetch
+# ---------------------------------------------------------------------------
+
+
+def copilot_auth_headers() -> dict[str, str] | None:
+    token = get_valid_copilot_token_sync()
+    if not token:
+        return None
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _copilot_fetch_models(provider: Any) -> list[Any]:
+    """List Copilot models, preferring the base URL encoded in the token.
+
+    The token's ``proxy-ep`` names the account's regional host; the catalog's
+    default (``api.individual.githubcopilot.com``) is only right for the
+    public plan, so an enterprise account would 404 without the override.
+    """
+    from ctx.ai.oauth._fetch import fetch_models
+
+    token = get_valid_copilot_token_sync()
+    if token:
+        base_url = get_base_url_from_token(token)
+        if base_url and base_url != provider.base_url:
+            from dataclasses import replace
+
+            provider = replace(provider, base_url=base_url)
+    return fetch_models(MODEL_FETCH_SPEC, provider)
+
+
+MODEL_FETCH_SPEC = model(
+    slug="github-copilot", auth=copilot_auth_headers, fetch=_copilot_fetch_models
+)

@@ -1,0 +1,6 @@
+{
+  "name": "mini-harness",
+  "version": "0.1.0",
+  "description": "A complete replacement agent harness in one row: streams provider replies as TUI events.",
+  "entry": "plugin.py"
+}

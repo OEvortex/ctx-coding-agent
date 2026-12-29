@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from ctx.code.tui import blocks, footer
 from ctx.code.tui.viewport import Viewport
+from ctx.term.menu import Option
 from ctx.term.terminal import Terminal
 
 if TYPE_CHECKING:
@@ -38,6 +39,7 @@ class CommandSupport:
     _exiting: bool
     _history: list[str]
     _searching: bool
+    _pending_queue: Any
 
     # -- provided by VxApp (declared here for type checking) --------------
 
@@ -47,7 +49,7 @@ class CommandSupport:
 
         def _size(self) -> tuple[int, int]: ...
 
-        def _menu_view(self) -> list[footer.MenuItem]:
+        def _menu_view(self) -> list[Option]:
             """The picker's rows as shown: filtered when it is filterable."""
             ...
 
@@ -126,10 +128,10 @@ class CommandSupport:
 
     def _open_menu(
         self,
-        items: list[footer.MenuItem],
+        items: list[Option],
         *,
         noun: str = "Commands",
-        on_select: Callable[[footer.MenuItem], None] | None = None,
+        on_select: Callable[[Option], None] | None = None,
         variants: tuple[str, ...] = footer.MENU_HINT_VARIANTS,
         selected: int = 0,
         filterable: bool = False,
@@ -155,12 +157,12 @@ class CommandSupport:
         choices: Sequence[str],
         current: str | None,
         descriptions: Mapping[str, str] | None = None,
-    ) -> list[footer.MenuItem]:
+    ) -> list[Option]:
         descriptions = descriptions or {}
         return [
-            footer.MenuItem(
+            Option(
                 label=f"{choice} ✓" if choice == current else choice,
-                detail=descriptions.get(choice, ""),
+                description=descriptions.get(choice, ""),
                 value=choice,
             )
             for choice in choices

@@ -9,14 +9,11 @@ from typing import Any
 
 from ctx.agent.hooks.types import HOOK_EVENTS, HookConfig, HookResult, RegisteredHook
 
-log = __import__("logging").getLogger("agent.hooks")
-
 
 @dataclass
 class _RegistryEntry:
     config: HookConfig
     handler: Callable[..., Any] | None
-    handler_id: str
     registration_order: int
 
 
@@ -34,10 +31,7 @@ class HookRegistry:
         async with self._lock:
             self._counter += 1
             entry = _RegistryEntry(
-                config=config,
-                handler=handler,
-                handler_id=f"{event}:{self._counter}",
-                registration_order=self._counter,
+                config=config, handler=handler, registration_order=self._counter
             )
             self._entries[event].append(entry)
             self._entries[event].sort(key=lambda item: item.registration_order)
@@ -120,13 +114,11 @@ async def run_hook_handlers(
             result = returned
         elif isinstance(returned, dict):
             result = HookResult(
-                exit_code=returned.get("exit_code", 0) if "exit_code" in returned else 0,
-                duration_ms=returned.get("duration_ms", 0) if "duration_ms" in returned else 0,
-                output=returned.get("output") if "output" in returned else None,
-                blocking_error=returned.get("blocking_error")
-                if "blocking_error" in returned
-                else None,
-                metadata=returned.get("metadata") if "metadata" in returned else None,
+                exit_code=returned.get("exit_code", 0),
+                duration_ms=returned.get("duration_ms", 0),
+                output=returned.get("output"),
+                blocking_error=returned.get("blocking_error"),
+                metadata=returned.get("metadata"),
             )
             merged.update(
                 {

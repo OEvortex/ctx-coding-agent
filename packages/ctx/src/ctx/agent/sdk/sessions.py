@@ -66,11 +66,6 @@ class InMemorySession:
     def __init__(self, session_id: str | None = None) -> None:
         self.session_id = session_id or uuid.uuid4().hex[:16]
         self._items: list[dict[str, Any]] = []
-        self._settings = SessionSettings()
-
-    @property
-    def session_settings(self) -> SessionSettings:
-        return self._settings
 
     async def get_items(self, limit: int | None = None) -> list[dict[str, Any]]:
         if limit is not None:
@@ -122,12 +117,7 @@ def _input_item_to_message(item: dict[str, Any]) -> Any:
 
     role = item.get("role")
     if role == "user":
-        content = item.get("content", "")
-        if isinstance(content, str):
-            return UserMessage(content=content)
-        # Pass through for list-of-parts content; the provider will
-        # accept it as-is.
-        return UserMessage(content=content)
+        return UserMessage(content=item.get("content", ""))
     if role == "assistant":
         content = item.get("content", [])
         if isinstance(content, str):
@@ -219,7 +209,6 @@ class JSONLSession:
             self._session = _CtxSession.in_memory()
 
         self._cached_input_items: list[dict[str, Any]] | None = None
-        self._dirty = False
 
     @property
     def session_id(self) -> str:
@@ -228,10 +217,6 @@ class JSONLSession:
     @property
     def path(self) -> Path | None:
         return self._session.session_file
-
-    @property
-    def session_settings(self) -> SessionSettings:
-        return SessionSettings()
 
     async def get_items(self, limit: int | None = None) -> list[dict[str, Any]]:
         if self._cached_input_items is None:
@@ -247,7 +232,6 @@ class JSONLSession:
         for item in items:
             self._cached_input_items.append(dict(item))
             self._session.append_message(_input_item_to_message(item))
-        self._dirty = True
         if self._session.session_file is not None:
             self._session.ensure_persisted()
 

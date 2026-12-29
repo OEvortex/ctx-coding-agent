@@ -387,9 +387,9 @@ definition has not arrived yet, so there is nothing wrong to report yet:
 ```python
 ui = genui.GenUI()
 ui.feed('root = Col([a], 0\na = Text("x")')
-ui.render(60, streaming=True)     # [] — mid-stream, nothing to admit yet
-ui.render(60, interactive=True)   # ['⚠ genui: line 1: unexpected end of statement']
-ui.errors                         # ['line 1: unexpected end of statement']
+ui.render(60, streaming=True)  # [] — mid-stream, nothing to admit yet
+ui.render(60, interactive=True)  # ['⚠ genui: line 1: unexpected end of statement']
+ui.errors  # ['line 1: unexpected end of statement']
 ```
 
 None of this raises. An unfinished answer must always paint something.
@@ -422,9 +422,9 @@ for action in ui.drain_actions():
     if action["kind"] == "fetch":
         source = action["text"]
         try:
-            ui.resolve_fetch(source, lookup(source))   # writes into the $target
+            ui.resolve_fetch(source, lookup(source))  # writes into the $target
         except Exception as exc:
-            ui.fail_fetch(source, str(exc))            # Query paints the reason
+            ui.fail_fetch(source, str(exc))  # Query paints the reason
 ```
 
 - `@Fetch(source, $target)` — source is a name the host understands; the
@@ -478,7 +478,7 @@ wizard needs no runtime support beyond `Steps` itself.
 |---|---|
 | `GenUI(source="")` | One program under construction (see below). |
 | `render(source, cols, *, streaming=False)` | Stateless one-shot paint. |
-| `parse_mouse_event(event)` | `mouse:wheelup:10:5` → `("wheelup", row, col)` 0-based, or `None`. |
+| `mouse.parse(event)` | `mouse:wheelup:10:5` → `Event`, or `None`. Handles modifier prefixes, double/triple-click chains (as their base press) and `hover`. |
 | `extract_segments(text)` | Split a markdown reply into `Segment("text" \| "genui", text, closed)` around ```` ```genui ```` fences; an unclosed final fence is still streaming. |
 | `system_prompt(*, extra_rules=None)` | Full-program prompt (the model's whole reply is one program). Also shipped as a copy-paste file: [genui-prompt.md](genui-prompt.md). |
 | `fence_prompt()` | Snippet for hosts that let the model mix prose with ```` ```genui ```` blocks. |
@@ -487,18 +487,18 @@ wizard needs no runtime support beyond `Steps` itself.
 
 ### `GenUI`
 
-Plain state, host owns the loop — the same contract as `Menu`/`Composer`:
+Plain state, host owns the loop — the same contract as `Picker`/`Composer`:
 
 ```python
 ui = genui.GenUI()
-ui.feed(chunk)                     # per streamed token chunk
-rows = ui.render(width, streaming=True)   # display-only while streaming
+ui.feed(chunk)  # per streamed token chunk
+rows = ui.render(width, streaming=True)  # display-only while streaming
 
 # stream ended:
 rows = ui.render(width, interactive=True)
-while ui.handle_key(key):          # Tab/shift+tab cycle focus
+while ui.handle_key(key):  # Tab/shift+tab cycle focus
     rows = ui.render(width, interactive=True)
-    for action in ui.drain_actions():     # "@ToAssistant" / "copy" / "open_url"
+    for action in ui.drain_actions():  # "@ToAssistant" / "copy" / "open_url"
         ...
 ```
 
@@ -509,7 +509,7 @@ while ui.handle_key(key):          # Tab/shift+tab cycle focus
 - `handle_key(key)` — one `ctx.term.keys` event; returns `True` if consumed. Arrows operate the focused widget (slider/stepper/rating step, choice selection, multiselect cursor), Tab cycles focusables, typing edits a focused `Input`/`TextArea` with a real cursor (`left`/`right`/`home`/`end`/`delete`/`ctrl+u`, `paste:<text>`), `enter` inserts a newline in a `TextArea` and cycles on an `Input`, `ctrl+z` undoes the last state change, Enter/Space activates. Unfocused keys return `False` so the host's composer keeps them.
 - `activate()` — run the focused widget's action.
 - `handle_mouse(action, row, col)` — one mouse report in the rendered
-  frame's coordinates (see `parse_mouse_event`): clicking focuses and
+  frame's coordinates (see `mouse.parse`): clicking focuses and
   applies the widget under the cell (sliders take their value from the
   column and drag while held, segmented/radio/select pick the clicked
   option, buttons/pressable/checkbox activate, inputs focus), `move`
@@ -563,7 +563,7 @@ change lands in one file and a stack trace names the stage:
 | `layout.py` | Memoized text projections (`_plain`, `_wrap_styled`, `_natural_width`) and `Col`/`Row` placement (`_col_rows`, `_row_rows`, `_zip_row`). |
 | `charts.py` | `Table` and `Chart` (bar/column, line/area spark, scatter, pie/donut). |
 | `renderer.py` | `_Renderer.component`: the component catalog dispatch; turns an evaluated tree into styled rows and registers widgets with `_Ctx`. |
-| `runtime.py` | `GenUI` (streaming, render cache, keys, mouse, actions), `parse_mouse_event`, `render`. |
+| `runtime.py` | `GenUI` (streaming, render cache, keys, mouse, actions), `render`. |
 | `segments.py` | `Segment`, `extract_segments` (fenced ```` ```genui ```` blocks in a reply). |
 | `prompt.py` | `_SIGNATURES` and the prompts generated from it (`system_prompt`, `fence_prompt`). |
 | `params.py` | Argument names for named-argument calls, resolved into positional slots before evaluation. |
@@ -609,7 +609,7 @@ three pieces:
 3. **Keys/mouse**: pick a focus gesture that does not steal the composer
    (e.g. a toggle key onto the latest finished interactive answer);
    while focused, route keys to `handle_key` and mouse reports (via
-   `parse_mouse_event`) to `handle_mouse` first, let unconsumed input
+   `mouse.parse`) to `handle_mouse` first, let unconsumed input
    fall through to the composer, and turn drained actions into effects:
    `@ToAssistant` submits the next turn, `@CopyToClipboard` notices,
    `@OpenUrl` opens the browser. Starting a new run should exit focus.

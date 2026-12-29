@@ -86,10 +86,6 @@ class BackgroundTaskRecord:
     asyncio_task: asyncio.Task | None = field(default=None, repr=False, compare=False)
     result_future: asyncio.Future | None = field(default=None, repr=False, compare=False)
 
-    def short_id(self) -> str:
-        """Return an 8-char prefix suitable for UI display."""
-        return self.task_id[:8]
-
 
 class BackgroundTaskManager:
     """Owns the lifecycle of every background sub-agent."""
@@ -100,33 +96,6 @@ class BackgroundTaskManager:
         self._lock = asyncio.Lock()
         self._rehydrated = False
         self._closed = False
-        self._completion_listeners: list[Callable[[BackgroundTaskRecord], None]] = []
-
-    def add_completion_listener(
-        self, listener: Callable[[BackgroundTaskRecord], None]
-    ) -> Callable[[], None]:
-        """Call ``listener(record)`` when a task settles. Returns an unsubscribe.
-
-        ``drain_completed`` only reaches the parent loop *between* turns, so a
-        sub-agent that finished after the parent went idle had no way to say so:
-        its result sat in the record until the user typed something, which is
-        exactly the "it worked but never told me" case. This is that signal.
-        Listeners must not block the event loop.
-        """
-        self._completion_listeners.append(listener)
-
-        def _unsubscribe() -> None:
-            with contextlib.suppress(ValueError):
-                self._completion_listeners.remove(listener)
-
-        return _unsubscribe
-
-    def _notify_settled(self, record: BackgroundTaskRecord) -> None:
-        for listener in list(self._completion_listeners):
-            try:
-                listener(record)
-            except Exception:
-                log.exception("Background completion listener failed for %s", record.task_id)
 
     async def close(self) -> None:
         """Cancel any still-running tasks; flush their final state."""
@@ -142,7 +111,7 @@ class BackgroundTaskManager:
                 record.completed_at = _now()
             if record.error is None:
                 record.error = "Cancelled: parent runtime closed."
-            await self._persist_record(record)
+            self._persist_record(record)
 
     async def register(
         self,
@@ -170,7 +139,7 @@ class BackgroundTaskManager:
                 result_future=asyncio.get_event_loop().create_future(),
             )
             self._records[task_id] = record
-            await self._persist_record(record)
+            self._persist_record(record)
 
         wrapper = self._wrap(record, run_coro_factory)
         record.asyncio_task = asyncio.create_task(wrapper(), name=f"ctx-bg-{task_id}")
@@ -205,10 +174,9 @@ class BackgroundTaskManager:
                 record.error = f"{type(exc).__name__}: {exc}"
             finally:
                 record.completed_at = _now()
-                await self._persist_record(record)
+                self._persist_record(record)
                 if record.result_future is not None and not record.result_future.done():
                     record.result_future.set_result(record)
-                self._notify_settled(record)
 
         return runner
 
@@ -295,10 +263,9 @@ class BackgroundTaskManager:
             record.completed_at = _now()
             if record.error is None:
                 record.error = "Cancelled by user."
-            await self._persist_record(record)
+            self._persist_record(record)
             if record.result_future is not None and not record.result_future.done():
                 record.result_future.set_result(record)
-            self._notify_settled(record)
         return True
 
     def drain_completed(self) -> list[BackgroundTaskRecord]:
@@ -315,15 +282,12 @@ class BackgroundTaskManager:
         if out:
             for record in out:
                 try:
-                    self._persist_record_sync(record)
+                    self._persist_record(record)
                 except Exception:
                     log.exception("Failed to persist notified flag for %s", record.task_id)
         return out
 
-    async def _persist_record(self, record: BackgroundTaskRecord) -> None:
-        self._persist_record_sync(record)
-
-    def _persist_record_sync(self, record: BackgroundTaskRecord) -> None:
+    def _persist_record(self, record: BackgroundTaskRecord) -> None:
         payload = {
             "task_id": record.task_id,
             "description": record.description,

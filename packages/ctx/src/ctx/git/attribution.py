@@ -97,7 +97,7 @@ def default_trailer() -> str:
         if cfg is not None and cfg.commit_as_bot:
             name, email, _bot_id = committer_identity(cfg)
             return f"Co-Authored-By: {name} <{email}>"
-    except Exception:  # noqa: BLE001 - attribution must never fail the caller
+    except Exception:
         logger.debug("GitHub App identity unavailable for the trailer", exc_info=True)
     return DEFAULT_TRAILER
 

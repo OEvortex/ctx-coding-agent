@@ -29,6 +29,7 @@ OUT_SHARE = 45
 
 RULE = "─"
 _NAMES = re.compile(r"(\d+) names?\b")
+_REASON = re.compile(r"\s*(✋|✗|KeyboardInterrupt)")
 
 
 @dataclass(slots=True)
@@ -62,12 +63,75 @@ def split(trace: tuple[tuple[str, str], ...] | list[tuple[str, str]]) -> TraceVi
 
 def names_in(trace: tuple[tuple[str, str], ...] | list[tuple[str, str]]) -> int:
     """How many names the namespace held, as the run's last line reports it."""
-    for kind, text in reversed(list(trace)):
+    for kind, text in reversed(trace):
         if kind == "status":
             found = _NAMES.search(text)
             if found:
                 return int(found.group(1))
     return 0
+
+
+class _Derived:
+    """The parts of one trace the renderer reuses between frames.
+
+    A run's trace grows line by line and is redrawn every frame; re-sorting
+    and re-spacing the whole history per frame made a large run quadratic.
+    The cache keeps the parsed view and the spaced events, extending them in
+    place when the same list has grown, so a frame costs the window it shows.
+    """
+
+    __slots__ = ("length", "source", "spaced", "statuses", "view")
+
+    def __init__(self, source: tuple | list) -> None:
+        self.source = source
+        self.length = 0
+        self.view = TraceView()
+        self.spaced: list[tuple[str, str]] = []
+        self.statuses: list[str] = []
+
+    def extend(self, trace: tuple | list) -> None:
+        start = self.length
+        for kind, text in trace[start:]:
+            if kind == "meta":
+                self.view.cell, self.view.label = _meta(text)
+            elif kind == "code":
+                self.view.code.append(text)
+            elif kind == "result":
+                self.view.result.append(text)
+            elif kind == "status":
+                self.view.status = text
+                self.statuses.append(text)
+            else:
+                self.view.events.append((kind, text))
+                if kind == "call" and self.spaced and self.spaced[-1][0] not in ("call", "ret"):
+                    self.spaced.append(("blank", ""))
+                self.spaced.append((kind, text))
+        self.length = len(trace)
+
+    def names(self) -> int:
+        for text in reversed(self.statuses):
+            found = _NAMES.search(text)
+            if found:
+                return int(found.group(1))
+        return 0
+
+
+_DERIVED: dict[int, _Derived] = {}
+
+
+def _derived(trace: tuple[tuple[str, str], ...] | list[tuple[str, str]]) -> _Derived:
+    key = id(trace)
+    entry = _DERIVED.get(key)
+    if entry is not None and entry.source is trace and len(trace) >= entry.length:
+        if len(trace) != entry.length:
+            entry.extend(trace)
+        return entry
+    entry = _Derived(trace)
+    entry.extend(trace)
+    if len(_DERIVED) >= 4:
+        del _DERIVED[next(iter(_DERIVED))]
+    _DERIVED[key] = entry
+    return entry
 
 
 def _meta(text: str) -> tuple[str, str]:
@@ -93,9 +157,10 @@ def render(
     """Draw one trace into exactly ``height`` rows of at most ``width`` cells."""
     if width < 12 or height < 3:
         return [ansi.clip(" " * width, width) for _ in range(max(0, height))]
-    view = split(trace)
+    cached = _derived(trace)
+    view = cached.view
     rows: list[str] = [_head(view, status, elapsed, names, width)]
-    body = _body(view, width, height - 1, status, follow, scroll)
+    body = _body(view, cached.spaced, width, height - 1, status, follow, scroll)
     rows.extend(body)
     while len(rows) < height:
         rows.append(" " * width)
@@ -135,7 +200,13 @@ def _face(status: str) -> tuple[str, str]:
 
 
 def _body(
-    view: TraceView, width: int, height: int, status: str, follow: bool, scroll: int
+    view: TraceView,
+    spaced: list[tuple[str, str]],
+    width: int,
+    height: int,
+    status: str,
+    follow: bool,
+    scroll: int,
 ) -> list[str]:
     """Program band, then events, then the pinned result — in the room that is left."""
     if height <= 0:
@@ -151,7 +222,7 @@ def _body(
         pinned = _result_block(view.result, width, min(wanted, max(3, height * 40 // 100)))
         room -= len(pinned)
     # The head already says done/failed and the clock; the foot is for the *reason*.
-    reason = bool(re.match(r"\s*(✋|✗|KeyboardInterrupt)", view.status or ""))
+    reason = bool(_REASON.match(view.status or ""))
     status_row = _status_row(view.status, width) if reason and status != "running" else ""
     if status_row:
         room -= 1
@@ -166,7 +237,7 @@ def _body(
     rows: list[str] = []
     if code_room:
         rows.extend(_code_band(view.code, width, code_room))
-    rows.extend(_events(view.events, width, events_room, follow, scroll, status))
+    rows.extend(_events(spaced if view.events else [], width, events_room, follow, scroll, status))
     rows.extend(pinned)
     if status_row:
         rows.append(status_row)
@@ -203,7 +274,7 @@ def _code_band(code: list[str], width: int, height: int) -> list[str]:
 
 
 def _events(
-    events: list[tuple[str, str]],
+    spaced: list[tuple[str, str]],
     width: int,
     height: int,
     follow: bool,
@@ -211,18 +282,12 @@ def _events(
     status: str = "running",
 ) -> list[str]:
     """Output and tool traffic, tailing while the run is live."""
-    if height <= 0 or not events:
+    if height <= 0 or not spaced:
         return []
     t = _theme.current()
-    # A call starts a group, so it gets air above it: the frame reads as passes over the
-    # run rather than one grey wall of lines.
-    spaced: list[tuple[str, str]] = []
-    for kind, text in events:
-        if kind == "call" and spaced and spaced[-1][0] not in ("call", "ret"):
-            spaced.append(("blank", ""))
-        spaced.append((kind, text))
-    # Window the events first: a live run shows its newest, a finished one reads from its
-    # first event, and a scroll pins the window where the reader left it.
+    # The events arrive with a call's leading air already inserted by the
+    # cache. Window them first: a live run shows its newest, a finished one
+    # reads from its first event, and a scroll pins the window.
     window = spaced
     marker = ""
     if len(window) > height:
@@ -251,10 +316,10 @@ def _events(
 def _event_line(kind: str, text: str, width: int) -> str:
     t = _theme.current()
     if kind == "out":
-        body = ansi.clip_ellipsis(text, max(1, width - 5))
+        body = ansi.ellipsis(text, max(1, width - 5))
         return f"   {t.dim_style}│{ansi.RESET} {t.statusline_style}{body}{ansi.RESET}"
     if kind == "call":
-        return f"   {t.tool_stderr_style}{ansi.clip_ellipsis(text, max(1, width - 3))}{ansi.RESET}"
+        return f"   {t.tool_stderr_style}{ansi.ellipsis(text, max(1, width - 3))}{ansi.RESET}"
     if kind == "ret":
         # `← read · 104 chars · 250 ms`: the cost right-aligned, so a column of calls can
         # be scanned for the expensive one.
@@ -267,7 +332,7 @@ def _event_line(kind: str, text: str, width: int) -> str:
         if gap < 1:
             return ansi.clip(f"   {text}", width)
         return left + " " * gap + right + " "
-    return f"   {ansi.clip_ellipsis(text, max(1, width - 3))}"
+    return f"   {ansi.ellipsis(text, max(1, width - 3))}"
 
 
 def _result_block(result: list[str], width: int, room: int) -> list[str]:
@@ -285,7 +350,7 @@ def _result_block(result: list[str], width: int, room: int) -> list[str]:
         if line.startswith("… "):
             rows.append(f"   {t.dim_style}{line}{ansi.RESET}")
             continue
-        text = ansi.clip_ellipsis(line, max(1, width - 3))
+        text = ansi.ellipsis(line, max(1, width - 3))
         rows.append(f"{t.swarm.accent}▌{ansi.RESET} {t.statusline_style}{text}{ansi.RESET}")
     return rows
 
@@ -293,7 +358,7 @@ def _result_block(result: list[str], width: int, room: int) -> list[str]:
 def _status_row(status: str, width: int) -> str:
     t = _theme.current()
     style = t.dim_style if status.startswith("✓") else t.red_style
-    return f"{style}{ansi.clip_ellipsis(status, width)}{ansi.RESET}"
+    return f"{style}{ansi.ellipsis(status, width)}{ansi.RESET}"
 
 
 __all__ = ["TraceView", "names_in", "render", "split"]

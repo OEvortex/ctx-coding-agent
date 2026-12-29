@@ -6,7 +6,11 @@ from typing import Any
 import aiohttp
 
 from ctx.ai.base import BaseProvider, LLMStream, ProviderConfig, resolve_api_key
-from ctx.ai.providers.sanitize import convert_user_message, sanitize_surrogates
+from ctx.ai.providers.sanitize import (
+    convert_tool_result,
+    convert_user_message,
+    sanitize_surrogates,
+)
 from ctx.ai.sdk._sse import StreamTruncatedError
 from ctx.ai.sdk.anthropic import AnthropicSDK
 from ctx.ai.sdk.base import GenerationConfig
@@ -15,7 +19,6 @@ from ctx.ai.thinking import ANTHROPIC_MESSAGES
 from ctx.protocol.errors import format_error
 from ctx.protocol.types import (
     AssistantMessage,
-    ImageContent,
     Message,
     StopReason,
     StreamDone,
@@ -69,15 +72,12 @@ class AnthropicSDKProvider(BaseProvider):
         result: list[SDKMessage] = []
         for msg in messages:
             if isinstance(msg, UserMessage):
-                result.append(self._convert_user_message(msg))
+                result.append(convert_user_message(msg))
             elif isinstance(msg, AssistantMessage):
                 result.append(self._convert_assistant_message(msg))
             elif isinstance(msg, ToolResultMessage):
-                result.append(self._convert_tool_result(msg))
+                result.append(convert_tool_result(msg, include_error=True))
         return result
-
-    def _convert_user_message(self, msg: UserMessage) -> SDKMessage:
-        return convert_user_message(msg)
 
     def _convert_assistant_message(self, msg: AssistantMessage) -> SDKMessage:
         content_parts: list[str] = []
@@ -115,23 +115,6 @@ class AnthropicSDKProvider(BaseProvider):
             role="assistant",
             content="".join(content_parts) if content_parts else "",
             metadata=metadata or None,
-        )
-
-    def _convert_tool_result(self, msg: ToolResultMessage) -> SDKMessage:
-        text_parts = [item.text for item in msg.content if isinstance(item, TextContent)]
-        has_images = any(isinstance(item, ImageContent) for item in msg.content)
-
-        if text_parts:
-            content = "\n".join(text_parts)
-        elif has_images:
-            content = "(see attached image)"
-        else:
-            content = "(no output)"
-
-        return SDKMessage(
-            role="tool",
-            content=content,
-            metadata={"tool_call_id": msg.tool_call_id, "is_error": msg.is_error},
         )
 
     def _convert_tools(self, tools: list[ToolDefinition]) -> list[dict[str, Any]]:

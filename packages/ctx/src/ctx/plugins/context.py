@@ -28,6 +28,7 @@ STANDARD_KEYS: frozenset[str] = frozenset(
         "commands",
         "compaction",
         "llm",
+        "models",
         "permissions",
         "prompts",
         "sandbox",
@@ -208,6 +209,10 @@ class Context:
         return self.require("llm")
 
     @property
+    def models(self) -> Any:
+        return self.require("models")
+
+    @property
     def sessions(self) -> Any:
         return self.require("sessions")
 
@@ -249,11 +254,7 @@ class Context:
         return self.require("telemetry")
 
 
-class _Missing:
-    __slots__ = ()
-
-
-_MISSING = _Missing()
+_MISSING = object()
 
 
 __all__ = ["STANDARD_KEYS", "Context"]

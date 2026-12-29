@@ -1,4 +1,24 @@
 import subprocess
+from pathlib import Path
+
+
+def find_git_root(start: Path, boundary: Path | None = None) -> Path | None:
+    """Walk up from ``start`` to the enclosing git root, if any.
+
+    When ``boundary`` is given, the walk stops before leaving it.
+    """
+    if boundary is not None:
+        boundary = boundary.resolve()
+    current = start.resolve()
+    while True:
+        if (current / ".git").is_dir():
+            return current
+        parent = current.parent
+        if parent == current:
+            return None
+        if boundary is not None and not parent.is_relative_to(boundary):
+            return None
+        current = parent
 
 
 def _run_git_command(cwd: str, args: list[str], timeout: int = 5) -> str:

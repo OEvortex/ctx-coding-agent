@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 
+from ctx.term.utility import Escape
+
 _ASCII_REPL = {
     # greek
     "α": "alpha",
@@ -1371,9 +1373,9 @@ ARROW_CHARS: frozenset[str] = frozenset(
 )
 # ANSI SGR styles: KaTeX renders Greek/math variables italic, operators bold.
 # Consumers (ascii/convert/display) may apply these when styling is enabled.
-ANSI_ITALIC = "\x1b[3m"
-ANSI_BOLD = "\x1b[1m"
-ANSI_RESET = "\x1b[0m"
+ANSI_ITALIC = Escape.ITALIC
+ANSI_BOLD = Escape.BOLD
+ANSI_RESET = Escape.RESET
 SYMBOL_STYLE: dict[str, str] = {}
 for _c in GREEK_CHARS:
     SYMBOL_STYLE[_c] = ANSI_ITALIC

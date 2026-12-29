@@ -9,13 +9,12 @@ callable works in the SDK, in ``Agent(tools=[...])``, and in plugin rows.
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ctx.agent.tools.base import BaseTool
+from ctx.agent.tools.base import BaseTool, run_with_cancellation
 from ctx.agent.tools.schema import json_schema_to_pydantic, normalize_object_schema
 from ctx.protocol.types import ToolResult
 
@@ -71,25 +70,9 @@ class SchemaTool(BaseTool):
         ctx = {"cancel_event": cancel_event, "cwd": Path.cwd().as_posix()}
         result = self._execute(args, ctx)
         if inspect.isawaitable(result):
-            if cancel_event is not None:
-                # Race the call against cancellation, so an interrupted tool
-                # reports that rather than vanishing.
-                task = asyncio.ensure_future(result)
-                cancel_task = asyncio.ensure_future(cancel_event.wait())
-                try:
-                    done, _ = await asyncio.wait(
-                        {task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
-                    )
-                    if task in done:
-                        result = task.result()
-                    else:
-                        task.cancel()
-                        return ToolResult(success=False, result="Tool execution was interrupted.")
-                finally:
-                    if not cancel_task.done():
-                        cancel_task.cancel()
-            else:
-                result = await result
+            completed, result = await run_with_cancellation(result, cancel_event)
+            if not completed:
+                return ToolResult(success=False, result="Tool execution was interrupted.")
 
         if result is None:
             return ToolResult(success=True, result="(no output)")
@@ -104,9 +87,6 @@ class SchemaTool(BaseTool):
             params.model_dump(exclude_none=True) if hasattr(params, "model_dump") else dict(params)
         )
         return " / ".join(f"{k}={v}" for k, v in data.items())
-
-    def format_preview(self, params: Any) -> str | None:
-        return None
 
 
 class OwnedTool(SchemaTool):

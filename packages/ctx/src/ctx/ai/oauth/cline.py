@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ctx.ai.oauth._fetch import model
 from ctx.core.paths import get_config_dir
 
 logger = logging.getLogger(__name__)
@@ -100,7 +101,7 @@ def _expires_at_to_ms(value: Any) -> int:
 
             dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
             return int(dt.timestamp() * 1000)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("ISO8601 timestamp parse failed", exc_info=True)
     return 0
 
@@ -531,7 +532,7 @@ def get_cline_free_model_ids(*, allow_fetch: bool = True) -> set[str]:
             ids = fetch_cline_free_model_ids_sync()
             if ids:
                 return ids
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("cline free-id sync fetch failed", exc_info=True)
     # last resort: read stale cache even if expired
     p = _cline_free_cache_path()
@@ -539,6 +540,21 @@ def get_cline_free_model_ids(*, allow_fetch: bool = True) -> set[str]:
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
             return set(data.get("free_ids", []))
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("cline free cache read failed", exc_info=True)
     return set()
+
+
+# ---------------------------------------------------------------------------
+# Model fetch
+# ---------------------------------------------------------------------------
+
+
+def cline_auth_headers() -> dict[str, str] | None:
+    token = get_valid_cline_token_sync()
+    if not token:
+        return None
+    return {"Authorization": f"Bearer {token}"}
+
+
+MODEL_FETCH_SPEC = model(slug="cline", auth=cline_auth_headers)

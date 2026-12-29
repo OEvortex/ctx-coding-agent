@@ -208,8 +208,13 @@ async def run_headless(
         if perms is not None and getattr(perms, "mode", "auto") != "auto":
             perms.mode = "auto"
             print("note: headless run uses auto permission mode", file=sys.stderr)
-    except Exception:  # noqa: BLE001
+    except Exception:
         logging.getLogger(__name__).debug("permission mode override failed", exc_info=True)
+
+    if (initial_provider or "").lower() == "agentastic":
+        from ctx.ai.oauth.agentastic import prewarm_agentastic_credentials
+
+        await prewarm_agentastic_credentials()
 
     init = runtime.initialize()
     if init.provider_error:

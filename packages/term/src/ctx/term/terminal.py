@@ -16,7 +16,6 @@ import atexit
 import contextlib
 import errno
 import os
-import re
 import select
 import shutil
 import signal
@@ -24,7 +23,9 @@ import sys
 import time
 import unicodedata
 from collections.abc import Sequence
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
+
+from ctx.term.utility import CELL_SIZE_RE, CPR_RE, Escape
 
 try:
     import termios
@@ -33,61 +34,52 @@ except ImportError:  # non-POSIX (e.g. Windows): the TUI cannot run
     termios = None  # type: ignore[assignment]
     tty = None  # type: ignore[assignment]
 
-#: Button events (clicks and the wheel) plus SGR coordinates. On by default:
-#: reporting the pointer is what lets the wheel scroll the transcript, and
-#: shift+drag remains the terminal's own drag-select escape hatch.
-_MOUSE_ON = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
-_MOUSE_OFF = "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
+#: Button events (clicks and the wheel) plus drag, any-motion (hover) and SGR
+#: coordinates. On by default: reporting the pointer is what lets the wheel
+#: scroll the transcript, and shift+drag remains the terminal's own
+#: drag-select escape hatch. ``1002`` is kept as the drag fallback for
+#: terminals that ignore the newer modes; unknown private modes are ignored.
+#: SGR pixel coordinates are opt-in and need the cell pixel size to convert back.
 
 #: Autowrap off for the session: every frame writes rows padded to the full
 #: width, and on a terminal with wrapping still on, the last cell of such a row
 #: leaves the cursor in the pending-wrap state. A GPU-rendered terminal that
 #: resolves that state by scrolling turns a repaint into a scroll.
-_NO_WRAP_OFF = "\x1b[?7l"
-_NO_WRAP_ON = "\x1b[?7h"
 
 #: The individual pieces the enter/exit sequences are built from, so a host
 #: can ask for any subset (see the ``Terminal`` options).
-_SCREEN_ON = "\x1b[?1049h"
-_SCREEN_OFF = "\x1b[?1049l"
-_CURSOR_HIDE = "\x1b[?25l"
-_CURSOR_SHOW = "\x1b[?25h"
-_PASTE_ON = "\x1b[?2004h"
-_PASTE_OFF = "\x1b[?2004l"
 #: Focus reports: ``ESC [ I`` in, ``ESC [ O`` out. Emitted only on request;
 #: decoding them stays in ``keys.py``.
-_FOCUS_ON = "\x1b[?1004h"
-_FOCUS_OFF = "\x1b[?1004l"
 
 #: Kitty keyboard protocol: push the enhancement flags on enter, pop them on
 #: exit. The flags are disambiguate (1), report event types (2), report
 #: alternate keys (4), report all keys (8), report associated text (16); a
 #: terminal ignores bits it does not implement.
 _KEYBOARD_FLAGS = 1 | 2 | 4 | 8 | 16
-_KEYBOARD_PUSH = "\x1b[>{}u"
-_KEYBOARD_POP = "\x1b[<u"
 #: ``TERM`` substrings and ``TERM_PROGRAM`` values that implement the protocol.
 _KEYBOARD_TERMS = ("kitty", "wezterm", "foot", "ghostty", "alacritty", "contour", "rio")
 _KEYBOARD_PROGRAMS = frozenset({"kitty", "wezterm", "ghostty", "iterm.app", "rio", "warp"})
 
 #: The default (full-screen, mouse-reporting) lifecycle, byte for byte.
-_ALTERNATE_SCREEN_ON = _SCREEN_ON + _CURSOR_HIDE + _PASTE_ON + _MOUSE_ON + _NO_WRAP_OFF
-_ALTERNATE_SCREEN_OFF = _MOUSE_OFF + _PASTE_OFF + _CURSOR_SHOW + _NO_WRAP_ON + _SCREEN_OFF
+_ALTERNATE_SCREEN_ON = (
+    Escape.ALT_SCREEN_ON + Escape.CURSOR_HIDE + Escape.PASTE_ON + Escape.MOUSE_ON + Escape.WRAP_OFF
+)
+_ALTERNATE_SCREEN_OFF = (
+    Escape.MOUSE_OFF
+    + Escape.PASTE_OFF
+    + Escape.CURSOR_SHOW
+    + Escape.WRAP_ON
+    + Escape.ALT_SCREEN_OFF
+)
 
 #: Window/tab title (OSC 0). An empty title is the documented "back to the
 #: default", which is what exit writes.
-_TITLE_SET = "\x1b]0;{}\x07"
-_TITLE_CLEAR = "\x1b]0;\x07"
 #: Taskbar/tab progress (OSC 9;4, the ConEmu extension Windows Terminal, VTE,
 #: kitty and WezTerm adopted). State 1 is a normal determinate bar, state 0
 #: hides it again.
-_OSC_PROGRESS_SET = "\x1b]9;4;1;{}\x07"
-_OSC_PROGRESS_CLEAR = "\x1b]9;4;0\x07"
 #: Desktop notification: OSC 9 takes one line (iTerm2, kitty, WezTerm,
 #: Windows Terminal, ConEmu); OSC 777 takes ``notify;<title>;<body>``
 #: (rxvt-unicode, foot).
-_NOTIFY_OSC9 = "\x1b]9;{}\x07"
-_NOTIFY_OSC777 = "\x1b]777;notify;{};{}\x07"
 
 #: Terminals that do not interpret OSC 0 as a window title: they would print
 #: or ignore the bytes, so :meth:`Terminal.set_title` stays silent there.
@@ -102,19 +94,59 @@ _NOTIFY_OSC777_TERMS = ("rxvt", "foot")
 #: ``VTE_VERSION`` is ``major*1000 + minor*10 + patch`` (0.68.0 = 6800):
 #: VTE gained OSC 9;4 progress in 0.68.
 _VTE_PROGRESS_VERSION = 6800
+#: Kitty pointer-shape protocol (OSC 22). Best effort: terminals that do not
+#: implement it ignore the sequence, and terminals that do get a real pointer.
+_POINTER_TERMS = ("kitty", "wezterm", "ghostty", "foot", "contour")
+_POINTER_PROGRAMS = frozenset({"kitty", "wezterm", "ghostty"})
+_POINTER_SHAPES = frozenset(
+    {
+        "default",
+        "text",
+        "pointer",
+        "crosshair",
+        "cell",
+        "wait",
+        "progress",
+        "help",
+        "all-scroll",
+        "no-drop",
+        "not-allowed",
+        "grab",
+        "grabbing",
+        "zoom-in",
+        "zoom-out",
+        "resize-n",
+        "resize-ne",
+        "resize-e",
+        "resize-se",
+        "resize-s",
+        "resize-sw",
+        "resize-w",
+        "resize-nw",
+        "resize-ns",
+        "resize-ew",
+        "resize-nesw",
+        "resize-nwse",
+        "context-menu",
+        "copy",
+        "alias",
+        "move",
+        "vertical-text",
+    }
+)
+#: Cell pixel size Query: ``CSI 16 t``; the reply is ``CSI 6 ; h ; w t``.
 #: Unicode categories dropped from a label before it goes into an escape:
 #: controls (a BEL would end the OSC early), surrogates, line/paragraph breaks.
 _CONTROL_CATEGORIES = frozenset({"Cc", "Cs", "Zl", "Zp"})
 
 #: Device Status Report: the terminal answers with its cursor position.
-_CPR_QUERY = "\x1b[6n"
 #: ``ESC [ row ; col R`` (DECXCPR may repeat the ``?`` prefix).
-_CPR_RE = re.compile(rb"\x1b\[\??(\d+);(\d+)R")
 #: The glyph the probe measures. Ambiguous-width is exactly what makes it 1 or 2.
 _PROBE_GLYPH = "\u2502"
 
 _ACTIVE_TERMINALS: set[Terminal] = set()
 _SIGNALS_HOOKED = False
+_ATEXIT_REGISTERED = False
 _OLD_SIGNAL_HANDLERS: dict[int, Any] = {}
 
 # -- Windows console (Win32) ---------------------------------------------------
@@ -128,7 +160,9 @@ _WIN_ENABLE_PROCESSED_INPUT = 0x0001
 _WIN_ENABLE_LINE_INPUT = 0x0002
 _WIN_ENABLE_ECHO_INPUT = 0x0004
 _WIN_ENABLE_WINDOW_INPUT = 0x0008
+_WIN_ENABLE_INSERT_MODE = 0x0020
 _WIN_ENABLE_QUICK_EDIT_MODE = 0x0040
+_WIN_ENABLE_EXTENDED_FLAGS = 0x0080
 _WIN_ENABLE_VIRTUAL_TERMINAL_INPUT = 0x0200
 
 _WIN_ENABLE_WRAP_AT_EOL_OUTPUT = 0x0002
@@ -149,9 +183,17 @@ def _win_in_mode(mode: int) -> int:
         _WIN_ENABLE_PROCESSED_INPUT
         | _WIN_ENABLE_LINE_INPUT
         | _WIN_ENABLE_ECHO_INPUT
+        | _WIN_ENABLE_INSERT_MODE
         | _WIN_ENABLE_QUICK_EDIT_MODE
     )
-    return (mode & ~cooked) | _WIN_ENABLE_VIRTUAL_TERMINAL_INPUT | _WIN_ENABLE_WINDOW_INPUT
+    # ENABLE_EXTENDED_FLAGS is what makes clearing QUICK_EDIT/INSERT take
+    # effect; without it a click on the console can still pause input.
+    return (
+        (mode & ~cooked)
+        | _WIN_ENABLE_EXTENDED_FLAGS
+        | _WIN_ENABLE_VIRTUAL_TERMINAL_INPUT
+        | _WIN_ENABLE_WINDOW_INPUT
+    )
 
 
 def _win_out_mode(mode: int) -> int:
@@ -374,12 +416,16 @@ class _WindowsConsole:
 
 def _close_terminals() -> None:
     for term in list(_ACTIVE_TERMINALS):
-        term.exit()
+        with contextlib.suppress(Exception):
+            term.exit()
 
 
 def _handle_signal(sig: int, frame: Any) -> None:
     _close_terminals()
     old_handler = _OLD_SIGNAL_HANDLERS.get(sig)
+    if old_handler == signal.SIG_IGN:
+        # The host asked to ignore this signal; keep honouring that.
+        return
     if callable(old_handler):
         old_handler(sig, frame)
     else:
@@ -408,6 +454,8 @@ def _stdin_is_tty(stdin: Any, fd: int) -> bool:
 
 def _stdout_is_tty(out: Any) -> bool:
     """Whether the probe queries can reach a screen, not a redirected file."""
+    if out is None:
+        return False
     try:
         return bool(os.isatty(out.fileno()))
     except (AttributeError, OSError, ValueError):
@@ -441,7 +489,7 @@ def _notify_sequence(text: str, title: str) -> str | None:
     term = _term_name()
     program = _term_program()
     if any(part in term for part in _NOTIFY_OSC777_TERMS):
-        return _NOTIFY_OSC777.format(title, text)
+        return Escape.NOTIFY_OSC777.format(title, text)
     if (
         any(part in term for part in _NOTIFY_OSC9_TERMS)
         or program in _NOTIFY_OSC9_PROGRAMS
@@ -449,7 +497,7 @@ def _notify_sequence(text: str, title: str) -> str | None:
         or os.environ.get("WT_SESSION")
         or os.environ.get("ConEmuANSI") == "ON"  # noqa: SIM112 - the variable is spelled this way
     ):
-        return _NOTIFY_OSC9.format(text)
+        return Escape.NOTIFY_OSC9.format(text)
     return None
 
 
@@ -466,6 +514,23 @@ def _progress_supported() -> bool:
         return True
     vte = os.environ.get("VTE_VERSION", "").strip()
     return vte.isdigit() and int(vte) >= _VTE_PROGRESS_VERSION
+
+
+def pointer_shapes_supported() -> bool:
+    """Whether this terminal understands Kitty pointer shapes (OSC 22).
+
+    ``VX_POINTER_SHAPES=1``/``0`` overrides the environment guess either way.
+    """
+    override = os.environ.get("VX_POINTER_SHAPES", "").strip().lower()
+    if override in ("1", "true", "on", "yes"):
+        return True
+    if override in ("0", "false", "off", "no"):
+        return False
+    if _term_is_dumb():
+        return False
+    if any(part in _term_name() for part in _POINTER_TERMS):
+        return True
+    return _term_program() in _POINTER_PROGRAMS or bool(os.environ.get("KITTY_WINDOW_ID"))
 
 
 def keyboard_protocol_supported() -> bool:
@@ -494,19 +559,33 @@ def keyboard_protocol_supported() -> bool:
 
 
 def _hook_signals() -> None:
-    global _SIGNALS_HOOKED
+    global _ATEXIT_REGISTERED, _SIGNALS_HOOKED
+    if not _ATEXIT_REGISTERED:
+        atexit.register(_close_terminals)
+        _ATEXIT_REGISTERED = True
     if _SIGNALS_HOOKED:
         return
-    _SIGNALS_HOOKED = True
-    atexit.register(_close_terminals)
     # SIGHUP/SIGBREAK do not exist on every platform (Windows has no SIGHUP);
     # hook whichever this platform offers.
-    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
+    hooked = False
+    for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
         sig = getattr(signal, name, None)
         if sig is None:
             continue
         with contextlib.suppress(ValueError, OSError):
             _OLD_SIGNAL_HANDLERS[sig] = signal.signal(sig, _handle_signal)
+            hooked = True
+    # signal.signal() raises in a non-main thread; leave the flag clear so a
+    # later enter() on the main thread still hooks the handlers.
+    if hooked:
+        _SIGNALS_HOOKED = True
+
+
+class TerminalSize(NamedTuple):
+    """Terminal dimensions in rows/columns order."""
+
+    rows: int
+    cols: int
 
 
 class TerminalError(RuntimeError):
@@ -526,6 +605,10 @@ class Terminal:
     * ``mouse`` (default ``True``) turns on button/drag/wheel reporting and
       restores it on exit. Turn it off to keep the terminal's native
       drag-select; reports are then neither requested nor expected.
+    * ``mouse_pixels`` (default ``False``) asks for SGR pixel coordinates
+      when the terminal answers a cell-pixel-size query; the decoder converts
+      them back to cell coordinates. Falls back to cell reporting when the
+      terminal does not answer.
     * ``focus_events`` (default ``False``) asks the terminal for focus in/out
       reports. Decoding them is the host's job (``ESC [ I`` / ``ESC [ O``).
     * ``keyboard_protocol`` (default ``False``) turns on the kitty keyboard
@@ -546,6 +629,7 @@ class Terminal:
         *,
         alternate_screen: bool = True,
         mouse: bool = True,
+        mouse_pixels: bool = False,
         focus_events: bool = False,
         keyboard_protocol: bool = False,
     ) -> None:
@@ -557,6 +641,7 @@ class Terminal:
             self._fd = -1
         self.alternate_screen = alternate_screen
         self.mouse = mouse
+        self.mouse_pixels = mouse_pixels
         self.focus_events = focus_events
         self.keyboard_protocol = keyboard_protocol
         #: Whether the flags are pushed right now (the protocol was requested
@@ -573,6 +658,11 @@ class Terminal:
         #: Whether a title/progress was set, so exit can clear what it set.
         self._title_set = False
         self._progress_set = False
+        #: The pointer shape currently requested, so exit can restore default.
+        self._pointer_set: str | None = None
+        self._pixel_mouse_active = False
+        #: A write hit a dead tty/pipe: stop writing and release the stream on exit.
+        self._stdout_broken = False
 
     def _is_windows(self) -> bool:
         return _on_windows()
@@ -610,6 +700,11 @@ class Terminal:
             raise TerminalError(
                 "stdin is not a terminal; use -p/--prompt for piped or redirected input"
             )
+        # Raw mode delivers UTF-8 bytes and the frame is UTF-8; an ASCII/C
+        # locale or cp1252 console would otherwise fail to encode it and drop
+        # the whole frame. Reconfigure before writing anything.
+        self._set_utf8(self.stdin)
+        self._set_utf8(self.stdout)
         _hook_signals()
         self._saved_attrs = termios.tcgetattr(self._fd)
         tty.setraw(self._fd)
@@ -621,8 +716,15 @@ class Terminal:
         # apply to stdout. A full output buffer then makes flush() raise and
         # the whole frame is silently dropped, leaving torn, half-painted
         # screens. select() below already guarantees a read cannot block.
-        self._activate_keyboard_protocol()
-        self.write(self._enter_sequences())
+        try:
+            self._activate_keyboard_protocol()
+            self.write(self._enter_sequences())
+            self._activate_mouse_pixels()
+        except BaseException:
+            # Roll back the raw mode and escapes: __exit__ does not run when
+            # __enter__ raises.
+            self.exit()
+            raise
 
     def _enter_windows(self) -> None:
         if not _stdin_is_tty(self.stdin, self._fd):
@@ -645,8 +747,13 @@ class Terminal:
         self._set_utf8(self.stdout)
         self._running = True
         _ACTIVE_TERMINALS.add(self)
-        self._activate_keyboard_protocol()
-        self.write(self._enter_sequences())
+        try:
+            self._activate_keyboard_protocol()
+            self.write(self._enter_sequences())
+            self._activate_mouse_pixels()
+        except BaseException:
+            self.exit()
+            raise
 
     def _enter_sequences(self) -> str:
         """The screen/paste/mouse/focus escapes :meth:`enter` writes.
@@ -665,16 +772,16 @@ class Terminal:
             return ""
         parts: list[str] = []
         if self.alternate_screen:
-            parts.append(_SCREEN_ON + _CURSOR_HIDE)
-        parts.append(_PASTE_ON)
+            parts.append(Escape.ALT_SCREEN_ON + Escape.CURSOR_HIDE)
+        parts.append(Escape.PASTE_ON)
         if self.mouse:
-            parts.append(_MOUSE_ON)
+            parts.append(Escape.MOUSE_ON)
         if self.focus_events:
-            parts.append(_FOCUS_ON)
+            parts.append(Escape.FOCUS_ON)
         parts.append(self._keyboard_push())
         if self.alternate_screen:
-            parts.append(_NO_WRAP_OFF)
-            parts.append("\x1b[2J\x1b[H")
+            parts.append(Escape.WRAP_OFF)
+            parts.append(Escape.CLEAR_AND_HOME)
         return "".join(parts)
 
     def _keyboard_push(self) -> str:
@@ -683,7 +790,7 @@ class Terminal:
             return ""
         if not keyboard_protocol_supported():
             return ""
-        return _KEYBOARD_PUSH.format(_KEYBOARD_FLAGS)
+        return Escape.KEYBOARD_PUSH.format(_KEYBOARD_FLAGS)
 
     def _activate_keyboard_protocol(self) -> None:
         """Switch the decoder into protocol mode when the flags went out."""
@@ -709,14 +816,16 @@ class Terminal:
         if self.keyboard_protocol_active:
             # Pop before leaving the alternate screen: the protocol keeps a
             # separate flag stack per screen.
-            parts.append(_KEYBOARD_POP)
+            parts.append(Escape.KEYBOARD_POP)
         if self.mouse:
-            parts.append(_MOUSE_OFF)
+            if self._pixel_mouse_active:
+                parts.append(Escape.MOUSE_PIXELS_OFF)
+            parts.append(Escape.MOUSE_OFF)
         if self.focus_events:
-            parts.append(_FOCUS_OFF)
-        parts.append(_PASTE_OFF)
+            parts.append(Escape.FOCUS_OFF)
+        parts.append(Escape.PASTE_OFF)
         if self.alternate_screen:
-            parts.append(_CURSOR_SHOW + _NO_WRAP_ON + _SCREEN_OFF)
+            parts.append(Escape.CURSOR_SHOW + Escape.WRAP_ON + Escape.ALT_SCREEN_OFF)
         return "".join(parts)
 
     def exit(self, replay: Sequence[str] | None = None) -> None:
@@ -735,8 +844,14 @@ class Terminal:
         self.write(self._reset_sequences())
         self.write(self._exit_sequences())
         self._deactivate_keyboard_protocol()
+        if self._pixel_mouse_active:
+            from ctx.term import mouse
+
+            mouse.set_cell_size(None)
+            self._pixel_mouse_active = False
         if replay is not None and not self.alternate_screen and self.write_scrollback(replay):
-            self.write(_CURSOR_SHOW)
+            self.write(Escape.CURSOR_SHOW)
+        self._release_broken_stdout()
         if self._is_windows():
             if self._win_saved is not None:
                 with contextlib.suppress(Exception):
@@ -744,7 +859,8 @@ class Terminal:
                 self._win_saved = None
             return
         if self._saved_attrs is not None and termios is not None:
-            termios.tcsetattr(self._fd, termios.TCSADRAIN, self._saved_attrs)
+            with contextlib.suppress(termios.error, OSError, ValueError):
+                termios.tcsetattr(self._fd, termios.TCSADRAIN, self._saved_attrs)
             self._saved_attrs = None
 
     def __enter__(self) -> Terminal:
@@ -783,7 +899,7 @@ class Terminal:
         if not title or _term_name() in _NO_TITLE_TERMS or not self._escapes_ok():
             return
         self._title_set = True
-        self.write(_TITLE_SET.format(title))
+        self.write(Escape.TITLE_SET.format(title))
 
     def notify(self, text: str, *, title: str = "ctx") -> None:
         """Raise a desktop notification, if this terminal supports one.
@@ -809,11 +925,11 @@ class Terminal:
             return
         if fraction is None:
             self._progress_set = False
-            self.write(_OSC_PROGRESS_CLEAR)
+            self.write(Escape.PROGRESS_CLEAR)
             return
         percent = round(max(0.0, min(1.0, float(fraction))) * 100)
         self._progress_set = True
-        self.write(_OSC_PROGRESS_SET.format(percent))
+        self.write(Escape.PROGRESS_SET.format(percent))
 
     def bell(self) -> None:
         """Ring the terminal bell once (``BEL``); no-op on a dumb/non-tty."""
@@ -847,7 +963,7 @@ class Terminal:
             text = ansi.clip(row, width) if width > 0 else ""
             out.append("\r" + (text if escapes else ansi.strip_ansi(text)) + "\r\n")
         if escapes:
-            out.append("\x1b[0m")
+            out.append(Escape.RESET)
         self.write("".join(out))
         return True
 
@@ -855,21 +971,121 @@ class Terminal:
         """Clear the window-level state this run set, so exit leaves no trace."""
         parts: list[str] = []
         if self._title_set:
-            parts.append(_TITLE_CLEAR)
+            parts.append(Escape.TITLE_CLEAR)
             self._title_set = False
         if self._progress_set:
-            parts.append(_OSC_PROGRESS_CLEAR)
+            parts.append(Escape.PROGRESS_CLEAR)
             self._progress_set = False
+        if self._pointer_set is not None:
+            parts.append(Escape.POINTER_RESET)
+            self._pointer_set = None
         return "".join(parts)
+
+    def set_pointer(self, shape: str) -> bool:
+        """Ask the terminal to draw ``shape`` as the mouse pointer (OSC 22).
+
+        Supported by Kitty-protocol terminals (kitty, WezTerm, Ghostty, foot,
+        contour); silent elsewhere, on a non-tty, ``TERM=dumb`` and
+        ``NO_COLOR``. Returns whether the request was sent. ``default``
+        restores the normal pointer.
+        """
+        name = str(shape).strip().lower()
+        if name == "default":
+            self.clear_pointer()
+            return True
+        if name not in _POINTER_SHAPES or not self._can_emit_pointer():
+            return False
+        self._pointer_set = name
+        self.write(Escape.POINTER_SET.format(name))
+        return True
+
+    def clear_pointer(self) -> None:
+        """Restore the terminal's default mouse pointer (OSC 22)."""
+        if self._pointer_set is None:
+            return
+        self._pointer_set = None
+        if self._escapes_ok():
+            self.write(Escape.POINTER_RESET)
+
+    def _can_emit_pointer(self) -> bool:
+        return self._escapes_ok() and pointer_shapes_supported()
+
+    # -- mouse pixel mode --------------------------------------------------
+
+    def _activate_mouse_pixels(self) -> None:
+        if not (self.mouse and self.mouse_pixels) or _term_is_dumb():
+            return
+        size = self._probe_cell_pixels()
+        if size is None:
+            return
+        from ctx.term import mouse
+
+        mouse.set_cell_size(size)
+        self._pixel_mouse_active = True
+        self.write(Escape.MOUSE_PIXELS_ON)
+
+    def _probe_cell_pixels(self, *, timeout: float = 0.15) -> tuple[int, int] | None:
+        """Ask the terminal for its cell size in pixels (``CSI 16 t``)."""
+        if not self._running or not _is_tty(self._fd) or not _stdout_is_tty(self.stdout):
+            return None
+        deadline = time.monotonic() + timeout
+        self.write(Escape.CELL_SIZE_QUERY)
+        buf = b""
+        while True:
+            match = CELL_SIZE_RE.search(buf)
+            if match is not None:
+                self.early_input += buf[: match.start()] + buf[match.end() :]
+                height = int(match.group(1))
+                width = int(match.group(2))
+                return (width, height) if width > 0 and height > 0 else None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.early_input += buf
+                return None
+            if not self._wait_readable(remaining):
+                self.early_input += buf
+                return None
+            try:
+                chunk = self._read_fd(64)
+            except (BlockingIOError, InterruptedError):
+                continue
+            except OSError:
+                self.early_input += buf
+                return None
+            if not chunk:
+                if self._is_windows():
+                    continue
+                self.early_input += buf
+                return None
+            buf += chunk
 
     # -- io ----------------------------------------------------------------
 
+    def _release_broken_stdout(self) -> None:
+        """Close a stream whose tty died, so exit does not flush into EIO.
+
+        CPython flushes ``sys.stdout`` at shutdown; a half-full buffer on a
+        closed pty raises "Exception ignored on flushing sys.stdout" and exits
+        120. Closing marks the wrapper closed and drops its pending bytes.
+        """
+        if not self._stdout_broken or self.stdout is None:
+            return
+        self._stdout_broken = False
+        with contextlib.suppress(Exception):
+            self.stdout.close()
+
     def write(self, data: str) -> None:
+        if self.stdout is None or self._stdout_broken:
+            return
         try:
             self.stdout.write(data)
             self.stdout.flush()
-        except (BrokenPipeError, OSError):
+        except (AttributeError, ValueError):
             pass
+        except OSError:
+            # Broken pipe / EIO on a closed pty: stop writing rather than
+            # filling the buffer or leaving it for interpreter shutdown.
+            self._stdout_broken = True
 
     def read_available(self, max_bytes: int = 65536) -> bytes:
         """Non-blocking read of whatever is pending on stdin.
@@ -897,6 +1113,10 @@ class Terminal:
                 return b""
             data = os.read(self._fd, max_bytes)
         except (BlockingIOError, InterruptedError):
+            return b""
+        except ValueError:
+            # No usable file descriptor (a non-fd stdin or a closed stream):
+            # nothing can ever arrive, so report empty instead of raising.
             return b""
         except OSError as exc:
             if exc.errno == errno.EIO:
@@ -947,11 +1167,11 @@ class Terminal:
         ):
             return None, b""
         deadline = time.monotonic() + timeout
-        self.write("\r" + _CPR_QUERY)
+        self.write("\r" + Escape.CPR_QUERY)
         start, leftover = self._read_cpr(deadline)
         if start is None:
             return None, leftover
-        self.write(_PROBE_GLYPH + _CPR_QUERY)
+        self.write(_PROBE_GLYPH + Escape.CPR_QUERY)
         end, more = self._read_cpr(deadline)
         leftover += more
         # Take the glyph back off the screen; the first frame paints over it.
@@ -965,7 +1185,7 @@ class Terminal:
         """Read until a cursor-position report lands, or the deadline passes."""
         buf = b""
         while True:
-            match = _CPR_RE.search(buf)
+            match = CPR_RE.search(buf)
             if match is not None:
                 column = int(match.group(2))
                 return column, buf[: match.start()] + buf[match.end() :]
@@ -989,15 +1209,15 @@ class Terminal:
 
     # -- size ---------------------------------------------------------------
 
-    def size(self) -> tuple[int, int]:
-        """(rows, cols) of the terminal."""
+    def size(self) -> TerminalSize:
+        """Terminal dimensions as ``(rows, cols)``."""
         if self._is_windows():
             try:
                 size = self._windows_console().size()
             except Exception:  # noqa: BLE001
                 size = None
             if size and size[0] and size[1]:
-                return int(size[0]), int(size[1])
+                return TerminalSize(int(size[0]), int(size[1]))
             return self._fallback_size()
         try:
             import fcntl
@@ -1007,17 +1227,25 @@ class Terminal:
             data = fcntl.ioctl(self._fd, _t.TIOCGWINSZ, b"\x00" * 8)
             rows, cols = struct.unpack("HH", data[:4])
             if rows and cols:
-                return rows, cols
-        except (ImportError, OSError):
+                return TerminalSize(rows, cols)
+        except (ImportError, OSError, ValueError):
             pass
         return self._fallback_size()
 
     @staticmethod
-    def _fallback_size() -> tuple[int, int]:
+    def _fallback_size() -> TerminalSize:
         try:
             shutil_size = shutil.get_terminal_size()
             if shutil_size.lines and shutil_size.columns:
-                return int(shutil_size.lines), int(shutil_size.columns)
-        except OSError:
+                return TerminalSize(int(shutil_size.lines), int(shutil_size.columns))
+        except (OSError, ValueError):
             pass
-        return int(os.environ.get("LINES", 24)), int(os.environ.get("COLUMNS", 80))
+
+        def _dimension(name: str, default: int) -> int:
+            try:
+                value = int(os.environ.get(name, default))
+            except (TypeError, ValueError):
+                return default
+            return value if value > 0 else default
+
+        return TerminalSize(_dimension("LINES", 24), _dimension("COLUMNS", 80))

@@ -178,11 +178,11 @@
   },
   {
     "name": "run_python",
-    "description": "Run one Python program that does a whole step, instead of a chain of tool calls: every other tool is an async function inside it (`text = await read(path='a.py')`, `hits = await search(pattern='def ')`, `out = await bash(command='pytest -q')`), and only the last expression's value enters the chat. Reach for it as soon as a step needs two or more results combined \u2014 read the files a search found, count what tests failed, parse a log, walk a directory \u2014 because the intermediate output stays inside the program. The namespace persists across calls: names, imports and helpers are still there next time, and each result ends with a `state:` line listing what is live. Example: `hits = await search(pattern='TODO', path='src')` then `len(hits.splitlines())`. No imports outside a fixed stdlib allowlist (`json`, `re`, `math`, `datetime`, `collections`, `itertools`, `statistics`\u2026), and no files or network except through tools. Match statements, generators and `except*` work. Bounds: `timeout_s` (60 s), 64 KB of printed output, 40 tool calls; the namespace is pruned of oversized values.",
+    "description": "Run one real Python program in a persistent VM that does a whole step, instead of a chain of tool calls: every other tool is an async function inside it (`text = await read(path='a.py')`, `hits = await search(pattern='def ')`, `out = await bash(command='pytest -q')`; `await tools.read(...)` is equivalent), and only the last expression's value enters the chat. Real CPython is available: any module, the filesystem, network and subprocesses work directly (`import os`, `open(...)`, `subprocess.run(...)`) with no capability sandbox; use host tools for the session's own actions. `api(...)`, `find_tool('slack')` and `tool_search(...)` show tool signatures without loading them into context. Reach for it as soon as a step needs two or more results combined \u2014 read the files a search found, count what tests failed, parse a log, walk a directory \u2014 because intermediate output stays inside the program; use `bash` instead for a single command or shell semantics. The namespace persists across calls: names, imports and helpers stay until `del` or reset. `state()` (also `vars()`/`dir()`) prints every live name with type, size, cell provenance and a preview; `_` holds the last result. `text()`, `image()`, `exit()`, `store(key, value)`/`load(key)` and `console`-style `print` work; an optional first line `# @options: {\"timeout_s\": 30, \"max_output_chars\": 8000}` sets per-call budgets. Name a cell with `cell='load_rows'` to re-run it later with `run_cell`, edit it with code + `run_cell`, or remove it with `delete_cell`. Errors show a real Python traceback with line numbers and source, even into older cells. Set `timeout_s` to choose the clock (default 300s, no hidden step wall); `structured=True` also returns the last value as data; `reset=['a','b']` drops specific names; `packages=['pyyaml']` installs external packages first. Bounds: 40 tool calls.",
     "parameters": {
       "properties": {
         "code": {
-          "description": "The Python program to run. The value of its last expression is returned. Names it defines persist for the next call in this session.",
+          "description": "The Python program to run. The value of its last expression is returned. Names it defines persist for the next call in this session. An optional first line `# @options: {\"timeout_s\": 30}` sets this call's clock.",
           "type": "string"
         },
         "commentary": {
@@ -190,23 +190,65 @@
           "type": "string"
         },
         "timeout_s": {
-          "description": "Wall-clock budget in seconds; the run is stopped when it passes.",
+          "description": "Wall-clock budget in seconds for this call, chosen by you (default 300s). There is no hidden step limit; this clock is the limit.",
           "type": "number"
         },
         "reset": {
-          "description": "Drop every name in the session namespace before running, for a clean slate.",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "description": "True drops every name in the session namespace; a list of names drops only those names, keeping everything else."
+        },
+        "structured": {
+          "description": "Return the last expression's value as structured data on the tool result, in addition to the readable text.",
           "type": "boolean"
+        },
+        "packages": {
+          "description": "External packages needed by this program, e.g. ['requests', 'pyyaml>=6']. They are installed into the kernel's Python environment before the program runs.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "max_tool_calls": {
+          "description": "Maximum host tool calls this program may make (default 40).",
+          "type": "integer"
+        },
+        "max_output_chars": {
+          "description": "Maximum result characters returned to the chat (default 40000).",
+          "type": "integer"
+        },
+        "memory_limit_mb": {
+          "description": "Optional address-space ceiling for the kernel in MiB (Linux/macOS).",
+          "type": "integer"
+        },
+        "cell": {
+          "description": "Name this cell (e.g. 'load_rows') so it can be re-run, edited or deleted later, and so `state()` shows which cell defined each live name.",
+          "type": "string"
+        },
+        "run_cell": {
+          "description": "Re-run a named cell by name without re-sending the other cells; pass code to edit it first.",
+          "type": "string"
+        },
+        "delete_cell": {
+          "description": "Delete a named cell and drop the names it defined, without touching other cells.",
+          "type": "string"
         }
       },
-      "required": [
-        "code"
-      ],
       "type": "object"
     },
     "constrained_sampling": {
       "type": "grammar",
       "variants": {
-        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" \"\\\"code\\\":\" str rp_opt* \"}\"\nrp_opt: \",\" \"\\\"commentary\\\":\" str | \",\" \"\\\"timeout_s\\\":\" num | \",\" \"\\\"reset\\\":\" bool\n"
+        "lark": "%ignore /[ \\t\\n\\r]+/\nstr: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))*\"/\nnonempty_str: /\"(?:[^\"\\\\\\x00-\\x1f]|\\\\(?:[\"\\\\\\/bfnrt]|u[0-9a-fA-F]{4}))+\"/\nint: /-?(?:0|[1-9][0-9]*)/\nuint: /(?:0|[1-9][0-9]*)/\nnum: /-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/\nbool: \"true\" | \"false\"\nstart: \"{\" rp_body \"}\"\nrp_body: \"\\\"code\\\":\" str rp_opt* | \"\\\"run_cell\\\":\" str rp_opt* | \"\\\"delete_cell\\\":\" str rp_opt*\nrp_opt: \",\" \"\\\"commentary\\\":\" str | \",\" \"\\\"timeout_s\\\":\" num | \",\" \"\\\"code\\\":\" str | \",\" \"\\\"reset\\\":\" rp_reset | \",\" \"\\\"cell\\\":\" str | \",\" \"\\\"run_cell\\\":\" str | \",\" \"\\\"delete_cell\\\":\" str | \",\" \"\\\"structured\\\":\" bool | \",\" \"\\\"packages\\\":\" rp_str_list | \",\" \"\\\"max_tool_calls\\\":\" uint | \",\" \"\\\"max_output_chars\\\":\" uint | \",\" \"\\\"memory_limit_mb\\\":\" uint\nrp_reset: bool | rp_str_list\nrp_str_list: \"[\" str (\",\" str)* \"]\"\n"
       }
     }
   },
@@ -429,7 +471,7 @@
   },
   {
     "name": "index",
-    "description": "Show what a file or directory defines without reading it: types, functions and constants with the line span of each body and a compressed signature (`c 158-3784 VxApp`, `fa 369-417 run`, `f 515-603 _init_runtime (self)`). A skeleton is about 7% of the file's tokens: first look at unfamiliar code, then `read` the lines you picked. `focus` returns only definitions matching a regex (cheapest 'where is X'); `at` returns the body of the item at a line; `budget` caps the answer and says what was left out. Python via ast, 17 other languages via tree-sitter. For code patterns use `search` mode='ast'.",
+    "description": "Show what a file or directory defines without reading it: types, functions and constants with the line span of each body and a compressed signature (`c 158-3784 VxApp`, `fa 369-417 run`, `f 515-603 _init_runtime (self)`). A skeleton is about 7% of the file's tokens: first look at unfamiliar code, then `read` the lines you picked. `focus` returns only definitions matching a regex (cheapest 'where is X'); `at` returns the body of the item at a line; `budget` caps the answer and says what was left out. Python via ast, other languages via built-in mini-ts outline parser. For code patterns use `search` mode='ast'.",
     "parameters": {
       "properties": {
         "path": {

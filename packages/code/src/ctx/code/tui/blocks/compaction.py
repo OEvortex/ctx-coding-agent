@@ -15,6 +15,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
+from ctx.code.tui.blocks.base import _StreamingMarkdown
 from ctx.code.tui.blocks.recap import FRAMES, MIN_WIDTH, SLACK, RecapCard
 from ctx.term import ansi, chrome, markdown, theme
 from ctx.term.formatting import format_tokens
@@ -65,6 +66,9 @@ class CompactionCard(RecapCard):
     elapsed: float | None = None
     trigger: str = ""
     kind: str = "compaction"
+    _stream: _StreamingMarkdown = field(
+        default_factory=_StreamingMarkdown, repr=False, compare=False
+    )
 
     def _title(self) -> str:
         t = theme.current()
@@ -97,7 +101,7 @@ class CompactionCard(RecapCard):
         started = {num for num, _title in self.sections_started}
         out: list[str] = []
         for num, title in self.sections:
-            label = ansi.clip_ellipsis(f"{num}. {title}", inner)
+            label = ansi.ellipsis(f"{num}. {title}", inner)
             if num in started:
                 out.append(f"{t.tag_style}✓{ansi.RESET} {ansi.BOLD}{label}{ansi.RESET}")
             else:
@@ -106,8 +110,8 @@ class CompactionCard(RecapCard):
 
     def _streamed_body(self, inner: int) -> list[str]:
         """The handoff so far, caret on the line still being written."""
-        text = self.text + ("▏" if self.text and not self.text.endswith("\n") else "")
-        return markdown.render(text, inner, streaming=True)
+        caret = "▏" if self.text and not self.text.endswith("\n") else ""
+        return self._stream.rows(self.text, inner, suffix=caret)
 
     def _aborted_body(self, inner: int) -> list[str]:
         text = self.reason or "unknown error"

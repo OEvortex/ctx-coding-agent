@@ -13,7 +13,7 @@ tool output.
 
 The frame itself is built from the library it shows: the tab strip is
 ``chrome.tabs``, a pane with columns is laid out by ``layout.split``, and the
-chrome pane floats a card over a body with ``layout.overlay`` and
+chrome pane floats a card over a body with ``layout.modal`` and
 ``canvas.compose`` rather than splicing rows.
 
     uv run python packages/term/examples/gallery.py
@@ -63,6 +63,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from ctx.term import (
     ansi,
@@ -183,9 +184,9 @@ diff --git a/packages/term/src/ctx/term/keys.py b/packages/term/src/ctx/term/key
 index 75a7b4d8..4df675be 100644
 --- a/packages/term/src/ctx/term/keys.py
 +++ b/packages/term/src/ctx/term/keys.py
-@@ -612,6 +612,8 @@ def _kitty_functional(seq: str) -> KeyEvent | None:
+@@ -612,6 +612,8 @@ def _kitty_functional(seq: str) -> Event | None:
 
- def _kitty_sequence(seq: str) -> KeyEvent | None:
+ def _kitty_sequence(seq: str) -> Event | None:
      \"\"\"A ``CSI`` parameter string in either kitty form, or None to fall back.\"\"\"
 +    if not seq:  # the matcher reports a malformed CSI as an empty parameter set
 +        return None
@@ -416,29 +417,21 @@ HINTS = {
 }
 
 
-def _menu_items() -> menu.Menu:
+def _menu_items() -> menu.Picker:
     """A grouped, multi-select picker, the shape a model picker wants."""
-    return menu.Menu(
-        groups=[
-            (
-                "Models",
-                [
-                    menu.MenuItem("claude-sonnet", "fast, 200k ctx", "default", badge="●"),
-                    menu.MenuItem("claude-opus", "deepest reasoning, slower", "1/3"),
-                    menu.MenuItem("gpt-5", "balanced generalist", "2/3"),
-                    menu.MenuItem("grok-4", "long context, cheap", "3/3"),
-                ],
+    return menu.Picker(
+        "Tools",
+        [
+            menu.Option(
+                "claude-sonnet", "fast, 200k ctx", tag="default", badge="●", group="Models"
             ),
-            (
-                "Skills",
-                [
-                    menu.MenuItem("ctx-release-publish", "tag, PyPI, GitHub release"),
-                    menu.MenuItem("ctx-tmux-test", "drive ctx through tmux"),
-                    menu.MenuItem("gh-stack", "stacked pull requests"),
-                ],
-            ),
+            menu.Option("claude-opus", "deepest reasoning, slower", tag="1/3", group="Models"),
+            menu.Option("gpt-5", "balanced generalist", tag="2/3", group="Models"),
+            menu.Option("grok-4", "long context, cheap", tag="3/3", group="Models"),
+            menu.Option("ctx-release-publish", "tag, PyPI, GitHub release", group="Skills"),
+            menu.Option("ctx-tmux-test", "drive ctx through tmux", group="Skills"),
+            menu.Option("gh-stack", "stacked pull requests", group="Skills"),
         ],
-        noun="Tools",
         multi=True,
         max_rows=10,
     )
@@ -482,7 +475,7 @@ class Gallery:
     #: Rows the footer says the pane's window is hiding below it.
     hidden: int = 0
     scroll: dict[str, int] = field(default_factory=dict)
-    picker: menu.Menu = field(default_factory=_menu_items)
+    picker: menu.Picker = field(default_factory=_menu_items)
     ui: GenUI = field(default_factory=lambda: GenUI(GENUI_PROGRAM))
     #: The files pane's tree, the visible row the cursor sits on.
     tree: chrome.Tree = field(default_factory=lambda: chrome.Tree(FILES))
@@ -607,7 +600,7 @@ class Gallery:
                 self._caption("style='box' adds a frame"),
                 *chrome.tabs(["outline", "card", "split"], 0, width, style="box"),
                 "",
-                self._caption("layout.overlay → canvas.compose"),
+                self._caption("layout.modal → canvas.compose"),
             ]
             base = [f"{t.dim_style}{'·' * max(1, width)}{ansi.RESET}" for _ in range(5)]
             modal = chrome.card(
@@ -615,14 +608,14 @@ class Gallery:
                 max(12, min(width - 6, 34)),
                 title="canvas.compose",
             )
-            layers = layout.overlay(base, modal, x=2, y=1)
+            layers = layout.modal(base, modal, x=2, y=1)
             rows += canvas.compose(layers, width, len(base))
             rows += [
                 "",
-                chrome.status_line(cols=width, left="chrome.status_line", right="right note"),
-                chrome.chip_row(["tree", "log", "tabs"], cols=width, hint="chrome.chip_row"),
-                chrome.centered_pill(
-                    "chrome.centered_pill — clickable",
+                chrome.status(cols=width, left="chrome.status", right="right note"),
+                chrome.chips(["tree", "log", "tabs"], cols=width, hint="chrome.chips"),
+                chrome.pill(
+                    "chrome.pill — clickable",
                     cols=width,
                     uri="https://github.com/Oevortex/ctx-coding-agent",
                 ),
@@ -736,7 +729,7 @@ class Gallery:
         badge = chrome.box(
             [f"{t.tag_style}⏸ frozen{ansi.RESET}", "PgDn to follow"], 16, title="follow"
         )
-        layers = layout.overlay(rows, badge, x=max(0, cols - 18), y=1)
+        layers = layout.modal(rows, badge, x=max(0, cols - 18), y=1)
         return canvas.compose(layers, cols, len(rows))
 
     def log_view(self) -> chrome.Log:
@@ -761,19 +754,11 @@ class Gallery:
 
     def _pane_menu(self, cols: int) -> list[str]:
         items = self.picker
-        chosen = ", ".join(items.chosen_keys) or "nothing yet"
-        query = items.query or "—"
+        chosen = ", ".join(option.label for option in items.chosen()) or "nothing yet"
+        query = getattr(items._menu, "query", "") or "—"
         return [
             self._caption("ctx.term.menu · groups, badges, multi-select, fuzzy filter"),
-            *menu.list_rows(
-                cols=cols,
-                entries=items.entries(),
-                selected=items.current(),
-                chosen=items.is_chosen,
-                noun=items.noun,
-                type_hint=True,
-                max_rows=items.max_rows,
-            ),
+            *items.render(cols),
             "",
             f"{theme.current().dim_style}query{ansi.RESET}  {query}",
             f"{theme.current().dim_style}chosen{ansi.RESET} {chosen}",
@@ -829,7 +814,7 @@ class Gallery:
         self.hidden = 0
         visible = self.body(cols, body_height)
         out = [
-            chrome.status_line(
+            chrome.status(
                 cols=cols,
                 left="ctx.term gallery",
                 right=f"{cols}x{rows} · alternate screen · mouse off",
@@ -997,7 +982,7 @@ class Gallery:
         name = PANES[self.index()][0]
         left = f"{HINTS[name]} · 1-9 0 / n p panes · q quits"
         right = "all rows" if self.hidden <= 0 else f"↓ {self.hidden} more"
-        return chrome.status_line(cols=cols, left=left, right=self._selection_status() or right)
+        return chrome.status(cols=cols, left=left, right=self._selection_status() or right)
 
     # -- key handling ------------------------------------------------------
 
@@ -1169,15 +1154,21 @@ def capture_text(cols: int, rows: int, *, styled: bool = False) -> str:
     return "\n".join(out)
 
 
-def run_live(gallery: Gallery) -> int:
-    """Take the screen and read keys until the user quits."""
-    term = terminal.Terminal(alternate_screen=True, mouse=False)
-    try:
-        term.enter()
-    except terminal.TerminalError as exc:
-        print(f"gallery: {exc}", file=sys.stderr)
-        return 1
-    decoder = keys_mod.KeyDecoder()
+def run_live(gallery: Gallery, term: Any = None) -> int:
+    """Take the screen and read keys until the user quits.
+
+    ``term`` is an injected endpoint (a :class:`ctx.term.web.WebTerminal`);
+    when omitted a real :class:`Terminal` is opened for the loop.
+    """
+    owned = term is None
+    if owned:
+        term = terminal.Terminal(alternate_screen=True, mouse=False)
+        try:
+            term.enter()
+        except terminal.TerminalError as exc:
+            print(f"gallery: {exc}", file=sys.stderr)
+            return 1
+    decoder = keys_mod.Decoder()
     painted = time.monotonic()
     try:
         term.set_title("ctx.term gallery")
@@ -1205,15 +1196,26 @@ def run_live(gallery: Gallery) -> int:
     except KeyboardInterrupt:  # pragma: no cover - raw mode reports ctrl+c as a key
         return 0
     finally:
-        term.exit()
+        if owned:
+            term.exit()
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="gallery", description="Every ctx.term renderer on one screen."
     )
-    parser.add_argument("--cols", type=int, default=100, help="fixed frame width (default 100)")
-    parser.add_argument("--rows", type=int, default=30, help="fixed frame height (default 30)")
+    parser.add_argument(
+        "--cols",
+        type=int,
+        default=None,
+        help="fixed frame width (default: terminal width, or 100)",
+    )
+    parser.add_argument(
+        "--rows",
+        type=int,
+        default=None,
+        help="fixed frame height (default: terminal height, or 30)",
+    )
     parser.add_argument(
         "--capture",
         action="store_true",
@@ -1222,16 +1224,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--styled", action="store_true", help="with --capture, keep SGR colour and OSC 8 links"
     )
+    parser.add_argument("--web", action="store_true", help="serve the gallery in a browser")
+    parser.add_argument("--port", type=int, default=8000, help="with --web, port to listen on")
     args = parser.parse_args(argv)
-    cols, rows = max(24, args.cols), max(10, args.rows)
+    cols = max(24, args.cols if args.cols is not None else 100)
+    rows = max(10, args.rows if args.rows is not None else 30)
+    fixed = args.cols is not None or args.rows is not None
     if args.capture:
         print(capture_text(cols, rows, styled=args.styled))
+        return 0
+    if args.web:
+        from ctx.term import web
+
+        def session(term: web.WebTerminal) -> int:
+            return run_live(Gallery(cols=cols, rows=rows, fixed=fixed), term=term)
+
+        web.serve(session, port=args.port, title="ctx.term gallery")
         return 0
     if os.environ.get("TERM") == "dumb" or not (sys.stdin.isatty() and sys.stdout.isatty()):
         gallery = Gallery(cols=cols, rows=rows)
         print("\n".join(ansi.strip_ansi(row) for row in gallery.frame()))
         return 0
-    gallery = Gallery(cols=cols, rows=rows, fixed=True)
+    gallery = Gallery(cols=cols, rows=rows, fixed=fixed)
     return run_live(gallery)
 
 

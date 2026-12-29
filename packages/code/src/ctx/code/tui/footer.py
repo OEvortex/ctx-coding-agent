@@ -17,11 +17,11 @@ from ctx.term import ansi, chrome
 from ctx.term import theme as _theme
 from ctx.term.formatting import duration as _duration
 from ctx.term.formatting import format_tokens
-from ctx.term.menu import MENU_LABEL_GAP, MENU_MAX_ROWS, MenuItem
-from ctx.term.menu import column_widths as _picker_columns
-from ctx.term.menu import header as menu_header
-from ctx.term.menu import hint as menu_hint
-from ctx.term.menu import window as menu_window
+from ctx.term.menu import MENU_LABEL_GAP, MENU_MAX_ROWS, Option
+from ctx.term.menu import _column_widths as _picker_columns
+from ctx.term.menu import _header as menu_header
+from ctx.term.menu import _hint as menu_hint
+from ctx.term.menu import _window as menu_window
 
 SEARCH_PROMPT = "⌕ "
 SEPARATOR = " · "
@@ -74,9 +74,7 @@ JUMP_TO_LATEST_URI = "vx:latest"
 
 def jump_to_latest_pill(cols: int) -> str:
     """The centred, clickable tooltip shown while the reader is behind the tail."""
-    return chrome.centered_pill(
-        "↓ Jump to latest message Ctrl+End", cols=cols, uri=JUMP_TO_LATEST_URI
-    )
+    return chrome.pill("↓ Jump to latest message Ctrl+End", cols=cols, uri=JUMP_TO_LATEST_URI)
 
 
 # -- hint row ----------------------------------------------------------------
@@ -150,7 +148,7 @@ def hint_row(
         right_parts.append(right)
     right_str = sep.join(right_parts)
 
-    return chrome.status_line(cols=cols, left=left, right=right_str)
+    return chrome.status(cols=cols, left=left, right=right_str)
 
 
 def _workspace_identity(workspace: str, branch: str | None, cols: int) -> str:
@@ -199,7 +197,7 @@ def attachment_row(attachments: Sequence[Any], cols: int) -> str:
         size = str(getattr(item, "size_label", "") or "")
         chips.append(f"{label} {size}".strip())
     hint = "ctrl+x to drop" if len(chips) == 1 else "ctrl+x drops the last"
-    return chrome.chip_row(chips, cols=cols, hint=hint)
+    return chrome.chips(chips, cols=cols, hint=hint)
 
 
 # -- pickers (slash menu, model menu, help) ----------------------------------
@@ -259,7 +257,7 @@ def effort_cluster(levels: Sequence[str], current: str | None) -> str:
 def model_panel(
     *,
     cols: int,
-    items: list[MenuItem],
+    items: list[Option],
     selected: int,
     query: str = "",
     max_rows: int = MENU_MAX_ROWS,
@@ -286,7 +284,7 @@ def model_panel(
         return [
             menu_header(noun=noun, count=0, start=0, end=0, cols=cols),
             "",
-            f"  {t.dim_style}{ansi.clip_ellipsis(note, max(1, cols - 2))}{ansi.RESET}",
+            f"  {t.dim_style}{ansi.ellipsis(note, max(1, cols - 2))}{ansi.RESET}",
         ]
     selected = max(0, min(selected, len(items) - 1))
     start, end = menu_window(len(items), selected, max_rows)
@@ -295,7 +293,7 @@ def model_panel(
     indent = 2
     available = content_width - indent
     max_label = max((ansi.width(item.label) for item in items), default=0)
-    max_meta = max((ansi.width(item.metadata) for item in items), default=0)
+    max_meta = max((ansi.width(item.tag) for item in items), default=0)
     cluster = effort_cluster(effort_levels, effort_level) if effort_levels else ""
     # A thinking model with no verified ladder says so in the same column: an
     # empty cell there reads as "the arrows are broken", which is what it is not.
@@ -334,15 +332,15 @@ def model_panel(
         is_selected = start + index == selected
         style = t.selected_completion_style if is_selected else t.dim_style
         mark = f"{style}\u203a{ansi.RESET} " if is_selected else "  "
-        row = mark + f"{style}{ansi.clip_ellipsis(item.label, label_col)}{ansi.RESET}"
+        row = mark + f"{style}{ansi.ellipsis(item.label, label_col)}{ansi.RESET}"
         if is_selected and shows_slot:
             # The cluster (or the reason there is none) sits where a description
             # would, so the metadata column keeps its edge and the row still
             # reads label-first.
             row = ansi.pad(row, description_start) + (cluster or note)
-        if metadata_col and item.metadata:
+        if metadata_col and item.tag:
             row = ansi.pad(row, metadata_start)
-            row += f"{t.dim_style}{ansi.clip_ellipsis(item.metadata, metadata_col)}{ansi.RESET}"
+            row += f"{t.dim_style}{ansi.ellipsis(item.tag, metadata_col)}{ansi.RESET}"
         rows.append(ansi.clip(row, cols) if row else "")
     return rows
 
@@ -384,7 +382,7 @@ def search_hint(*, cols: int, index: int, count: int) -> str:
         if ansi.width(candidate) <= cols:
             text = candidate
             break
-    return f"{t.dim_style}{ansi.clip_ellipsis(text, cols)}{ansi.RESET}"
+    return f"{t.dim_style}{ansi.ellipsis(text, cols)}{ansi.RESET}"
 
 
 # -- approval panel ----------------------------------------------------------
@@ -404,10 +402,14 @@ class ApprovalView:
         rows.append(f"  {ansi.BOLD}Would you like to allow this action?{ansi.DIM_OFF}")
         if self.reason:
             rows.append(
-                f"  {t.dim_style}Reason:{ansi.RESET} {ansi.clip_ellipsis(self.reason, cols - 11)}"
+                f"  {t.dim_style}Reason:{ansi.RESET} {ansi.ellipsis(self.reason, cols - 11)}"
             )
         if self.target:
-            rows.append(f"  {ansi.clip_ellipsis(self.target, cols - 2)}")
+            # Package plans are multi-line; wrap each line instead of letting a
+            # newline inside one clipped row corrupt the panel.
+            for raw in self.target.splitlines() or [""]:
+                for line in ansi.wrap(raw, max(1, cols - 2)) or [""]:
+                    rows.append(f"  {ansi.clip(line, max(1, cols - 2))}")
         for index, choice in enumerate(self.choices):
             marker = "❯ " if index == self.selected else "  "
             if index == self.selected:
@@ -455,7 +457,7 @@ class PermissionsView:
         for title, items in (("Configured rules", self.rules), ("Session grants", self.grants)):
             rows.append(f"  {t.dim_style}{title} ({len(items)}){ansi.RESET}")
             rows.extend(
-                f"    {t.dim_style}•{ansi.RESET} {ansi.clip_ellipsis(item, max(1, cols - 7))}"
+                f"    {t.dim_style}•{ansi.RESET} {ansi.ellipsis(item, max(1, cols - 7))}"
                 for item in (items or ["(none)"])
             )
         rows.append(
@@ -474,7 +476,7 @@ class PermissionsView:
 class ModePickerView:
     """Picker for switching permission modes: Ask, Auto."""
 
-    modes: list[MenuItem] = field(default_factory=list)
+    modes: list[Option] = field(default_factory=list)
     selected: int = 0
     current_mode: str = ""
 
@@ -493,10 +495,10 @@ class ModePickerView:
             if is_current:
                 label = f"{label} (current)"
             row = f"  {marker}{style}{label}{ansi.RESET}"
-            if mode.detail:
+            if mode.description:
                 desc_col = min(cols, max(ansi.width(label) + 8, cols // 2))
                 row = ansi.pad(row, desc_col)
-                detail = ansi.clip_ellipsis(mode.detail, max(1, cols - desc_col))
+                detail = ansi.ellipsis(mode.description, max(1, cols - desc_col))
                 row += f"{t.dim_style}{detail}{ansi.RESET}"
             rows.append(ansi.clip(row, cols))
         return rows

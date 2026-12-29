@@ -19,9 +19,10 @@ class _Tree(HTMLParser):
         self._style_parts: list[str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "style" and not self._skip:
-            self._skip = 1
+        if tag == "style" and self._style_parts is None:
             self._style_parts = []
+            return
+        if self._style_parts is not None:
             return
         if self._skip or tag in _SKIP_TAGS:
             self._skip += int(tag in _SKIP_TAGS)
@@ -36,7 +37,7 @@ class _Tree(HTMLParser):
             self._stack.append(node)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if not self._skip:
+        if not self._skip and self._style_parts is None:
             attrs_dict = {k: ansi.sanitize_text(v or "") for k, v in attrs}
             if "hidden" in attrs_dict:
                 prior = attrs_dict.get("style", "")
@@ -47,7 +48,6 @@ class _Tree(HTMLParser):
         if tag == "style" and self._style_parts is not None:
             self.styles.append("".join(self._style_parts))
             self._style_parts = None
-            self._skip = 0
             return
         if tag in _SKIP_TAGS:
             self._skip = max(0, self._skip - 1)

@@ -279,7 +279,7 @@ class _WorkerRuntime:
         member.awaiting = _call_summary(event)
         try:
             decision = await hook(member, event)
-        except Exception:  # noqa: BLE001
+        except Exception:
             log.warning("swarm approval hook failed for @%s", member.name, exc_info=True)
             return ApprovalResponse.APPROVE
         finally:

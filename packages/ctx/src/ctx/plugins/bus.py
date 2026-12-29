@@ -110,11 +110,7 @@ class UIContext:
         pass
 
 
-class _NoOpUIContext(UIContext):
-    pass
-
-
-NO_OP_UI_CONTEXT = _NoOpUIContext()
+NO_OP_UI_CONTEXT = UIContext()
 
 
 @dataclass
@@ -342,10 +338,9 @@ class _AdaptedPayload(dict):
     attributes for the ones that read ``payload.tool_name``.
     """
 
-    def __init__(self, event: str, payload: dict[str, Any], bus: Any = None) -> None:
+    def __init__(self, event: str, payload: dict[str, Any]) -> None:
         super().__init__(payload)
         object.__setattr__(self, "_event", event)
-        object.__setattr__(self, "_bus", bus)
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):

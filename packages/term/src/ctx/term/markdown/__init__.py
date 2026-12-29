@@ -16,6 +16,7 @@ from typing import cast
 from ctx.term import ansi, cache, table
 from ctx.term import theme as _theme
 from ctx.term.latex import DISPLAY_BREAK, preprocess_latex
+from ctx.term.utility import ANSI_RE, INLINE_PLAIN_RUN_RE, OSC_RE, Escape
 
 _FENCE_RE = re.compile(r"^(?P<indent>[ ]{0,3})(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
 _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
@@ -91,13 +92,6 @@ _BARE_URLS = ("http://", "https://", "www.")
 #: number it was given. Deterministic for a given text, so the inline cache
 #: stays honest; ``_inline_impl`` paints it dim.
 _FOOT_MARK = "\x00fn:"
-
-#: Characters ``_inline_impl`` has to look at one by one: every inline marker,
-#: plus the first letters of the bare URL schemes and the sentinels (NUL, ESC).
-#: A run of anything else is copied out in one step -- most of prose is such a
-#: run, and testing each of its characters against a dozen prefixes was most of
-#: a markdown render's cost.
-_INLINE_PLAIN_RUN_RE = re.compile(r"[^\\`!\[&<*_~hw\x00\x1b]+")
 
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _BOLD_RE = re.compile(r"\*\*(?!\s)(.+?)(?<!\s)\*\*")
@@ -231,6 +225,17 @@ def _span_end(text: str, i: int, dead: set[str]) -> int | None:
     return found + 1 if found > i + 1 else None
 
 
+_INLINE_DEPTH: contextvars.ContextVar[int] = contextvars.ContextVar(
+    "markdown_inline_depth", default=0
+)
+
+#: The paragraph the inline parse is still growing: ``(generation, image mode,
+#: text, styled prefix, resume index)``. A streamed delta makes a text that
+#: the last one starts, and every decision before the resume index was
+#: already final, so the next frame parses only the tail.
+_inline_lane: tuple[int, str, str, str, int] | None = None
+
+
 def _inline(text: str) -> str:
     """Inline markdown to ANSI, memoized per paint generation.
 
@@ -239,169 +244,276 @@ def _inline(text: str) -> str:
     turns those repeats into dict lookups. The generation is part of the key
     because the output embeds the active theme's escapes.
     """
-    return _inline_cached(text, cache.generation(), _IMAGE_MODE.get())
+    depth = _INLINE_DEPTH.get()
+    token = _INLINE_DEPTH.set(depth + 1)
+    try:
+        return _inline_cached(text, cache.generation(), _IMAGE_MODE.get(), depth == 0)
+    finally:
+        _INLINE_DEPTH.reset(token)
 
 
 @lru_cache(maxsize=16384)
-def _inline_cached(text: str, generation: int, image_mode: str) -> str:
-    return _inline_impl(text)
+def _inline_cached(text: str, generation: int, image_mode: str, top: bool) -> str:
+    global _inline_lane
+    if not top:
+        return "".join(_inline_scan(text, 0)[0])
+    lane = _inline_lane
+    if (
+        lane is not None
+        and lane[0] == generation
+        and lane[1] == image_mode
+        and text.startswith(lane[2])
+    ):
+        prefix, cut = lane[3], lane[4]
+        if text == lane[2] and cut >= len(text):
+            return prefix
+        out, risk_at, stable = _inline_scan(text, cut)
+        _inline_lane = (generation, image_mode, text, prefix + "".join(out[:stable]), risk_at)
+        return prefix + "".join(out)
+    out, risk_at, stable = _inline_scan(text, 0)
+    _inline_lane = (generation, image_mode, text, "".join(out[:stable]), risk_at)
+    return "".join(out)
 
 
 def _inline_impl(text: str) -> str:
     """Inline markdown to ANSI (code, links/images, emphasis, autolinks)."""
+    return "".join(_inline_scan(text, 0)[0])
+
+
+def _inline_scan(text: str, start: int = 0) -> tuple[list[str], int, int]:
+    """Parse ``text[start:]``; return its pieces, the resume index, and how
+    many of those pieces are final.
+
+    The resume index is the first position whose decision looked past the end
+    of ``text`` (an unclosed ``**``, a half-typed link, a URL running to the
+    last character). Everything before it parses the same way when more text
+    is appended, so a streamed paragraph re-parses only the tail. A text with
+    no such position returns ``len(text)`` and the full piece count.
+    """
     t = _theme.current()
+    fragment = text[start:] if start else text
+    #: The character before the fragment: a resumed scan has to check it to
+    #: keep ``snake_case`` words and URL boundaries read the same.
+    before = text[start - 1] if start > 0 else ""
     out: list[str] = []
     i = 0
-    n = len(text)
-    brackets = _bracket_matches(text) if "[" in text else {}
+    n = len(fragment)
+    brackets = _bracket_matches(fragment) if "[" in fragment else {}
     #: The two sentinels this pass recognises both start with NUL, and a
     #: paragraph carries neither (both are split out before it gets here), so
     #: one scan answers for every character in the loop.
-    sentinels = "\x00" in text
-    #: Emphasis markers with no eligible closer left in *text*: closers are
+    sentinels = "\x00" in fragment
+    #: Emphasis markers with no eligible closer left in *fragment*: closers are
     #: opener-independent, so a marker that failed once fails for every later
     #: opener too, and rescanning the rest of the paragraph for each ``*``
     #: was quadratic on star-heavy text.
     dead_emphasis: set[str] = set()
+    risk_at = len(text)
+    stable = 0
+    risky_seen = False
+
+    def risky(at: int) -> None:
+        nonlocal risk_at, stable, risky_seen
+        if not risky_seen:
+            risky_seen = True
+            risk_at = start + at
+            stable = len(out)
+
     while i < n:
-        plain = _INLINE_PLAIN_RUN_RE.match(text, i)
+        plain = INLINE_PLAIN_RUN_RE.match(fragment, i)
         if plain is not None:
             out.append(plain.group(0))
             i = plain.end()
             continue
-        ch = text[i]
-        if ch == "\x1b":
+        ch = fragment[i]
+        if ch == Escape.ESC:
             # Source text never carries escapes of its own; drop any it
             # arrived with instead of letting them style the transcript.
-            m = ansi._OSC_RE.match(text, i) or ansi._ANSI_RE.match(text, i)
-            i = m.end() if m else i + 1
+            m = OSC_RE.match(fragment, i) or ANSI_RE.match(fragment, i)
+            if m is None:
+                risky(i)
+                i += 1
+            else:
+                i = m.end()
             continue
-        if sentinels:
-            if text.startswith(_BR_LINE, i):
+        if sentinels and ch == "\x00":
+            if fragment.startswith(_BR_LINE, i):
                 out.append("\n")
                 i += len(_BR_LINE)
                 continue
-            if text.startswith(_FOOT_MARK, i):
-                end = text.find("\x00", i + len(_FOOT_MARK))
+            if fragment.startswith(_FOOT_MARK, i):
+                end = fragment.find("\x00", i + len(_FOOT_MARK))
                 if end != -1:
-                    out.append(f"{t.dim_style}[{text[i + len(_FOOT_MARK) : end]}]{ansi.RESET}")
+                    out.append(f"{t.dim_style}[{fragment[i + len(_FOOT_MARK) : end]}]{ansi.RESET}")
                     i = end + 1
                     continue
-        if ch == "\\" and i + 1 < n and text[i + 1] in "\\`*_{}[]()#+-.!|>~":
-            out.append(text[i + 1])
-            i += 2
-            continue
+            risky(i)
+        if ch == "\\":
+            if i + 1 < n and fragment[i + 1] in "\\`*_{}[]()#+-.!|>~":
+                out.append(fragment[i + 1])
+                i += 2
+                continue
+            if i + 1 >= n:
+                risky(i)
         if ch == "`":
             # Multi-backtick code span.
             tick_end = i
-            while tick_end < n and text[tick_end] == "`":
+            while tick_end < n and fragment[tick_end] == "`":
                 tick_end += 1
-            ticks = text[i:tick_end]
-            end = text.find(ticks, tick_end)
+            ticks = fragment[i:tick_end]
+            end = fragment.find(ticks, tick_end)
             if end != -1:
-                code = ansi.strip_ansi(text[tick_end:end]).replace("\x1b", "")
+                code = ansi.strip_ansi(fragment[tick_end:end]).replace(Escape.ESC, "")
                 if len(code) >= 2 and code[0] == " " and code[-1] == " ":
                     code = code[1:-1]
                 out.append(f"{t.inline_code_open}{code}{t.inline_code_close}")
                 i = end + len(ticks)
                 continue
-        if ch == "!" and i + 1 < n and text[i + 1] == "[":
-            close = brackets.get(i + 1)
-            if close is not None and close + 1 < n and text[close + 1] == "(":
-                dest = _image_destination(text, close + 2)
-                if dest is not None:
-                    url, after = dest
-                    if after < n and text[after] == ")":
-                        if _IMAGE_MODE.get() != "hide":
-                            alt = ansi.strip_ansi(text[i + 2 : close]).replace("\x1b", "")
-                            out.append(_image_placeholder(alt, url))
-                        i = after + 1
-                        continue
+            risky(i)
+        if ch == "!":
+            if i + 1 >= n:
+                risky(i)
+            elif fragment[i + 1] == "[":
+                close = brackets.get(i + 1)
+                if close is None:
+                    risky(i)
+                elif close + 1 < n and fragment[close + 1] == "(":
+                    dest = _image_destination(fragment, close + 2)
+                    if dest is None:
+                        risky(i)
+                    else:
+                        url, after = dest
+                        if after < n and fragment[after] == ")":
+                            if _IMAGE_MODE.get() != "hide":
+                                alt = ansi.strip_ansi(fragment[i + 2 : close]).replace(
+                                    Escape.ESC, ""
+                                )
+                                out.append(_image_placeholder(alt, url))
+                            i = after + 1
+                            continue
+                        if after >= n:
+                            risky(i)
+                elif close + 1 >= n:
+                    risky(i)
         if ch == "[":
             close = brackets.get(i)
-            if close is not None and close + 1 < n and text[close + 1] == "(":
-                dest = _link_destination(text, close + 2)
-                if dest is not None:
+            if close is None:
+                risky(i)
+            elif close + 1 < n and fragment[close + 1] == "(":
+                dest = _link_destination(fragment, close + 2)
+                if dest is None:
+                    risky(i)
+                else:
                     url, after = dest
-                    if after < n and text[after] == ")":
-                        label = _inline(text[i + 1 : close])
-                        link = f"{t.link_style}{ansi.UNDERLINE}{label}{ansi.UNDERLINE_OFF}\x1b[39m"
+                    if after < n and fragment[after] == ")":
+                        label = _inline(fragment[i + 1 : close])
+                        link = (
+                            f"{t.link_style}{ansi.UNDERLINE}{label}"
+                            f"{ansi.UNDERLINE_OFF}{Escape.FG_DEFAULT}"
+                        )
                         out.append(ansi.osc8(url, link))
                         i = after + 1
                         continue
+                    if after >= n:
+                        risky(i)
+            elif close + 1 >= n:
+                risky(i)
         if ch == "&":
-            m = _ENTITY_RE.match(text, i)
+            m = _ENTITY_RE.match(fragment, i)
             if m:
                 out.append(_unescape(m.group(0)))
                 i = m.end()
                 continue
+            risky(i)
         if ch == "<":
-            auto = _AUTOLINK_RE.match(text, i)
+            auto = _AUTOLINK_RE.match(fragment, i)
             if auto is not None:
                 target = auto.group(1)
                 href = target if ":" in target else f"mailto:{target}"
                 label = target[7:] if target.startswith("mailto:") else target
-                link = f"{t.link_style}{ansi.UNDERLINE}{label}{ansi.UNDERLINE_OFF}\x1b[39m"
+                link = (
+                    f"{t.link_style}{ansi.UNDERLINE}{label}{ansi.UNDERLINE_OFF}{Escape.FG_DEFAULT}"
+                )
                 out.append(ansi.osc8(href, link))
                 i = auto.end()
                 continue
-            tag_end = _markup_tag_end(text, i)
+            tag_end = _markup_tag_end(fragment, i)
             if tag_end is not None:
                 # Raw HTML passes through as its inner text, tags dropped.
                 i = tag_end
                 continue
+            risky(i)
         if ch in "*_~":
-            if text.startswith("**", i) or text.startswith("__", i):
-                mark = text[i : i + 2]
-                end = text.find(mark, i + 2)
+            if fragment.startswith("**", i) or fragment.startswith("__", i):
+                mark = fragment[i : i + 2]
+                end = fragment.find(mark, i + 2)
                 if end > i + 2:
-                    out.append(f"{ansi.BOLD}{_inline(text[i + 2 : end])}{ansi.DIM_OFF}")
+                    out.append(f"{ansi.BOLD}{_inline(fragment[i + 2 : end])}{ansi.DIM_OFF}")
                     i = end + 2
                     continue
-            if ch == "~" and text.startswith("~~", i):
-                end = text.find("~~", i + 2)
-                if end > i + 2:
-                    out.append(f"\x1b[9m{_inline(text[i + 2 : end])}\x1b[29m")
-                    i = end + 2
-                    continue
+                if end == -1:
+                    risky(i)
+            if ch == "~":
+                if fragment.startswith("~~", i):
+                    end = fragment.find("~~", i + 2)
+                    if end > i + 2:
+                        out.append(
+                            f"{Escape.STRIKE}{_inline(fragment[i + 2 : end])}{Escape.STRIKE_OFF}"
+                        )
+                        i = end + 2
+                        continue
+                    if end == -1:
+                        risky(i)
+                elif i + 1 >= n:
+                    risky(i)
+        if ch in "*_" and i + 1 >= n:
+            # A lone marker at the very end may open a span once text arrives.
+            risky(i)
         if (
             (ch == "*" or ch == "_")
             and ch not in dead_emphasis
             and i + 1 < n
-            and text[i + 1] not in " \t"
+            and fragment[i + 1] not in " \t"
         ):
             # Basic delimiter rule: avoid mid-word _ for snake_case.
-            if ch == "_" and i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_"):
+            prev = fragment[i - 1] if i > 0 else before
+            if ch == "_" and (prev.isalnum() or prev == "_"):
                 out.append(ch)
                 i += 1
                 continue
             found = -1
-            end = text.find(ch, i + 1)
+            end = fragment.find(ch, i + 1)
             while end != -1:
-                if not text[end - 1].isspace():
+                if not fragment[end - 1].isspace():
                     if (
                         ch == "_"
                         and end + 1 < n
-                        and (text[end + 1].isalnum() or text[end + 1] == "_")
+                        and (fragment[end + 1].isalnum() or fragment[end + 1] == "_")
                     ):
-                        end = text.find(ch, end + 1)
+                        end = fragment.find(ch, end + 1)
                         continue
                     found = end
                     break
-                end = text.find(ch, end + 1)
+                end = fragment.find(ch, end + 1)
             if found == -1:
                 dead_emphasis.add(ch)
+                risky(i)
             if found > i + 1:
-                out.append(f"{ansi.ITALIC}{_inline(text[i + 1 : found])}{ansi.ITALIC_OFF}")
+                if ch == "_" and found + 1 >= n:
+                    # The character after a closing underscore decides whether
+                    # it closes at all (snake_case), and has not arrived yet.
+                    risky(i)
+                out.append(f"{ansi.ITALIC}{_inline(fragment[i + 1 : found])}{ansi.ITALIC_OFF}")
                 i = found + 1
                 continue
-        if (text.startswith(_BARE_URLS, i)) and (
-            i == 0 or not (text[i - 1].isalnum() or text[i - 1] in "_[(")
-        ):
+        prev = fragment[i - 1] if i > 0 else before
+        if fragment.startswith(_BARE_URLS, i) and not (prev.isalnum() or prev in "_[("):
             j = i
-            while j < n and text[j] not in " \t\n<>\"'":
+            while j < n and fragment[j] not in " \t\n<>\"'":
                 j += 1
-            url = text[i:j]
+            if j == n:
+                risky(i)
+            url = fragment[i:j]
             trail = ""
             while url and url[-1] in ".,;:!?)]}":
                 # Keep balanced parens in URLs like Wikipedia links.
@@ -412,15 +524,29 @@ def _inline_impl(text: str) -> str:
             bare = url.startswith("www.")
             if len(url) > 8 or (bare and "." in url[4:]):
                 href = f"https://{url}" if bare else url
-                link = f"{t.link_style}{ansi.UNDERLINE}{url}{ansi.UNDERLINE_OFF}\x1b[39m"
+                link = (
+                    f"{t.link_style}{ansi.UNDERLINE}{url}{ansi.UNDERLINE_OFF}{Escape.FG_DEFAULT}"
+                )
                 out.append(ansi.osc8(href, link))
                 if trail:
                     out.append(trail)
                 i += len(url) + len(trail)
                 continue
+        elif (
+            ch in "hw"
+            and n - i <= 7
+            and (i == 0 or not (fragment[i - 1].isalnum() or fragment[i - 1] in "_[("))
+        ):
+            # The tail spells the start of a bare URL: it becomes a link the
+            # moment the rest of the scheme arrives.
+            tail = fragment[i:]
+            if any(url.startswith(tail) for url in _BARE_URLS):
+                risky(i)
         out.append(ch)
         i += 1
-    return "".join(out)
+    if not risky_seen:
+        return out, len(text), len(out)
+    return out, risk_at, stable
 
 
 def _link_markup(text: str, url: str) -> str:
@@ -584,10 +710,17 @@ def _footnote_rows(bodies: dict[str, str], numbers: dict[str, int], cols: int) -
     for key, number in numbers.items():
         marker = f"{ansi.dim()}[{number}]{ansi.RESET}"
         width = max(1, cols - ansi.width(marker) - 1)
-        body = ansi.wrap_cached(_inline(bodies.get(key, "")), width) or [""]
+        body = _wrap_fit(_inline(bodies.get(key, "")), width)
         for index, row in enumerate(body):
-            rows.append(f"{marker} {row}" if index == 0 else " " * (ansi.width(marker) + 1) + row)
+            line = f"{marker} {row}" if index == 0 else " " * (ansi.width(marker) + 1) + row
+            rows.append(ansi.clip(line, cols))
     return rows
+
+
+def _wrap_fit(text: str, cols: int) -> list[str]:
+    """Word-wrap to ``cols``, cutting a glyph wider than the row."""
+    width = max(0, int(cols))
+    return [ansi.ellipsis(row, width) for row in ansi.wrap_cached(text, width)] or [""]
 
 
 def _image_label(alt: str, src: str) -> str:
@@ -625,7 +758,7 @@ def _image_rows(src: str, alt: str, width: int, images: object) -> list[str]:
     nothing at all, or ``None`` for the built-in dim placeholder.
     """
     if images is None:
-        return [ansi.clip_ellipsis(_image_placeholder(alt, src), max(1, width))]
+        return [ansi.ellipsis(_image_placeholder(alt, src), max(1, width))]
     if isinstance(images, str):
         return []
     return list(cast(ImageRenderer, images)(src, alt, width))
@@ -650,13 +783,13 @@ def _checkbox(indent: int, mark: str, body: str, done: bool, cols: int) -> list[
     tail = ansi.RESET if done else ""
     marker = f"{t.dim_style}{mark}{ansi.RESET} "
     prefix_w = indent + ansi.width(mark) + 1
-    rows = ansi.wrap_cached(body, max(1, cols - prefix_w))
+    rows = _wrap_fit(body, max(1, cols - prefix_w))
     out: list[str] = []
     for index, row in enumerate(rows):
         if index == 0:
-            out.append(f"{lead}{marker}{style}{row}{tail}")
+            out.append(ansi.clip(f"{lead}{marker}{style}{row}{tail}", cols))
         else:
-            out.append(" " * prefix_w + f"{style}{row}{tail}")
+            out.append(ansi.clip(" " * prefix_w + f"{style}{row}{tail}", cols))
     return out
 
 
@@ -666,13 +799,13 @@ def _bullet(indent: int, body: str, cols: int) -> list[str]:
     marker_text = f"{task} " if task else "• "
     marker = f"{ansi.dim()}{marker_text}{ansi.RESET}"
     prefix_w = indent + ansi.width(marker_text)
-    rows = ansi.wrap_cached(body, max(1, cols - prefix_w))
+    rows = _wrap_fit(body, max(1, cols - prefix_w))
     out = []
     for i, r in enumerate(rows):
         if i == 0:
-            out.append(lead + marker + r)
+            out.append(ansi.clip(lead + marker + r, cols))
         else:
-            out.append(" " * prefix_w + r)
+            out.append(ansi.clip(" " * prefix_w + r, cols))
     return out
 
 
@@ -683,13 +816,13 @@ def _ordered(indent: int, number: str, body: str, cols: int) -> list[str]:
     pad = " " * (field - len(marker_text))
     marker = f"{pad}{ansi.dim()}{marker_text}{ansi.RESET}"
     prefix_w = indent + field + 1
-    rows = ansi.wrap_cached(body, max(1, cols - prefix_w))
+    rows = _wrap_fit(body, max(1, cols - prefix_w))
     out = []
     for i, r in enumerate(rows):
         if i == 0:
-            out.append(lead + marker + " " + r)
+            out.append(ansi.clip(lead + marker + " " + r, cols))
         else:
-            out.append(" " * prefix_w + r)
+            out.append(ansi.clip(" " * prefix_w + r, cols))
     return out
 
 
@@ -702,11 +835,13 @@ def _quote_block(
 ) -> list[str]:
     """Render quoted content with a dim rail, supporting nested markdown."""
     rail = f"{ansi.dim()}│ {ansi.RESET}"
-    inner_width = max(1, cols - 2)
+    if cols <= 2:
+        return [ansi.clip(rail.rstrip(), max(0, cols))]
+    inner_width = cols - 2
     inner = render("\n".join(lines_in), inner_width, streaming=streaming, images=images)
     if not inner:
         return [rail.rstrip()]
-    return [f"{rail}{r}" if r else rail.rstrip() for r in inner]
+    return [ansi.clip(f"{rail}{r}", cols) if r else rail.rstrip() for r in inner]
 
 
 #: vx draws a horizontal rule narrower than the transcript
@@ -1087,7 +1222,7 @@ def _render(
             # A display grid is emitted verbatim: its rows carry NBSP padding
             # and a hanging indent that ``strip``/reflow would destroy.
             for chunk in "".join(paragraph).split(DISPLAY_BREAK):
-                rows.extend(ansi.wrap_cached(_inline(chunk), cols) or [""])
+                rows.extend(_wrap_fit(_inline(chunk), cols))
             paragraph = []
             return
         joined = " ".join(x.strip() for x in paragraph)
@@ -1098,7 +1233,7 @@ def _render(
                 if rows and rows[-1] != "":
                     rows.append("")
                 continue
-            rows.extend(ansi.wrap_cached(_inline(chunk), cols) or [""])
+            rows.extend(_wrap_fit(_inline(chunk), cols))
 
     def flush_table() -> None:
         nonlocal table_rows
@@ -1116,7 +1251,7 @@ def _render(
                 for chunk in joined.split(_BR_LINE):
                     chunk = chunk.strip()
                     if chunk:
-                        rows.extend(ansi.wrap_cached(_inline(chunk), cols) or [""])
+                        rows.extend(_wrap_fit(_inline(chunk), cols))
                     elif rows and rows[-1] != "":
                         rows.append("")
                 continue
@@ -1197,7 +1332,7 @@ def _render(
             if is_table_sep and not table_rows:
                 # Orphan separator without a header row; render as plain text.
                 flush_paragraph()
-                rows.extend(ansi.wrap_cached(_inline(stripped), cols) or [""])
+                rows.extend(_wrap_fit(_inline(stripped), cols))
                 continue
             flush_paragraph()
             table_rows.append(line)
@@ -1238,7 +1373,7 @@ def _render(
                 styled = f"{ansi.BOLD}{ansi.UNDERLINE}{body}{ansi.UNDERLINE_OFF}{ansi.DIM_OFF}"
             else:
                 styled = f"{ansi.BOLD}{body}{ansi.DIM_OFF}"
-            rows.extend(ansi.wrap_cached(styled, cols))
+            rows.extend(_wrap_fit(styled, cols))
             continue
 
         sm = _SETEXT_RE.match(line)
@@ -1256,7 +1391,7 @@ def _render(
                     body = f"{ansi.BOLD}{ansi.UNDERLINE}{body}{ansi.UNDERLINE_OFF}{ansi.DIM_OFF}"
                 else:
                     body = f"{ansi.BOLD}{body}{ansi.DIM_OFF}"
-                rows.extend(ansi.wrap_cached(body, cols))
+                rows.extend(_wrap_fit(body, cols))
             continue
 
         if _RULE_RE.match(line) or _HR_HTML_RE.match(line.strip()):

@@ -37,7 +37,6 @@ from ctx.code.tui.app_helpers import (
     _diff_sections,
     _fit_size,
     _git_branch,
-    _job_rows,
     _make_tool_status_block,
     _name_rank,
     _pad_to,
@@ -58,9 +57,10 @@ from ctx.code.tui.terminal import TerminalDrawer
 from ctx.code.tui.viewport import Viewport
 from ctx.term import ansi, chrome, theme
 from ctx.term.canvas import Painter
-from ctx.term.composer import caret_visual, caret_window, prompt_row, render_rows, wrap_input
-from ctx.term.keys import KeyDecoder
-from ctx.term.menu import rows as menu_rows
+from ctx.term.composer import caret, render, window, wrap
+from ctx.term.keys import Decoder
+from ctx.term.menu import Option, Picker
+from ctx.term.mouse import Router, parse
 from ctx.term.terminal import Terminal
 
 if TYPE_CHECKING:
@@ -107,12 +107,12 @@ _RULE_GAP = 2
 #: worth seeing, a finished plan parked in the corner forever is not.
 _PLAN_LINGER_SECONDS = 6.0
 
-#: The same grace for the terminals: a finished job lingers so its final state is
-#: readable, then drops, and with no jobs left the section hides on its own.
-_TERMINAL_LINGER_SECONDS = 6.0
-
 #: Windows console handles do not support ``loop.add_reader``, so vx polls.
 _WINDOWS_INPUT_POLL_SECONDS = 0.016
+
+#: A served web terminal has no descriptor either; poll it four times faster
+#: than the console so a keystroke does not wait a whole frame to be read.
+_WEB_INPUT_POLL_SECONDS = 0.004
 
 
 def _on_windows() -> bool:
@@ -143,6 +143,23 @@ class _RunDone:
 
 #: Classes whose command mixins are already grafted.
 _GRAFTED: set[type] = set()
+
+#: ``ctx.core`` imported once, on the first event.
+_CORE: Any = None
+
+
+def _core() -> Any:
+    """The event module, resolved once.
+
+    The ``from ctx.core import ...`` statement cost ~7 µs per event; at a few
+    hundred tokens a second that is a visible slice of every event drain.
+    """
+    global _CORE
+    if _CORE is None:
+        import ctx.core as core
+
+        _CORE = core
+    return _CORE
 
 
 def _graft_commands(cls: type, mixin: type) -> None:
@@ -182,6 +199,10 @@ class VxApp(_CommandBase):
         boot_args: Any = None,
     ) -> None:
         self.cwd = cwd
+        self._cwd_abs = os.path.abspath(cwd)
+        #: Last computed target-prompt for ``_last_user_prompt`` and the block
+        #: tail it was read from, so a frame does not rescan the transcript.
+        self._last_prompt_cache: tuple[tuple[int, int], str | None] | None = None
         #: argv for the deferred plugin boot (see ``_init_runtime``).
         self._boot_args = boot_args
         self._init_kwargs: dict[str, Any] = dict(
@@ -209,7 +230,7 @@ class VxApp(_CommandBase):
         with suppress(Exception):
             self.viewport.limit_history(prefs.history_rows())
         self.painter = painter or Painter()
-        self.decoder = KeyDecoder()
+        self.decoder = Decoder()
 
         # Composer
         self._input = ""
@@ -250,9 +271,8 @@ class VxApp(_CommandBase):
         self._live_thinking: blocks.Thinking | None = None
         self._thinking_started: float | None = None
         self._tool_blocks: dict[str, blocks.ToolStatusBlock] = {}
-        #: The plan on the right, and the terminals the run left open. Both are
-        #: read off real state -- a tool result, or the job registry. Nothing to
-        #: drift.
+        #: The plan on the right, read off real state -- a tool result. Nothing
+        #: to drift.
         self._sidebar = sidebar.Sidebar()
         #: When a closed plan should stop being drawn (monotonic), or None.
         self._plan_hide_at: float | None = None
@@ -281,9 +301,8 @@ class VxApp(_CommandBase):
         self._side_cols = 0
         with suppress(Exception):
             # Reading prefs is cheap here and must never fail boot.
-            plan_open, jobs_open, stats_open = prefs.sidebar_folds()
+            plan_open, stats_open = prefs.sidebar_folds()
             self._sidebar.todos_open = plan_open
-            self._sidebar.jobs_open = jobs_open
             self._sidebar.stats_open = stats_open
         #: The diff drawn under a patch that is still being written.
         self._stream_diffs: dict[str, blocks.DiffOutput] = {}
@@ -325,6 +344,10 @@ class VxApp(_CommandBase):
         self._approval_queue: list[dict[str, Any]] = []
         self._ask: dict[str, Any] | None = None
         self._menu: dict[str, Any] | None = None
+        self._menu_picker: Picker | None = None
+        self._menu_picker_offset = 0
+        self._menu_picker_origin = 0
+        self._mouse_router = Router()
         self._permissions_panel_scroll = 0
         self._prompt: dict[str, Any] | None = None
         self._activity: str = ""
@@ -587,6 +610,11 @@ class VxApp(_CommandBase):
 
         from ctx.code.cli import trace
 
+        if (k.get("provider") or "").lower() == "agentastic":
+            from ctx.ai.oauth.agentastic import prewarm_agentastic_credentials
+
+            await prewarm_agentastic_credentials()
+
         trace("runtime constructed")
         result = self.runtime.initialize(
             resume_session=k["resume_session"], continue_recent=k["continue_recent"]
@@ -767,6 +795,11 @@ class VxApp(_CommandBase):
                     self._handle_key(ev)
         finally:
             self._batching = False
+        if events:
+            # Keys that only edit the composer (typing, cursor moves) do not
+            # ask for a frame themselves; without this the echo waited for the
+            # next ticker tick, capping typing at the idle 20 fps.
+            self._draw_wanted = True
         self._flush_draw()
 
     def _flush_draw(self) -> None:
@@ -779,29 +812,34 @@ class VxApp(_CommandBase):
         self._draw(force=force)
 
     def _start_input_reader(self, loop: Any) -> None:
-        if _on_windows():
-            # Console handles are not selector-ready on Windows. Poll the
-            # non-blocking reader on the same cadence as the frame ticker.
-            self._stdin_task = loop.create_task(self._poll_stdin())
+        if _on_windows() or not hasattr(self.term, "_fd"):
+            # Console handles are not selector-ready on Windows, and a served
+            # web terminal has no descriptor at all. Poll the non-blocking
+            # reader, on the console's cadence or faster for the web.
+            interval = _WINDOWS_INPUT_POLL_SECONDS if _on_windows() else _WEB_INPUT_POLL_SECONDS
+            self._stdin_task = loop.create_task(self._poll_stdin(interval))
             return
         loop.add_reader(self.term._fd, self._on_stdin)
 
     def _install_resize_handler(self) -> None:
         sigwinch = getattr(signal, "SIGWINCH", None)
-        if sigwinch is not None:
+        # Signals can only be installed from the main thread; a browser session
+        # runs in its own thread and gets resizes from ``term.size`` instead.
+        if sigwinch is not None and threading.current_thread() is threading.main_thread():
             signal.signal(sigwinch, lambda *_: self._on_resize())
 
-    async def _poll_stdin(self) -> None:
+    async def _poll_stdin(self, interval: float | None = None) -> None:
         """Drive the console reader where ``add_reader`` is unsupported."""
         import asyncio
 
+        delay = _WINDOWS_INPUT_POLL_SECONDS if interval is None else interval
         try:
             while not self._exiting:
                 try:
                     self._on_stdin()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     logging.getLogger(__name__).debug("stdin poll failed", exc_info=True)
-                await asyncio.sleep(_WINDOWS_INPUT_POLL_SECONDS)
+                await asyncio.sleep(delay)
         except asyncio.CancelledError:
             pass
 
@@ -850,13 +888,11 @@ class VxApp(_CommandBase):
                 self._draw()
 
     def _genui_mouse(self, key: str) -> bool:
-        from ctx.term import genui as _genui
-
-        parsed = _genui.parse_mouse_event(key)
+        parsed = parse(key)
         if parsed is None:
             return False
-        action, row, col = parsed
-        if action not in ("left", "move", "release", "wheelup", "wheeldown"):
+        action, row, col = parsed.action, parsed.row, parsed.col
+        if action not in ("left", "move", "hover", "release", "wheelup", "wheeldown"):
             return False
         if not (0 <= row < len(self.viewport._window)):
             return False
@@ -882,7 +918,7 @@ class VxApp(_CommandBase):
         return False
 
     def _mouse_key(self, key: str) -> None:
-        """The wheel scrolls; a left click opens an OSC 8 link if one is there."""
+        """Route pointer input to the topmost surface under the pointer."""
         if self.swarm_page.open:
             # The board is a full page; mouse hit-testing reads its own frame.
             self.swarm_page.mouse(key)
@@ -892,37 +928,34 @@ class VxApp(_CommandBase):
             if key.startswith("mouse:wheel"):
                 self.shell_page.key("up" if "wheelup" in key else "down")
             return
-        if self._genui_mouse(key):
-            return
         parts = key.split(":")
         action = parts[1] if len(parts) > 1 else ""
+        action = action.rsplit("+", 1)[-1]
+        if action.startswith(("double-", "triple-")):
+            action = action.split("-", 1)[1]
         if action == "move":
-            # Button-motion while the divider is grabbed resizes the panel.
+            # Button-motion while the divider is grabbed resizes the panel;
+            # otherwise movement belongs to the surface under the pointer.
             if self._sidebar_drag and len(parts) >= 4:
                 with suppress(Exception):
                     self._drag_sidebar_to(int(parts[2]))
+                return
+            self._mouse_router.dispatch(key)
             return
         if action == "release":
             self._sidebar_drag = False
+            self._mouse_router.dispatch(key)
+            return
+        if self._mouse_router.dispatch(key):
             return
         if action in ("wheelup", "wheeldown"):
             step = SCROLL_STEP if action == "wheelup" else -SCROLL_STEP
-            if len(parts) >= 4 and self.terminal_page.over(int(parts[3])):
-                self.terminal_page.wheel(action)
-                self.viewport.touch()
-                return
             self.viewport.scroll.by(step, *self._size())
             self._draw()
             return
         if action in ("left", "click") and len(parts) >= 4:
             with suppress(Exception):
                 x, y = int(parts[2]), int(parts[3])
-                if self._sidebar_divider_hit(x, y):
-                    self._sidebar_drag = True
-                    return
-                self._sidebar_drag = False
-                if self._click_panel(x, y):
-                    return
                 if 1 <= y <= len(self._frame):
                     uri = ansi.link_at(self._frame[y - 1], x - 1)
                     if uri == footer.JUMP_TO_LATEST_URI:
@@ -931,13 +964,8 @@ class VxApp(_CommandBase):
                     elif uri:
                         self._open_link(uri)
 
-    def _over_drawer(self, y: int) -> bool:
-        return self.terminal_page.over(y)
-
     def _click_panel(self, x: int, y: int) -> bool:
-        """A click on the panel: fold a section, or open that terminal."""
-        from ctx.code.jobs import REGISTRY
-
+        """A click on the panel: fold a section."""
         panel_start = self._side_main + _RULE_GAP + sidebar.SIDEBAR_CHROME
         if not self._side_cols or (x - 1) < panel_start:
             return False
@@ -947,34 +975,12 @@ class VxApp(_CommandBase):
             self._save_folds()
             self._draw()
             return True
-        if row == self._sidebar.jobs_header_row:
-            self._sidebar.jobs_open = not self._sidebar.jobs_open
-            self._save_folds()
-            self._draw()
-            return True
         if row == self._sidebar.stats_header_row:
             self._sidebar.stats_open = not self._sidebar.stats_open
             self._save_folds()
             self._draw()
             return True
-        job_id = self._sidebar.job_hits.get(row)
-        if job_id and REGISTRY.get(job_id) is not None:
-            self._open_terminal(job_id)
-            return True
         return False
-
-    def _sidebar_divider_hit(self, x: int, y: int) -> bool:
-        """True when ``(x, y)`` is the draggable divider between transcript and panel."""
-        if not self._side_cols:
-            return False
-        row = y - 1
-        if not 0 <= row < self._body_rows:
-            return False
-        # The rule is at 0-based column _side_main + _RULE_GAP; x is 1-based.
-        # Grab only the rule cell (and one cell to its left, in the gap), so a
-        # panel click just past the divider is not stolen by the resize handle.
-        rule_col = self._side_main + _RULE_GAP
-        return (x - 1) in (rule_col - 1, rule_col)
 
     def _drag_sidebar_to(self, x: int) -> None:
         """Resize the panel from a divider drag to 1-based column ``x``.
@@ -997,7 +1003,7 @@ class VxApp(_CommandBase):
     # -- the terminal drawer ---------------------------------------------
 
     def open_terminal(self, job_id: str) -> None:
-        """Open ``job_id`` in the drawer — the gesture a sidebar row and a page row share."""
+        """Open ``job_id`` in the drawer — the gesture a page row uses."""
         self._open_terminal(job_id)
 
     def _open_terminal(self, job_id: str) -> None:
@@ -1311,11 +1317,8 @@ class VxApp(_CommandBase):
                 self.viewport.touch()
             return
         if key == "ctrl+g":
-            fold = not (
-                self._sidebar.todos_open or self._sidebar.jobs_open or self._sidebar.stats_open
-            )
+            fold = not (self._sidebar.todos_open or self._sidebar.stats_open)
             self._sidebar.todos_open = fold
-            self._sidebar.jobs_open = fold
             self._sidebar.stats_open = fold
             self._save_folds()
             return
@@ -1504,7 +1507,7 @@ class VxApp(_CommandBase):
     def _input_window(self) -> tuple[int, int, int] | None:
         """``(first row, visible rows, total rows)`` when the composer overflows."""
         _, cols = self.term.size()
-        total, _, follow = caret_window(self._input, self._cursor, cols, MAX_INPUT_LINES)
+        total, _, follow = window(self._input, self._cursor, cols, MAX_INPUT_LINES)
         if total <= MAX_INPUT_LINES:
             return None
         pinned = self._input_scroll
@@ -1521,8 +1524,8 @@ class VxApp(_CommandBase):
         if "\n" not in self._input:
             return False
         _, cols = self.term.size()
-        rows = wrap_input(self._input, cols)
-        row, col = caret_visual(self._input, self._cursor, cols)
+        rows = wrap(self._input, cols)
+        row, col = caret(self._input, self._cursor, cols)
         target = row + delta
         if target < 0 or target >= len(rows):
             return False
@@ -1539,7 +1542,7 @@ class VxApp(_CommandBase):
         """
         rows, cols = self.term.size()
         del rows
-        total, _, follow = caret_window(self._input, self._cursor, cols, MAX_INPUT_LINES)
+        total, _, follow = window(self._input, self._cursor, cols, MAX_INPUT_LINES)
         visible = max(1, min(MAX_INPUT_LINES, total))
         if total <= visible:
             return False
@@ -1667,10 +1670,7 @@ class VxApp(_CommandBase):
         if not self._history:
             self._notice("no prompt history yet")
             return
-        items = [
-            footer.MenuItem(label=text.split("\n")[0], value=text)
-            for text in reversed(self._history)
-        ]
+        items = [Option(label=text.split("\n")[0], value=text) for text in reversed(self._history)]
         self._menu = {
             "kind": "history",
             "items": items,
@@ -1682,7 +1682,7 @@ class VxApp(_CommandBase):
             "on_select": self._use_history_item,
         }
 
-    def _use_history_item(self, item: footer.MenuItem) -> None:
+    def _use_history_item(self, item: Option) -> None:
         self._undo_push()
         self._input = item.value or item.label
         self._cursor = len(self._input)
@@ -1722,6 +1722,13 @@ class VxApp(_CommandBase):
             return
         if self._menu is not None and self._menu.get("kind") == "slash":
             return
+        if "@" not in self._input:
+            # ``parse_at`` walks back from the caret to the start of the row;
+            # doing that on every keystroke made typing into a long prompt
+            # quadratic. No ``@`` anywhere means there is no token to parse.
+            if self._menu is not None and self._menu.get("kind") == "atpath":
+                self._menu = None
+            return
         parsed = parse_at(self._input, self._cursor)
         if parsed is None:
             if self._menu is not None and self._menu.get("kind") == "atpath":
@@ -1729,9 +1736,9 @@ class VxApp(_CommandBase):
             return
         _at_offset, _replace_end, query = parsed
         items = [
-            footer.MenuItem(
+            Option(
                 label=candidate,
-                metadata="dir" if os.path.isdir(os.path.join(self.cwd, candidate)) else "file",
+                tag="dir" if os.path.isdir(os.path.join(self.cwd, candidate)) else "file",
             )
             for candidate in list_candidates(self.cwd, query)
         ]
@@ -1756,25 +1763,29 @@ class VxApp(_CommandBase):
             "query": query,
         }
 
-    def _slash_matches(self, prefix: str) -> tuple[list[footer.MenuItem], list[footer.MenuItem]]:
+    def _slash_matches(self, prefix: str) -> tuple[list[Option], list[Option]]:
         """Commands and skills that match ``prefix``, ranked like vx.
 
         vx puts name matches above prose matches: prefix, then substring, then
         subsequence, and only then anything found in a skill's description,
         source or path. Commands and skills share the one ranked list.
         """
-        ranked: list[tuple[int, int, int, footer.MenuItem]] = []
+        ranked: list[tuple[int, int, int, Option]] = []
         # The command table lives in ctx.code.commands, which is imported lazily.
-        from ctx.code.commands import SLASH_COMMANDS
+        from ctx.code.commands import EXPERIMENTAL_SLASH_NAMES, SLASH_COMMANDS
+        from ctx.git.snapshots import snapshots_enabled
 
+        snapshots = snapshots_enabled()
         for order, (name, description, category) in enumerate(SLASH_COMMANDS):
+            if not snapshots and name in EXPERIMENTAL_SLASH_NAMES:
+                continue
             stem = name[1:].lower()
             rank = _name_rank(prefix, stem)
             if rank is None:
                 rank = 5 if prefix in description.lower() else None
             if rank is None:
                 continue
-            ranked.append((rank, 0, order, footer.MenuItem(name, description, category)))
+            ranked.append((rank, 0, order, Option(name, description, tag=category)))
 
         context = getattr(self.runtime, "context", None) if self.runtime else None
         skills = sorted(
@@ -1794,7 +1805,7 @@ class VxApp(_CommandBase):
             if rank is None:
                 continue
             label = f"/{name}"
-            ranked.append((rank, 1, order, footer.MenuItem(label, description, source)))
+            ranked.append((rank, 1, order, Option(label, description, tag=source)))
 
         ranked.sort(key=lambda row: (row[0], row[1], row[2]))
         items = [row[3] for row in ranked]
@@ -1818,26 +1829,26 @@ class VxApp(_CommandBase):
             self._cursor = at_offset + 1 + len(chosen) + 1
             self._menu = None
 
-    def _menu_view(self) -> list[footer.MenuItem]:
+    def _menu_view(self) -> list[Option]:
         """The rows the picker currently shows: filtered when it is filterable."""
         menu = self._menu
         if menu is None:
             return []
-        items: list[footer.MenuItem] = menu["items"]
+        items: list[Option] = menu["items"]
         query = str(menu.get("query") or "").strip()
         if not query or not menu.get("filterable"):
             return items
         # ctx's fuzzy matcher scores subsequence hits and word starts, so a
         # picker finds "/cmpct" or "ssion" the way a reader types them.
         with suppress(Exception):
-            from ctx.term.fuzzy import fuzzy_filter
+            from ctx.term.fuzzy import filter
 
-            return fuzzy_filter(items, query, lambda item: f"{item.label} {item.detail}")
+            return filter(items, query, lambda item: f"{item.label} {item.description}")
         needle = query.lower()
         return [
             item
             for item in items
-            if needle in f"{item.label} {item.detail} {item.metadata}".lower()
+            if needle in f"{item.label} {item.description} {item.tag}".lower()
         ]
 
     def _menu_key(self, key: str) -> None:
@@ -2198,7 +2209,8 @@ class VxApp(_CommandBase):
     # ==================================================================
 
     def _enqueue_or_run(self, prompt: str, images: list[Any] | None = None) -> None:
-        if self._is_running:
+        compaction = self._compaction_card
+        if self._is_running or (compaction is not None and compaction.compacting):
             self._pending_queue.append(prompt)
             return
         self._is_running = True
@@ -2221,7 +2233,7 @@ class VxApp(_CommandBase):
             if perms is not None:
                 mode_map = {"ask": "prompt", "auto": "auto"}
                 perms.mode = mode_map.get(self._permission_runtime.mode, "prompt")
-        except Exception:  # noqa: BLE001
+        except Exception:
             logging.getLogger(__name__).debug("permission mode sync failed", exc_info=True)
         asyncio.get_running_loop().create_task(self._run_agent(agent, prompt, images))
 
@@ -2256,7 +2268,7 @@ class VxApp(_CommandBase):
         if agent is not None and hasattr(agent, "steer"):
             try:
                 agent.steer(text)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logging.getLogger(__name__).debug("steer failed", exc_info=True)
             self.viewport.touch()
             return
@@ -2416,33 +2428,7 @@ class VxApp(_CommandBase):
             from ctx.code.cli import trace
 
             trace("first event arrived")
-        from ctx.core import (
-            AgentEndEvent,
-            AskUserEvent,
-            BackgroundTaskCompletedEvent,
-            CompactionEndEvent,
-            CompactionProgressEvent,
-            CompactionStartEvent,
-            ErrorEvent,
-            HostNoticeEvent,
-            InterruptedEvent,
-            RetryEvent,
-            TextDeltaEvent,
-            TextEndEvent,
-            TextStartEvent,
-            ThinkingDeltaEvent,
-            ThinkingEndEvent,
-            ThinkingStartEvent,
-            ToolApprovalEvent,
-            ToolArgsDeltaEvent,
-            ToolEndEvent,
-            ToolOutputDeltaEvent,
-            ToolResultEvent,
-            ToolStartEvent,
-            TurnEndEvent,
-            TurnStartEvent,
-            WarningEvent,
-        )
+        core = _core()
 
         if isinstance(ev, _RunDone):
             self._finish_live()
@@ -2454,14 +2440,14 @@ class VxApp(_CommandBase):
                 self._queue_open = False
             return
 
-        if isinstance(ev, TurnStartEvent):
+        if isinstance(ev, core.TurnStartEvent):
             # A model call begins: reset the per-request clocks so ttft and tps
             # describe this request, not the last one.
             self._tel_turn_start = time.monotonic()
             self._tel_first_token = None
             self._tps_meter.begin(self._tel_turn_start)
             return
-        if isinstance(ev, ThinkingStartEvent):
+        if isinstance(ev, core.ThinkingStartEvent):
             self._break_group()
             self._run_label = "thinking"
             if self._live_thinking is None:
@@ -2469,13 +2455,13 @@ class VxApp(_CommandBase):
                 self._thinking_started = time.monotonic()
                 self.viewport.add(self._live_thinking)
             return
-        if isinstance(ev, ThinkingDeltaEvent):
+        if isinstance(ev, core.ThinkingDeltaEvent):
             self._tel_note_output(ev.delta)
             if self._live_thinking is not None:
                 self._live_thinking.text += ev.delta
                 self.viewport.touch()
             return
-        if isinstance(ev, ThinkingEndEvent):
+        if isinstance(ev, core.ThinkingEndEvent):
             # The block stays behind as the transcript's record of the reasoning
             # and folds to `ui.thinking_lines` rows now the stream is over, the
             # way ctx collapses a finished thinking block.
@@ -2486,11 +2472,11 @@ class VxApp(_CommandBase):
             self._live_thinking = None
             self._thinking_started = None
             return
-        if isinstance(ev, TextStartEvent):
+        if isinstance(ev, core.TextStartEvent):
             self._break_group()
             self._assistant_block()
             return
-        if isinstance(ev, TextDeltaEvent):
+        if isinstance(ev, core.TextDeltaEvent):
             self._break_group()
             block = self._assistant_block()
             block.text += ev.delta
@@ -2498,7 +2484,7 @@ class VxApp(_CommandBase):
             self._run_label = "responding"
             self.viewport.touch()
             return
-        if isinstance(ev, TextEndEvent):
+        if isinstance(ev, core.TextEndEvent):
             block = self._assistant_block()
             if ev.text and not block.text:
                 block.text = ev.text
@@ -2508,7 +2494,7 @@ class VxApp(_CommandBase):
             block.streaming = False
             self._live_assistant = None
             return
-        if isinstance(ev, ToolStartEvent):
+        if isinstance(ev, core.ToolStartEvent):
             block = _make_tool_status_block(ev.tool_name)
             self._tool_blocks[ev.tool_call_id] = block
             self._tool_started[ev.tool_call_id] = time.monotonic()
@@ -2529,7 +2515,7 @@ class VxApp(_CommandBase):
             self.viewport.touch()
             self._run_label = f"running {ev.tool_name}"
             return
-        if isinstance(ev, ToolArgsDeltaEvent):
+        if isinstance(ev, core.ToolArgsDeltaEvent):
             delta = getattr(ev, "delta", "")
             if isinstance(delta, str):
                 self._tel_note_output(delta)
@@ -2548,7 +2534,7 @@ class VxApp(_CommandBase):
                         self._stream_patch(ev.tool_call_id, block, snapshot)
                     self.viewport.touch()
             return
-        if isinstance(ev, ToolEndEvent):
+        if isinstance(ev, core.ToolEndEvent):
             block = self._tool_blocks.get(ev.tool_call_id)
             if block is not None:
                 if ev.arguments:
@@ -2557,11 +2543,11 @@ class VxApp(_CommandBase):
                 if display:
                     _populate_tool_block_display(block, _short(_strip_markup(display), 70))
             return
-        if isinstance(ev, ToolOutputDeltaEvent):
+        if isinstance(ev, core.ToolOutputDeltaEvent):
             # A call's row already says what it ran and how it ended; the stream
             # itself is for the model, not a wall of text in the transcript.
             return
-        if isinstance(ev, ToolResultEvent):
+        if isinstance(ev, core.ToolResultEvent):
             block = self._tool_blocks.get(ev.tool_call_id)
             result = ev.result
             ok = True
@@ -2619,24 +2605,24 @@ class VxApp(_CommandBase):
                             ev.tool_call_id, blocks.DiffOutput(lines=lines, path=path)
                         )
             return
-        if isinstance(ev, ToolApprovalEvent):
+        if isinstance(ev, core.ToolApprovalEvent):
             self._request_approval(ev)
             return
-        if isinstance(ev, AskUserEvent):
+        if isinstance(ev, core.AskUserEvent):
             self._break_group()
             self._request_ask_user(ev)
             return
-        if isinstance(ev, CompactionStartEvent):
+        if isinstance(ev, core.CompactionStartEvent):
             self._start_compaction(
                 before=ev.tokens_before, window=ev.context_window, trigger=ev.trigger
             )
             return
-        if isinstance(ev, CompactionProgressEvent):
+        if isinstance(ev, core.CompactionProgressEvent):
             # ``text`` arrived with realtime streaming; getattr keeps an
             # older harness (no field) on the checklist-only path.
             self._progress_compaction(ev.chars, ev.sections_started, getattr(ev, "text", ""))
             return
-        if isinstance(ev, CompactionEndEvent):
+        if isinstance(ev, core.CompactionEndEvent):
             self._finish_compaction(
                 before=ev.tokens_before or None,
                 after=ev.tokens_after,
@@ -2645,38 +2631,38 @@ class VxApp(_CommandBase):
                 reason=ev.reason,
             )
             return
-        if isinstance(ev, RetryEvent):
+        if isinstance(ev, core.RetryEvent):
             self._notice(
                 f"retrying {ev.attempt}/{ev.total_attempts} in {ev.delay:.0f}s — {ev.error}",
                 tone="warning",
             )
             return
-        if isinstance(ev, ErrorEvent):
+        if isinstance(ev, core.ErrorEvent):
             self._notice(str(ev.error), tone="error")
             return
-        if isinstance(ev, WarningEvent):
+        if isinstance(ev, core.WarningEvent):
             self._notice(str(ev.warning), tone="warning")
             return
-        if isinstance(ev, InterruptedEvent):
+        if isinstance(ev, core.InterruptedEvent):
             self._finish_live()
             if not self._interrupt_noticed:
                 self._interrupt_noticed = True
                 self._notice("interrupted", tone="cancelled")
             return
-        if isinstance(ev, HostNoticeEvent):
+        if isinstance(ev, core.HostNoticeEvent):
             self._notice(str(ev.text))
             return
-        if isinstance(ev, BackgroundTaskCompletedEvent):
+        if isinstance(ev, core.BackgroundTaskCompletedEvent):
             # This completion is for the harness/UI event stream, not a user-facing TUI notice.
             return
-        if isinstance(ev, TurnEndEvent):
+        if isinstance(ev, core.TurnEndEvent):
             usage = ev.assistant_message.usage if ev.assistant_message else None
             if usage:
                 self._usage["in"] += usage.input_tokens
                 self._usage["out"] += usage.output_tokens
             self._tel_finish_turn(usage)
             return
-        if isinstance(ev, AgentEndEvent):
+        if isinstance(ev, core.AgentEndEvent):
             self._finish_live()
             self._schedule_title()
             # The quiet clock starts when the turn ends, not when it began.
@@ -2820,7 +2806,7 @@ class VxApp(_CommandBase):
                     text = await generate_recap(context, provider)
                     if text:
                         return text
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logging.getLogger(__name__).debug(
                     "provider recap generation failed", exc_info=True
                 )
@@ -2853,9 +2839,7 @@ class VxApp(_CommandBase):
     def _save_folds(self) -> None:
         """A folded section stays folded; the panel's presence is not ours to keep."""
         with suppress(Exception):
-            prefs.set_sidebar_folds(
-                self._sidebar.todos_open, self._sidebar.jobs_open, self._sidebar.stats_open
-            )
+            prefs.set_sidebar_folds(self._sidebar.todos_open, self._sidebar.stats_open)
 
     def _reset_sidebar(self) -> None:
         """A new conversation has no plan of its own yet."""
@@ -3483,7 +3467,7 @@ class VxApp(_CommandBase):
                             with suppress(Exception):
                                 self._handle_key(ev)
                     self._draw()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     # Never let a single bad event or frame kill the ticker,
                     # which would freeze event draining and rendering.
                     logging.getLogger(__name__).debug("event tick failed", exc_info=True)
@@ -3519,6 +3503,8 @@ class VxApp(_CommandBase):
 
     def _footer(self, cols: int, height: int = 24) -> tuple[list[str], tuple[int, int] | None]:
         """Footer rows and the caret position inside them (if any)."""
+        self._menu_picker = None
+        self._menu_picker_offset = 0
         if self._approval is not None:
             ap = self._approval
             view = footer.ApprovalView(
@@ -3528,10 +3514,11 @@ class VxApp(_CommandBase):
                 choices=["1. Approve", "2. Deny"],
                 selected=ap["selected"],
             )
-            return [chrome.rule(cols), *view.panel(cols)[:7], view.hint(cols)], None
+            panel_rows = max(7, min(14, height - 3))
+            return [chrome.rule(cols), *view.panel(cols)[:panel_rows], view.hint(cols)], None
 
         if self._searching:
-            search_rows, caret_row, caret_col = render_rows(
+            search_rows, caret_row, caret_col = render(
                 self._search, self._search_cursor, cols, 1, prompt=footer.SEARCH_PROMPT
             )
             caret = (1 + caret_row, caret_col) if 0 <= caret_row < len(search_rows) else None
@@ -3547,10 +3534,10 @@ class VxApp(_CommandBase):
             ], caret
 
         prompt = self._prompt
-        input_rows = max(1, min(MAX_INPUT_LINES, len(wrap_input(self._input, cols))))
+        input_rows = max(1, min(MAX_INPUT_LINES, len(wrap(self._input, cols))))
         pinned = self._input_scroll
         scroll = pinned[0] if pinned is not None and pinned[1] == self._cursor else None
-        composer, caret_row, caret_col = render_rows(
+        composer, caret_row, caret_col = render(
             self._input, self._cursor, cols, input_rows, secret=prompt is not None, scroll=scroll
         )
         rows: list[str] = []
@@ -3564,7 +3551,7 @@ class VxApp(_CommandBase):
             rows.append(self._steer_hint(cols))
         if prompt is not None:
             rows.append(chrome.rule(cols))
-            rows.append(prompt_row(str(prompt.get("label") or ""), cols))
+            rows.append(prompt(str(prompt.get("label") or ""), cols))  # ty: ignore[not-callable]
         else:
             rows.append(chrome.rule(cols))
         composer_at = len(rows)
@@ -3594,6 +3581,42 @@ class VxApp(_CommandBase):
                 if mode_view is not None:
                     mode_view.selected = menu["selected"]
                     panel = mode_view.panel(cols)
+                    if mode_view.modes:
+                        options = [
+                            Option(
+                                label=mode.label,
+                                description=mode.description,
+                                value=str(index),
+                                tag=mode.tag,
+                                badge=mode.badge,
+                            )
+                            for index, mode in enumerate(mode_view.modes)
+                        ]
+                        picker = Picker(
+                            title="Permission mode",
+                            options=options,
+                            selected=mode_view.selected,
+                            filterable=False,
+                            max_rows=max(1, len(mode_view.modes)),
+                            close_on_select=False,
+                        )
+
+                        def mode_move(option: Option | None, menu: dict[str, Any] = menu) -> None:
+                            if option is not None:
+                                menu["selected"] = int(option.value or 0)
+                            self._draw()
+
+                        def mode_select(option: Option, menu: dict[str, Any] = menu) -> None:
+                            menu["selected"] = int(option.value or 0)
+                            self._menu_choose_mode()
+                            self._draw()
+
+                        picker.on_move(mode_move)
+                        picker.on_select(mode_select)
+                        picker.render(cols)
+                        self._menu_picker = picker
+                        header_rows = len(panel) - len(mode_view.modes)
+                        self._menu_picker_offset = header_rows - 1
                     return [
                         chrome.rule(cols),
                         *panel,
@@ -3629,6 +3652,41 @@ class VxApp(_CommandBase):
                     else:
                         effort_note = self._model_effort_note(menu, selected_item)
                 rows.append(chrome.rule(cols))
+                if view:
+                    options = [
+                        Option(
+                            label=item.label,
+                            description=item.description,
+                            value=str(index),
+                            tag=item.tag,
+                            badge=item.badge,
+                        )
+                        for index, item in enumerate(view)
+                    ]
+                    picker = Picker(
+                        title=menu.get("noun", "Models"),
+                        options=options,
+                        selected=max(0, min(int(menu["selected"]), len(view) - 1)),
+                        filterable=False,
+                        max_rows=budget,
+                        close_on_select=False,
+                    )
+
+                    def model_move(option: Option | None, menu: dict[str, Any] = menu) -> None:
+                        if option is not None:
+                            menu["selected"] = int(option.value or 0)
+                        self._draw()
+
+                    def model_select(option: Option, menu: dict[str, Any] = menu) -> None:
+                        menu["selected"] = int(option.value or 0)
+                        self._menu_choose()
+                        self._draw()
+
+                    picker.on_move(model_move)
+                    picker.on_select(model_select)
+                    picker.render(cols)
+                    self._menu_picker = picker
+                    self._menu_picker_offset = len(rows)
                 rows.extend(
                     footer.model_panel(
                         cols=cols,
@@ -3649,17 +3707,47 @@ class VxApp(_CommandBase):
             menu_window = max(1, min(footer.MENU_MAX_ROWS, height - 10 - input_rows))
             rows.append(chrome.rule(cols))
             query = str(menu.get("query") or "")
-            rows.extend(
-                menu_rows(
-                    cols=cols,
-                    items=view,
-                    selected=menu["selected"],
-                    noun=menu.get("noun", "Commands")
-                    + (f" · {query}" if query and menu.get("filterable") else ""),
-                    type_hint=menu.get("type_hint", False) and not query,
+            if view:
+                options = [
+                    Option(
+                        label=item.label,
+                        description=item.description,
+                        value=str(index),
+                        tag=item.tag,
+                        badge=item.badge,
+                    )
+                    for index, item in enumerate(view)
+                ]
+                picker = Picker(
+                    title=menu.get("noun", "Commands"),
+                    options=options,
+                    selected=max(0, min(int(menu["selected"]), len(view) - 1)),
+                    filterable=False,
+                    type_hint=menu.get("type_hint", False),
                     max_rows=menu_window,
+                    close_on_select=False,
                 )
-            )
+                if query and menu.get("filterable"):
+                    picker.set_query(query)
+
+                def on_move(option: Option | None, menu: dict[str, Any] = menu) -> None:
+                    if option is not None:
+                        menu["selected"] = int(option.value or 0)
+                    self._draw()
+
+                def on_select(option: Option, menu: dict[str, Any] = menu) -> None:
+                    menu["selected"] = int(option.value or 0)
+                    self._menu_choose()
+                    self._draw()
+
+                picker.on_move(on_move)
+                picker.on_select(on_select)
+                picker_rows = picker.render(cols)
+                self._menu_picker = picker
+                self._menu_picker_offset = len(rows)
+            else:
+                picker_rows = []
+            rows.extend(picker_rows)
             rows.append(chrome.rule(cols))
             # vx replaces the statusline with the picker's own key hints.
             rows.append(
@@ -3691,11 +3779,18 @@ class VxApp(_CommandBase):
 
     def _last_user_prompt(self) -> str | None:
         """The last human turn, which is the only targeting signal the ad API takes."""
-        for block in reversed(self.viewport.blocks):
+        items = self.viewport.blocks
+        key = (len(items), id(items[-1]) if items else 0)
+        if self._last_prompt_cache is not None and self._last_prompt_cache[0] == key:
+            return self._last_prompt_cache[1]
+        found = None
+        for block in reversed(items):
             text = getattr(block, "text", None)
             if isinstance(block, blocks.UserTurn) and isinstance(text, str) and text.strip():
-                return text.strip()
-        return None
+                found = text.strip()
+                break
+        self._last_prompt_cache = (key, found)
+        return found
 
     def _hint(self, cols: int) -> str:
         rt = self.runtime
@@ -3719,7 +3814,7 @@ class VxApp(_CommandBase):
             right = f"composer {first + 1}-{first + visible} of {total} \u00b7 pgup/pgdn"
             if self._is_running:
                 right = f"{right} \u00b7 esc to interrupt"
-        workspace = os.path.abspath(self.cwd)
+        workspace = self._cwd_abs
         # Use vx's own permission mode for the hint row
         perm_mode = self._permission_runtime.mode
         return footer.hint_row(
@@ -3735,6 +3830,63 @@ class VxApp(_CommandBase):
             extra=ext.status_segments(self._facts(cols=cols)),
         )
 
+    def _register_mouse(self, main: int, area: int) -> None:
+        """Register the visible surfaces in paint order for pointer routing."""
+        router = self._mouse_router
+        router.clear()
+
+        def transcript_mouse(event: Any) -> bool:
+            if event.action in ("wheelup", "wheeldown"):
+                step = SCROLL_STEP if event.action == "wheelup" else -SCROLL_STEP
+                self.viewport.scroll.by(step, *self._size())
+                self._draw()
+                return True
+            if event.action in ("left", "click", "move", "hover"):
+                if self._genui_mouse(event.name):
+                    return True
+                if event.action in ("left", "click") and 0 <= event.row < len(self._frame):
+                    uri = ansi.link_at(self._frame[event.row], event.col)
+                    if uri == footer.JUMP_TO_LATEST_URI:
+                        self.viewport.scroll.bottom()
+                        self._draw()
+                        return True
+                    if uri:
+                        self._open_link(uri)
+                        return True
+            return event.action in ("left", "click")
+
+        router.add(0, 0, main, area, transcript_mouse, name="transcript")
+        if self.terminal_page.open and self.terminal_page.rect is not None:
+            left, top, width, height = self.terminal_page.rect
+
+            def drawer_mouse(event: Any) -> bool:
+                if event.action in ("wheelup", "wheeldown"):
+                    self.terminal_page.wheel(event.action)
+                    self.viewport.touch()
+                return True
+
+            router.add(left, top, width, height, drawer_mouse, name="terminal")
+        if self._side_cols:
+            rule_col = main + _RULE_GAP
+
+            def divider_mouse(event: Any) -> bool:
+                if event.action in ("left", "click"):
+                    self._sidebar_drag = True
+                    return True
+                return False
+
+            router.add(rule_col - 1, 0, 2, area, divider_mouse, name="divider")
+            panel_x = main + _RULE_GAP + sidebar.SIDEBAR_CHROME
+
+            def panel_mouse(event: Any) -> bool:
+                if event.action in ("left", "click"):
+                    return self._click_panel(event.x, event.y)
+                return False
+
+            router.add(panel_x, 0, self._side_cols, area, panel_mouse, name="sidebar")
+        if self._menu is not None and self._menu_picker is not None:
+            self._menu_picker.mount(router, row=self._menu_picker_origin, cols=main)
+
     def _draw(self, *, force: bool = False) -> None:
         if self._batching:
             # Keys mutate state; the frame waits for the batch to end so a burst
@@ -3742,6 +3894,7 @@ class VxApp(_CommandBase):
             self._draw_wanted = True
             self._draw_force = self._draw_force or force
             return
+        self._mouse_router.clear()
         rows, cols = _fit_size(self.term.size())
         if (rows, cols) != self._last_size:
             # A real resize invalidates every painted row: widths changed, so
@@ -3764,12 +3917,12 @@ class VxApp(_CommandBase):
         # its rows are refreshed here either way, ready for the next open.
         self._expire_plan()
         self._sidebar.stats = self._stats_snapshot()
-        self._sidebar.jobs = _job_rows()
         panel_cols = self._panel_cols(cols, rows)
         main = cols - (panel_cols + sidebar.SIDEBAR_CHROME + _RULE_GAP) if panel_cols else cols
-        foot, caret = self._footer(main, rows)
-        foot = foot[-max(1, rows - 1) :]
+        foot_raw, caret = self._footer(main, rows)
+        foot = foot_raw[-max(1, rows - 1) :]
         area = max(1, rows - len(foot))
+        self._menu_picker_origin = area - (len(foot_raw) - len(foot)) + self._menu_picker_offset
         self._body_rows = area
         # While the divider is dragged, reflowing the whole transcript on every
         # motion is what made the edge lag (the block cache holds one width, so a
@@ -3808,6 +3961,7 @@ class VxApp(_CommandBase):
         # overlay never covers the transcript's own text.
         frame = ext.overlay(self._facts(cols=cols, height=rows), frame)
         self._frame = frame
+        self._register_mouse(main, area)
         cursor = None
         if caret is not None:
             cursor = (area + caret[0], caret[1])

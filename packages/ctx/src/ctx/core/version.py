@@ -15,9 +15,9 @@ def _get_project_metadata() -> tuple[str, str]:
             data = tomllib.loads(pyproject_path.read_text())
             project = data["project"]
             return project["name"], project["version"]
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("project metadata read failed", exc_info=True)
-    return "ctx-sdk", "2.0.3"
+    return "ctx-sdk", "2.0.5"
 
 
 PACKAGE_NAME, _FALLBACK_VERSION = _get_project_metadata()
@@ -44,8 +44,3 @@ else:
         VERSION = version(PACKAGE_NAME)
     except PackageNotFoundError:
         VERSION = _FALLBACK_VERSION
-
-
-def format_version() -> str:
-    """Human-friendly version label for display (e.g. ``v0.2.3`` / ``v-editable``)."""
-    return "v-editable" if VERSION == "editable" else f"v{VERSION}"

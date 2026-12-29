@@ -5,11 +5,11 @@ from __future__ import annotations
 import contextlib
 
 from ctx.code.commands.base import CommandSupport
-from ctx.code.tui import footer
+from ctx.term.menu import Option
 
 
 class AgentCommands(CommandSupport):
-    def _agent_picker_items(self) -> list[footer.MenuItem]:
+    def _agent_picker_items(self) -> list[Option]:
         rt = self.runtime
         if rt is None:
             return []
@@ -17,9 +17,9 @@ class AgentCommands(CommandSupport):
         active = rt.active_agent
         active_name = active.definition.name if active else None
         items = [
-            footer.MenuItem(
+            Option(
                 label="● (no agent)" if active_name is None else "(no agent)",
-                detail="default session profile",
+                description="default session profile",
                 value="",
             )
         ]
@@ -30,10 +30,10 @@ class AgentCommands(CommandSupport):
             if name == active_name:
                 label = f"● {label}"
             items.append(
-                footer.MenuItem(
+                Option(
                     label=label,
-                    detail=str(row.get("description") or ""),
-                    metadata=" · ".join(sorted(row.get("tools") or []))[:48],
+                    description=str(row.get("description") or ""),
+                    tag=" · ".join(sorted(row.get("tools") or []))[:48],
                     value=name,
                 )
             )

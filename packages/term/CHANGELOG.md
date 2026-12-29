@@ -4,240 +4,71 @@ All notable changes to ctx-term are documented in this file. The format is based
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.1.0] - 2026-12-29
 
 ### Added
 
-- **The built-in highlighter reads multi-line constructs** — a docstring or
-  any triple-quoted string, a `/* ... */` block comment, a `@decorator`, and
-  hex/binary/underscored/exponent numeric literals are now painted correctly.
-  Block state travels from line to line (`_block_state`), so a fence can carry
-  a docstring across several lines and pick up code again after the close;
-  the per-line memo is keyed on `(line, state)`, so repeated lines with
-  different block state cannot collide. Still no dependency: Pygments stays an
-  optional `highlight` extra for hosts that want a grammar per language.
-
-- **GenUI fetching** — `@Fetch(source, $target)` asks the *host* for data by
-  name and writes the answer into a `$variable`; the renderer still never
-  touches the network. The runtime drains it as a `fetch` action carrying
-  `{"into": binding}`, and the host answers with `GenUI.resolve_fetch(source,
-  value)` or `GenUI.fail_fetch(source, message)`. `fetch_pending` and
-  `fetch_status(source)` report what is still owed, and a duplicate fetch of a
-  source already in flight is dropped. `Query(source, loading?, fallback?)`
-  now paints the loading node while pending, the fallback once settled, and the
-  failure as a `⚠` caption instead of always rendering its fallback.
-- **GenUI multi-step wizards** — `Steps($current, [Step(title, children?,
-  description?), ...])` renders a `Step N of M` header and a checklist row per
-  step (`●` done, `▸` current, `○` upcoming), with a description line under
-  each and only the current step's children painted inline. Back/Next are
-  ordinary `Button` + `@Set` actions. `Steps` is a binding component, so
-  `validate()` catches a non-`$variable` first argument.
-- **GenUI components** — `ProgressBar`, `Gauge`, `Stat`, `Heatmap`, `Diff`,
-  `Log`, `Tree`/`TreeItem`, `Callout`, `Tabs`, `Accordion`, `Toggle`,
-  `NumberStepper`, `Rating`, `MultiSelect`, `CopyButton`, `Form` submit
-  action, plus the previously unadvertised `TextArea`, `Timer`,
-  `Celebration`, `Flashcard`, `Carousel`, `Popover`, `Map`/`MapMarker`,
-  `Svg`, `Image`, `YouTube`, `Query` and `Chart` `"column"`.
-- **Chart options** — `stacked: true` stacks series into one bar per
-  category with a legend; `height` renders multi-row line/area plots and
-  taller scatter grids.
-- **GenUI language** — expressions may span multiple lines while a bracket
-  is open; arguments may be named (`Slider(value: $n, min: 1, max: 10)`).
-- **GenUI functions** — `@SumBy`/`@AvgBy`/`@CountBy`/`@MinBy`/`@MaxBy`,
-  `@SortBy`, `@Median`, `@Log`, `@Exp`, `@Truncate`, `@StartsWith`,
-  `@EndsWith`, `@RelativeDate`, `@Weekday`; `@Format` gains `bytes` and
-  `ordinal` styles plus many more currency symbols; `@Histogram` returns a
-  `label` per bucket and accepts a `"percent"` format.
-- **GenUI actions** — `@Reveal(path)`, `@Export(text, filename)`,
-  `@Prefill(text)`, `@Ask(text)`; `GenUI.notice` surfaces action feedback.
-  `Action([...])` is now part of the validator's catalog, so a button that
-  groups several steps is no longer reported as an unknown component.
-- **GenUI runtime** — real text cursor editing in `Input`/`TextArea`
-  (`left`/`right`/`home`/`end`/`delete`/`ctrl+u`, `paste:`), textarea
-  newlines and line movement, `undo()`/`ctrl+z`, `save_state()`/`load_state()`.
-- **GenUI tooling** — `validate(source)` static checks with hints and a
-  `python -m ctx.term.genui [--check]` CLI.
-- **GenUI in the `ctx` agent** — opt in with `ui.genui: true`; replies can
-  emit fenced ```` ```genui ```` blocks (prompted by `fence_prompt()`),
-  finished replies paint them in the transcript, and `ctrl+t` focuses/cycles
-  an interactive program with keyboard and mouse routing, action handling
-  (`@ToAssistant`, `@Export`, `@OpenUrl`, `@Prefill`) and state that
-  survives until the next run.
-- **`ctx.term.diff`** — a unified/card/split diff renderer over two texts or
-  a unified patch, with folding, wrap, `@@` ranges and opt-in word emphasis;
-  `render_rows` paints parsed diff triples for a windowed/streaming preview,
-  and the `soft` and `bar` marking styles spend a cell from the text column so
-  no row can pass `cols`.
-- **Frame furniture** — `chrome.box`, `chrome.card`, `chrome.progress` and
-  `chrome.spinner` (plus `chrome.SPINNER`), each exactly `cols` cells wide;
-  `box` gains a `foot`/`foot_right` rule with a configurable `note_share`.
-- **Chrome widgets** — `chrome.tabs` (windowed strip with `+N` overflow
-  notes and a heavy underline), foldable `chrome.Tree`/`TreeItem` with stable
-  pre-order indices and child accessors, rolling `chrome.Log` (ring buffer,
-  follow/freeze scrolling), `chrome.sparkline` and `chrome.digits`.
-- **Markdown tables** — a `ctx.term.table.render` renderer drives markdown
-  tables (inline styling, delimiter-row alignment, proportional shrinking);
-  cells in a shrunk table wrap by default and `wrap=False` cuts them with an
-  ellipsis.
-- **Markdown extras** — an image hook on `render`, footnotes and reference
-  links resolved into a numbered block (references inside note bodies too),
-  and a pluggable code highlighter (`set_highlighter`, `register_language`,
-  `pygments_highlighter`, `highlight_line`).
-- **`ctx.term.mermaid`** — a native text renderer for Mermaid diagrams with no
-  browser, network or third-party dependency: `flowchart`/`graph` (TD/TB and
-  LR/RL, the common node shapes, labelled edges, chains, `&` groups,
-  self-loops, cycles and skipping edges routed through lanes) and
-  `sequenceDiagram` (participants, solid and dashed arrows, self messages,
-  notes, `autonumber`), drawn with box-drawing glyphs and sized to `cols`.
-  `markdown` gains a fence-renderer hook (`register_fence`, `unregister_fence`,
-  `fence_renderers`, `FenceRenderer`) with `mermaid` registered out of the box,
-  so a ```` ```mermaid ```` fence becomes a diagram inside the `─ mermaid ─`
-  panel and falls back to the code panel when the source is not understood.
-- **Selection and clipboard** — `viewport.Selection` (begin/extend_to/clear,
-  `selected_text()`, reverse-video `highlight`), `Selection.for_rows` over
-  plain painted rows, viewport `hit_test`, and `clipboard.read_text`.
-- **Keyboard protocol and bindings** — kitty keyboard protocol decode, push
-  and encoding (`set_keyboard_protocol`, `parse_chord`, `bytes_for_chord`,
-  `canonical`), structured `KeyEvent` with modifier sets and focus events,
-  and a `Bindings` registry that renders help rows.
-- **Layout** — `layout.split` supports `cells`, `percent` and `fill` tracks
-  (percentages scale down rather than overflow), `layout.measure`, and
-  `layout.overlay` for modals; `canvas.compose` layers canvases.
-- **Menu** — grouped sections with non-selectable headers, checkbox
-  multi-select (`toggle`/`chosen`), per-item badges and right-aligned hints,
-  plus `update`/`set_items` refresh helpers that keep the cursor on its item.
-- **`ansi.center` and `ansi.truncate_start`** — cell-measured centring and
-  keep-the-tail truncation that never splits a wide glyph and keeps open SGR
-  state intact.
-- **Humanisers** — `formatting.duration`, `bytes`, `percent`,
-  `relative_time`, `ordinal`, `plural`, `count`, `shorten_path` and
-  `truncate_words`, all measured in cells and free of I/O and colour.
-- **Theme registry restored** — `VX_LIGHT`, `make_theme`, `list_themes`,
-  `apply_named`, `set_theme_source` and a `resolve_theme` that honours
-  `VX_THEME`/`COLORFGBG`, plus `theme.style()` and the `diff_added_bg_style`,
-  `diff_removed_bg_style` and `diff_gutter_style` slots.
-- **Terminal options** — alternate screen, mouse and focus control, plus
-  `set_title`, `notify`, `set_progress`, `bell` and scrollback replay on exit.
-- **Viewport scroll helpers** — `refollow`/`unfollow` and `scroll_to_block`
-  alongside the follow flag, so a host can pin or release the tail.
-- **Gallery demo** — `examples/gallery.py` exercises every renderer across
-  eleven panes (including a mermaid pane with a flowchart, a sequence diagram
-  and a fenced diagram), composed with `chrome` and `canvas.compose`.
+- **Retained application runtime and widget library** — `ctx.term` now includes
+  an app/screen lifecycle, focus and message dispatch, bindings, timers, workers,
+  reactive properties, CSS styling and layout containers, scroll views, tabs,
+  overlays, controls, data/rich widgets, headless `Pilot` testing helpers, and
+  devtools. Interactive examples cover widgets, Mermaid, and LaTeX rendering.
+- **Unified mouse input** — SGR 1006, urxvt 1015, and X10 mouse reports decode
+  into one event model with modifiers, hover, horizontal wheel, back/forward
+  buttons, click chains, and malformed-read recovery. `Tracker` adds drag,
+  hover, and click tracking; `Router` adds paint-order hit testing; pickers
+  expose hit-tested row selection through the public `Picker`/`Option` API.
+- **Browser terminal** — `ctx.term.web` provides `WebTerminal`, `WebServer`, and
+  `serve()`. A stdlib WebSocket bridge streams ANSI frames to a bundled xterm.js
+  page and returns keys and resize events, with one isolated session per
+  connection.
+- **Mermaid and Markdown support** — native text flowcharts and sequence
+  diagrams render from fenced `mermaid` blocks, with a pluggable Markdown fence
+  renderer. Markdown also gains table rendering, image hooks, footnotes,
+  reference links, and pluggable code highlighting.
+- **GenUI** — added `@Fetch`/`Query`, multi-step `Steps`, a broad component
+  catalog, chart options, richer functions and actions, multi-line expressions,
+  named arguments, text editing, undo, state persistence, validation, and a
+  `python -m ctx.term.genui` checker.
+- **Layout, chrome, and data display** — `chrome.box`/`card`/`progress`/`spinner`,
+  tabs, trees, logs, sparklines, digits, diff renderers, measurement helpers,
+  theme selection, terminal controls, keyboard protocol support, and viewport
+  scroll/clipboard helpers.
+- **Centralized escape definitions** — `ctx.term.utility` exports `Escape` and
+  `Ascii` constants and shared terminal patterns for consistent ANSI handling.
 
 ### Changed
 
-- **`ctx.term.genui` is a package** — the 4000-line module is split by stage of
-  the pipeline: `parser`, `analysis`, `values`, `functions`, `aggregate`,
-  `evaluator`, `widgets`, `style`, `layout`, `charts`, `renderer`, `runtime`,
-  `segments`, `prompt`. The public API (`GenUI`, `Segment`, `render`,
-  `extract_segments`, `parse_mouse_event`, `system_prompt`, `fence_prompt`)
-  is unchanged.
-- **Smoother GenUI streaming and interaction** — the tail line is tokenized
-  incrementally and unparsed while its brackets are still open; definitions
-  keep their value across renders until a `$variable` or referenced definition
-  they read changes; text wrapping, measuring and `ansi.width`/`strip_ansi`
-  are memoized. A streamed frame is ~2.5x cheaper and a hover repaint ~3x.
-- **Hermetic test environment** — `packages/term/tests/conftest.py` pins
-  `TERM`, `NO_COLOR` and the `VX_*`/`VTX_*` variables per test, so the suite
-  no longer turns red under `TERM=dumb` or an inherited `NO_COLOR`.
-- **Own line-diff algorithm** — `ctx.term.diff` replaced `difflib` with a
-  layered aligner (common ends trimmed, unique-order fast path, bounded
-  search as fallback) that keeps difflib's leftmost-longest alignment while
-  handling a 5,000-row diff in milliseconds instead of seconds; a frozen
-  parity corpus pins the output.
-- **Renderer and measurement caches** — string width, clipping/padding,
-  rendered tables, LaTeX conversion, ASCII fallback and inline-markdown plain
-  runs are memoized; `canvas` reuses untouched rows by identity and a redraw
-  builds its row moves once. Mermaid diagrams are memoized
-  on `(source, cols, rule-glyph width)` in a 256-entry LRU, and framed fence
-  panels in a 512-entry LRU keyed by language, body, `cols`, the active theme's
-  dim style and the rule glyph's measured width (cleared when a fence renderer
-  is registered or unregistered). A benchmark suite with performance budgets
-  covers the hot paths.
-- **Flowchart renderer rebuilt** — mermaid flowcharts now give every rank an
-  equal-height band, reduce crossings before placing boxes and route edges
-  orthogonally: bends are packed into one track per rank gap, arrowheads appear
-  only at the target, back edges run up a dedicated channel to the right of the
-  content and self-loops turn in a column reserved beside their box, labels
-  wrap inside the box, and the diagram is centred. A width ladder (shrinking
-  gaps, then tighter label wraps, then compact padding, then a single-cell
-  widening so whole words survive) means any parseable graph now renders
-  instead of returning `None`, which is reserved for unparseable source or
-  `cols < 5`. The documented behaviour changed in `docs/mermaid.md`.
-- **Sequence diagram fixes** — participants and lifelines stay inside `cols`
-  (tiered gaps, `…` clipping, then a `+N` fold) instead of painting past the
-  edge; `A->>B: label`-style self messages render instead of dropping the whole
-  diagram; message labels wrap and centre inside their gap; `┼` is restored
-  where a solid shaft crosses a lifeline; multi-line note boxes close on the
-  right row; `Note over A,B` resolves aliases; `autonumber` honours its start
-  and step.
-- **Faster transcript rendering** — `ansi.wrap_cached` resumes a wrap from a
-  saved prefix-boundary state, so a long unbroken reply re-lays only its new
-  tail; `code_panel` memoizes per-line highlighting and row layout keyed by
-  language, theme, box width and grammar version, so a growing open fence costs
-  only its new lines; `html` caches merged styles per (matched rules, inline
-  style) instead of rebuilding them per node; `chrome.Log.rows`,
-  `viewport.visible` and selection painting, and `table` got the same
-  treatment.
+- **Breaking — public API cleanup** — menu APIs now use `Picker`, `Option`, and
+  `Result`; mouse parsing lives in `ctx.term.mouse`; renderer, mouse, layout,
+  picker, and animation options use `StrEnum` values; shorter module-qualified
+  names replace legacy aliases.
+- **Performance** — memoized width, style, rendering, highlighting, table,
+  LaTeX, Mermaid, and diff paths; incremental streaming layout and markdown
+  parsing; cached stylesheet node maps and terminal input parking now keep
+  frames responsive at large widget counts and long transcripts.
+- **Rendering quality** — rebuilt Mermaid flowcharts and tightened sequence
+  diagrams, replaced `difflib` with a faster diff aligner, and improved HTML,
+  canvas, chart, table, and GenUI rendering.
+- **Internal structure** — split GenUI into stage-focused modules and
+  consolidated shared graphics compositing, measurement, and LaTeX environment
+  definitions.
 
 ### Fixed
-- **Syntax highlighting was effectively invisible** — both built-in themes
-  painted keywords, strings, numbers, functions and operators in near-identical
-  greys, the highlighter ignored the `function_style`, `variable_style` and
-  `operator_style` slots entirely, and the single-char `*` comment prefix
-  matched mid-line, so `a * b` in C/C++/Java and unknown-language blocks turned
-  the rest of the line into a comment. Both palettes now give every token class
-  a distinct colour, the highlighter paints function names (identifiers before
-  `(`), operator runs and inline `/* … */` comments (closing at `*/`), and `*`
-  continues a comment only at the start of a line.
-- **`format_tokens` keeps the unit a count deserves** — the helper already had
-  the full `k`/`M`/`B`/`T` ladder, but the callers that draw context sizes
-  bypassed it with their own `f"{n // 1000}k"`, so a 4M-token window read as
-  `4096k`. `format_tokens` is now the one formatter behind the footer's
-  count, the model picker's context facts, the sidebar's tokens/sec and the
-  compaction card, so `4_194_304` reads `4M` and `4_961_000` reads `4.7M`.
 
-- **GenUI no longer resets when a streamed fence closes** — a half-received
-  closing fence (one or two backticks) is no longer treated as program text,
-  so the segment keeps growing instead of shrinking and making the host
-  restart the program (and throw away the user's `$state`).
-- **Escape hole closed** — HTML text, attributes and pseudo content, LaTeX,
-  GenUI `Text`/`Markdown`/`Link`, and every canvas row now pass through
-  `ansi.sanitize_text`, so a control byte in file or model output cannot reach
-  the terminal.
-- **Renderer fixes** — nested-list indenting, ANSI-aware `hard_wrap`, markup no
-  longer leaking a closed tag's style, overlapping `mark_matches` spans merged,
-  canvas ghost rows after a shorter frame, an HTML width floor below 20
-  columns, grapheme-aware composer wrapping, the graphics probe sent to the
-  terminal's output, and GenUI pages that render nothing now report why.
-- **`NO_COLOR` semantics** — an empty `NO_COLOR` is ignored (per
-  no-color.org) and `FORCE_COLOR`/`CLICOLOR_FORCE` override it.
-- **`set_ambiguous` left the string-width cache warm** — it cleared the
-  per-character width cache but not `_width_cached`, so every string measured
-  before the change kept reporting its old width until it was evicted.
-- **Dates keep their time and day** — GenUI date parsing accepts a datetime
-  before a date, and `@AddMonths`/date arithmetic keeps the time component and
-  clamps the day for shorter months instead of raising.
-- **Malformed CSI no longer crashes kitty decoding** — an incomplete or
-  invalid sequence falls back to legacy decoding instead of raising.
-- **GenUI `@Concat`** — joins a nested list's items and renders joined text
-  instead of a list repr; unknown calls inside it are reported.
-- **Log scrolling clamps to the pane** — paging a log stops at the oldest row
-  the pane can show instead of walking off its content, and `at_bottom`
-  reports follow truthfully after the clamp.
-- **Copy joins wrapped rows once** — a copied soft-wrapped continuation drops
-  the renderer's indent so the join owns its single space, while a row ending
-  or starting on box-drawing cells is treated as a frame and keeps its line.
-- **Dumb terminals stay clean** — `TERM=dumb` takes no alternate screen, sends
-  no mouse/focus/paste/clear bytes and issues no ambiguity probe.
-- **Ellipsis width** — `clip_ellipsis` measures the ellipsis at its rendered
-  width, and streaming parse tolerates partial strings and trailing commas in
-  list/call arguments.
-- **Blank rows, open styles and diff overflow** — a wide glyph in a one-cell
-  column no longer emits a blank row (`wrap("漢字", 1)`), canvas rows no
-  longer leave a style or OSC 8 link open past their last row, and
-  `diff.render_rows` and the diff renderers clip to `cols` below about 12
-  columns instead of overflowing and wrapping the pane.
+- **Terminal robustness** — handle non-file-descriptor streams, broken
+  `LINES`/`COLUMNS`, Windows QuickEdit, split Alt+Unicode input, non-UTF-8
+  locales, Windows clipboard CRLF handling, dumb terminals, malformed CSI
+  sequences, and `SIGINT` cleanup.
+- **Unicode and layout** — correct emoji/ZWJ wrapping, ambiguous-width cache
+  invalidation, ellipsis measurement, wide-glyph wrapping in narrow columns,
+  open-style cleanup, and diff overflow clipping.
+- **Safety and rendering** — sanitize control sequences in HTML, LaTeX, GenUI,
+  and canvas output; restore visible syntax highlighting; fix `NO_COLOR`
+  semantics; correct log scrolling, copy/join behavior, nested lists, markup
+  styling, and malformed input handling.
+- **Browser parity** — add ambiguity probing, sanitize titles and
+  notifications, refit on resize, and make local bind URLs directly clickable.
 
 ## [2.0.1] - 2026-12-10
 

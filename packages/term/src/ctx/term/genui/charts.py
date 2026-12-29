@@ -28,12 +28,11 @@ def render_table(args: list, width: int) -> list[str]:
     for idx, col in enumerate(columns):
         naturals.append(max([ansi.width(col)] + [ansi.width(r[idx]) for r in cells]))
     available = max(3, width - 2 * (len(columns) - 1))
-    fitted = ansi.fit_widths(naturals, available) or naturals
+    fitted = ansi.fit(naturals, available) or naturals
 
     def emit(values: list[str], style: str) -> list[str]:
         per_cell = [
-            ansi.wrap(ansi.markup_to_ansi(v), w) or [""]
-            for v, w in zip(values, fitted, strict=True)
+            ansi.wrap(ansi.markup(v), w) or [""] for v, w in zip(values, fitted, strict=True)
         ]
         height = max((len(c) for c in per_cell), default=1)
         out = []
@@ -164,9 +163,7 @@ def _stacked_bar_chart(
                 style = _color_style(f"chart{s_idx + 1}", theme)
                 pieces.append(f"{style}{glyphs[s_idx % len(glyphs)] * count}{ansi.RESET}")
         bar = "".join(pieces)
-        rows.append(
-            f"{ansi.pad(ansi.clip_ellipsis(label, label_w), label_w)} {bar} {value_texts[idx]}"
-        )
+        rows.append(f"{ansi.pad(ansi.ellipsis(label, label_w), label_w)} {bar} {value_texts[idx]}")
     if len(categories) > len(shown):
         rows.append(f"{theme.dim_style}\u2026 {len(categories) - len(shown)} more{ansi.RESET}")
     rows.extend(_legend(series, theme))
@@ -209,7 +206,7 @@ def _bar_chart(
         sign = "-" if value < 0 else ""
         bar = glyph * filled
         rows.append(
-            f"{ansi.pad(ansi.clip_ellipsis(label, label_w), label_w)} "
+            f"{ansi.pad(ansi.ellipsis(label, label_w), label_w)} "
             f"{sign}{style}{bar}{ansi.RESET} {value_text}"
         )
     if len(entries) > 24:
@@ -393,9 +390,7 @@ def render_heatmap(args: list, width: int) -> list[str]:
     cell_w = max(1, min(4, available // max(1, len(col_labels))))
     style = _color_style(color, theme) if color else ""
     header = (
-        " " * row_w
-        + " "
-        + "".join(ansi.pad(ansi.clip_ellipsis(c, cell_w), cell_w) for c in col_labels)
+        " " * row_w + " " + "".join(ansi.pad(ansi.ellipsis(c, cell_w), cell_w) for c in col_labels)
     )
     rows = [ansi.clip(f"{theme.dim_style}{header.strip()}{ansi.RESET}", width)]
     for idx, values in enumerate(grid):
@@ -410,7 +405,7 @@ def render_heatmap(args: list, width: int) -> list[str]:
             cells.append(f"{style}{glyph * cell_w}{ansi.RESET}" if style else glyph * cell_w)
         rows.append(
             ansi.clip(
-                f"{theme.dim_style}{ansi.pad(ansi.clip_ellipsis(label, row_w), row_w)}"
+                f"{theme.dim_style}{ansi.pad(ansi.ellipsis(label, row_w), row_w)}"
                 f"{ansi.RESET} " + "".join(cells),
                 width,
             )

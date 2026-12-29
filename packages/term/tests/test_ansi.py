@@ -119,23 +119,23 @@ class TestClip:
         assert ansi.clip("hello", 0) == ""
 
     def test_clip_ellipsis(self):
-        assert ansi.clip_ellipsis("hello", 4) == "hel…"
-        assert ansi.clip_ellipsis("hi", 10) == "hi"
-        assert ansi.clip_ellipsis("hello", 1) == "…"
+        assert ansi.ellipsis("hello", 4) == "hel…"
+        assert ansi.ellipsis("hi", 10) == "hi"
+        assert ansi.ellipsis("hello", 1) == "…"
 
     def test_clip_closes_sgr_at_the_cut(self):
-        out = ansi.clip_ellipsis("\x1b[31mhello\x1b[0m", 4)
+        out = ansi.ellipsis("\x1b[31mhello\x1b[0m", 4)
         assert out.endswith(ansi.RESET) or out[:-1].endswith(ansi.RESET)
         assert plain(out) == "hel…"
 
     def test_clip_closes_hyperlink_at_the_cut(self):
-        out = ansi.clip_ellipsis(ansi.osc8("https://example.com", "long link text"), 5)
+        out = ansi.ellipsis(ansi.osc8("https://example.com", "long link text"), 5)
         assert "\x1b]8;;\x1b\\" in out
         assert out.index("\x1b]8;;\x1b\\") < out.index("…")
         assert plain(out) == "long…"
 
     def test_clip_ellipsis_tab_within_limit(self):
-        out = ansi.clip_ellipsis("a\tb", 3)
+        out = ansi.ellipsis("a\tb", 3)
         assert ansi.width(out) <= 3
         assert plain(out).endswith("…")
 
@@ -147,13 +147,13 @@ class TestClip:
             assert ansi.width("…") == 2
             for text in ("hello", "héllo wörld", "日本語のテキスト", "a\tb", "· · · · ·"):
                 for limit in range(0, 14):
-                    out = ansi.clip_ellipsis(text, limit)
+                    out = ansi.ellipsis(text, limit)
                     assert ansi.width(out) <= limit, (text, limit, out)
             # Still a truncation, not the whole string: content plus a mark.
-            out = ansi.clip_ellipsis("hello", 4)
+            out = ansi.ellipsis("hello", 4)
             assert ansi.width(out) == 4 and plain(out) == "he…"
             # One cell cannot hold a two-cell mark: nothing overflows.
-            assert ansi.clip_ellipsis("hello", 1) == ""
+            assert ansi.ellipsis("hello", 1) == ""
         finally:
             ansi.set_ambiguous(None)
 
@@ -166,43 +166,43 @@ class TestClip:
 
 class TestTruncateStart:
     def test_keeps_the_tail_with_a_leading_mark(self):
-        assert ansi.truncate_start("abcdef", 4) == "…def"
+        assert ansi.trim_start("abcdef", 4) == "…def"
 
     def test_a_string_that_fits_is_unchanged(self):
-        assert ansi.truncate_start("abc", 3) == "abc"
-        assert ansi.truncate_start("hi", 10) == "hi"
+        assert ansi.trim_start("abc", 3) == "abc"
+        assert ansi.trim_start("hi", 10) == "hi"
 
     def test_limit_zero_is_empty(self):
-        assert ansi.truncate_start("hello", 0) == ""
-        assert ansi.truncate_start("hello", -3) == ""
+        assert ansi.trim_start("hello", 0) == ""
+        assert ansi.trim_start("hello", -3) == ""
 
     def test_one_cell_holds_only_the_mark(self):
-        assert ansi.truncate_start("hello", 1) == "…"
+        assert ansi.trim_start("hello", 1) == "…"
 
     def test_cjk_never_splits_a_glyph(self):
-        out = ansi.truncate_start("世界abc", 4)
+        out = ansi.trim_start("世界abc", 4)
         assert ansi.width(out) <= 4
         assert plain(out).endswith("abc")
 
     def test_a_wide_glyph_straddling_the_cut_is_dropped_whole(self):
-        out = ansi.truncate_start("abc世界", 4)
+        out = ansi.trim_start("abc世界", 4)
         assert ansi.width(out) <= 4
         assert plain(out) == "…界"
 
     def test_a_zwj_sequence_stays_one_glyph(self):
         family = "👨‍👩‍👧‍👦"
-        out = ansi.truncate_start(family * 3, 3)
+        out = ansi.trim_start(family * 3, 3)
         assert ansi.width(out) <= 3
         assert out.count("👨") == 1
 
     def test_styling_that_spans_the_cut_is_reopened(self):
-        out = ansi.truncate_start("\x1b[31mhello\x1b[0m", 4)
+        out = ansi.trim_start("\x1b[31mhello\x1b[0m", 4)
         assert "\x1b[31m" in out
         assert plain(out) == "…llo"
         assert out.endswith(ansi.RESET)
 
     def test_a_hyperlink_open_at_the_cut_is_reopened(self):
-        out = ansi.truncate_start(ansi.osc8("https://x.test", "longlink"), 5)
+        out = ansi.trim_start(ansi.osc8("https://x.test", "longlink"), 5)
         assert "\x1b]8;;https://x.test\x1b\\" in out
         assert "\x1b]8;;\x1b\\" in out
         assert plain(out) == "…link"
@@ -212,9 +212,9 @@ class TestTruncateStart:
         try:
             for text in ("hello", "日本語のテキスト", "héllo wörld", "👍🏽 emoji"):
                 for limit in range(0, 14):
-                    out = ansi.truncate_start(text, limit)
+                    out = ansi.trim_start(text, limit)
                     assert ansi.width(out) <= limit, (text, limit, out)
-            assert ansi.width(ansi.truncate_start("hello", 1)) == 0
+            assert ansi.width(ansi.trim_start("hello", 1)) == 0
         finally:
             ansi.set_ambiguous(None)
 
@@ -292,22 +292,22 @@ class TestColours:
 
 class TestFitWidths:
     def test_fits_without_shrinking(self):
-        assert ansi.fit_widths([4, 6], 20) == [4, 6]
+        assert ansi.fit([4, 6], 20) == [4, 6]
 
     def test_empty_column_counts_as_one(self):
-        assert ansi.fit_widths([0, 4], 10) == [1, 4]
+        assert ansi.fit([0, 4], 10) == [1, 4]
 
     def test_shrinks_widest_first_to_available(self):
-        out = ansi.fit_widths([25, 35], 27, minimum=3)
+        out = ansi.fit([25, 35], 27, minimum=3)
         assert out is not None
         assert sum(out) == 27
         assert all(3 <= w <= n for w, n in zip(out, [25, 35], strict=True))
         # Matches one-cell-at-a-time widest-first shrinking (first on ties).
-        assert ansi.fit_widths([12, 15, 130], 94, minimum=3) == [12, 15, 67]
+        assert ansi.fit([12, 15, 130], 94, minimum=3) == [12, 15, 67]
 
     def test_infeasible_floors_return_none(self):
-        assert ansi.fit_widths([10, 10, 10], 8, minimum=3) is None
-        assert ansi.fit_widths([10, 10], 5, minimum=1) == [2, 3]
+        assert ansi.fit([10, 10, 10], 8, minimum=3) is None
+        assert ansi.fit([10, 10], 5, minimum=1) == [2, 3]
 
 
 class TestPad:
@@ -427,18 +427,18 @@ class TestWrap:
 
 class TestMarkupToAnsi:
     def test_plain_passthrough(self):
-        assert ansi.markup_to_ansi("hello") == "hello"
+        assert ansi.markup("hello") == "hello"
 
     def test_dim_tag(self):
-        out = ansi.markup_to_ansi("[dim]x[/dim]")
+        out = ansi.markup("[dim]x[/dim]")
         assert "\x1b[" in out and "x" in out
 
     def test_unmatched_close_is_literal(self):
-        out = ansi.markup_to_ansi("a[/nope]b")
+        out = ansi.markup("a[/nope]b")
         assert "[/nope]" in out
 
     def test_closing_an_outer_tag_drops_its_style(self, colour):
-        out = ansi.markup_to_ansi("[red]a[bold]b[/red]c[/bold]")
+        out = ansi.markup("[red]a[bold]b[/red]c[/bold]")
         assert plain(out) == "abc"
         # ``c`` must be bold only: the code emitted before it resets, then
         # re-applies bold. A bare ``\x1b[1m`` would leave red switched on.
@@ -446,18 +446,18 @@ class TestMarkupToAnsi:
         assert tail.startswith(ansi.RESET + ansi.BOLD)
 
     def test_sibling_close_keeps_the_style_that_is_still_open(self, colour):
-        out = ansi.markup_to_ansi("[red]a[bold]b[/bold]c[/red]")
+        out = ansi.markup("[red]a[bold]b[/bold]c[/red]")
         assert plain(out) == "abc"
         # Bold has to be turned off somehow, so red is reset and re-applied.
         assert out[out.index("b") + 1 :].startswith(ansi.RESET + ANSI_RED)
 
     def test_hex_tag_is_a_256_colour_by_default(self, colour):
-        out = ansi.markup_to_ansi("[#ff0000]red[/#ff0000]")
+        out = ansi.markup("[#ff0000]red[/#ff0000]")
         assert out == "\x1b[38;5;196mred\x1b[0m"
 
     def test_hex_tag_is_truecolor_when_the_terminal_takes_it(self, colour, monkeypatch):
         monkeypatch.setenv("COLORTERM", "truecolor")
-        out = ansi.markup_to_ansi("[#ff0000]red[/#ff0000]")
+        out = ansi.markup("[#ff0000]red[/#ff0000]")
         assert out == "\x1b[38;2;255;0;0mred\x1b[0m"
 
 
@@ -774,7 +774,7 @@ GOLDEN_OUTPUTS = {
     },
     "emoji": {
         "width": 12,
-        "wrap10": ["👨\u200d👩\u200d👧\u200d👦", "family", "👨\u200d👩\u200d👧\u200d👦"],
+        "wrap10": ["👨\u200d👩\u200d👧\u200d👦 family", "👨\u200d👩\u200d👧\u200d👦"],
         "wrap40": [("👨\u200d👩\u200d👧\u200d👦 family 👨\u200d👩\u200d👧\u200d👦")],
         "hard_wrap10": ["👨\u200d👩\u200d👧\u200d👦 family ", "👨\u200d👩\u200d👧\u200d👦"],
         "clip5": "👨\u200d👩\u200d👧\u200d👦 fa",
@@ -793,7 +793,7 @@ GOLDEN_OUTPUTS = {
     },
     "vs16": {
         "width": 12,
-        "wrap10": ["❤️ keycap 1️⃣"],
+        "wrap10": ["❤️ keycap", "1️⃣"],
         "wrap40": ["❤️ keycap 1️⃣"],
         "hard_wrap10": ["❤️ keycap ", "1️⃣"],
         "clip5": "❤️ ke",
@@ -1013,9 +1013,9 @@ _GOLDEN_OPS = {
     "hard_wrap10": lambda text: ansi.hard_wrap(text, 10),
     "clip5": lambda text: ansi.clip(text, 5),
     "clip40": lambda text: ansi.clip(text, 40),
-    "clip_ellipsis5": lambda text: ansi.clip_ellipsis(text, 5),
-    "clip_ellipsis40": lambda text: ansi.clip_ellipsis(text, 40),
-    "truncate_start5": lambda text: ansi.truncate_start(text, 5),
+    "clip_ellipsis5": lambda text: ansi.ellipsis(text, 5),
+    "clip_ellipsis40": lambda text: ansi.ellipsis(text, 40),
+    "truncate_start5": lambda text: ansi.trim_start(text, 5),
     "sanitize_text": lambda text: ansi.sanitize_text(text),
     "sanitize_line": lambda text: ansi.sanitize_line(text),
     "pad20": lambda text: ansi.pad(text, 20),
@@ -1053,3 +1053,24 @@ class TestWidthMemo:
         ansi.set_ambiguous(None)
         assert ansi.width("─") == 2
         ansi.set_ambiguous(None)
+
+
+class TestWrapWideGlyphs:
+    def test_vs16_emoji_counts_two_cells_when_wrapping(self):
+        lines = ansi.wrap("Text with emoji ❤️ and", 17)
+        assert all(ansi.width(line) <= 17 for line in lines)
+
+    def test_zwj_family_is_one_two_cell_glyph(self):
+        assert ansi.wrap("👨\u200d👩\u200d👧 family", 9) == ["👨\u200d👩\u200d👧 family"]
+
+    def test_switching_ambiguous_policy_clears_canvas_caches(self):
+        from ctx.term import canvas
+
+        try:
+            ansi.set_ambiguous(False)
+            canvas.compose([canvas.Layer(["abcé"], x=-2, y=2)], cols=4, rows=3)
+            ansi.set_ambiguous(True)
+            out = canvas.compose([canvas.Layer(["abcé"], x=-2, y=2)], cols=4, rows=3)
+            assert all(ansi.width(row) == 4 for row in out)
+        finally:
+            ansi.set_ambiguous(None)

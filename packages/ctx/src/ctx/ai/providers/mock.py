@@ -23,6 +23,8 @@ Scenarios (set via scenario parameter):
 - "tool_with_many_chunks": tool call with many argument chunks for token counting tests
 - "leading_empty_text_then_think": emits leading newlines before thinking
 - "leading_empty_text_then_text": emits leading newlines before text
+- "empty_then_text": first attempt is empty, later attempts return text
+- "length_then_text": first attempt is LENGTH, later attempts return text
 """
 
 import asyncio

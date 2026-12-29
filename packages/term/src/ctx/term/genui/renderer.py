@@ -11,6 +11,7 @@ import contextlib
 
 from ctx.term import ansi, diff, markdown
 from ctx.term import theme as _theme
+from ctx.term.utility import Escape
 
 from .charts import _value_text, render_chart, render_heatmap, render_table
 from .evaluator import _ActionStep
@@ -187,7 +188,7 @@ class _Renderer(_Widgets):
             if _truthy(_arg(args, 4)):
                 style += ansi.ITALIC
             if _truthy(_arg(args, 5)):
-                style += "\x1b[9m"
+                style += Escape.STRIKE
             max_lines = _arg(args, 7)
             limit = int(max_lines) if _is_number(max_lines) else None
             return _wrap_styled(plain, width, style, max_lines=limit)
@@ -328,7 +329,7 @@ class _Renderer(_Widgets):
                 else theme.hint_style
             )
             if checked and _truthy(_arg(args, 2)):
-                style += "\x1b[9m"
+                style += Escape.STRIKE
             self.ctx.set_rect(index, 1, width)
             return [
                 ansi.clip(f"{self._focus_marker(index)}{style}{glyph} {label}{ansi.RESET}", width)

@@ -17,13 +17,13 @@ Constants: `PROMPT = "❯ "`, `CONTINUATION = "  "`, `INDENT = 2`.
 
 | Function | Returns |
 |---|---|
-| `wrap_input(text, cols, *, indent=2)` | `(start, end)` char ranges per visual row. Breaks at `\n` and at `cols - indent` cells. Always ≥ 1 row. |
-| `caret_visual(text, cursor, cols, *, indent=2)` | `(row, 0-based column)` of the caret. |
-| `caret_window(text, cursor, cols, max_rows, *, indent=2)` | `(total rows, caret row, first row keeping caret visible)`. |
-| `clamp_scroll(text, cols, max_rows, scroll, *, indent=2)` | Scroll offset clamped to `[0, total - max_rows]`. |
-| `prompt_row(label, cols)` | Dim label row for above the prompt, ellipsis-clipped. |
+| `wrap(text, cols, *, indent=2)` | `(start, end)` char ranges per visual row. Breaks at `\n` and at `cols - indent` cells. Always ≥ 1 row. |
+| `caret(text, cursor, cols, *, indent=2)` | `(row, 0-based column)` of the caret. |
+| `window(text, cursor, cols, max_rows, *, indent=2)` | `(total rows, caret row, first row keeping caret visible)`. |
+| `clamp(text, cols, max_rows, scroll, *, indent=2)` | Scroll offset clamped to `[0, total - max_rows]`. |
+| `prompt(label, cols)` | Dim label row for above the prompt, ellipsis-clipped. |
 
-### `render_rows(text, cursor, cols, max_rows, *, secret=False, scroll=None, prompt=PROMPT, continuation=CONTINUATION, indent=INDENT, scrollbar=False)`
+### `render(text, cursor, cols, max_rows, *, secret=False, scroll=None, prompt=PROMPT, continuation=CONTINUATION, indent=INDENT, scrollbar=False)`
 
 Returns `(rows, caret_row, caret_col)`. Always exactly `max_rows` rows,
 blank-padded. First row gets `prompt`, the rest `continuation`.
@@ -45,14 +45,15 @@ below). Property: `empty`.
 
 ```python
 box = composer.Composer()
-box.set("hello")          # cursor to end by default
+box.set("hello")  # cursor to end by default
 box.insert("!")
-box.word_left(); box.backspace()
-sent = box.submit()       # records history if worth recording, clears, returns text
+box.word_left()
+box.backspace()
+sent = box.submit()  # records history if worth recording, clears, returns text
 rows, caret_row, caret_col = box.rows(cols, 3)
 ```
 
-Reading: `take() -> (before, after)` split at the caret.
+Reading: `split_at_cursor() -> (before, after)` split at the caret.
 
 Editing — each one clears the history walk and unpins scrolling:
 
@@ -89,17 +90,17 @@ Scrolling. `box.scroll` is both the offset (a plain int — compare it,
 assign it, do arithmetic) and the controls:
 
 ```python
-box.scroll.up()          # pin the window 1 row up (amount=1 default)
-box.scroll.down(3)       # 3 rows down
-box.scroll.by(-2)        # signed delta
-box.scroll.page.up()     # one screenful (view height, else 10)
+box.scroll.up()  # pin the window 1 row up (amount=1 default)
+box.scroll.down(3)  # 3 rows down
+box.scroll.by(-2)  # signed delta
+box.scroll.page.up()  # one screenful (view height, else 10)
 box.scroll.page.down()
-box.scroll.top()         # first row
-box.scroll.bottom()      # last window
-box.scroll.follow()      # unpin, follow the caret
-box.scroll.reveal()      # scroll to caret unless pinned
-box.scroll.pinned        # True while pinned away from the caret
-box.scroll = 2           # assigning also pins
+box.scroll.top()  # first row
+box.scroll.bottom()  # last window
+box.scroll.follow()  # unpin, follow the caret
+box.scroll.reveal()  # scroll to caret unless pinned
+box.scroll.pinned  # True while pinned away from the caret
+box.scroll = 2  # assigning also pins
 ```
 
 Default is following the caret. Any edit or caret move unpins.
@@ -112,7 +113,7 @@ All scroll methods return the new offset and take optional
 neither. `by()` without dimensions pins an unbounded offset and clamps on
 the next render.
 
-`rows(cols, max_rows, *, secret=False, prompt=PROMPT, continuation=CONTINUATION, indent=INDENT, scrollbar=False)` renders with the composer's scroll state, updates `scroll` to what's actually shown, and remembers the view. Same negative-caret-row rule as `render_rows`.
+`rows(cols, max_rows, *, secret=False, prompt=PROMPT, continuation=CONTINUATION, indent=INDENT, scrollbar=False)` renders with the composer's scroll state, updates `scroll` to what's actually shown, and remembers the view. Same negative-caret-row rule as `render`.
 
 ## `menu` — picker (`menu.py`)
 
@@ -120,13 +121,12 @@ Header with count and range, then label / description / metadata rows,
 metadata pinned right. Constants: `MENU_MAX_ROWS = 6`, `MENU_LABEL_GAP =
 3`, `MENU_MIN_DESCRIPTION = 24`, `MIN_LABEL = 14`.
 
-`MenuItem(label, detail="", metadata="", value="", id="", badge="", hint="")`.
-`value` is what your callback gets; it defaults to `""`, so fall back to
-`label` yourself when unset. `id` is the stable handle a refresh matches on
-(`value`, then `label`, when unset), `badge` is a glyph in front of the label,
-and `hint` is a right-aligned note that takes the column over `metadata` while
-it is set. Groups, multi-select and incremental refresh have their own page:
-[menu.md](menu.md).
+`Option(label, description="", value="", tag="", badge="", group="", disabled=False)`.
+`value` is what a callback reads, and defaults to the label when empty.
+`description` fills the middle column, `tag` is pinned to the right edge,
+`badge` is a glyph in front of the label, `group` makes titled sections, and
+`disabled` options are skipped. Groups, multi-select and refresh have their own
+page: [menu.md](menu.md).
 
 | Function | Notes |
 |---|---|
@@ -137,25 +137,26 @@ it is set. Groups, multi-select and incremental refresh have their own page:
 | `list_rows(*, cols, entries, selected=None, chosen=None, noun="Commands", type_hint=False, max_rows=6)` | Rows for `(header, None)` / `(None, item)` entries: a titled section row per group and the items under it. Never opens a window on a group header alone, pulls the header in with its first item, counts only items in the header range, and returns every content row exactly `cols` cells wide. `selected` is an item (identity), `chosen` a predicate that draws the multi-select tick. |
 | `hint(*, cols, variants)` | First variant in the given order that fits `cols`; if none do, the **last** one (conventionally the shortest, like `"esc"`). |
 
-### `class Menu(items=[], selected=0, query="", noun="Commands", filterable=True, type_hint=False, max_rows=6, multi=False, groups=None, chosen_keys=[])`
+### `class Picker(title="Menu", options=None, *, selected=0, filterable=True, multi=False, max_rows=6, close_on_select=True, type_hint=False, dynamic=False, refresh_on_open=True)`
 
-`selected` indexes the *filtered* items, so group headers are never cursor
-targets. `groups=[("Models", items), ("Skills", items)]` draws titled
-sections; `multi=True` turns the badge column into checkboxes. Full guide and
-renders: [menu.md](menu.md).
+`selected` indexes the *filtered* options, so group headers are never cursor
+targets. `Option.group` draws titled sections; `multi=True` turns the badge
+column into checkboxes. Full guide and renders: [menu.md](menu.md).
 
 | Method | Notes |
 |---|---|
-| `filtered()` | All items if query empty or `filterable=False`; else fuzzy over `f"{label} {detail}"`, ranked inside each group. Metadata is not searched. |
-| `entries()` | Draw order for a renderer that wants its own layout: `(header, None)` and `(None, item)` pairs. |
-| `current()` | Selected item, clamped; `None` when the filtered list is empty. |
-| `move(delta) -> bool` / `up()` / `down()` | Clamped movement across items, straight past group headers. `False` on empty (and `selected` resets to 0). |
-| `set_query(q)` | Sets query; the cursor stays on the same item while it survives the filter, else clamps. Clearing the query puts it back. |
-| `update(id, label=None, *, detail=None, badge=None, hint=None, metadata=None) -> bool` | Change one row in place, keeping the cursor. `False` for a key that is not in the list. |
-| `set_items(items, *, groups=None)` | Replace the list (or the sections), keeping the cursor on the same item key. Without `groups`, items keep the section they were in. |
+| `filtered()` | Visible options in order; fuzzy filtering searches label and description, ranked inside each group. |
+| `current()` | Active `Option`, clamped; `None` when the filtered list is empty. |
+| `move(delta) -> bool` / `up()` / `down()` | Clamped movement across options, straight past group headers and disabled options. |
+| `set_query(q)` | Sets query; the cursor stays on the same option while it survives the filter, else clamps. Clearing the query puts it back. |
+| `set_options(options)` | Replace the option list, keeping the cursor on the same value/label when possible. |
 | `toggle(index=None) -> bool` | Multi-select: flip the row (default the cursor) and return whether it is chosen now. |
-| `chosen()` / `chosen_items()` / `is_chosen(item)` / `clear_chosen()` | The ticked values, the ticked items, a predicate, and a reset. Keys survive a refresh. |
-| `render(cols)` | Rows for the filtered list; noun becomes `"<noun> · <query>"` while querying. `[]` when nothing matches. Type hint only shows while the query is empty. |
+| `chosen() -> list[Option]` | The ticked options in selection order. |
+| `choose(index=None) -> Option \| None` | Select or toggle the row, invoke callbacks, and close when configured. |
+| `render(cols)` | Pure row render for the filtered list; records `height`. `[]` when nothing matches. Type hint only shows while the query is empty. |
+| `mount(router, *, row, cols, col=0)` | Register the rendered rectangle on a `Router`. |
+| `key(key)` / `mouse(event)` | Route input and return a `Result` or `None`. |
+| `open()` / `refresh()` / `close()` / `clear()` | Dynamic-picker lifecycle and cleanup. |
 
 ## `viewport` — block transcript (`viewport.py`)
 
@@ -171,6 +172,7 @@ needed; `cache.Revisioned` is the usual starting point.
 ```python
 class Block(Protocol):
     kind: str
+
     def rows(self, width: int) -> list[str]: ...
     def parts(self) -> tuple[Any, ...]: ...
     def cacheable(self) -> bool: ...
@@ -230,12 +232,12 @@ as growth. A width change doesn't hold the anchor at all.
   is the rows-back-from-tail int; the methods move it:
 
   ```python
-  vp.scroll.up()          # 1 row into history (amount=1 default)
-  vp.scroll.down(3)       # 3 rows toward the tail
-  vp.scroll.by(-2)        # signed delta, positive = back into history
-  vp.scroll.page.up()     # height - 2 rows back
+  vp.scroll.up()  # 1 row into history (amount=1 default)
+  vp.scroll.down(3)  # 3 rows toward the tail
+  vp.scroll.by(-2)  # signed delta, positive = back into history
+  vp.scroll.page.up()  # height - 2 rows back
   vp.scroll.page.down()
-  vp.scroll.bottom()      # back to the tail, `unseen` cleared
+  vp.scroll.bottom()  # back to the tail, `unseen` cleared
   ```
 
   Each takes optional `width`/`height`, falling back to the last
@@ -310,10 +312,10 @@ its text.
 | `styles` | The `(on, off)` SGR stack; `None` picks the defaults for the terminal's colour mode. |
 
 ```python
-vp.selection.begin(mouse_row, mouse_col)        # left press
-vp.selection.to(mouse_row, mouse_col)           # drag
-clipboard.copy_text(vp.selection.selected_text())   # ctrl+shift+c / release
-rows = vp.selection.highlight(vp.visible(cols, height))   # before painting
+vp.selection.begin(mouse_row, mouse_col)  # left press
+vp.selection.to(mouse_row, mouse_col)  # drag
+clipboard.copy_text(vp.selection.selected_text())  # ctrl+shift+c / release
+rows = vp.selection.highlight(vp.visible(cols, height))  # before painting
 ```
 
 `highlight` accepts either `visible(w, h)` or `lines(w)` rows and maps them
@@ -341,11 +343,11 @@ that list, and `begin`/`extend_to` take the row and cell the click landed on.
 ```python
 rows = ["the quick brown fox", "jumps over the lazy dog"]
 sel = Selection.for_rows(rows)
-sel.begin(0, 4)         # True
-sel.extend_to(1, 9)     # True
-sel.selected_text()     # 'quick brown fox\njumps ove'
-sel.span                # ((0, 4), (1, 9))
-sel.highlight(rows)     # the same rows with the selection lit
+sel.begin(0, 4)  # True
+sel.extend_to(1, 9)  # True
+sel.selected_text()  # 'quick brown fox\njumps ove'
+sel.span  # ((0, 4), (1, 9))
+sel.highlight(rows)  # the same rows with the selection lit
 ```
 
 The highlight keeps the rows at their input width, and the fallback is the same
@@ -374,7 +376,7 @@ span, and the match's character offsets are converted to cells first so a wide
 glyph in front of a hit cannot shift it.
 
 ```python
-rows = vp.highlights(vp.visible(cols, height))   # hits first, then the selection
+rows = vp.highlights(vp.visible(cols, height))  # hits first, then the selection
 ```
 
 `vp.highlights(rows)` is the one call that does both in the order that keeps
@@ -406,19 +408,19 @@ words in here; you supply those.
 | Function | What it does |
 |---|---|
 | `rule(cols)` | `─` across the full width in `divider_style`, via `ansi.repeat` so cell count is right even in ambiguous-wide terminals. |
-| `status_line(*, cols, left, right="")` | Left text clipped (statusline style), right note dim and pinned right, padded to `cols`. If the note doesn't fit beside the left text, the note is dropped and the left side takes the whole row. |
-| `centered_pill(label, *, cols, uri=None)` | `" label "` in `tooltip_style`, centred, space-padded to full width. `uri` wraps it in OSC 8. Label clipped to `cols - 2` first. |
-| `chip_row(chips, *, cols, hint="", marker="⧉ ")` | Chips joined by two spaces, then the dim hint after three spaces. Two-space left inset, clipped to `cols`. |
-| `input_block(text, cursor, *, cols, max_rows, prompt=None, above=(), secret=False, scroll=None)` | Rule, optional prompt label, your `above` rows, composer. Returns `(rows, caret)` with caret inside the block, or `None` when a pinned scroll hides it. |
+| `status(*, cols, left, right="")` | Left text clipped (statusline style), right note dim and pinned right, padded to `cols`. If the note doesn't fit beside the left text, the note is dropped and the left side takes the whole row. |
+| `pill(label, *, cols, uri=None)` | `" label "` in `tooltip_style`, centred, space-padded to full width. `uri` wraps it in OSC 8. Label clipped to `cols - 2` first. |
+| `chips(chips, *, cols, hint="", marker="⧉ ")` | Chips joined by two spaces, then the dim hint after three spaces. Two-space left inset, clipped to `cols`. |
+| `input(text, cursor, *, cols, max_rows, prompt=None, above=(), secret=False, scroll=None)` | Rule, optional prompt label, your `above` rows, composer. Returns `(rows, caret)` with caret inside the block, or `None` when a pinned scroll hides it. |
 | `frame(head, foot, *, rows)` | Exactly `rows` rows: head clipped to make room for the foot, blank-filled between. Foot taller than `rows` gets its tail cut. |
-| `box(body, cols, *, title=None, right=None, style="round", theme=None)` | `body` rows inside a frame exactly `cols` cells wide. `title` and `right` share the top rule — title first, note pinned to the right end (`╭─ Plan ────── 2/3 ─╮`), either may be omitted and both are `ansi.clip_ellipsis`-clipped. `style` picks the corners: `round` (default), `heavy`, `ascii`, or `none` (drops the frame and returns the body alone). Borders paint in `divider_style`, the title bold (`tag_style`), the note dim. Below three columns it degrades to a rule, the clipped rows, and a rule. |
+| `box(body, cols, *, title=None, right=None, style="round", theme=None)` | `body` rows inside a frame exactly `cols` cells wide. `title` and `right` share the top rule — title first, note pinned to the right end (`╭─ Plan ────── 2/3 ─╮`), either may be omitted and both are `ansi.ellipsis`-clipped. `style` picks the corners: `round` (default), `heavy`, `ascii`, or `none` (drops the frame and returns the body alone). Borders paint in `divider_style`, the title bold (`tag_style`), the note dim. Below three columns it degrades to a rule, the clipped rows, and a rule. |
 | `card(body, cols, *, title=None, right=None, style="round", theme=None)` | A `box` with breathing room: one blank row inside each edge and a one-cell body inset. Extra rows, never extra width — still exactly `cols`. |
 | `progress(fraction, cols, *, filled="█", empty="░")` | A meter exactly `cols` cells wide (`████░░░░`). `fraction` is out of one and clamps to `0..1`; a NaN reads empty. Laid out with `ansi.repeat`, so a wide glyph still totals `cols`. |
 | `spinner(frame, *, reduced=None)` | `SPINNER[frame % len(SPINNER)]`, the ten-frame braille wheel. `reduced=True` holds the first frame still; `None` reads `theme.reduced_motion()` (`VX_REDUCED_MOTION`). |
 
 Constant: `SPINNER`, the ten braille frames (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`).
 
-Typical assembly: `chrome.frame(transcript, chrome.input_block(...)[0], rows=height)` into `canvas.Painter`.
+Typical assembly: `chrome.frame(transcript, chrome.input(...)[0], rows=height)` into `canvas.Painter`.
 
 ```python
 # ╭─ Checks ─────────────────────────── 2/2 ─╮
@@ -428,5 +430,5 @@ Typical assembly: `chrome.frame(transcript, chrome.input_block(...)[0], rows=hei
 chrome.box(["tests 1051 passed", "ruff + ty clean"], 44, title="Checks", right="2/2")
 # ████████░░░░░░░░░░░░ 20
 chrome.progress(0.4, 20)
-chrome.spinner(3)                      # fourth frame; frozen on frame 0 under reduced motion
+chrome.spinner(3)  # fourth frame; frozen on frame 0 under reduced motion
 ```

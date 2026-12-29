@@ -1,91 +1,85 @@
 # ctx.git
 
-Everything ctx needs from git and the GitHub API, and nothing else: the current branch label for status lines, open pull requests for the `@`-mention picker, and GitHub App identity for bot commits. It runs no git operations of its own - no `add`, no `commit`, no `push`, no `diff`. The bash tool does that; this package only supplies the branch name and the commit identity that get injected into its environment.
+Everything ctx needs from git and the GitHub API: a `Co-Authored-By` trailer on agent commits, GitHub App authentication for bot identity and push tokens, and content-addressed workspace snapshots for session rewind. Mutating worktree operations (stage, commit, push) stay in the bash tool; this package supplies attribution, credentials and snapshot trees.
 
-Three modules, and `__init__.py` is a docstring with no re-exports, so **import from the submodules**, never from the package root:
+`__init__.py` is a docstring with no re-exports, so **import from the submodules**, never from the package root:
 
-- `ctx.git.git_branch` - read branch metadata straight off disk, including worktrees.
-- `ctx.git.gh_cli` - shell out to the `gh` binary for the PR picker.
-- `ctx.git.gh_app` - JWT minting, installation tokens, bot user identity, and the `GIT_AUTHOR_*` / `GIT_COMMITTER_*` env vars.
+- `ctx.git.attribution` - the managed `commit-msg` hook that signs commits with a trailer.
+- `ctx.git.gh_app` - JWT minting, installation tokens, bot user identity, and per-repo push credentials.
+- `ctx.git.snapshots` - content-addressed worktree snapshots in a private git store.
 
-It is **not** a leaf: `gh_cli` reads `ctx.core.config.AVAILABLE_BINARIES` and `gh_app` reads `ctx.core.paths.get_config_dir`, so it sits above `ctx.core`.
+It is **not** a leaf: `gh_app` and `snapshots` read `ctx.core.paths.get_config_dir`, and `snapshots_enabled()` reads `ctx.core.config.get_config`, so it sits above `ctx.core`.
 
-## Usage
+## Commit attribution
 
-Everything below runs from inside a repo. `main` is whatever your checkout is on.
-
-```python
-from ctx.git.git_branch import find_git_paths, resolve_git_branch
-
-print(resolve_git_branch("."))
-# 'main'
-
-paths = find_git_paths(".")
-print(paths.repo_dir, paths.common_git_dir, paths.head_path)
-# /home/you/project /home/you/project/.git /home/you/project/.git/HEAD
-```
-
-Branch resolution never raises and never shells out on the normal path. It reads `.git/HEAD` by walking up from `cwd`, so it is fast enough to call on every status render.
-
-Three return values, and they mean different things:
+The trailer model leaves the human as author and appends a `Co-Authored-By:` line. Because an agent runs arbitrary `git commit` command lines, the injection point is a `commit-msg` hook; an existing hook is preserved as `commit-msg.pre-ctx` and chained.
 
 ```python
-from ctx.git.git_branch import resolve_git_branch
+from ctx.git.attribution import install_hook, hook_status
 
-resolve_git_branch("/home/you/project")  # 'main' - a normal branch
-resolve_git_branch("/tmp")  # '' - no repo found
-# a repo whose HEAD holds a raw sha: 'detached'
+install_hook()  # installs/updates the managed hook in the current repo
+print(hook_status())  # 'installed' | 'not installed' | foreign-hook message
 ```
 
-`find_git_paths` handles a `.git` **file** pointing elsewhere, which is what a worktree or submodule has: it follows `gitdir:`, then follows that directory's `commondir` back to the real git directory, so `common_git_dir` is the shared `.git` and not the worktree's stub. It returns `None` - not an exception - when there is no repo, or when there is a repo but no `HEAD`.
+- `DEFAULT_TRAILER` is the static `Co-Authored-By: ctx-agent <ctx-agent@users.noreply.github.com>` line.
+- `default_trailer()` signs with the configured GitHub App's `slug[bot]` identity when one is configured, and falls back to `DEFAULT_TRAILER` on any failure.
+- `append_trailer(message, trailer=DEFAULT_TRAILER)` adds the trailer once as its own trailing paragraph (pure text helper; the hook itself uses `git interpret-trailers`).
+- `install_hook(repo=None, trailer=DEFAULT_TRAILER)` writes the hook (`0755`), moving a foreign hook to `commit-msg.pre-ctx` first and refusing if that backup already exists. It rewrites the file only when its content changed.
+- `remove_hook(repo=None)` removes ours and restores a chained hook; returns whether anything was removed.
+- `is_managed(path)` checks for the marker line the hook contains.
+- `repo_root(repo=None)`, `hooks_dir(repo)` and `hook_path(repo)` resolve paths (worktrees move the hooks directory out of `.git`, so `hooks_dir` asks git).
+- Setting `CTX_ATTRIBUTION=0` makes the installed hook exit without touching the message.
 
-One case falls through to the `git` binary: some setups write `ref: refs/heads/.invalid` into `HEAD` rather than a real branch, and that placeholder is resolved by `git --no-optional-locks symbolic-ref --short HEAD` with a 1 second timeout. A timeout or a non-zero exit yields `"detached"`.
-
-## Pull requests
-
-`gh_cli` wraps one command: `gh pr list --json number,headRefName,title --limit 50`, with a 2 second timeout. Every failure mode - `gh` missing, timeout, non-zero exit, malformed JSON - returns `[]`. Nothing raises.
-
-```python
-from ctx.git.gh_cli import is_available, list_pull_requests
-
-if is_available():
-    for pr in list_pull_requests("."):
-        print(pr.chat_reference())
-        # PR#12 feat/x "Add thing"
-```
-
-- `PullRequest` is a frozen dataclass of `number`, `branch`, `title`.
-- `chat_reference()` renders the one-line label the picker inserts into a message. A multi-line title collapses to its first line plus `... (N lines hidden)`, because the label goes in a chat input.
-- `is_available()` is just `"gh" in AVAILABLE_BINARIES`, which is detected once at import - call `ctx.core.config.update_available_binaries()` if `gh` was installed after startup.
-- `list_pull_requests(cwd=".")` caches **one** result for 30 seconds, keyed by `cwd`. The cache holds a single entry, so alternating between two directories re-runs the command each time. Results are only cached on success; a failure is not.
+`vx attribution status|install|remove` is the CLI wrapper in `ctx.code`; startup installs the hook based on the `/settings` toggle.
 
 ## GitHub App identity
 
 `gh_app` signs bot commits so a ctx-made commit is attributed and verified as the App rather than as a raw token.
 
 ```python
-from ctx.git.gh_app import is_configured, resolve_committer_vars
+from ctx.git.gh_app import committer_identity, GitHubAppConfig, is_configured
 
-if is_configured():
-    env = resolve_committer_vars()
-    # {'GIT_AUTHOR_NAME': 'ctx-gh[bot]',
-    #  'GIT_AUTHOR_EMAIL': '<id>+ctx-gh[bot]@users.noreply.github.com',
-    #  'GIT_COMMITTER_NAME': 'ctx-gh[bot]',
-    #  'GIT_COMMITTER_EMAIL': '<id>+ctx-gh[bot]@users.noreply.github.com'}
+cfg = GitHubAppConfig.load()
+if cfg is not None and is_configured():
+    name, email, bot_id = committer_identity(cfg)
+    # ('ctx-gh[bot]', '<id>+ctx-gh[bot]@users.noreply.github.com', <id>)
 ```
 
-`resolve_committer_vars()` is the entry point the bash tool's environment builder calls. It loads the config from disk and delegates, and it **fails closed**: any problem returns `{}`, which means the commit is made as the ambient git identity rather than crashing the command.
-
-- `GitHubAppConfig` is the config dataclass: `app_id`, `app_slug`, `pem_path`, `commit_as_bot=True`, `push_remote_owner`, `push_remote_repo`.
-- `GitHubAppConfig.load(path=None)` reads the JSON config, returning `None` when the file is absent. `.save(path=None)` writes it with `chmod 0600`. `.pem` reads and returns the RSA private key text.
-- `is_configured()` is stricter than "the config file exists" - it also checks that the PEM is readable, so a config whose key was deleted reports `False`.
+- `GitHubAppConfig` is the config dataclass: `app_id`, `app_slug`, `pem_path`, `commit_as_bot=True`, `push_remote_owner`, `push_remote_repo`. `.load(path=None)` reads the JSON config, returning `None` when the file is absent; `.save(path=None)` writes it with `chmod 0600`; `.pem` returns the RSA private key text.
+- `is_configured()` is stricter than "the config file exists" - it also checks that the PEM is readable.
 - `make_jwt(cfg)` mints a 10 minute RS256 JWT signed with the App key, `iss` set to the App ID and `iat` backdated 30 seconds to tolerate clock skew.
 - `get_installation_token(cfg, owner, repo)` returns a 1 hour installation token, cached in-process and refreshed 5 minutes before the real expiry.
 - `get_bot_user_id(cfg, jwt_token=None)` returns the numeric ID of the `slug[bot]` **machine account**, cached 1 hour in memory and 24 hours on disk keyed by App ID. This is the one that is easy to get wrong: using the App ID here produces an unverified commit with no `[bot]` badge.
-- `committer_identity(cfg)` returns `(name, email, bot_user_id)` for that same machine account; `committer_env_vars(cfg)` renders those into the four `GIT_*` vars, or `{}` when `commit_as_bot` is off or identity resolution raises.
+- `committer_identity(cfg)` returns `(name, email, bot_user_id)` for that same machine account. `attribution.default_trailer()` is the consumer that turns it into a commit trailer.
+- `parse_remote(url)` and `remote_owner_repo(path)` extract `(owner, repo)` from GitHub remote URLs (ssh, https and `ssh://` forms).
+- `token_for(owner="", repo="")` returns a fresh installation token, falling back to the push target saved by `configure_repo` and then the cwd's `origin` remote.
+- `configure_repo(path=None, *, owner="", repo="", token_command="ctx gh-app token")` saves the push target and installs a refreshing git credential helper (no token is written into `.git/config` or the remote URL).
 
-Config and the bot-id cache live under `get_config_dir() / "gh_app"`, normally `~/.ctx/gh_app/config.json` and `bot_user_id.json`. The config is written `0600`; the bot-id cache is not.
+`repo_root` is defined here in `attribution` and re-exported from `gh_app` for convenience. Config and the bot-id cache live under `get_config_dir() / "gh_app"`, normally `~/.ctx/gh_app/config.json` and `bot_user_id.json`. The config is written `0600`; the bot-id cache is not.
+
+The CLI is `vx gh-app status|setup|configure-repo|token`.
+
+## Workspace snapshots
+
+`SnapshotStore` keeps one private bare-style git directory per workspace under `get_config_dir() / "snapshots" / <digest>`. A capture stages the worktree into that store's index (so the workspace's own `.gitignore` applies) and writes a tree object whose id names the file contents. The user's repository is never written to.
+
+```python
+from ctx.git.snapshots import SnapshotStore
+
+store = SnapshotStore.for_workspace(".")
+first = store.capture()  # tree id, or None when disabled/failed
+second = store.capture()
+store.changed_files(first, second)  # project-relative paths that differ
+store.restore({"a.txt": first})  # check out a.txt from tree `first`
+```
+
+- `for_workspace(workdir)` caches one store per resolved workdir + config dir pair.
+- `capture()` returns the tree id (`None` if git is missing or capture fails; failures are logged and disable the store).
+- `changed_files(start, end)` returns paths whose contents differ between two trees.
+- `restore(files)` validates every tree first, checks present paths out, and removes paths absent from their tree (so a pruned snapshot raises `SnapshotError` instead of deleting files).
+- `prune(now=None)` drops old trees and unreachable loose objects, returning the object count removed; a capture prunes automatically at most once an hour. `SNAPSHOT_KEEP_DAYS` (7) and `SNAPSHOT_KEEP_RECENT` (50) bound what stays, and whole stores unused for `SNAPSHOT_WORKSPACE_MAX_AGE_DAYS` (30) are swept.
+- `snapshots_enabled()` reads the `experimental.snapshots` config toggle; callers in `ctx.agent.loop` and `ctx.code` gate on it.
 
 ## Not here
 
-Nothing in this package runs git. Session and project state are `ctx.agent`. The only network calls anywhere in it are to `https://api.github.com` from `gh_app`. There is no credential vault - the PEM path lives in a JSON file and the key itself is wherever GitHub's manifest flow left it.
+Pushing, committing and diffing the user's repo stay in the bash tool. Session and project state are `ctx.agent`. The only network calls anywhere in this package are to `https://api.github.com` from `gh_app`. There is no credential vault - the PEM path lives in a JSON file and the key itself is wherever GitHub's manifest flow left it.

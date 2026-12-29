@@ -30,16 +30,17 @@ from .entries import (
     SUBAGENT_USAGE_CUSTOM_TYPE,
     CompactionEntry,
     CustomMessageEntry,
-    HarnessStateEntry,
     LeafEntry,
     MessageEntry,
     ModelChangeEntry,
+    RevertEntry,
     RuntimeCheckpointEntry,
     SessionEntry,
     SessionHeader,
     SessionInfo,
     SessionInfoEntry,
     SessionTokenTotals,
+    SnapshotEntry,
     ThinkingLevelChangeEntry,
 )
 
@@ -52,20 +53,6 @@ def _now_iso() -> str:
 
 def _entry_from_data(data: dict[str, Any]) -> SessionEntry | None:
     """Build one entry from its stored JSON, or ``None`` for unknown types."""
-    if not ENTRY_TYPES:
-        ENTRY_TYPES.update(
-            {
-                "message": MessageEntry,
-                "thinking_level_change": ThinkingLevelChangeEntry,
-                "model_change": ModelChangeEntry,
-                "compaction": CompactionEntry,
-                "custom_message": CustomMessageEntry,
-                "harness_state": HarnessStateEntry,
-                "session_info": SessionInfoEntry,
-                "leaf": LeafEntry,
-                "runtime_checkpoint": RuntimeCheckpointEntry,
-            }
-        )
     model = ENTRY_TYPES.get(str(data.get("type")))
     if model is None:
         return None
@@ -143,14 +130,10 @@ class SessionMessageCounts:
     tool_calls: int = 0
     tool_results: int = 0
 
-    @property
-    def total_messages(self) -> int:
-        return self.user_messages + self.assistant_messages
-
 
 class Session:
     """
-    Manages conversation persistence as append-only JSONL.
+    Manages conversation persistence in the shared database (append-only entries).
 
     Usage:
         # Create new session with initial model/thinking level
@@ -514,6 +497,39 @@ class Session:
             content=content,
             display=display,
             details=details,
+        )
+        self._append_entry(entry)
+        return entry.id
+
+    def append_snapshot(self, start: str, end: str | None, files: builtins.list[str]) -> str:
+        """Record the snapshot pair for one model turn and the files it changed."""
+        entry = SnapshotEntry(
+            id=self._generate_entry_id(),
+            parent_id=self._leaf_id,
+            timestamp=_now_iso(),
+            start=start,
+            end=end,
+            files=list(files),
+        )
+        self._append_entry(entry)
+        return entry.id
+
+    def append_revert(
+        self,
+        target_id: str,
+        previous_leaf_id: str | None,
+        snapshot: str | None,
+        files: builtins.list[str],
+    ) -> str:
+        """Mark a staged undo on the branch, with what it restored and where redo returns."""
+        entry = RevertEntry(
+            id=self._generate_entry_id(),
+            parent_id=self._leaf_id,
+            timestamp=_now_iso(),
+            target_id=target_id,
+            previous_leaf_id=previous_leaf_id,
+            snapshot=snapshot,
+            files=list(files),
         )
         self._append_entry(entry)
         return entry.id
@@ -1180,21 +1196,6 @@ class Session:
             return f"/{skill_name}"
 
         return f"/{skill_name} {query}"
-
-    @classmethod
-    def build_session_info(cls, path: Path) -> SessionInfo | None:
-        """One session's summary, straight from the row the picker sorts by."""
-        row = store.session_meta(str(path))
-        if row is None:
-            if not Path(path).exists():
-                return None
-            from ._legacy import import_session_file
-
-            import_session_file(Path(path))
-            row = store.session_meta(str(path))
-        from ._legacy import _info_from_row
-
-        return _info_from_row(row) if row else None
 
     @classmethod
     def in_memory(

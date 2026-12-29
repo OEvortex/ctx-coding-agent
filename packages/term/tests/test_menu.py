@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 from ctx.term import ansi
-from ctx.term.menu import Menu, MenuItem, header, hint, list_rows, rows, window
+from ctx.term.menu import _header as header
+from ctx.term.menu import _hint as hint
+from ctx.term.menu import _list_rows as list_rows
+from ctx.term.menu import _Menu as Menu
+from ctx.term.menu import _MenuItem as MenuItem
+from ctx.term.menu import _rows as rows
+from ctx.term.menu import _window as window
 
 
 def plain(text: str) -> str:
@@ -301,3 +307,50 @@ class TestCJK:
     def test_wide_group_header_and_labels_fit_the_width(self):
         m = Menu(groups=[("分组", [MenuItem("模型调试", "描述中文", "", "a")])])
         assert all(ansi.width(row) <= 24 for row in m.render(24))
+
+
+class TestMouse:
+    def test_click_selects_a_row(self):
+        m = Menu(items=_items(3))
+        m.render(60)
+        assert m.hit_row(0) is None
+        assert m.hit_row(2) == 0
+        assert m.hit_row(3) == 1
+        assert m.handle_mouse("mouse:left:4:4") == "choose"
+        assert m.selected == 1
+
+    def test_click_uses_screen_origin(self):
+        m = Menu(items=_items(3))
+        m.render(60)
+        assert m.handle_mouse("mouse:left:7:14", origin_row=10, origin_col=2) == "choose"
+        assert m.selected == 1
+
+    def test_click_outside_the_menu_columns_is_ignored(self):
+        m = Menu(items=_items(3))
+        m.render(20)
+        assert m.handle_mouse("mouse:left:25:3") is None
+        assert m.selected == 0
+
+    def test_wheel_moves_the_cursor(self):
+        m = Menu(items=_items(3))
+        m.render(60)
+        assert m.handle_mouse("mouse:wheeldown:4:1") == "moved"
+        assert m.selected == 1
+        assert m.handle_mouse("mouse:wheelup:4:1") == "moved"
+        assert m.selected == 0
+        assert m.handle_mouse("mouse:wheelup:4:1") is None
+
+    def test_click_on_group_header_does_nothing(self):
+        m = Menu(groups=_groups()[0])
+        rows_out = m.render(70)
+        header_row = next(index for index, row in enumerate(rows_out) if "Models" in plain(row))
+        assert m.hit_row(header_row) is None
+        assert m.handle_mouse(f"mouse:left:4:{header_row + 1}") is None
+
+    def test_multi_select_click_toggles_the_row(self):
+        m = Menu(items=_items(3), multi=True)
+        m.render(60)
+        assert m.handle_mouse("mouse:left:4:4") == "toggle"
+        assert m.chosen() == ("v1",)
+        assert m.handle_mouse("mouse:left:4:4") == "toggle"
+        assert m.chosen() == ()

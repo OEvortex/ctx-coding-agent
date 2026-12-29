@@ -73,7 +73,7 @@ def _patch_safe_async_iterate(utils_mod: Any) -> None:
                         pass
                     else:
                         raise
-                except BaseException:  # noqa: BLE001
+                except BaseException:
                     logger.debug("error closing async generator", exc_info=True)
 
     setattr(patched_safe_async_iterate, _PATCH_ATTR, True)

@@ -14,10 +14,8 @@ class OpenAIResponsesSDKProvider(OpenAISDKProvider):
     ``reasoning: {effort}``, tool calls use ``call_id``/``function_call``
     items).
 
-    Transport is the official ``openai`` package's Responses flow
-    (``AsyncOpenAI().responses.create(..., stream=True)``); typed stream
-    events are lowered into the same chunk vocabulary the base pipeline
-    consumes.
+    Transport is raw aiohttp against ``/responses``; typed stream events are
+    lowered into the same chunk vocabulary the base pipeline consumes.
     """
 
     name = "openai-responses"

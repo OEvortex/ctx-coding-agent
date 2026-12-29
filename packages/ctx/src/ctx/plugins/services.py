@@ -177,6 +177,42 @@ class LLMService:
 
 
 # --------------------------------------------------------------------------
+# ctx.models
+# --------------------------------------------------------------------------
+
+
+class ModelFetchService:
+    """``ctx.models`` — per-composition overrides for provider model fetches.
+
+    Providers own their stock spec through ``ctx.ai.oauth._fetch.model()``, so
+    nothing here is needed for the built-ins to work. A composition that wants
+    a different listing registers a
+    :class:`~ctx.ai.oauth._fetch.ModelFetchSpec` here; the fetcher prefers it
+    over the provider's own.
+    """
+
+    def __init__(self) -> None:
+        self._specs: dict[str, Any] = {}
+
+    def register(self, spec: Any) -> Any:
+        self._specs[spec.slug] = spec
+        return spec
+
+    def unregister(self, slug: str) -> None:
+        self._specs.pop(slug, None)
+
+    def get(self, slug: str) -> Any | None:
+        return self._specs.get(slug)
+
+    def slugs(self) -> list[str]:
+        return sorted(self._specs)
+
+    def reset(self) -> None:
+        """Drop every spec. Wired as the ``models`` row's teardown."""
+        self._specs.clear()
+
+
+# --------------------------------------------------------------------------
 # ctx.sessions
 # --------------------------------------------------------------------------
 
@@ -184,30 +220,27 @@ class LLMService:
 class SessionService:
     """``ctx.sessions`` — the durable session log."""
 
-    def generate_id(self) -> str:
+    @staticmethod
+    def _session() -> Any:
         from ctx.agent.session import Session
 
-        return Session.generate_id()
+        return Session
+
+    def generate_id(self) -> str:
+        return self._session().generate_id()
 
     def dir(self, cwd: str) -> Any:
-        from ctx.agent.session import Session
-
-        return Session.get_sessions_dir(cwd)
+        return self._session().get_sessions_dir(cwd)
 
     def create(self, cwd: str, **kwargs: Any) -> Any:
-        from ctx.agent.session import Session
-
-        return Session(session_id=Session.generate_id(), cwd=cwd, **kwargs)
+        session = self._session()
+        return session(session_id=session.generate_id(), cwd=cwd, **kwargs)
 
     def load(self, path: str) -> Any:
-        from ctx.agent.session import Session
-
-        return Session.load(path)
+        return self._session().load(path)
 
     def list(self, cwd: str) -> builtins.list[Any]:
-        from ctx.agent.session import Session
-
-        return Session.list(cwd)
+        return self._session().list(cwd)
 
 
 # --------------------------------------------------------------------------
@@ -442,9 +475,10 @@ class ProjectionService:
         if key not in self._states:
             self._states[key] = unit.init()
         state = self._states[key]
-        for event in list(events)[len(cursor) :]:
+        pending = list(events)[len(cursor) :]
+        for event in pending:
             state = unit.apply(state, event)
-        cursor.extend(list(events)[len(cursor) :])
+        cursor.extend(pending)
         self._states[key] = state
         return state
 
@@ -569,6 +603,7 @@ __all__ = [
     "AgentService",
     "CompactionService",
     "LLMService",
+    "ModelFetchService",
     "PermissionService",
     "Projection",
     "ProjectionService",

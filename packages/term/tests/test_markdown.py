@@ -896,6 +896,60 @@ class TestAStreamedReply:
             assert streamed == markdown.render(text[:cut], 40), cut
 
 
+class TestIncrementalInlineParse:
+    """A growing paragraph re-parses only its unsettled tail."""
+
+    TEXT = (
+        "plain **bold** and *it* and _u_ and `code` and ~~s~~ then [l](http://x.y) and "
+        "![a](b.png) plus <https://e.org> and &amp; and snake_case_name and an "
+        "**unclosed span that arrives later** and a URL http://example.com/path with _a_b"
+    )
+
+    @staticmethod
+    def _cold(text: str) -> str:
+        markdown._inline_lane = None
+        return markdown._inline_impl(text)
+
+    def test_growing_inline_matches_a_cold_parse_at_every_cut(self):
+        markdown._inline_lane = None
+        for cut in range(1, len(self.TEXT) + 1):
+            assert markdown._inline(self.TEXT[:cut]) == self._cold(self.TEXT[:cut]), cut
+
+    def test_an_unclosed_marker_restyles_when_it_closes(self):
+        markdown._inline_lane = None
+        assert ansi.BOLD not in markdown._inline("a **bo")
+        assert ansi.BOLD in markdown._inline("a **bold**")
+        markdown._inline_lane = None
+        assert ansi.ITALIC not in markdown._inline("snake_case")
+        assert ansi.ITALIC in markdown._inline("snake_case_ _it_")
+
+    def test_a_growing_paragraph_renders_rows_like_a_cold_render(self):
+        text = self.TEXT + " " + "more prose that keeps arriving " * 6
+        markdown._inline_lane = None
+        for cut in range(1, len(text) + 1, 7):
+            streamed = markdown.render(text[:cut], 40, streaming=True)
+            markdown._inline_lane = None
+            markdown._inline_cached.cache_clear()
+            assert streamed == markdown.render(text[:cut], 40, streaming=True), cut
+
+
+def test_block_state_is_memoized_per_line_and_starting_state():
+    from ctx.term.markdown import code as code_mod
+
+    grammar = code_mod._GRAMMARS["c"]
+    code_mod._block_state.cache_clear()
+    line = "int x = 1; /* open"
+    assert code_mod._block_state(line, grammar, code_mod._BLOCK_NONE) == code_mod._BLOCK_COMMENT
+    hits = code_mod._block_state.cache_info().hits
+    assert code_mod._block_state(line, grammar, code_mod._BLOCK_NONE) == code_mod._BLOCK_COMMENT
+    assert code_mod._block_state.cache_info().hits == hits + 1
+    plain = "int y = 2;"
+    assert code_mod._block_state(plain, grammar, code_mod._BLOCK_NONE) == code_mod._BLOCK_NONE
+    assert (
+        code_mod._block_state(plain, grammar, code_mod._BLOCK_COMMENT) == code_mod._BLOCK_COMMENT
+    )
+
+
 class TestAnOpenFenceKeepsItsLines:
     """A streamed fence re-lays only the lines it has not laid out yet.
 
@@ -997,3 +1051,20 @@ class TestAnOpenFenceKeepsItsLines:
         assert markdown.code_panel([*body, "x" * 40], "", 100) == self._cold(
             [*body, "x" * 40], "", 100
         )
+
+
+def test_narrow_widths_keep_every_construct_inside_cols():
+    source = (
+        "- item with text\n"
+        "  1. nested ordered item\n"
+        "- [ ] a task\n"
+        "> a quoted line\n\n"
+        "Reference[^a].\n\n"
+        "[^a]: A note.\n\n"
+        "终端日志 😀 and prose\n\n"
+        "```py\nprint(1)\n```\n"
+    )
+    for cols in range(1, 10):
+        rows = markdown.render(source, cols)
+        assert rows, cols
+        assert all(ansi.width(row) <= cols for row in rows), (cols, rows)

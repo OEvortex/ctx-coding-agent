@@ -25,17 +25,20 @@ reply advertises sixel only when ``terminal.integrated.enableImages`` is on;
 from __future__ import annotations
 
 import os
-import re
 import select
 import time
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 from ctx.term.graphics import alpha, blocks, braille, font, palette, png, protocols, quadrants
 from ctx.term.graphics.png import RGBA
+from ctx.term.utility import CELL_SIZE_RE, DA1_RE, KITTY_CAPS_RE, Escape
 
 __all__ = [
     "RGBA",
     "Caps",
+    "ColorMode",
+    "RenderBackend",
     "alpha",
     "blocks",
     "braille",
@@ -48,12 +51,20 @@ __all__ = [
     "render",
 ]
 
-_DA1 = re.compile(rb"\x1b\[\?([0-9;]*)c")
-_CELL = re.compile(rb"\x1b\[6;(\d+);(\d+)t")
-_KITTY = re.compile(rb"\x1b\[\?(\d+)u")
+
+class RenderBackend(StrEnum):
+    BLOCKS = "blocks"
+    QUADRANTS = "quadrants"
+    BRAILLE = "braille"
+
+
+class ColorMode(StrEnum):
+    XTERM256 = "256"
+    TRUECOLOR = "true"
+
 
 #: One write covers three questions: cell pixel size, DA1, kitty capabilities.
-_PROBE = b"\x1b[16t\x1b[c\x1b[?u"
+_PROBE = Escape.PROBE.encode()
 
 #: Fallback cell size when the terminal will not say (8x16 is the classic VGA).
 DEFAULT_CELL = (8, 16)
@@ -135,13 +146,13 @@ def _env_caps(env: dict[str, str]) -> Caps:
 
 
 def _parse(reply: bytes, caps: Caps) -> Caps:
-    found_cell = _CELL.search(reply)
+    found_cell = CELL_SIZE_RE.search(reply)
     if found_cell:
         caps.cell = (max(1, int(found_cell.group(2))), max(1, int(found_cell.group(1))))
-    da1 = _DA1.search(reply)
+    da1 = DA1_RE.search(reply)
     if da1:
         caps.sixel = any(part == b"4" for part in da1.group(1).split(b";"))
-    kitty = _KITTY.search(reply)
+    kitty = KITTY_CAPS_RE.search(reply)
     if kitty:
         caps.kitty = bool(int(kitty.group(1)) & 1)
     return caps
@@ -188,6 +199,8 @@ def detect(term=None, *, timeout: float = 0.3, env: dict[str, str] | None = None
         caps.iterm = forced == "iterm"
         caps.source = "forced"
         caps.prefer = forced
+        return caps
+    if not forced and environ.get("TERM", "").strip().lower() == "dumb":
         return caps
     fd = getattr(term, "_fd", None)
     if fd is None or fd < 0:
@@ -238,14 +251,21 @@ def detect(term=None, *, timeout: float = 0.3, env: dict[str, str] | None = None
 
 
 def render(
-    pixels, max_cols: int, max_rows: int, *, backend: str = "blocks", mode: str = blocks.MODE_TRUE
+    pixels,
+    max_cols: int,
+    max_rows: int,
+    *,
+    backend: str | RenderBackend = "blocks",
+    mode: str | ColorMode = blocks.MODE_TRUE,
 ) -> list[str]:
     """Styled rows for a pixel buffer, on the requested cell backend."""
+    if backend == "blocks":
+        return blocks.render(pixels, max_cols, max_rows, mode=mode)
     if backend == "quadrants":
         return quadrants.render(pixels, max_cols, max_rows, mode=mode)
     if backend == "braille":
         return braille.render(pixels, max_cols, max_rows, mode=mode)
-    return blocks.render(pixels, max_cols, max_rows, mode=mode)
+    raise ValueError(f"Unknown graphics backend {backend!r}: use blocks, quadrants or braille")
 
 
 def load(path: str) -> RGBA:

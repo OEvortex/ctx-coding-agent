@@ -279,7 +279,7 @@ class OpenAIResponsesSDK(BaseLLMSDK):
                 for item_json in metadata["reasoning_items"]:
                     try:
                         item = json.loads(item_json) if isinstance(item_json, str) else item_json
-                    except Exception:  # noqa: BLE001
+                    except Exception:
                         logger.debug("reasoning item replay parse failed", exc_info=True)
                         continue
                     if isinstance(item, dict) and item.get("type") == "reasoning":
@@ -406,7 +406,7 @@ class OpenAIResponsesSDK(BaseLLMSDK):
                 )
                 meta_json = json.dumps(meta, separators=(",", ":"))
                 installation_id = meta["installation_id"]
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("agentastic metadata build failed", exc_info=True)
                 installation_id = str(uuid.uuid4())
                 meta_json = json.dumps(

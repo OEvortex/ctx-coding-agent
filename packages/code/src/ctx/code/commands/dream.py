@@ -14,9 +14,9 @@ from typing import Any
 
 from ctx.agent.session import Session
 from ctx.code.commands.base import CommandSupport
-from ctx.code.tui import footer
 from ctx.core import dream
 from ctx.core.paths import get_config_dir
+from ctx.term.menu import Option
 
 DREAM_USAGE = "usage: /dream [--dry-run | --reset]"
 DREAM_NOTICE_TOPIC = "dream"
@@ -177,8 +177,8 @@ class DreamCommands(CommandSupport):
         self._report("Dream plan", sections, detail="Nothing is written until you pick Yes.")
         self._open_menu(
             [
-                footer.MenuItem(label="Yes — write these changes", value="yes"),
-                footer.MenuItem(label="No — discard", value="no"),
+                Option(label="Yes — write these changes", value="yes"),
+                Option(label="No — discard", value="no"),
             ],
             noun="Apply /dream changes?",
             on_select=lambda item: self._on_dream_choice(

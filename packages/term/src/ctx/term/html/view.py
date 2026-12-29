@@ -148,6 +148,9 @@ class HTMLView:
         if child.hidden:
             return ""
 
+        if t == "br":
+            return "\n"
+
         if t == "img":
             alt = node.attrs.get("alt", "image")
             return f"{theme.current().dim_style}[image: {alt}]{ansi.RESET}"
@@ -162,6 +165,21 @@ class HTMLView:
 
     def _inline_children(self, node: _Node, style: _Style) -> str:
         return "".join(self._inline(c, style) for c in node.children)
+
+    @staticmethod
+    def _is_block_tag(tag: str | None) -> bool:
+        return tag is not None and tag not in _INLINE_TAGS and tag not in ("br", "img")
+
+    @classmethod
+    def _has_block_child(cls, node: _Node) -> bool:
+        return any(cls._is_block_tag(child.tag) for child in node.children)
+
+    def _child_blocks(self, nodes: list[_Node], style: _Style, width: int) -> list[str]:
+        rows: list[str] = []
+        self._blocks(nodes, rows, style, 0, width=width)
+        while rows and not ansi.strip_ansi(rows[-1]).strip():
+            rows.pop()
+        return rows
 
     # -- blocks -------------------------------------------------------------
 
@@ -260,8 +278,11 @@ class HTMLView:
             # from the outside in when the caller's width cannot hold it, so
             # the text always keeps at least one cell and the row never grows
             # past ``width``.
+            ml = min(own.ml, max(0, width - 1))
+            mr = min(own.mr, max(0, width - ml - 1))
+            box_width = max(floor, width - ml - mr)
             frame = 4 if own.border else 0
-            while width - own.pl - own.pr - frame < 1:
+            while box_width - own.pl - own.pr - frame < 1:
                 if own.border:
                     own, frame = own.with_(border=0), 0
                 elif own.pl or own.pr:
@@ -269,10 +290,9 @@ class HTMLView:
                 else:
                     break
             content: list[str] = []
-            inner_width = max(floor, width - own.pl - own.pr - frame)
-            inner_indent = indent + own.pl + (2 if own.border else 0)
+            inner_width = max(floor, box_width - own.pl - own.pr - frame)
 
-            def emit(inner: list[str], own: _Style = own) -> None:
+            def emit(inner: list[str], own: _Style = own, ml: int = ml) -> None:
                 nonlocal prev_mb, pending_mt
                 if not inner:
                     return
@@ -280,9 +300,9 @@ class HTMLView:
                 if own.border:
                     bar = _paint(own.border_color) or ansi.dim()
                     edge = f"{bar}│{ansi.RESET}"
-                    inner = [" " * indent + edge + " " + r + " " + edge for r in inner]
+                    inner = [" " * (indent + ml) + edge + " " + r + " " + edge for r in inner]
                 else:
-                    inner = [" " * indent + r for r in inner]
+                    inner = [" " * (indent + ml) + r for r in inner]
                 rows.extend(inner)
                 prev_mb = own.mb
 
@@ -297,23 +317,29 @@ class HTMLView:
                 content.extend(self._fill_bg(r, inner_width, own) for r in wrapped)
                 if level <= 2:
                     content.append(self._hline(inner_width, own.with_(border_color="")))
-            elif t in ("p", "div", "section", "article", "header", "footer", "main", "span"):
+            elif t in ("p", "span") or (
+                t in ("div", "section", "article", "header", "footer", "main")
+                and not self._has_block_child(node)
+            ):
                 text = self._add_pseudo(node, self._inline_children(node, own).strip(), own)
                 if text:
                     wrapped = self._aligned(ansi.wrap(text, inner_width), inner_width, own.align)
                     content.extend(self._fill_bg(r, inner_width, own) for r in wrapped)
             elif t in ("ul", "ol"):
-                self._list(node, content, own, inner_indent, t == "ol", width=total_width)
+                self._list(node, content, own, 0, t == "ol", width=inner_width)
             elif t == "li":
-                self._item(node, content, own, inner_indent, "•", width=total_width)
+                self._item(node, content, own, 0, "•", width=inner_width)
             elif t == "blockquote":
-                inner_rows: list[str] = []
-                self._blocks(node.children, inner_rows, own.with_(dim=True), 0, width=total_width)
                 rail = f"{ansi.dim()}│ {ansi.RESET}"
-                for line in inner_rows:
-                    content.append(rail + line if line else rail.rstrip())
+                quote_style = self._clean_parent(own.with_(dim=True))
+                if inner_width >= 3:
+                    inner_rows = self._child_blocks(node.children, quote_style, inner_width - 2)
+                    for line in inner_rows:
+                        content.append(rail + line if line else rail.rstrip())
+                else:
+                    content.extend(self._child_blocks(node.children, quote_style, inner_width))
             elif t == "pre":
-                self._pre(node, content, own, indent, width)
+                self._pre(node, content, own, 0, inner_width)
             elif t == "table":
                 self._table(node, content, own, inner_width)
             elif t == "hr":
@@ -321,15 +347,16 @@ class HTMLView:
             elif t == "br":
                 content.append("")
             elif t == "img":
-                content.append(
-                    f"{ansi.dim()}[image: {node.attrs.get('alt', 'image')}]{ansi.RESET}"
-                )
+                image = f"{ansi.dim()}[image: {node.attrs.get('alt', 'image')}]{ansi.RESET}"
+                content.extend(ansi.wrap(image, inner_width))
             elif t in _INLINE_TAGS:
                 text = self._inline(node, own).strip()
                 if text:
                     content.extend(ansi.wrap(text, inner_width))
             else:
-                self._blocks(node.children, content, own, inner_indent, width=total_width)
+                content.extend(
+                    self._child_blocks(node.children, self._clean_parent(own), inner_width)
+                )
 
             # Vertical padding rows (styled bg), then content, then bottom pad.
             padded = (
@@ -337,6 +364,13 @@ class HTMLView:
                 + content
                 + self._bgrow(own.pb, inner_width, own)
             )
+            if own.border:
+                padded = [
+                    self._fill_bg(row, inner_width, own)
+                    if own.bg
+                    else row + " " * max(0, inner_width - ansi.width(row))
+                    for row in padded
+                ]
             if own.pl or own.pr:
                 pad_left = " " * own.pl
                 pad_right = " " * own.pr
@@ -466,6 +500,8 @@ class HTMLView:
 
     def _inline_width(self, record: _LayoutItem) -> int | None:
         node = record.node
+        if node.tag is not None and record.style.display in ("flex", "grid"):
+            return None
         if node.tag is None:
             text = self._transform(re.sub(r"\s+", " ", node.text).strip(), record.parent_style)
             return ansi.width(text) if text else None
@@ -479,7 +515,10 @@ class HTMLView:
         if not inline_only(node):
             return None
         text = self._add_pseudo(node, self._inline_children(node, record.style), record.style)
-        return ansi.width(text.strip()) if text.strip() else None
+        if not text.strip():
+            return None
+        box = record.style.pl + record.style.pr + (4 if record.style.border else 0)
+        return ansi.width(text.strip()) + box
 
     def _natural_width(self, record: _LayoutItem, container_width: int) -> int:
         inline = self._inline_width(record)
@@ -520,7 +559,7 @@ class HTMLView:
                         shrink=record.style.flex_shrink,
                     )
                 )
-            rects = layout.flex_column(
+            rects = layout.column(
                 items,
                 width,
                 gap=container.row_gap,
@@ -564,7 +603,7 @@ class HTMLView:
         # degenerate case wraps instead of overflowing the caller's width.
         min_total = sum(max(1, record.style.min_width or 1) for record in seq)
         min_total += max(0, len(seq) - 1) * (container.col_gap or 0)
-        rects = layout.flex_row(
+        rects = layout.row(
             items,
             width,
             gap=container.col_gap,
@@ -728,23 +767,34 @@ class HTMLView:
         lead = " " * indent
         bullet = f"{theme.current().dim_style}{marker}{ansi.RESET} "
         nested = [c for c in node.children if c.tag in ("ul", "ol")]
-        inline_text = self._add_pseudo(
-            node,
-            self._inline_children(
-                _Node(children=[c for c in node.children if c not in nested]), style
-            ).strip(),
-            style,
-        )
+        blocks = [c for c in node.children if not any(c is sub for sub in nested)]
         prefix_w = indent + ansi.width(marker) + 1
         available = self.cols if width is None else width
         if available <= prefix_w:
             # Narrower than the marker: the text gets the whole row rather
             # than the row growing past the caller's width.
             lead, bullet, prefix_w = "", "", 0
-        if inline_text:
-            lines = ansi.wrap(inline_text, max(1, available - prefix_w))
-            rows.append(lead + bullet + lines[0])
-            rows.extend(" " * prefix_w + line for line in lines[1:])
+        if any(self._is_block_tag(child.tag) for child in blocks):
+            block_rows = self._child_blocks(
+                blocks, self._clean_parent(style), max(1, available - prefix_w)
+            )
+            while block_rows and not ansi.strip_ansi(block_rows[0]).strip():
+                block_rows.pop(0)
+            for index, line in enumerate(block_rows):
+                if index == 0:
+                    rows.append(lead + bullet + line)
+                elif line:
+                    rows.append(" " * prefix_w + line)
+                else:
+                    rows.append("")
+        else:
+            inline_text = self._add_pseudo(
+                node, self._inline_children(_Node(children=blocks), style).strip(), style
+            )
+            if inline_text:
+                lines = ansi.wrap(inline_text, max(1, available - prefix_w))
+                rows.append(lead + bullet + lines[0])
+                rows.extend(" " * prefix_w + line for line in lines[1:])
         for sub in nested:
             self._list(sub, rows, style, indent + 2, sub.tag == "ol", width=width)
 
@@ -795,16 +845,16 @@ class HTMLView:
         sep_wide = f" {ansi.dim()}│{ansi.RESET} "
         sep_tight = f"{ansi.dim()}│{ansi.RESET}"
         avail_wide = width - ansi.width(sep_wide) * (columns - 1)
-        fit = ansi.fit_widths(widths, avail_wide, minimum=3)
+        fit = ansi.fit(widths, avail_wide, minimum=3)
         wrap = fit is None
         tight = False
         if wrap:
             if avail_wide >= columns:
-                fit = ansi.fit_widths(widths, avail_wide, minimum=1)
+                fit = ansi.fit(widths, avail_wide, minimum=1)
             else:
                 tight = True
                 avail = width - (columns - 1)
-                fit = ansi.fit_widths(widths, avail, minimum=1) if avail >= columns else None
+                fit = ansi.fit(widths, avail, minimum=1) if avail >= columns else None
         sep = sep_tight if tight else sep_wide
 
         header = next((i for i, row in enumerate(table_rows) if any(h for _, h, _ in row)), 0)

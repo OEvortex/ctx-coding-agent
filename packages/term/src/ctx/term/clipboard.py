@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+from ctx.term.utility import Escape
+
 
 def read_text() -> str | None:
     """The clipboard's text, or ``None`` when it holds none.
@@ -26,7 +28,10 @@ def read_text() -> str | None:
         if not raw:
             continue
         encoded = raw.decode("utf-8", errors="replace")
-        if encoded.endswith("\n"):
+        if encoded.endswith("\r\n"):
+            # PowerShell writes CRLF on Windows; the clipboard holds neither.
+            encoded = encoded[:-2]
+        elif encoded.endswith("\n"):
             encoded = encoded[:-1]
         return encoded
     return None
@@ -95,8 +100,11 @@ def read_image() -> tuple[bytes, str] | None:
 
 
 def copy_text(text: str) -> None:
-    encoded = base64.b64encode(text.encode()).decode()
-    print(f"\033]52;c;{encoded}\a", end="", flush=True)
+    encoded = base64.b64encode(text.encode("utf-8", errors="replace")).decode()
+    if sys.stdout is not None:
+        with contextlib.suppress(OSError, ValueError):
+            sys.stdout.write(Escape.OSC52.format(encoded))
+            sys.stdout.flush()
 
     if sys.platform == "darwin":
         _run_tool(["pbcopy"], text)
@@ -106,14 +114,15 @@ def copy_text(text: str) -> None:
         if text.isascii():
             _run_tool(["clip"], text)
             return
-        # Non-ASCII goes through PowerShell as base64: clip.exe reads the
-        # console code page and would garble it, and the command line stays
-        # ASCII.
+        # Non-ASCII goes through PowerShell as base64 on stdin: clip.exe reads
+        # the console code page and would garble it, and putting a long
+        # payload in the script argument hits the Windows command-line limit.
         script = (
-            "$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("
-            f"'{encoded}')); Set-Clipboard -Value $t"
+            "$b=[Console]::In.ReadToEnd().Trim(); "
+            "$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)); "
+            "Set-Clipboard -Value $t"
         )
-        if _run_tool(["powershell", "-NoProfile", "-Command", script], ""):
+        if _run_tool(["powershell", "-NoProfile", "-Command", script], encoded):
             return
         _run_tool(["clip"], text)
         return
@@ -149,6 +158,7 @@ def _run_tool(command: list[str], text: str) -> bool:
             command,
             input=text,
             text=True,
+            encoding="utf-8",
             errors="replace",
             check=True,
             timeout=5,
@@ -186,6 +196,17 @@ def _capture_image(command: list[str]) -> tuple[bytes, str] | None:
     return data, mime_type
 
 
+def _applescript_string(path: str) -> str:
+    """Escape a path for an AppleScript string literal (backslash and quote)."""
+    return (
+        path.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+
+
 def _mac_image() -> tuple[bytes, str] | None:
     """Dump the clipboard's PNG flavor to a temp file via AppleScript."""
     if shutil.which("osascript") is None:
@@ -194,7 +215,7 @@ def _mac_image() -> tuple[bytes, str] | None:
     fd, path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     script = (
-        f'set outFile to POSIX file "{path}"\n'
+        f'set outFile to POSIX file "{_applescript_string(path)}"\n'
         "set fh to open for access outFile with write permission\n"
         "set eof fh to 0\n"
         "write (the clipboard as \u00abclass PNGf\u00bb) to fh\n"
@@ -225,6 +246,7 @@ def _mac_image() -> tuple[bytes, str] | None:
 def _win_image() -> tuple[bytes, str] | None:
     """Read the clipboard image as PNG via PowerShell, base64 on stdout."""
     script = (
+        "Add-Type -AssemblyName System.Drawing; "
         "$img = Get-Clipboard -Format Image; "
         "if ($img -ne $null) { "
         "$ms = New-Object System.IO.MemoryStream; "
@@ -233,7 +255,7 @@ def _win_image() -> tuple[bytes, str] | None:
     )
     try:
         result = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", script],
+            ["powershell", "-NoProfile", "-STA", "-Command", script],
             check=True,
             timeout=10,
             capture_output=True,

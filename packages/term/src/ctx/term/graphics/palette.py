@@ -8,6 +8,8 @@ same layout xterm, VS Code and every other terminal install.
 
 from __future__ import annotations
 
+from ctx.term.utility import Escape
+
 _CUBE = (0, 95, 135, 175, 215, 255)
 
 _CACHE: dict[tuple[int, int, int], int] = {}
@@ -79,11 +81,11 @@ def nearest(r: int, g: int, b: int) -> int:
 
 
 def fg(index: int) -> str:
-    return f"\x1b[38;5;{index}m"
+    return Escape.FG_256.format(index)
 
 
 def bg(index: int) -> str:
-    return f"\x1b[48;5;{index}m"
+    return Escape.BG_256.format(index)
 
 
 def rgb(index: int) -> tuple[int, int, int]:
@@ -94,3 +96,20 @@ def as_percent(index: int) -> tuple[int, int, int]:
     """0-100 channels for sixel's colour introducer."""
     r, g, b = PALETTE[index]
     return round(r * 100 / 255), round(g * 100 / 255), round(b * 100 / 255)
+
+
+def composite(r: int, g: int, b: int, a: int, bg: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Alpha-composite one RGB pixel over an opaque background."""
+    if a >= 255:
+        return r, g, b
+    t = a / 255
+    return (
+        round(r * t + bg[0] * (1 - t)),
+        round(g * t + bg[1] * (1 - t)),
+        round(b * t + bg[2] * (1 - t)),
+    )
+
+
+def distance(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
+    """Squared RGB distance used by the subpixel fit searches."""
+    return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2

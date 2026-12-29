@@ -16,8 +16,7 @@ machine's terminal, measured once by asking it and then reused: see
 
 The sidebar is here for the same reason. Its *shape* -- which sections are
 folded -- is a habit. Its *presence* is not a setting at all: the panel belongs
-to the work, so it opens when the agent has a plan or terminals and closes when
-it has neither.
+to the work, and it is opened by the user.
 """
 
 from __future__ import annotations
@@ -109,24 +108,23 @@ def _flag(value: Any, default: bool) -> bool:
     return value if isinstance(value, bool) else default
 
 
-def sidebar_folds() -> tuple[bool, bool, bool]:
-    """``(plan_open, jobs_open, stats_open)``: a folded section stays folded."""
+def sidebar_folds() -> tuple[bool, bool]:
+    """``(plan_open, stats_open)``: a folded section stays folded."""
     data = _read()
-    # The files section is gone, replaced by the terminals; a prefs file from
-    # before that keeps its fold, since the section sits in the same place.
-    jobs_open = data.get("sidebar_jobs_open", data.get("sidebar_files_open"))
     return (
         _flag(data.get("sidebar_plan_open"), True),
-        _flag(jobs_open, True),
         _flag(data.get("sidebar_stats_open"), True),
     )
 
 
-def set_sidebar_folds(plan_open: bool, jobs_open: bool, stats_open: bool = True) -> None:
+def set_sidebar_folds(plan_open: bool, stats_open: bool = True) -> None:
     data = _read()
     data["sidebar_plan_open"] = bool(plan_open)
-    data["sidebar_jobs_open"] = bool(jobs_open)
     data["sidebar_stats_open"] = bool(stats_open)
+    # The terminals section is gone from the panel; a stale fold for it is not
+    # ours to keep. The legacy files flag goes with the section it described.
+    data.pop("sidebar_jobs_open", None)
+    data.pop("sidebar_files_open", None)
     _write(data)
 
 

@@ -19,7 +19,7 @@ Terminal adaptations versus the web reference:
 
 * Interactive components are reached with Tab / Shift-Tab (or arrows on
   buttons) and operated with arrows, space and typing, mirroring
-  :class:`ctx.term.menu.Menu` and the ``ask_user`` block -- or with the
+  :class:`ctx.term.menu.Picker` and the ``ask_user`` block -- or with the
   mouse, when the host routes mouse reports to :meth:`GenUI.handle_mouse`:
   clicking focuses and applies a widget (sliders take their value from the
   column and drag, choices pick the clicked option, buttons activate),
@@ -75,7 +75,7 @@ Layout of the package, in the order a program flows through it:
 from __future__ import annotations
 
 from .prompt import fence_prompt, system_prompt
-from .runtime import GenUI, parse_mouse_event, render
+from .runtime import GenUI, render
 from .segments import Segment, extract_segments
 from .validate import validate
 
@@ -84,7 +84,6 @@ __all__ = [
     "Segment",
     "extract_segments",
     "fence_prompt",
-    "parse_mouse_event",
     "render",
     "system_prompt",
     "validate",

@@ -1,11 +1,10 @@
-"""The sidebar: the plan the model is following, the terminals it left open, and
-the live turn stats.
+"""The sidebar: the plan the model is following and the live turn stats.
 
-Three sections, each foldable, each sized to what is left of the panel. A header
-is one line -- the name on the left, a progress meter through the middle and the
-count on the right -- and a chevron is the whole fold affordance. Rows that open
-something end in a chevron, so the interactivity sits on the rows instead of in a
-sentence under them.
+A header is one line -- the name on the left, a progress meter through the middle
+and the count on the right -- and a chevron is the whole fold affordance. Rows
+that open something end in a chevron, so the interactivity sits on the rows
+instead of in a sentence under them. Background jobs are not listed here: the
+shell page is where a session's terminals are.
 """
 
 from dataclasses import dataclass, field
@@ -68,20 +67,6 @@ class Todo:
 
 
 @dataclass
-class JobRow:
-    """A background command as the panel draws it.
-
-    The registry owns the process; this is only the four things a row needs, so
-    the sidebar does not have to import the tool layer to draw a list.
-    """
-
-    id: str
-    command: str
-    status: str = "running"
-    label: str = ""
-
-
-@dataclass
 class Stats:
     """Live turn telemetry for the STATS section: a snapshot, not a source.
 
@@ -101,17 +86,12 @@ class Stats:
 
 @dataclass
 class Sidebar:
-    """The panel: the plan on top, the terminals, then the live stats at the bottom."""
+    """The panel: the plan on top, then the live stats at the bottom."""
 
     todos: list[Todo] = field(default_factory=list)
-    jobs: list[JobRow] = field(default_factory=list)
     #: The disclosures: each section's open state, and the row that folds it.
     todos_open: bool = True
-    jobs_open: bool = True
     tasks_header_row: int | None = None
-    jobs_header_row: int | None = None
-    #: Screen row -> job id, so a click opens that terminal.
-    job_hits: dict[int, str] = field(default_factory=dict)
     stats: Stats = field(default_factory=Stats)
     stats_open: bool = True
     stats_header_row: int | None = None
@@ -122,35 +102,17 @@ class Sidebar:
 
     @seam("sidebar.rows")
     def rows(self, width: int, height: int) -> list[str]:
-        """Exactly ``height`` rows: the plan, the terminals, then the stats line."""
-        self.job_hits = {}
+        """Exactly ``height`` rows: the plan, then the stats line at the foot."""
         self.stats_header_row = None
-        # A folded section keeps its header and one line; an open plan needs a
+        # A folded plan keeps its header and one line; an open one needs a
         # header and one task before the rows are worth spending. No plan at all
-        # is no section at all: the terminals get the whole panel.
+        # is no section at all.
         show_tasks = bool(self.todos) and not self.tasks_hidden
-        if not show_tasks and not self.jobs:
+        if not show_tasks:
             # Nothing to list: an empty rule column reads as broken. Make it a
             # quiet live dashboard instead, centred in the panel.
             return self._idle(width, height)
-        body = max(0, height - 1)
-        floor = 0 if not show_tasks else (2 if not self.todos_open else 3)
-        jobs_h = min(self._jobs_height(), max(0, body - floor))
-        # The section is drawn before the plan because the plan's height is
-        # what the terminals are not using; its hit rows and header land at 0
-        # and are moved down once the plan above it is known.
-        jobs = self._terminals(width, jobs_h)
-        out: list[str] = []
-        if show_tasks:
-            out.extend(self._tasks(width, body - len(jobs)))
-        else:
-            self.tasks_header_row = None
-        offset = len(out)
-        if jobs and offset:
-            self.job_hits = {row + offset: job for row, job in self.job_hits.items()}
-            if self.jobs_header_row is not None:
-                self.jobs_header_row += offset
-        out.extend(jobs)
+        out: list[str] = self._tasks(width, max(0, height - 1))
         while len(out) < height:
             out.append("")
         # The stats are one quiet line at the foot of the panel, not a section.
@@ -162,14 +124,13 @@ class Sidebar:
     # -- the live stats ----------------------------------------------------
 
     def _idle(self, width: int, height: int) -> list[str]:
-        """No plan and no jobs: a centred, dim dashboard instead of a bare column.
+        """No plan: a centred, dim dashboard instead of a bare column.
 
         Shows a live/idle dot, the turn's tok/s sparkline, the current rate and
         the cache hit rate -- the same numbers as the footer, given the room to
         look intentional when there is nothing else to draw.
         """
         self.tasks_header_row = None
-        self.jobs_header_row = None
         if height <= 0:
             return []
         st = self.stats
@@ -323,59 +284,3 @@ class Sidebar:
                 out.pop()
             out.append(f" {t.dim_style}{len(self.todos) - shown} more…{ansi.RESET}")
         return out
-
-    # -- the background terminals -----------------------------------------
-
-    def _jobs_height(self) -> int:
-        """Rows the section wants: a header, and one row per job when open."""
-        if not self.jobs:
-            return 0
-        return len(self.jobs) + 2 if self.jobs_open else 2
-
-    def _terminals(self, width: int, height: int, base: int = 0) -> list[str]:
-        """One row per job: what is running, and how the rest ended.
-
-        The count on the header is running/total, because the question a person
-        asks a job list is "is anything still going".
-        """
-        if not self.jobs or height < 2:
-            return []
-        t = theme.current()
-        running = sum(1 for job in self.jobs if job.status == "running")
-        rows = ["", self._head("Terminals", f"{running}/{len(self.jobs)}", width, self.jobs_open)]
-        self.jobs_header_row = base + len(rows) - 1
-        if not self.jobs_open:
-            return rows
-        if height < 3:
-            # A header with nothing under it is not a list: show no section.
-            self.jobs_header_row = None
-            return []
-        # The `more…` line only costs a row when something is actually cut.
-        room = max(1, height - len(rows))
-        if len(self.jobs) > room:
-            room -= 1
-        shown = 0
-        for job in self.jobs:
-            if shown >= room:
-                break
-            self.job_hits[base + len(rows)] = job.id
-            rows.append(self._job_row(job, width))
-            shown += 1
-        if shown < len(self.jobs):
-            rows.append(f" {t.dim_style}{len(self.jobs) - shown} more…{ansi.RESET}")
-        return rows
-
-    def _job_row(self, job: JobRow, width: int) -> str:
-        t = theme.current()
-        glyph, style = {
-            "running": ("●", t.tag_style),
-            "done": ("✓", t.dim_style),
-            "failed": ("✕", t.red_style),
-            "stopped": ("⊘", t.red_style),
-        }.get(job.status, ("·", t.dim_style))
-        meta = f"{job.label}  \u203a"
-        col = ansi.width(meta) + 1
-        name = ansi.clip_ellipsis(job.command, max(6, width - col - 4))
-        row = f" {style}{glyph}{ansi.RESET} {t.hint_style}{name}{ansi.RESET}"
-        row = ansi.pad(row, max(1, width - col))
-        return ansi.clip(f"{row}{t.dim_style}{meta}{ansi.RESET}", width)

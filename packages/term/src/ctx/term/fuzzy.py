@@ -26,7 +26,7 @@ _TOKEN_EDGE = re.compile(r"[\s/:]")
 _TOKEN_SPLIT = re.compile(r"[\s/]+")
 
 
-def fuzzy_match(query: str, text: str) -> tuple[float, Sequence[int]]:
+def match(query: str, text: str) -> tuple[float, Sequence[int]]:
     """Score ``query`` as a subsequence of ``text``.
 
     Returns ``(score, positions)``; the score is ``NO_MATCH`` (and the
@@ -96,7 +96,7 @@ def fuzzy_match(query: str, text: str) -> tuple[float, Sequence[int]]:
     return (score, tuple(positions))
 
 
-def fuzzy_filter[T](items: Iterable[T], query: str, get_text: Callable[[T], str]) -> list[T]:
+def filter[T](items: Iterable[T], query: str, get_text: Callable[[T], str]) -> list[T]:
     """Filter and rank ``items`` by fuzzy match against ``get_text(item)``.
 
     The query is split on whitespace and ``/``; every token must match. Ties
@@ -111,7 +111,7 @@ def fuzzy_filter[T](items: Iterable[T], query: str, get_text: Callable[[T], str]
         text = get_text(item)
         total = 0.0
         for token in tokens:
-            score, _ = fuzzy_match(token, text)
+            score, _ = match(token, text)
             if score == NO_MATCH:
                 break
             total += score

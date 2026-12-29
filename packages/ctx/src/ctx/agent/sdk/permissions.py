@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
 from ctx.agent.tools.base import BaseTool
-from ctx.protocol.types import ToolResult
 
 
 class PermissionDecision(StrEnum):
@@ -107,8 +107,6 @@ class PermissionCallback:
     func: Callable[[BaseTool, dict[str, Any]], Any]
 
     async def decide_async(self, tool: BaseTool, arguments: dict[str, Any]) -> PermissionDecision:
-        import inspect
-
         result = self.func(tool, arguments)
         if inspect.isawaitable(result):
             result = await result
@@ -120,8 +118,3 @@ class PermissionCallback:
             except ValueError:
                 pass
         return PermissionDecision.PROMPT
-
-
-# Re-export ``ToolResult`` for convenience so user code only needs to import
-# from ctx.sdk.permissions.
-_ = ToolResult

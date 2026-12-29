@@ -7,7 +7,7 @@ the rectangle it was given, e.g. with :mod:`ctx.term.canvas`.
 Sizes are terminal cells. An item is an :class:`Item` (plain ints are accepted
 wherever an item is: their main-axis size for flex, their width for grid):
 
->>> flex_row([Item(2), Item(2, grow=1)], 10, gap=1)  # doctest: +SKIP
+>>> row([Item(2), Item(2, grow=1)], 10, gap=1)  # doctest: +SKIP
 [Rect(x=0, y=0, width=2, height=1), Rect(x=3, y=0, width=7, height=1)]
 
 Flex distribution follows CSS closely enough for a terminal: basis grows or
@@ -29,20 +29,24 @@ import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 
 from ctx.term import ansi, canvas
 
 __all__ = [
+    "Align",
+    "Direction",
     "Item",
+    "Justify",
     "Rect",
     "Track",
+    "column",
     "flex",
-    "flex_column",
-    "flex_row",
     "grid",
     "grid_tracks",
     "measure",
-    "overlay",
+    "modal",
+    "row",
     "split",
 ]
 
@@ -89,6 +93,29 @@ class Item:
     row_start: int | None = None  # 1-based grid line
     row_end: int | None = None
     row_span: int = 1
+
+
+class Direction(StrEnum):
+    ROW = "row"
+    ROW_REVERSE = "row-reverse"
+    COLUMN = "column"
+    COLUMN_REVERSE = "column-reverse"
+
+
+class Justify(StrEnum):
+    START = "flex-start"
+    END = "flex-end"
+    CENTER = "center"
+    SPACE_BETWEEN = "space-between"
+    SPACE_AROUND = "space-around"
+    SPACE_EVENLY = "space-evenly"
+
+
+class Align(StrEnum):
+    STRETCH = "stretch"
+    START = "flex-start"
+    END = "flex-end"
+    CENTER = "center"
 
 
 # -- shared helpers -----------------------------------------------------------
@@ -281,14 +308,14 @@ def _align_offset(align: str, line_cross: int, cross: int) -> int:
 # -- flex ---------------------------------------------------------------------
 
 
-def flex_row(
+def row(
     items: Sequence[Item | int],
     width: int,
     *,
     gap: int = 0,
     row_gap: int | None = None,
-    justify: str = "flex-start",
-    align: str = "stretch",
+    justify: str | Justify = "flex-start",
+    align: str | Align = "stretch",
     wrap: bool = False,
 ) -> list[Rect]:
     """Lay items left-to-right in ``width`` cells; one :class:`Rect` per item.
@@ -298,6 +325,7 @@ def flex_row(
     across its line; ``stretch`` (the default) makes it the line's height.
     Rects come back in the input order, however ``order`` sorted placement.
     """
+    width = max(0, int(width))
     entries = _entries(items, horizontal=True)
     rects: list[Rect] = [Rect() for _ in entries]
     if not entries:
@@ -337,14 +365,14 @@ def flex_row(
     return rects
 
 
-def flex_column(
+def column(
     items: Sequence[Item | int],
     width: int,
     *,
     height: int | None = None,
     gap: int = 0,
-    justify: str = "flex-start",
-    align: str = "stretch",
+    justify: str | Justify = "flex-start",
+    align: str | Align = "stretch",
 ) -> list[Rect]:
     """Lay items top-to-bottom; the column is ``width`` cells wide.
 
@@ -352,6 +380,9 @@ def flex_column(
     and ``justify`` over it; without it the column is exactly as tall as its
     items. ``align`` positions items across the width (``stretch`` fills it).
     """
+    width = max(0, int(width))
+    if height is not None:
+        height = max(0, int(height))
     entries = _entries(items, horizontal=False)
     rects: list[Rect] = [Rect() for _ in entries]
     if not entries:
@@ -381,12 +412,12 @@ def flex(
     width: int,
     height: int | None = None,
     *,
-    direction: str = "row",
+    direction: str | Direction = "row",
     gap: int = 0,
     row_gap: int | None = None,
     column_gap: int | None = None,
-    justify: str = "flex-start",
-    align: str = "stretch",
+    justify: str | Justify = "flex-start",
+    align: str | Align = "stretch",
     wrap: bool = False,
 ) -> list[Rect]:
     """Flex layout in either direction; ``direction`` may reverse either axis."""
@@ -396,15 +427,13 @@ def flex(
     seq = list(items)
     if d in ("row", "row-reverse"):
         ordered = list(reversed(seq)) if d == "row-reverse" else seq
-        rects = flex_row(
+        rects = row(
             ordered, width, gap=col_gap, row_gap=row_gap_v, justify=justify, align=align, wrap=wrap
         )
         return list(reversed(rects)) if d == "row-reverse" else rects
     if d in ("column", "column-reverse"):
         ordered = list(reversed(seq)) if d == "column-reverse" else seq
-        rects = flex_column(
-            ordered, width, height=height, gap=row_gap_v, justify=justify, align=align
-        )
+        rects = column(ordered, width, height=height, gap=row_gap_v, justify=justify, align=align)
         return list(reversed(rects)) if d == "column-reverse" else rects
     raise ValueError(f"unknown flex direction: {direction!r}")
 
@@ -508,6 +537,7 @@ def grid_tracks(
     Fixed/percent tracks take their cells first; ``fr`` tracks (and ``auto``
     tracks without a measured ``auto_widths`` entry) share the rest.
     """
+    width = max(0, int(width))
     tokens = _expand_tracks(_split_top(str(template)), width, gap)
     n = len(tokens)
     if n == 0:
@@ -619,8 +649,8 @@ def grid(
     gap: int = 0,
     row_gap: int | None = None,
     column_gap: int | None = None,
-    align_items: str = "stretch",
-    justify_items: str | None = None,
+    align_items: str | Align = "stretch",
+    justify_items: str | Align | None = None,
 ) -> list[Rect]:
     """Lay items into a grid ``width`` cells wide, one :class:`Rect` per item.
 
@@ -630,6 +660,7 @@ def grid(
     (and the row equivalents, 1-based lines). A row is as tall as its tallest
     item. ``justify_items`` defaults to ``align_items``.
     """
+    width = max(0, int(width))
     col_gap = gap if column_gap is None else column_gap
     row_gap_v = gap if row_gap is None else row_gap
     if isinstance(columns, int):
@@ -830,7 +861,7 @@ def split(
     return out
 
 
-def overlay(
+def modal(
     base: Sequence[str],
     modal: Sequence[str],
     *,
@@ -850,7 +881,7 @@ def overlay(
     to place it yourself. ``width``/``height`` default to the modal's natural
     size, :func:`measure` of its widest row and its row count.
 
-    >>> layers = overlay(["background"], ["┌──┐", "│ok│", "└──┘"])
+    >>> layers = modal(["background"], ["┌──┐", "│ok│", "└──┘"])
     >>> len(canvas.compose(layers)), len(canvas.compose(layers)[0])
     (3, 10)
     """

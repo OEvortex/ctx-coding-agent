@@ -5,6 +5,7 @@ import time
 from types import SimpleNamespace
 from typing import Any, cast
 
+import ctx.code.app as app_module
 from ctx.code.app import VxApp, _graft_commands
 from ctx.code.commands import CommandsMixin
 from ctx.code.tui import blocks
@@ -283,6 +284,56 @@ class TestManualCompactCommand:
         notices = [b.body for b in app.viewport.blocks if isinstance(b, blocks.Notice)]
         assert not any("compacted" in body or "compacting the context" in body for body in notices)
 
+    def test_prompt_during_manual_compaction_waits_for_usage_refresh(self, monkeypatch):
+        monkeypatch.setattr(app_module, "asyncio", asyncio, raising=False)
+        app = make_app()
+        app._events = asyncio.Queue()
+        compact_started = asyncio.Event()
+        finish_compaction = asyncio.Event()
+        prompts: list[str] = []
+
+        class Agent:
+            async def run(self, prompt, **kwargs):
+                prompts.append(prompt)
+                if False:
+                    yield None
+
+        agent = Agent()
+
+        async def compact_now(instructions=None, on_progress=None):
+            compact_started.set()
+            await finish_compaction.wait()
+            return SimpleNamespace(tokens_before=100_000, tokens_after=12_000, summary=SUMMARY)
+
+        session = SimpleNamespace(
+            all_messages=[object()],
+            token_totals=lambda: SimpleNamespace(
+                context_tokens=12_000, input_tokens=12_000, cache_read_tokens=0, output_tokens=0
+            ),
+        )
+        app.runtime = cast(
+            Any,
+            SimpleNamespace(
+                session=session, compact_now=compact_now, prepare_for_run=lambda: agent
+            ),
+        )
+        app._context_used = 99_999
+        app._context_total = 200_000
+
+        async def run() -> None:
+            compact_task = asyncio.create_task(app._do_compact(""))
+            await compact_started.wait()
+            app._enqueue_or_run("sent during compaction")
+            assert list(app._pending_queue) == ["sent during compaction"]
+            assert not app._is_running
+            finish_compaction.set()
+            await compact_task
+            assert app._context_used == 12_000
+            await asyncio.sleep(0)
+            assert prompts == ["sent during compaction"]
+
+        asyncio.run(run())
+
     def test_manual_compact_streams_text_as_the_provider_returns_it(self):
         # The real chain: generate_summary's per-token on_delta -> the
         # _do_compact callback's accumulation -> the card, mid-flight.
@@ -366,3 +417,49 @@ class TestHistoryReplay:
         assert not any(
             isinstance(b, blocks.Assistant) and "Objective" in b.text for b in app.viewport.blocks
         )
+
+
+class TestStreamingBody:
+    """The compacting card lays out the growing handoff incrementally, exactly."""
+
+    DOC = (
+        "## 1. Objective & Constraints\n\n- Finish the thing in `x.py`.\n\n"
+        "```python\nvalue = 1\n\nother = 2\n```\n\n"
+        "- a bullet\n- another bullet\n\n"
+        "Closing paragraph."
+    )
+
+    def test_streamed_body_matches_a_whole_render_at_every_prefix(self):
+        from ctx.term import markdown
+
+        card = blocks.CompactionCard(
+            text="", compacting=True, started=time.monotonic(), before=1000, window=4000
+        )
+        box = max(24, 80 - 2)
+        inner = max(1, box - 4)
+        for end in range(0, len(self.DOC) + 1, 3):
+            card.text = self.DOC[:end]
+            caret = "▏" if card.text and not card.text.endswith("\n") else ""
+            got = card._stream.rows(card.text, inner, suffix=caret)
+            assert got == markdown.render(card.text + caret, inner, streaming=True), end
+
+    def test_a_streamed_fence_lays_each_line_out_once(self, monkeypatch):
+        from ctx.term.markdown import code as md_code
+
+        calls = 0
+        original = md_code._block_state
+
+        def counted(line, grammar, state=md_code._BLOCK_NONE):
+            nonlocal calls
+            calls += 1
+            return original(line, grammar, state)
+
+        monkeypatch.setattr(md_code, "_block_state", counted)
+        doc = "```python\n" + "".join(f"x_{i} = {i}\n" for i in range(80))
+        card = blocks.CompactionCard(
+            text="", compacting=True, started=time.monotonic(), before=1000, window=4000
+        )
+        for end in range(0, len(doc) + 1, 9):
+            card.text = doc[:end]
+            card.rows(80)
+        assert calls < 1200

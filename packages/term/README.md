@@ -91,10 +91,7 @@ box.set("hello")
 with term:
     _rows, cols = term.size()
     render_rows, caret_row, caret_col = box.rows(cols, 3)
-    frame = [
-        f"{theme.current().hint_style}hello{ansi.RESET}",
-        *render_rows,
-    ]
+    frame = [f"{theme.current().hint_style}hello{ansi.RESET}", *render_rows]
     term.write(painter.paint(frame, cols, cursor=(1 + caret_row, caret_col)))
 ```
 
@@ -105,7 +102,7 @@ events):
 ```python
 from ctx.term import keys
 
-decoder = keys.KeyDecoder()
+decoder = keys.Decoder()
 events = decoder.feed(b"hi\x1b[A")  # ['h', 'i', 'up']
 ```
 
@@ -114,12 +111,12 @@ The renderers and layout engine need no terminal at all:
 ```python
 from ctx.term import html, layout, menu
 
-rows = html.render('<p>Hello <b>world</b></p>', 80)
+rows = html.render("<p>Hello <b>world</b></p>", 80)
 
-rects = layout.flex_row([2, layout.Item(2, grow=1)], 10, gap=1)
+rects = layout.row([2, layout.Item(2, grow=1)], 10, gap=1)
 # [Rect(x=0, y=0, width=2, height=1), Rect(x=3, y=0, width=7, height=1)]
 
-picker = menu.Menu(items=[menu.MenuItem("model-a"), menu.MenuItem("model-b")])
+picker = menu.Picker("Models", [menu.Option("model-a"), menu.Option("model-b")])
 picker_rows = picker.render(80)
 ```
 
@@ -156,15 +153,29 @@ examples for every public symbol):
 | Module | Responsibility |
 | --- | --- |
 | [`terminal`](src/ctx/term/terminal.py) | Raw mode (POSIX termios or Windows VT console), bracketed keys, window size, alternate screen |
-| [`keys`](src/ctx/term/keys.py) | stdin bytes → key events |
+| [`app`](src/ctx/term/app.py) | `App`, `Screen`, `ModalScreen`, focus, bindings, timers, and message dispatch |
+| [`widget`](src/ctx/term/widget.py) | Retained `Widget` base with compose/mount lifecycle and focus hooks |
+| [`reactive`](src/ctx/term/reactive.py) | Reactive properties, validators, and watchers |
+| [`style`](src/ctx/term/style.py) | Widget CSS matching, theme variables, box model, and layout items |
+| [`widgets`](src/ctx/term/widgets/__init__.py) | Containers, adapters, display/input/selection widgets, and widget messages |
+| [`events`](src/ctx/term/events.py) | Message and input event classes with handler-name dispatch |
+| [`binding`](src/ctx/term/binding.py) | Key-to-action bindings for widgets, screens, and apps |
+| [`timer`](src/ctx/term/timer.py) | One-shot and repeating runtime timers |
+| [`worker`](src/ctx/term/worker.py) | Background worker threads, cancellation, and completion messages |
+| [`testing`](src/ctx/term/testing.py) | Headless `Pilot`, key/mouse injection, widget queries, and snapshots |
+| [`devtools`](src/ctx/term/devtools.py) | Widget-tree inspection and a small in-app debug console |
+| [`keys`](src/ctx/term/keys.py) | stdin bytes → key events, including all three mouse wire encodings |
+| [`mouse`](src/ctx/term/mouse.py) | Pointer routing: capture, drag threshold, hover transitions and click chains |
 | [`ansi`](src/ctx/term/ansi.py) | Cell widths, wrapping, clipping, SGR styles |
+| [`utility`](src/ctx/term/utility.py) | Terminal escape sequences, ASCII controls, and patterns |
 | [`canvas`](src/ctx/term/canvas.py) | Absolute-row painting, changed-row diff |
 | [`anim`](src/ctx/term/anim.py) | Easing, tweens, timelines, springs and an adaptive frame clock for host-owned animation loops |
 | [`cache`](src/ctx/term/cache.py) | Paint generation and revisioning |
 | [`layout`](src/ctx/term/layout.py) | Flex row/column and grid track allocation as cell rectangles |
 | [`composer`](src/ctx/term/composer.py) | Text wrapping, caret placement, built-in scrolling, editable `Composer` |
-| [`menu`](src/ctx/term/menu.py) | Picker item/window/rows, fuzzy-filterable `Menu` |
+| [`menu`](src/ctx/term/menu.py) | Picker item/window/rows, decorator-friendly `Picker` over `Option` |
 | [`viewport`](src/ctx/term/viewport.py) | Block row cache, scroll anchor, search, visible window |
+| [`web`](src/ctx/term/web.py) | Serve a TUI in the browser: a `Terminal`-compatible `WebTerminal`, stdlib HTTP/WebSocket server and xterm.js page |
 | [`chrome`](src/ctx/term/chrome.py) | Rules, status line, chips, centred pill, composer block, boot frame, titled boxes and cards, progress bar, spinner, tab strip, tree, log pane, sparkline, big digits |
 | [`theme`](src/ctx/term/theme.py) | vx-dark / vx-light palettes and a host palette hook |
 | [`markdown`](src/ctx/term/markdown/__init__.py) | Headings, lists, fences, quotes, tables, inline styles |

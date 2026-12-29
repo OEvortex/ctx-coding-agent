@@ -141,7 +141,7 @@ Measured with the same command, on the same fixtures, by swapping only the
 | `ansi.sanitize_line` plain row | 4.4 µs | 0.2 µs |
 | `ansi.sanitize_line` styled row | 9.7 µs | 3.7 µs |
 | `ansi.width` x50 rows | 11.4 µs plain / 6.8 styled | 3.0 / 2.9 µs |
-| `ansi.clip_ellipsis` x1600 table cells | 744 µs | 259 µs |
+| `ansi.ellipsis` x1600 table cells | 744 µs | 259 µs |
 | `ansi.pad` x1600 table cells | 746 µs | 237 µs |
 | `ansi.width` x50 rows (after the width memo was folded in) | 11.4 / 6.8 µs | 3.0 / 2.9 µs |
 | canvas full 50x100 repaint | 19.8 µs | 17.1 µs |
@@ -166,8 +166,9 @@ TERM=xterm-256color ~/.capy/work/.venv-bench/bin/python ~/.capy/work/compare_sot
 Both libraries render the *same* fixtures from `benchmarks/corpus.py` at the
 same width, through the same timer: `rich` into a `Console(file=StringIO(),
 width=100, force_terminal=True, color_system="truecolor")`, and `textual`
-through a real `App.run_test()` at 100x50, timing one full compositor repaint
-plus the bytes it serialises to.
+through a real textual app's `run_test()` at 100x50 (this package's headless
+equivalent is `ctx.term.testing.run_test(app, cols=..., rows=...)`), timing one
+full compositor repaint plus the bytes it serialises to.
 
 Measured with rich 15.0.0 and textual 8.2.8, median of three whole runs of the
 same script:

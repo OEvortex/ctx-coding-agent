@@ -1,12 +1,11 @@
 # ctx.core
 
-The layer under everything: agent lifecycle events, the permission gate, the user config schema with its defaults and migrations, config and scratchpad paths, notification sounds, compaction and recap prompts, handoff prompts, the harness knob mirror, the theme registry, and version and update helpers. Seventeen modules, none of which implement an agent - each is a value type, a prompt builder, or a small utility that the engine, the TUI, and the CLI all need.
+The layer under everything: agent lifecycle events, the permission gate, the user config schema with its defaults and migrations, config and scratchpad paths, notification sounds, compaction and recap prompts, handoff prompts, the harness knob mirror, and the version helper. None of its modules implement an agent - each is a value type, a prompt builder, or a small utility that the engine, the TUI, and the CLI all need.
 
 `ctx.core` re-exports events, permissions, notify, and scratchpad from its root (42 names in `__all__`). Everything else is imported from the submodule.
 
-It is *nearly* a leaf. `config.py` reaches upward in exactly two places, both with function-local imports so no module-level cycle exists:
+It is *nearly* a leaf. `config.py` reaches upward in exactly one place, with a function-local import so no module-level cycle exists:
 
-- `reload_config()` calls `ctx.agent.subagents.set_limit(cfg.task.max_concurrent)`, because a raised cap has to resize the live sub-agent queue, not just the next process.
 - `set_model_provider_filter()` calls `ctx.ai.provider_catalog._load()`, to reject a typo before it persists.
 
 Worth knowing before you move code between packages.
@@ -56,9 +55,9 @@ Three results matter more than the allowlist itself:
 from ctx.core.config import config, get_config, set_permissions_mode
 
 cfg = get_config()
-cfg.ui.theme  # 'github-dark'
-cfg.ui.colors  # resolved ColorsConfig for that theme
-cfg.task.max_concurrent  # 4
+cfg.ui.thinking_lines  # '1'
+cfg.llm.system_prompt.prompt_tier  # 'full'
+cfg.experimental.snapshots  # False - opt-in /undo snapshots
 cfg.binaries.gh  # True if gh was on PATH at import
 
 set_permissions_mode("auto")  # writes YAML, reloads, returns the new Config
@@ -66,15 +65,15 @@ config.permissions.mode  # 'auto' - the proxy reads through
 ```
 
 - `config` is a module-level proxy (`_ConfigProxy`) exposing `config.ui`, `config.llm`, and so on. It is the idiomatic entry point and always reflects the loaded `Config`.
-- `get_config()` / `set_config(cfg)` / `reload_config()` manage a `ContextVar`-cached `Config`. `reload_config()` re-reads the file, re-syncs the harness knobs, and resizes the live sub-agent queue.
-- `Config` is the validated wrapper. Its properties are `llm`, `ui`, `compaction`, `agent`, `permissions`, `notifications`, `recap`, `binaries`, `extensions`, `agents`, `task`; `deep_merge` and `merge_with_defaults` are static.
-- `AVAILABLE_BINARIES: set[str]` is detected once at import. `update_available_binaries()` re-detects - needed if you installed a binary after startup. `Config.binaries` wraps the set with `.rg`, `.fd`, `.gh` properties and `.has()`.
-- `CURRENT_CONFIG_VERSION` is `16`. Sixteen `_migrate_v*_to_v*` functions, from `v0_to_v1` through `v15_to_v16`, are chained by `_migrate_config_data()` to bring older files forward.
-- Setters all return the reloaded `Config`: `set_theme`, `set_permissions_mode`, `set_thinking_lines`, `set_git_context`, `set_colored_tool_badge`, `set_notifications_enabled`, `set_show_welcome_shortcuts`, `set_model_provider_filter`.
+- `get_config()` / `set_config(cfg)` / `reload_config()` manage a `ContextVar`-cached `Config`. `reload_config()` re-reads the file, re-syncs the harness knobs, and returns the new `Config`.
+- `Config` is the validated wrapper. Its properties are `llm`, `ui`, `compaction`, `agent`, `permissions`, `notifications`, `recap`, `session_retention`, `binaries`, `agents`, `tools`, `experimental`; `deep_merge` and `merge_with_defaults` are static.
+- `AVAILABLE_BINARIES: set[str]` is detected once at import. `Config.binaries` wraps the set with `.rg`, `.fd`, `.gh` properties and `.has()`.
+- `CURRENT_CONFIG_VERSION` is `17`. Seventeen `_migrate_v*_to_v*` functions, from `v0_to_v1` through `v16_to_v17`, are dispatched by `_migrate_config_data()` to bring older files forward.
+- Setters all return the reloaded `Config`: `set_permissions_mode`, `set_thinking_lines`, `set_git_context`, `set_prompt_tier`, `set_colored_tool_badge`, `set_notifications_enabled`, `set_show_welcome_shortcuts`, `set_recap_enabled`, `set_recap_idle_seconds`, `set_snapshots_enabled`, `set_model_provider_filter`.
 - Recency: `set_last_selected(...)`, `get_last_selected()`, `add_recent_model(provider, model_id)`, `get_recent_models()`.
-- Also `reset_config()`, `consume_config_warnings()`, and re-exports of `get_config_dir()` / `get_agents_dir()` / `apply_harness_settings`.
+- Also `consume_config_warnings()`, and re-exports of `get_config_dir()` / `get_agents_dir()` / `apply_harness_settings`.
 
-The pydantic models behind all of that are `ConfigSchema` plus `MetaConfig`, `LLMConfig`, `UIConfig`, `CompactionConfig`, `AgentConfig`, `PermissionsConfig`, `NotificationsConfig`, `RecapConfig`, `AgentsConfig`, `TaskConfig`, `SystemPromptConfig`, `AuthConfig`, `TLSConfig`, `LastSelectedConfig`, `RecentModelsConfig`, and `RecentModelsEntry`. The closed-set literals are `PermissionMode` (`prompt`/`auto`), `OnOverflowMode` (`continue`/`pause`), `AuthMode` (`auto`/`required`/`none`), `NotificationMode` (`on`/`off`), and `ThinkingLinesOption` (`"1"`..`"5"`, `"none"`), `PERMISSION_MODES`, `NOTIFICATION_MODES`, and `THINKING_LINES_OPTIONS` give the valid values as tuples.
+The pydantic models behind all of that are `ConfigSchema` plus `MetaConfig`, `LLMConfig`, `UIConfig`, `CompactionConfig`, `AgentConfig`, `PermissionsConfig`, `NotificationsConfig`, `RecapConfig`, `SessionRetentionConfig`, `AgentsConfig`, `ToolExecConfig`, `ExperimentalConfig`, `SystemPromptConfig`, `AuthConfig`, `TLSConfig`, `LastSelectedConfig`, `RecentModelsConfig`, and `RecentModelsEntry`. The closed-set literals are `PermissionMode` (`prompt`/`auto`), `OnOverflowMode` (`continue`/`pause`), `AuthMode` (`auto`/`required`/`none`), `NotificationMode` (`on`/`off`), and `ThinkingLinesOption` (`"1"`..`"5"`, `"none"`), `PERMISSION_MODES`, `NOTIFICATION_MODES`, and `THINKING_LINES_OPTIONS` give the valid values as tuples.
 
 ## Events
 
@@ -152,21 +151,18 @@ cfg.tool_call_idle_timeout_seconds  # 180.0
 
 `HarnessConfig` is a plain dataclass with those five defaults. `get_harness_config()` / `set_harness_config(cfg)` read and replace the process-wide instance, and `apply_harness_settings(**kwargs)` merges only the non-`None` values into the live one.
 
-## Themes and small utilities
-
-`ctx.core.themes` owns the palette registry: `THEME_ORDER`, `get_theme_ids()`, `get_theme_options()` as `(id, label)` pairs, and `get_theme(theme_id)` which raises `ValueError` on an unknown id and returns a deep copy with the syntax colours already attached. The models are `ThemeConfig`, `ColorsConfig`, `SyntaxColorConfig`, and `BadgeColorConfig`. `Config.ui.colors` resolves through `get_theme(ui.theme)`.
+## Small utilities
 
 ```python
-from ctx.core.bytes_util import format_bytes, parse_bytes, truncate_bytes
+from ctx.core.bytes_util import format_bytes, parse_bytes
 
 format_bytes(1536)  # '1.5 KB'
 parse_bytes("4MB")  # 4194304
-truncate_bytes("héllo", 3)  # 'h\ufffd' - a byte budget can cut a codepoint
 ```
 
-`truncate_bytes` is byte-budgeted, not character-budgeted, so a multi-byte character can be replaced by U+FFFD rather than kept. `parse_bytes` raises `ValueError` on an unknown unit and `format_bytes` on a negative size. `ctx.core.image` handles provider image limits: `IMAGE_EXTENSIONS` (a dict of extension to MIME type), `MAX_BYTES` (4 MiB), `MAX_DIMENSION` (2000), `JPEG_QUALITY_STEPS` (`[85, 70, 55, 40]`, walked down until the result fits), `get_mime_type(path)`, `is_image_file(path)`, and `resize_image(data, mime_type)` / `read_and_process_image(path)`, both returning `(bytes, mime_type, warning)`. An already-small image still comes back with a note like `[640x480]`; and if Pillow is not installed both return the input unchanged.
+`parse_bytes` raises `ValueError` on an unknown unit and `format_bytes` on a negative size. `ctx.core.image` handles provider image limits: `IMAGE_EXTENSIONS` (a dict of extension to MIME type), `MAX_BYTES` (4 MiB), `MAX_DIMENSION` (2000), `JPEG_QUALITY_STEPS` (`[85, 70, 55, 40]`, walked down until the result fits), `get_mime_type(path)`, `is_image_file(path)`, and `resize_image(data, mime_type)` / `read_and_process_image(path)`, both returning `(bytes, mime_type, warning)`. An already-small image still comes back with a note like `[640x480]`; and if Pillow is not installed both return the input unchanged.
 
-`ctx.core.version` reads `PACKAGE_NAME` and the fallback version from this package's `pyproject.toml` (`ctx-sdk`) and sets `VERSION` to `"editable"` for a local install; `format_version()` returns `"v-editable"` or the installed version. The product package `ctx-agent` owns update helpers: `ctx.code.update_check` exposes async `fetch_latest_pypi_version(package_name, timeout_seconds=4.0)`, `get_newer_pypi_version(package_name, current_version)`, and `is_newer_version(current, latest)` - all `None`/`False` on any failure, with numeric `MAJOR.MINOR.PATCH` comparison only. `ctx.code.self_update.self_update(package="ctx-agent")` returns `(ok, message)` and picks `uv tool` / `pipx` / `uv` / `pip` from how the package was installed; `CTX_UPDATE_USE_PIP` forces pip.
+`ctx.core.version` reads `PACKAGE_NAME` and the fallback version from this package's `pyproject.toml` (`ctx-sdk`) and sets `VERSION` to `"editable"` for a local install, or the installed version otherwise. The product package `ctx-agent` owns update helpers: `ctx.code.update_check` exposes async `fetch_latest_pypi_version(package_name, timeout_seconds=4.0)`, `get_newer_pypi_version(package_name, current_version)`, and `is_newer_version(current, latest)` - all `None`/`False` on any failure, with numeric `MAJOR.MINOR.PATCH` comparison only. `ctx.code.self_update.self_update(package="ctx-agent")` returns `(ok, message)` and picks `uv tool` / `pipx` / `uv` / `pip` from how the package was installed; `CTX_UPDATE_USE_PIP` forces pip.
 
 ## Not here
 

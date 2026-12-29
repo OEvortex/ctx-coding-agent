@@ -19,11 +19,10 @@ red and magenta specks. Any terminal reporting ``COLORTERM=truecolor`` gets
 
 from __future__ import annotations
 
-import os
-
 from ctx.term import ansi
 from ctx.term.graphics import palette
 from ctx.term.graphics.png import RGBA, scale
+from ctx.term.utility import Escape
 
 #: Alpha below this reads as "no pixel here". Pixel art is mostly binary
 #: alpha, but a downscaled sheet produces soft edges, and painting a 20%-opaque
@@ -39,10 +38,7 @@ MODE_TRUE = "true"
 
 def has_truecolor(env: dict[str, str] | None = None) -> bool:
     """True when the terminal accepts 24-bit SGR colours."""
-    environ = os.environ if env is None else env
-    if environ.get("COLORTERM", "").lower() in ("truecolor", "24bit"):
-        return True
-    return "direct" in environ.get("TERM", "").lower()
+    return ansi.truecolor(env)
 
 
 def box(width: int, height: int, max_cols: int, max_rows: int) -> tuple[int, int]:
@@ -90,13 +86,13 @@ def fit(width: int, height: int, max_cols: int, max_rows: int) -> tuple[int, int
 
 def _fg(rgb: tuple[int, int, int], mode: str) -> str:
     if mode == MODE_TRUE:
-        return f"\x1b[38;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
+        return Escape.FG_TRUE.format(*rgb)
     return palette.fg(palette.nearest(*rgb))
 
 
 def _bg(rgb: tuple[int, int, int], mode: str) -> str:
     if mode == MODE_TRUE:
-        return f"\x1b[48;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
+        return Escape.BG_TRUE.format(*rgb)
     return palette.bg(palette.nearest(*rgb))
 
 
@@ -119,7 +115,7 @@ def _row(data: bytes, px_w: int, cell_y: int, alpha_min: int, mode: str) -> str:
             # inherits the previous sprite pixel's colour and fills the empty
             # margin with solid stripes instead of showing the theme behind it.
             if last_bg is not None:
-                parts.append("\x1b[49m")
+                parts.append(Escape.BG_DEFAULT)
                 last_bg = None
             parts.append(" ")
             continue
@@ -140,7 +136,7 @@ def _row(data: bytes, px_w: int, cell_y: int, alpha_min: int, mode: str) -> str:
             parts.append(_fg(colour, mode))
             last_fg = colour
         if last_bg is not None:
-            parts.append("\x1b[49m")
+            parts.append(Escape.BG_DEFAULT)
             last_bg = None
         parts.append(UPPER if top_on else LOWER)
         styled = True

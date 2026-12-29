@@ -34,7 +34,6 @@ from pydantic import BaseModel
 
 from ctx.agent.sdk.guardrails import InputGuardrail, OutputGuardrail
 from ctx.agent.sdk.handoffs import Handoff
-from ctx.agent.sdk.tools import FunctionTool
 from ctx.agent.tools.base import BaseTool
 
 logger = logging.getLogger(__name__)
@@ -48,7 +47,7 @@ def _output_schema(output_type: Any) -> dict[str, Any] | None:
         return None
     try:
         return output_type.model_json_schema()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("output_type schema generation failed", exc_info=True)
         return None
 
@@ -73,14 +72,14 @@ class AgentOutputSchema:
         try:
             data = json.loads(text)
             return self.output_type.model_validate(data)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("direct output validation failed", exc_info=True)
         # Look for a JSON object inside the text.
         match = re.search(r"\{.*\}", text, re.DOTALL)
         if match:
             try:
                 return self.output_type.model_validate(json.loads(match.group(0)))
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("embedded output validation failed", exc_info=True)
         if self.validate_strict:
             raise ValueError(f"Model output did not match {self.output_type.__name__}: {text!r}")
@@ -209,9 +208,6 @@ class Agent[TContext]:
         # Agents exposed as tools (manager pattern).
         if isinstance(item, Agent):
             return [item.as_tool()]
-        # FunctionTool instances (skip — they're BaseTool subclasses).
-        if isinstance(item, FunctionTool):
-            return [item]
         # Raw callable - wrap.
         if callable(item):
             from ctx.agent.sdk.tools import tool
@@ -317,8 +313,7 @@ class Agent[TContext]:
         1. The agent's ``instructions``.
         2. Tool-usage guidelines aggregated from each tool's
            ``prompt_guidelines`` tuple.
-        3. A list of available tools, formatted as a compact reference.
-        4. Output type instructions when ``output_type`` is set.
+        3. Output type instructions when ``output_type`` is set.
         """
         parts: list[str] = []
         instr = self.resolve_instructions(context)
@@ -497,14 +492,8 @@ class Agent[TContext]:
         # Case 3: No provider info at all. Fall back to env vars.
         # ------------------------------------------------------------------
         info = get_model(model, None)
-        if info is not None:
-            api_type: Any = info.api
-            provider_slug = info.provider or "openai"
-        else:
-            from ctx.ai import ApiType
-
-            api_type: Any = ApiType.OPENAI_SDK
-            provider_slug = "openai"
+        api_type: ApiType = info.api if info is not None else ApiType(ApiType.OPENAI_SDK)
+        provider_slug = (info.provider or "openai") if info is not None else "openai"
 
         api_key_resolved = resolve_api_key(
             api_key, env_vars=(), base_url=base_url, auth_mode="auto"

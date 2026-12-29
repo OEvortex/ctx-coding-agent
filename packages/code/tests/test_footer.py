@@ -4,9 +4,11 @@ import re
 from typing import ClassVar
 
 from ctx.code.tui import footer
-from ctx.term.composer import caret_visual, caret_window, render_rows, wrap_input
+from ctx.term.composer import caret, render, window, wrap
+from ctx.term.menu import Option
+from ctx.term.utility import Escape
 
-_STRIP = re.compile(r"\x1b\[[0-9;]*m")
+_STRIP = re.compile(rf"{Escape.ESC}\[[0-9;]*m")
 
 
 def plain(text: str) -> str:
@@ -15,41 +17,41 @@ def plain(text: str) -> str:
 
 class TestWrapInput:
     def test_short_text_one_row(self):
-        rows = wrap_input("hello", 20)
+        rows = wrap("hello", 20)
         assert rows == [(0, 5)]
 
     def test_newline_splits(self):
-        rows = wrap_input("ab\ncd", 20)
+        rows = wrap("ab\ncd", 20)
         assert rows == [(0, 2), (3, 5)]
 
     def test_wraps_at_width(self):
-        rows = wrap_input("aaaabbbb", 6)  # usable = cols - 2 = 4
+        rows = wrap("aaaabbbb", 6)  # usable = cols - 2 = 4
         assert len(rows) == 2
         assert rows == [(0, 4), (4, 8)]
 
 
 class TestCursorVisual:
     def test_start_of_text(self):
-        row, col = caret_visual("hi", 0, 20)
+        row, col = caret("hi", 0, 20)
         assert (row, col) == (0, 2)
 
     def test_after_chars(self):
-        row, col = caret_visual("hi", 2, 20)
+        row, col = caret("hi", 2, 20)
         assert (row, col) == (0, 4)
 
     def test_second_row(self):
-        row, _col = caret_visual("ab\ncd", 4, 20)
+        row, _col = caret("ab\ncd", 4, 20)
         assert row == 1
 
 
 class TestComposerWindow:
     def test_fits_returns_zero_scroll(self):
-        total, _caret, first = caret_window("hi", 1, 20, 3)
+        total, _caret, first = window("hi", 1, 20, 3)
         assert (total, _caret, first) == (1, 0, 0)
 
     def test_overflow_scrolls_to_caret(self):
         text = "\n".join("x" for _ in range(10))
-        total, _caret, first = caret_window(text, len(text) - 1, 20, 3)
+        total, _caret, first = window(text, len(text) - 1, 20, 3)
         assert total == 10
         assert first > 0
 
@@ -97,17 +99,17 @@ class TestModelPanel:
     @staticmethod
     def _items():
         return [
-            footer.MenuItem(
-                "↻ gpt-5 ✓",
-                "openai · vision · thinking · 400k ctx",
-                "openai · ◉ · 400k",
-                "openai::gpt-5",
+            Option(
+                label="↻ gpt-5 ✓",
+                description="openai · vision · thinking · 400k ctx",
+                tag="openai · ◉ · 400k",
+                value="openai::gpt-5",
             ),
-            footer.MenuItem(
-                "claude-opus-4-5",
-                "anthropic · vision · thinking · 200k ctx",
-                "anthropic · ◉ · 200k",
-                "anthropic::claude-opus-4-5",
+            Option(
+                label="claude-opus-4-5",
+                description="anthropic · vision · thinking · 200k ctx",
+                tag="anthropic · ◉ · 200k",
+                value="anthropic::claude-opus-4-5",
             ),
         ]
 
@@ -131,7 +133,9 @@ class TestModelPanel:
         assert "type to filter" not in plain(rows[0])
 
     def test_window_keeps_the_row_budget(self):
-        items = [footer.MenuItem(f"m{i}", "", "", f"p::m{i}") for i in range(20)]
+        items = [
+            Option(label=f"m{i}", description="", tag="", value=f"p::m{i}") for i in range(20)
+        ]
         rows = footer.model_panel(cols=80, items=items, selected=10, max_rows=6)
         assert len(rows) == 2 + 6
         # The window range rides the header, right-aligned, as menu_rows does.
@@ -173,7 +177,7 @@ class TestEffortCluster:
         assert footer.effort_cluster(["none"], "none") == ""
 
     def test_panel_puts_the_cluster_on_the_selected_row_only(self):
-        items = [footer.MenuItem("m", "", "prov · 200k", "prov::m")]
+        items = [Option(label="m", description="", tag="prov · 200k", value="prov::m")]
         rows = footer.model_panel(
             cols=80,
             items=items,
@@ -201,22 +205,37 @@ class TestEffortCluster:
     def test_cluster_does_not_depend_on_its_neighbours(self):
         # A long id or a long provider scrolling into view must not squeeze the
         # cluster out: the columns are measured over the whole list.
-        selected = footer.MenuItem("claude-sonnet-4-5", "", "anthropic · ◉ · 200k", "a::y")
-        long_id = footer.MenuItem(
-            "claude-opus-4-5-thinking-preview-2026", "", "anthropic · ◉ · 200k", "a::long"
+        selected = Option(
+            label="claude-sonnet-4-5", description="", tag="anthropic · ◉ · 200k", value="a::y"
         )
-        long_provider = footer.MenuItem("x", "", "provider-with-a-long-name · ◉ · 1000k", "p::x")
+        long_id = Option(
+            label="claude-opus-4-5-thinking-preview-2026",
+            description="",
+            tag="anthropic · ◉ · 200k",
+            value="a::long",
+        )
+        long_provider = Option(
+            label="x", description="", tag="provider-with-a-long-name · ◉ · 1000k", value="p::x"
+        )
         for extra in ([], [long_id], [long_provider]):
             rows = self._cluster_rows([selected, *extra])
             assert any("\u25a0" in plain(row) for row in rows), extra
 
     def test_columns_do_not_shift_while_scrolling(self):
         items = [
-            footer.MenuItem(f"model-{i:02d}", "", f"prov · ◉ · {100 + i}k", f"p::m{i}")
+            Option(
+                label=f"model-{i:02d}",
+                description="",
+                tag=f"prov · ◉ · {100 + i}k",
+                value=f"p::m{i}",
+            )
             for i in range(20)
         ]
-        items[7] = footer.MenuItem(
-            "claude-opus-4-5-thinking-preview-2026", "", "prov · ◉ · 200k", "a::long"
+        items[7] = Option(
+            label="claude-opus-4-5-thinking-preview-2026",
+            description="",
+            tag="prov · ◉ · 200k",
+            value="a::long",
         )
         edges = set()
         for selected in (0, 7, 12):
@@ -229,7 +248,14 @@ class TestEffortCluster:
     def test_a_thinking_model_without_a_ladder_says_so(self):
         # deepai's own models: the provider says they think, nothing publishes a
         # ladder. An empty cell reads as a broken arrow, so the row says which.
-        items = [footer.MenuItem("deepai-cyber", "", "deepai · 320k", "deepai::deepai-cyber")]
+        items = [
+            Option(
+                label="deepai-cyber",
+                description="",
+                tag="deepai · 320k",
+                value="deepai::deepai-cyber",
+            )
+        ]
         rows = footer.model_panel(
             cols=78, items=items, selected=0, max_rows=6, effort_note="fixed"
         )
@@ -238,14 +264,23 @@ class TestEffortCluster:
         assert "\u25a0" not in text
 
     def test_the_note_gives_way_like_the_cluster(self):
-        items = [footer.MenuItem("deepai-cyber", "", "provider · 320k", "deepai::deepai-cyber")]
+        items = [
+            Option(
+                label="deepai-cyber",
+                description="",
+                tag="provider · 320k",
+                value="deepai::deepai-cyber",
+            )
+        ]
         rows = footer.model_panel(
             cols=44, items=items, selected=0, max_rows=6, effort_note="fixed"
         )
         assert "effort" not in plain("\n".join(rows))
 
     def test_the_note_never_replaces_a_real_ladder(self):
-        items = [footer.MenuItem("kimi-k3", "", "deepai · 320k", "deepai::kimi-k3")]
+        items = [
+            Option(label="kimi-k3", description="", tag="deepai · 320k", value="deepai::kimi-k3")
+        ]
         rows = footer.model_panel(
             cols=78,
             items=items,
@@ -259,7 +294,11 @@ class TestEffortCluster:
         assert "\u25a0" in text and "effort fixed" not in text
 
     def test_a_narrow_pane_keeps_the_name_and_drops_the_cluster(self):
-        items = [footer.MenuItem("claude-sonnet-4-5", "", "anthropic · ◉ · 200k", "a::y")]
+        items = [
+            Option(
+                label="claude-sonnet-4-5", description="", tag="anthropic · ◉ · 200k", value="a::y"
+            )
+        ]
         rows = self._cluster_rows(items, cols=40)
         text = plain("\n".join(rows))
         assert "claude-sonnet-4-5" in text  # the name is what a narrow pane owes you
@@ -355,7 +394,7 @@ class TestHintRow:
         assert "new lines" not in plain(row)
 
     def test_custom_composer_prompt(self):
-        rows, caret_row, caret_col = render_rows("hi", 2, 20, 1, prompt="⌕ ")
+        rows, caret_row, caret_col = render("hi", 2, 20, 1, prompt="⌕ ")
         assert rows[0].startswith("⌕ ")
         assert (caret_row, caret_col) == (0, 4)
 
@@ -364,7 +403,7 @@ class TestJumpToLatestPill:
     def test_label_and_fill(self):
         row = footer.jump_to_latest_pill(80)
         assert "↓ Jump to latest message Ctrl+End" in plain(row)
-        assert "\x1b[48;" in row
+        assert f"{Escape.CSI}48;" in row
 
     def test_is_centred(self):
         from ctx.term import ansi

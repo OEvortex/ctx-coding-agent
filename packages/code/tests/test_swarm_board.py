@@ -19,6 +19,7 @@ from ctx.code.tui.swarm import (
     tool_style,
 )
 from ctx.term import ansi, theme
+from ctx.term.utility import Escape
 
 # -- a live engine, in the shape the page reads ------------------------
 
@@ -694,7 +695,7 @@ class TestColour:
         try:
             raw = "".join(active_board().render(120, 34))
             assert "38;5;" not in raw
-            assert "\x1b[0m" in raw  # rows still reset, so layout is unchanged
+            assert Escape.RESET in raw  # rows still reset, so layout is unchanged
         finally:
             monkeypatch.delenv("NO_COLOR", raising=False)
             theme.apply_theme(theme.VX_DARK)

@@ -7,6 +7,7 @@ from typing import Any, cast
 from ctx.code.app import VxApp
 from ctx.code.tui import blocks, footer
 from ctx.term import ansi
+from ctx.term.utility import Escape
 
 
 @dataclass
@@ -65,7 +66,7 @@ def test_search_footer_shows_query_and_count():
     app._handle_key("ctrl+f")
     app._handle_key("x")
     rows, caret = app._footer(80, 24)
-    assert rows[0].startswith("\x1b[")
+    assert rows[0].startswith(Escape.CSI)
     assert any("⌕ " in row for row in rows)
     assert any("no matches" in row for row in rows)
     assert caret is not None

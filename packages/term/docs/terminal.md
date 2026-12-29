@@ -11,20 +11,20 @@ from ctx.term import terminal, keys, clipboard
 | Module | Symbols |
 |---|---|
 | `ctx.term.terminal` | `TerminalError`, `Terminal` |
-| `ctx.term.keys` | `KeyDecoder`, `KeyEvent`, `Bindings`, `parse_chord` |
+| `ctx.term.keys` | `Decoder`, `Event`, `Bindings`, `parse` |
 | `ctx.term.clipboard` | `copy_text`, `read_text`, `read_image`, `capture_tool`, `paste_commands` |
 
 ## `terminal.Terminal`
 
 ```python
-term = terminal.Terminal()                  # stdin/stdout default to sys streams
+term = terminal.Terminal()  # stdin/stdout default to sys streams
 with term:
     rows, cols = term.size()
-    data = term.read_available()            # b"" when nothing's pending (or EOF)
+    data = term.read_available()  # b"" when nothing's pending (or EOF)
     term.write(frame_string)
 ```
 
-### `class Terminal(stdin=None, stdout=None, *, alternate_screen=True, mouse=True, focus_events=False, keyboard_protocol=False)`
+### `class Terminal(stdin=None, stdout=None, *, alternate_screen=True, mouse=True, mouse_pixels=False, focus_events=False, keyboard_protocol=False)`
 
 Context manager: `__enter__` calls `enter()`, `__exit__` calls `exit()`.
 
@@ -33,8 +33,9 @@ Context manager: `__enter__` calls `enter()`, `__exit__` calls `exit()`.
 | `stdin` | `None` → `sys.stdin` | Injected in tests. |
 | `stdout` | `None` → `sys.stdout` | |
 | `alternate_screen` | `True` | `True` owns the whole screen (1049). `False` paints **inline**: no screen switch, the cursor is never hidden, autowrap stays on, so rows land in the terminal's own scrollback and survive exit. |
-| `mouse` | `True` | `enter()` turns on button/drag/wheel reporting (1000/1002/1006) and `exit()` restores it. `False` leaves the terminal's native drag-select alone and emits no mouse sequence at all. |
-| `focus_events` | `False` | `enter()` asks for focus in/out reports (1004); `KeyDecoder` reports them as `focus:in` / `focus:out`. |
+| `mouse` | `True` | `enter()` turns on button/drag/hover/wheel reporting (`1000`/`1002`/`1003`/`1015`/`1006`) and `exit()` restores it. `False` leaves the terminal's native drag-select alone and emits no mouse sequence at all. |
+| `mouse_pixels` | `False` | Opt into SGR pixel reporting (`1016`): `enter()` asks the terminal for its cell pixel size, converts pixel reports back to cells, and falls back to cell reporting when the terminal does not answer. |
+| `focus_events` | `False` | `enter()` asks for focus in/out reports (1004); `Decoder` reports them as `focus:in` / `focus:out`. |
 | `keyboard_protocol` | `False` | `enter()` pushes the kitty keyboard protocol's enhancement flags (`CSI > 31 u`) and `exit()` pops them (`CSI < u`), so `shift+enter`, `ctrl+enter`, `shift+<letter>`, `f13` and key release events decode. Silent on a terminal that does not advertise the protocol, on `TERM=dumb` and on a non-tty. See [keys.md](keys.md). |
 
 The options are read by `enter()`/`exit()`; set them before `enter()`.
@@ -46,11 +47,11 @@ is input handling, not painting, so it is on in every combination):
 
 | `alternate_screen` | `mouse` | `focus_events` | `keyboard_protocol` | enter writes | exit writes |
 |---|---|---|---|---|---|
-| on | on | off | off | `1049h 25l` `2004h` `1000h 1002h 1006h` `7l`, then `2J H` | `1006l 1002l 1000l` `2004l` `25h` `7h` `1049l` |
+| on | on | off | off | `1049h 25l` `2004h` `1000h 1002h 1003h 1015h 1006h` `7l`, then `2J H` | `1006l 1015l 1003l 1002l 1000l` `2004l` `25h` `7h` `1049l` |
 | on | off | on | off | `1049h 25l` `2004h` `1004h` `7l`, then `2J H` | `1004l` `2004l` `25h` `7h` `1049l` |
-| off | on | off | off | `2004h` `1000h 1002h 1006h` | `1006l 1002l 1000l` `2004l` |
+| off | on | off | off | `2004h` `1000h 1002h 1003h 1015h 1006h` | `1006l 1015l 1003l 1002l 1000l` `2004l` |
 | off | off | off | off | `2004h` | `2004l` |
-| on | on | off | on (supported) | `1049h 25l` `2004h` `1000h 1002h 1006h` `>31u` `7l`, then `2J H` | `<u` `1006l 1002l 1000l` `2004l` `25h` `7h` `1049l` |
+| on | on | off | on (supported) | `1049h 25l` `2004h` `1000h 1002h 1003h 1015h 1006h` `>31u` `7l`, then `2J H` | `<u` `1006l 1015l 1003l 1002l 1000l` `2004l` `25h` `7h` `1049l` |
 
 The `keyboard_protocol` column only adds its pair where the terminal
 advertises support (`>31u` after the screen is up, `<u` before it is left —
@@ -60,7 +61,7 @@ did.
 
 Notes that follow from the table: inline mode never emits `1049`, `25l` or
 `7l`, so the cursor stays visible and ordinary line wrapping keeps working;
-mouse-off never emits `1000`/`1002`/`1006` in either direction, so a
+mouse-off never emits `1000`/`1002`/`1003`/`1015`/`1006` in either direction, so a
 terminal left in the caller's own mouse mode is not disturbed; and the
 default row is byte-identical to the sequence the toolkit emitted before
 the options existed. Inline hosts should **not** pad rows to the full width
@@ -86,6 +87,7 @@ nothing here raises, it just goes quiet:
 | `notify(text, title=…)` | OSC 777 for `TERM` containing `rxvt`/`foot`; OSC 9 for `TERM` containing `kitty`/`wezterm`/`ghostty`, `TERM_PROGRAM` = iTerm.app/WezTerm/ghostty, `KITTY_WINDOW_ID`, `WT_SESSION`, `ConEmuANSI=ON` | every other terminal (xterm, VS Code, tmux-only hosts), non-tty, `NO_COLOR`, `TERM=dumb` |
 | `set_progress(fraction)` | `TERM` kitty/wezterm/ghostty, `TERM_PROGRAM` WezTerm/ghostty, `KITTY_WINDOW_ID`, `WT_SESSION`, `ConEmuANSI=ON`, `VTE_VERSION ≥ 6800` | everywhere else — OSC 9;4 has no fallback |
 | `bell()` | tty + colour | non-tty, `NO_COLOR`, `TERM=dumb` |
+| `set_pointer(shape)` | tty + colour and a Kitty pointer-shape terminal (`TERM` kitty/wezterm/ghostty/foot/contour, `TERM_PROGRAM` kitty/wezterm/ghostty, `KITTY_WINDOW_ID`, or `VX_POINTER_SHAPES=1`) | anything else, unknown shape names, non-tty, `NO_COLOR`, `TERM=dumb` |
 | `keyboard_protocol=True` | tty, `TERM` kitty/wezterm/foot/ghostty/alacritty/contour/rio, `TERM_PROGRAM` kitty/wezterm/ghostty/iTerm.app/rio/warp, `KITTY_WINDOW_ID`, or `VX_KEYBOARD_PROTOCOL=1` | every other terminal, non-tty, `TERM=dumb`, `VX_KEYBOARD_PROTOCOL=0` |
 | `write_scrollback(rows)` | any stdout; SGR is kept only when the escape gate is on, otherwise rows are written as plain text | never silent unless every row is blank |
 
@@ -98,10 +100,12 @@ to guess, and a shell prompt never inherits `ctx`'s title.
 | `early_input: bytes` | Starts `b""`. The toolkit never writes it. Hosts stash bytes read during a startup probe here; the Ctx CLI appends probe leftovers and its app consumes and clears them before the first decode. |
 | `eof: bool` (property) | Latched once stdin hits EOF or a pty hangup (`EIO`). Check it instead of guessing from empty reads. |
 
-#### `enter() -> None` (`terminal.py:499`)
+#### `enter() -> None` (`terminal.py:688`)
 
-POSIX path: save `termios` attrs, `tty.setraw(fd)`, write the alternate
-screen sequence (1049, hide cursor, bracketed paste 2004, mouse 1000+1006,
+POSIX path: reconfigure stdin/stdout text streams to UTF-8 (so a C/POSIX
+locale, ASCII or cp1252 stdout cannot silently drop a frame on encode),
+save `termios` attrs, `tty.setraw(fd)`, write the alternate
+screen sequence (1049, hide cursor, bracketed paste 2004, mouse 1000+1002+1003+1015+1006,
 autowrap off, clear+home). The option matrix above says what that
 sequence drops when an option is off.
 
@@ -110,14 +114,22 @@ terminal file description, so `O_NONBLOCK` would also apply to stdout and
 `flush()` would start failing mid-frame. `select()` is what stops reads
 blocking.
 
-Windows path (`terminal.py:525`): save both console modes, set VT input +
+Windows path (`terminal.py:727`): save both console modes, set VT input +
 raw input on stdin and VT processing with wrap off on stdout (Win32 via
 `ctypes`), reconfigure both streams to UTF-8, then the same escape
-sequence as POSIX.
+sequence as POSIX. Legacy consoles and pty wrappers (MSYS/mintty, winpty)
+that expose no Win32 console handle raise `TerminalError`.
 
-Both paths hook cleanup once: `atexit` plus `SIGTERM`/`SIGHUP`/`SIGBREAK`
-where the platform has them. Cleanup restores the terminal, then calls the
-previous handler or re-raises with the default handler.
+If setup fails after raw mode/console modes are set, `enter()` rolls the
+terminal back before re-raising: callers never get a raw-mode terminal from
+a failed `with` entry.
+
+Both paths hook cleanup once: `atexit` plus `SIGTERM`/`SIGINT`/`SIGHUP`/
+`SIGBREAK` where the platform has them (Windows has no `SIGHUP`; Linux has
+no `SIGBREAK`). If handler installation fails (for example `enter()` is
+called from a non-main thread), a later `enter()` on the main thread retries.
+Cleanup restores the terminal, then calls the previous handler or re-raises
+with the default handler.
 
 Raises `TerminalError` if there's no POSIX support, stdin isn't a TTY, or
 (Windows) there's no usable console. The non-TTY messages say to use
@@ -156,6 +168,23 @@ Returns whether anything was written.
 OSC 0 (`ESC ] 0 ; text BEL`). The text is flattened to one line of printable
 characters first. Cleared on `exit()`.
 
+#### `set_pointer(shape) -> bool` / `clear_pointer() -> None`
+
+Kitty pointer-shape protocol (OSC 22): asks a capable terminal to draw
+`shape` as the mouse pointer (`default`, `text`, `pointer`, `crosshair`,
+`cell`, `wait`, `grab`, `grabbing`, resize arrows, …). Returns whether the
+request was sent; unsupported terminals and invalid names stay silent.
+`exit()` restores `default` if this run set a shape. `VX_POINTER_SHAPES=1/0`
+overrides the terminal guess.
+
+#### `mouse_pixels` reporting
+
+With `Terminal(mouse_pixels=True)`, `enter()` queries the cell pixel size
+(`CSI 16 t`) and, when the terminal answers, enables SGR pixel coordinates
+(`1016h`) and asks `keys` to divide incoming pixel coordinates back to cells.
+If the probe goes unanswered it stays in cell mode. Residual bytes from the
+probe are kept in `early_input` for the host decoder.
+
 #### `notify(text, *, title="ctx") -> None`
 
 Desktop notification, protocol chosen by the capability table above:
@@ -177,7 +206,10 @@ One `BEL`. Silent on a non-tty / `TERM=dumb` / `NO_COLOR` like the rest.
 #### `write(data: str) -> None`
 
 Write + flush. `BrokenPipeError`/`OSError` are swallowed; a dead terminal
-shouldn't crash the host on the way out.
+shouldn't crash the host on the way out. Once a write hits `OSError` (a pty
+closed mid-run, a broken pipe), the stream is marked dead: later writes are
+skipped, and `exit()` closes the stream so CPython's shutdown flush does not
+raise "Exception ignored on flushing sys.stdout" and exit 120.
 
 #### `read_available(max_bytes: int = 65536) -> bytes`
 
@@ -187,13 +219,13 @@ instead of polling a dead fd. On Windows an empty read never latches EOF:
 a VT console read with no complete sequence yet just returns `b""`, and
 closing the window kills the process anyway.
 
-#### `size() -> tuple[int, int]`
+#### `size() -> TerminalSize`
 
-`(rows, cols)`. Tries the `TIOCGWINSZ` ioctl (POSIX) or the console buffer
+A `NamedTuple` of `(rows, cols)`. Tries the `TIOCGWINSZ` ioctl (POSIX) or the console buffer
 (Windows), then `shutil.get_terminal_size()`, then `LINES`/`COLUMNS`, then
 24×80. A zero from any source falls through to the next.
 
-#### `probe_ambiguous(*, timeout: float = 0.15) -> tuple[int | None, bytes]` (`terminal.py:797`)
+#### `probe_ambiguous(*, timeout: float = 0.15) -> tuple[int | None, bytes]` (`terminal.py:1130`)
 
 How wide this terminal draws `│` — every rule/box glyph in the toolkit is
 East-Asian Ambiguous, 1 cell normally and 2 on terminals set to draw them
@@ -224,13 +256,13 @@ term.enter()
 rows: list[str] = []
 try:
     while not term.eof:
-        term.read_available()                 # hand the bytes to keys.KeyDecoder
-        repaint = f"\x1b[{len(rows)}A" if rows else ""   # cursor back to the top
-        rows = paint(cols=term.size()[1])     # your frame; do not pad rows
+        term.read_available()  # hand the bytes to keys.Decoder
+        repaint = f"\x1b[{len(rows)}A" if rows else ""  # cursor back to the top
+        rows = paint(cols=term.size()[1])  # your frame; do not pad rows
         term.write(repaint + "\r" + "\r\n".join(rows))
 finally:
-    term.exit(replay=rows)                    # transcript survives above the prompt
-    term.notify("turn finished")              # silent where the terminal can't
+    term.exit(replay=rows)  # transcript survives above the prompt
+    term.notify("turn finished")  # silent where the terminal can't
 ```
 
 Inline rules of thumb:
@@ -250,18 +282,18 @@ best-effort extras that cost nothing when unsupported.
 ```python
 from ctx.term import terminal
 
-term = terminal.Terminal()                    # alt screen + mouse, no focus reports
+term = terminal.Terminal()  # alt screen + mouse, no focus reports
 term.set_title("ctx — dashboard")
 term.enter()
 try:
     rows, cols = term.size()
-    term.set_progress(0.62)                   # OSC 9;4 where advertised
-    term.write(render(rows, cols))            # padded, absolutely positioned rows
+    term.set_progress(0.62)  # OSC 9;4 where advertised
+    term.write(render(rows, cols))  # padded, absolutely positioned rows
     if done:
         term.bell()
         term.notify("turn finished")
 finally:
-    term.exit()                               # replay is ignored in this mode
+    term.exit()  # replay is ignored in this mode
 ```
 
 ### Follow-ups
@@ -273,17 +305,17 @@ finally:
 - **No resize handling in inline mode.** The replay uses the width at exit
   time; a host that tracks resizes should keep rows from its own last paint.
 
-## `keys.KeyDecoder` (`keys.py:119`)
+## `keys.Decoder` (`keys.py:119`)
 
 Feed bytes, get events out. Two methods, no other public surface.
 
 ```python
-d = keys.KeyDecoder()
-d.feed(b"hi\x1b[A")                  # ['h', 'i', 'up']
-d.feed(b"\x03")                      # ['ctrl+c']
-d.feed(b"\x1b[200~a\nb\x1b[201~")    # ['paste:a\nb']
-d.feed(b"\x1b")                      # []  held — could be a split sequence
-d.flush()                            # ['esc'] once 100 ms passes
+d = keys.Decoder()
+d.feed(b"hi\x1b[A")  # ['h', 'i', 'up']
+d.feed(b"\x03")  # ['ctrl+c']
+d.feed(b"\x1b[200~a\nb\x1b[201~")  # ['paste:a\nb']
+d.feed(b"\x1b")  # []  held — could be a split sequence
+d.flush()  # ['esc'] once 100 ms passes
 ```
 
 - `feed(data: bytes) -> list[str]` — append bytes, return completed events.
@@ -295,7 +327,7 @@ What gets held: a lone `ESC` and an incomplete UTF-8 character, for up to
 100 ms. An incomplete CSI/SS3 sequence is different — it waits for its
 final byte and `flush()` won't expire it.
 
-`KeyDecoder(kitty=True)` — or the process flag `keys.set_keyboard_protocol`,
+`Decoder(kitty=True)` — or the process flag `keys.set_keyboard_protocol`,
 which `Terminal(keyboard_protocol=True)` maintains — adds the kitty keyboard
 protocol's `CSI u` form on top of everything below; see [keys.md](keys.md) for
 its sequences, its release/repeat event type, and the chords it makes
@@ -317,7 +349,7 @@ bindable. Legacy decoding is untouched while it is off.
 | Modified CSI/SS3, e.g. `ESC[1;5D` | `"ctrl+left"`. Modifier param: 2 shift, 3 alt, 4 shift+alt, 5 ctrl, 6 shift+ctrl, 7 alt+ctrl, 8 shift+alt+ctrl; `1` means none. |
 | `ESC` + key | `"alt+" + sub-event`, recursively. `ESC` + CSI key → `"alt+up"`. |
 | Bracketed paste | `"paste:<text>"` |
-| SGR mouse `ESC[<b;x;yM/m` | `"mouse:<action>:<x>:<y>"`. Wheel = buttons 64/65 → `wheelup`/`wheeldown`; release reports → `release`; motion bit → `move`; else `left`/`middle`/`right`/`click`. |
+| Mouse (SGR 1006, urxvt 1015, X10) | `"mouse:<action>:<x>:<y>"` with 1-based cells. Presses: `left`/`middle`/`right`/`back`/`forward`; `release`; drag → `move`; motion with no button → `hover`; wheel 64–67 → `wheelup`/`wheeldown`/`wheelleft`/`wheelright`. Modifier bits prefix the action (`mouse:ctrl+shift+left:10:5`); a double/triple press within 0.5 s and 1 cell is `double-left`/`triple-left`. See [keys.md](keys.md#mouse-reports) and [mouse.md](mouse.md). |
 | Unknown CSI/SS3 | `"csi:<seq>"` / `"ss3:<seq>"`, raw params preserved |
 
 Modified forms only apply to known base keys, and never stack onto a key
@@ -339,6 +371,12 @@ failures swallowed. Returns `None` always; there's no success signal.
 | Termux | `termux-clipboard-set` |
 | Wayland | `wl-copy`, `xclip`, `xsel` |
 | X11 | `xclip`, `xsel` |
+
+`copy_text` encodes the payload as UTF-8 with replacement for characters that
+cannot be encoded (a lone surrogate from a stroke-unsafe filename becomes `?`)
+rather than raising. `read_text()` decodes with replacement and drops exactly
+one trailing `\n`/`\r\n`; every tool invocation is an argv list with a 5 s
+timeout and a payload on stdin, never through a shell.
 
 ### `read_text() -> str | None`
 
@@ -382,7 +420,22 @@ of it, kept because `ctx.code.attachments` imports the old spelling.
 ### `read_image() -> tuple[bytes, str] | None`
 
 `(bytes, mime)` from the clipboard image, or `None`. macOS dumps PNG via
-`osascript` to a temp file (deleted after). Windows reads PNG via
+`osascript` to a temp file (deleted after); the temp path is escaped before it
+is embedded in the AppleScript string so spaces, quotes, backslashes and
+non-ASCII directory names survive. Windows reads PNG via
 PowerShell `Get-Clipboard` (base64, 10 s). Wayland: `wl-paste --type
 image/png`. X11: ask `xclip` for `TARGETS`, take the first `image/*` that
 captures. MIME is sniffed from magic bytes — PNG, JPEG, GIF, WebP, BMP.
+
+### Platform compatibility
+
+| Platform | Runtime path | Verification |
+|---|---|---|
+| Linux x86_64 | POSIX `termios`/`tty`/`select`/`fcntl`, X11/Wayland clipboard | Live pty/tmux runs |
+| macOS | POSIX terminal path, `pbpaste`/`pbcopy`/`osascript` clipboard | Code-path/emulated only |
+| Windows | Win32 console via `ctypes` (`ENABLE_VIRTUAL_TERMINAL_INPUT` / `ENABLE_VIRTUAL_TERMINAL_PROCESSING`, codepage 65001), `clip`/PowerShell clipboard | Code-path/emulated only |
+
+Windows requires a VT-capable console (Windows Terminal or modern conhost);
+there is no `SIGHUP`/`SIGWINCH` there (resize is polled through `size()`).
+Streams are reconfigured to UTF-8 on both POSIX and Windows so C/POSIX and
+cp1252 locales do not drop non-ASCII frames.

@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field, create_model
 from ctx.agent.sdk.approvals import ToolApprovalItem
 from ctx.agent.sdk.guardrails.types import ToolGuardrailSpec, normalize_tool_guardrail_specs
 from ctx.agent.tools.base import BaseTool
+from ctx.agent.tools.base import run_with_cancellation as _run_with_cancellation
 from ctx.protocol.types import ToolResult
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -39,7 +40,7 @@ def _accepts_none(annotation: Any) -> bool:
     return NoneType in get_args(annotation)
 
 
-def _function_to_params_model(func: Callable[..., Any]) -> tuple[type[BaseModel], dict[str, Any]]:
+def _function_to_params_model(func: Callable[..., Any]) -> type[BaseModel]:
     """Build a Pydantic model from a function's signature."""
     sig = inspect.signature(func)
     try:
@@ -74,17 +75,11 @@ def _function_to_params_model(func: Callable[..., Any]) -> tuple[type[BaseModel]
         # Provide a no-arg tool signature.
         fields["input"] = (str | None, Field(default=None, description="Optional input"))
 
-    module = getattr(func, "__module__", "agent.sdk")
     qualname = getattr(func, "__qualname__", getattr(func, "__name__", "FunctionTool"))
     model_name = f"{qualname.title().replace('.', '_').replace('_', '')}_Params"
-    model = create_model(model_name, **fields)
-    return model, {"module": module, "name": qualname}
+    return create_model(model_name, **fields)
 
 
-_DOCSTRING_PARAM_RE = re.compile(
-    r"^\s*:param\s+(?P<name>\w+)\s*:\s*(?P<desc>.+?)(?=:param|:returns|:return|:rtype|$)",
-    re.MULTILINE | re.DOTALL,
-)
 _DOCSTRING_ARGSECTION_RE = re.compile(
     r"(?:^|\n)\s*(?:Args|Arguments|Parameters)\s*:\s*\n(?P<body>(?:\s+.+\n?)+)", re.MULTILINE
 )
@@ -98,13 +93,11 @@ def _docstring_for_arg(func: Callable[..., Any], name: str) -> str | None:
     if not doc:
         return None
     # Sphinx :param:
-    _DOCSTRING_PARAM_RE.search(doc)
-    section = _DOCSTRING_PARAM_RE.search(doc)
-    if section:
-        for line in doc.splitlines():
-            stripped = line.strip()
-            if stripped.startswith(f":param {name}:"):
-                return stripped[len(f":param {name}:") :].strip()
+    prefix = f":param {name}:"
+    for line in doc.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(prefix):
+            return stripped[len(prefix) :].strip() or None
     # Google / NumPy style
     args_match = _DOCSTRING_ARGSECTION_RE.search(doc)
     if args_match:
@@ -153,7 +146,7 @@ class FunctionTool(BaseTool):
         self.wrapped_function = spec.func
         self.name = spec.name
         self.description = spec.description
-        self.params = _function_to_params_model(spec.func)[0]
+        self.params = _function_to_params_model(spec.func)
         self.mutating = spec.mutating
         self.tool_icon = spec.tool_icon
         self.prompt_guidelines = ()
@@ -189,24 +182,9 @@ async def _execute_function_tool(
     try:
         result = spec.func(**kwargs)
         if inspect.isawaitable(result):
-            coro = result
-            if cancel_event is not None:
-                task = asyncio.ensure_future(coro)
-                cancel_task = asyncio.ensure_future(cancel_event.wait())
-                try:
-                    done, _ = await asyncio.wait(
-                        {task, cancel_task}, return_when=asyncio.FIRST_COMPLETED
-                    )
-                    if task in done:
-                        result = task.result()
-                    else:
-                        task.cancel()
-                        return ToolResult(success=False, result="Tool execution was interrupted.")
-                finally:
-                    if not cancel_task.done():
-                        cancel_task.cancel()
-            else:
-                result = await coro
+            completed, result = await _run_with_cancellation(result, cancel_event)
+            if not completed:
+                return ToolResult(success=False, result="Tool execution was interrupted.")
     except Exception as exc:  # noqa: BLE001
         return ToolResult(success=False, result=f"Error: {exc}")
 
@@ -226,29 +204,11 @@ def _coerce_params_for_function(func: Callable[..., Any], params: BaseModel) -> 
     nested Pydantic instance, not a dict. This helper re-validates any
     such field.
     """
-    try:
-        sig = inspect.signature(func)
-        globalns = getattr(func, "__globals__", {})
-        localns: dict[str, Any] = {}
-        # Pydantic model fields with ``$ref`` to ``$defs``/``definitions``
-        # usually have the model class as a parameter annotation. Pull
-        # forward references from the params model's class.
-        # We rely on the params model's own model_fields annotation.
-        annotations: dict[str, Any] = {}
-        for name, field_info in params.__class__.model_fields.items():
-            annotations[name] = field_info.annotation
-        for name, param in sig.parameters.items():
-            if name in annotations and annotations[name] is not None:
-                continue
-            if param.annotation is inspect.Parameter.empty:
-                continue
-            annotations[name] = param.annotation
-        try:
-            hints = get_type_hints(func, globalns=globalns, localns=localns, include_extras=False)
-        except Exception:  # noqa: BLE001
-            hints = annotations
-    except Exception:  # noqa: BLE001
-        hints = {}
+    hints: dict[str, Any] = {
+        name: field_info.annotation for name, field_info in params.__class__.model_fields.items()
+    }
+    with contextlib.suppress(Exception):
+        hints.update(get_type_hints(func, include_extras=False))
 
     raw = params.model_dump(exclude_none=True)
     out: dict[str, Any] = {}
@@ -311,18 +271,7 @@ def tool[F: Callable[..., Any]](
             input_guardrails=normalize_tool_guardrail_specs(input_guardrails or []),
             output_guardrails=normalize_tool_guardrail_specs(output_guardrails or []),
         )
-        tool = FunctionTool(spec)
-        # Copy useful attributes from the wrapped function for introspection.
-        # We don't use functools.update_wrapper because ``tool`` is a
-        # ``BaseTool`` subclass, not a callable.
-        target_qualname = getattr(target, "__qualname__", None)
-        if target_qualname:
-            with contextlib.suppress(AttributeError, TypeError):
-                tool.__class__.__qualname__ = target_qualname
-        target_doc = getattr(target, "__doc__", None)
-        if target_doc is not None:
-            tool.__class__.__doc__ = target_doc
-        return tool
+        return FunctionTool(spec)
 
     if func is not None:
         return _wrap(func)

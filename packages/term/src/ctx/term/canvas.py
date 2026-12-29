@@ -35,35 +35,32 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from ctx.term import ansi
+from ctx.term.utility import ANSI_RE, FOREIGN_ESCAPE_RE, OSC_RE, Escape
 
 #: DEC 2026: the terminal buffers everything between these and presents one
 #: frame. Terminals that do not know the mode ignore it, per the spec.
-_SYNC_ON = "\x1b[?2026h"
-_SYNC_OFF = "\x1b[?2026l"
+_SYNC_ON = Escape.SYNC_ON
+_SYNC_OFF = Escape.SYNC_OFF
 
-_HIDE_CURSOR = "\x1b[?25l"
-_SHOW_CURSOR = "\x1b[?25h"
+_HIDE_CURSOR = Escape.CURSOR_HIDE
+_SHOW_CURSOR = Escape.CURSOR_SHOW
 
 #: Control characters a painted row may not carry: a newline would scroll the
 #: frame, ``\r`` would move the caret. Tab is legal (it only advances), and
 #: ``ESC`` is left to the escape test below.
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0a-\x1a\x1c-\x1f\x7f-\x9f]")
 
-#: An escape that is neither SGR styling nor an OSC 8 link, so the only kinds
-#: of sequence the row painter hands through are the harmless ones.
-_FOREIGN_ESCAPE_RE = re.compile(r"\x1b(?!\[[0-9;:]*m)(?!\]8;;)(?!\\)")
-
 #: ``ESC [ row ; 1 H`` for each row a full repaint can reach, built once: a
 #: frame writes one per row, and formatting a hundred of them per frame is
 #: a measurable share of the frame.
-_MOVES = tuple(f"\x1b[{row};1H" for row in range(1, 1025))
+_MOVES = tuple(Escape.CURSOR_ROW.format(row) for row in range(1, 1025))
 
 
 def _move(index: int) -> str:
     """The absolute write that positions the caret at the start of ``index``."""
     if index < len(_MOVES):
         return _MOVES[index]
-    return f"\x1b[{index + 1};1H"
+    return Escape.CURSOR_ROW.format(index + 1)
 
 
 @lru_cache(maxsize=16384)
@@ -85,13 +82,13 @@ def _fit(row: str, cols: int) -> str:
     for nearly every row a renderer produces, before ``sanitize_line`` has to
     walk the string.
     """
-    if not row.isprintable() and (_CONTROL_RE.search(row) or _FOREIGN_ESCAPE_RE.search(row)):
+    if not row.isprintable() and (_CONTROL_RE.search(row) or FOREIGN_ESCAPE_RE.search(row)):
         # ``isprintable`` is one C-level scan and answers "nothing here can be
         # a control or an escape" for a plain row, which skips both regexes.
         row = ansi.sanitize_line(row)
     if not row:
         return " " * cols
-    cells = ansi.width(row)
+    cells = ansi.width_upto(row, cols)
     # Both of these are the result of the clip+pad pair below, without
     # measuring the row a second time to fill it.
     if cells == cols:
@@ -101,22 +98,22 @@ def _fit(row: str, cols: int) -> str:
     return ansi.pad(ansi.clip(row, cols), cols)
 
 
-_LINK_CLOSE = "\x1b]8;;\x1b\\"
+_LINK_CLOSE = Escape.HYPERLINK_CLOSE
 
 #: The sequences a renderer writes to close what it opened. Checking the tail
 #: against these is how a row that is already closed skips the seal.
 _CLOSED_TAILS = (
-    "\x1b[0m",
-    "\x1b[m",
-    "\x1b[22m",
-    "\x1b[23m",
-    "\x1b[24m",
-    "\x1b[25m",
-    "\x1b[27m",
-    "\x1b[28m",
-    "\x1b[29m",
-    "\x1b[39m",
-    "\x1b[49m",
+    Escape.RESET,
+    Escape.RESET_SHORT,
+    Escape.DIM_OFF,
+    Escape.ITALIC_OFF,
+    Escape.UNDERLINE_OFF,
+    Escape.BLINK_OFF,
+    Escape.REVERSE_OFF,
+    Escape.HIDDEN_OFF,
+    Escape.STRIKE_OFF,
+    Escape.FG_DEFAULT,
+    Escape.BG_DEFAULT,
 )
 
 
@@ -130,20 +127,20 @@ def _sealed(row: str) -> str:
     something -- so this is one scan from the tail, on the fitted row, once
     per distinct row rather than once per frame.
     """
-    at = row.rfind("\x1b")
+    at = row.rfind(Escape.ESC)
     if at < 0:
         return row
     if row.startswith(_CLOSED_TAILS, at):
         return row
-    if row.startswith("\x1b\\", at):
+    if row.startswith(Escape.ST, at):
         # The string terminator of an OSC, not the start of a sequence: step
         # back to the ``ESC ]`` that opened it.
-        at = row.rfind("\x1b", 0, at)
+        at = row.rfind(Escape.ESC, 0, at)
         if at < 0:
             return row
-    if row.startswith("\x1b]8;;", at):
+    if row.startswith(Escape.HYPERLINK_PREFIX, at):
         # An OSC 8 with an empty URL closes the link; anything else opens one.
-        if row.startswith((_LINK_CLOSE, "\x1b]8;;\x07"), at):
+        if row.startswith((_LINK_CLOSE, Escape.HYPERLINK_CLOSE_BEL), at):
             return row
         return row + _LINK_CLOSE + ansi.RESET
     return row + ansi.RESET
@@ -208,16 +205,19 @@ class Painter:
             # resize (cols changed) reflows the screen, so nothing is inferred
             # there.
             for index in range(height, self._rows):
-                body.append(_move(index) + "\x1b[K")
+                body.append(_move(index) + Escape.ERASE_LINE)
 
         if cursor is not None:
-            # A row is written padded to the full width, so every row write
-            # leaves the cursor on that row's last cell. The caret has to be
-            # placed again whenever anything was repainted -- not only when it
-            # moved -- or it is dragged along with the rows and ends up sitting
-            # on the last cell of the last dirty row, which is a solid block
-            # over the footer's last character.
-            cursor = (min(cursor[0], height - 1), min(cursor[1], max(0, cols - 1)))
+            if height <= 0 or cols <= 0:
+                cursor = None
+            else:
+                # A row is written padded to the full width, so every row write
+                # leaves the cursor on that row's last cell. The caret has to be
+                # placed again whenever anything was repainted -- not only when
+                # it moved -- or it is dragged along with the rows and ends up
+                # sitting on the last cell of the last dirty row, which is a
+                # solid block over the footer's last character.
+                cursor = (min(cursor[0], height - 1), min(cursor[1], cols - 1))
 
         tail: list[str] = []
         if cursor is None:
@@ -229,7 +229,7 @@ class Painter:
                 tail.append(_SHOW_CURSOR)
                 self._hidden = False
             if body or self._cursor != cursor:
-                tail.append(f"\x1b[{cursor[0] + 1};{cursor[1] + 1}H")
+                tail.append(Escape.CURSOR_POSITION.format(cursor[0] + 1, cursor[1] + 1))
 
         self._last = padded
         self._source = list(rows)
@@ -390,8 +390,8 @@ def _units(row: str) -> tuple[tuple[str, int], ...]:
     i, n = 0, len(row)
     while i < n:
         ch = row[i]
-        if ch == "\x1b":
-            match = ansi._OSC_RE.match(row, i) or ansi._ANSI_RE.match(row, i)
+        if ch == Escape.ESC:
+            match = OSC_RE.match(row, i) or ANSI_RE.match(row, i)
             if match:
                 units.append((match.group(0), 0))
                 i = match.end()
@@ -433,21 +433,30 @@ def _window(row: str, start: int, width: int) -> str:
     """
     if width <= 0 or start < 0 or not row:
         return ""
-    if "\x1b" not in row and row.isascii() and row.isprintable():
+    if Escape.ESC not in row and row.isascii() and row.isprintable():
         return row[start : start + width]
-    if start == 0 and "\t" not in row and ansi.width(row) <= width:
-        return row
+    if (
+        start == 0
+        and "\t" not in row
+        and "\u200d" not in row
+        and "\ufe0f" not in row
+        and ansi.width(row) <= width
+    ):
+        return _sealed(row)
     out: list[str] = []
     style: list[str] = []
     link = ""
     cell = 0
     used = 0
     started = False
+    skipping = False
+    done = False
+    pending_zwj: list[str] = []
     for piece, cells in _units(row):
-        if piece.startswith("\x1b"):
+        if piece.startswith(Escape.ESC):
             if piece == ansi.RESET:
                 style.clear()
-            elif piece.startswith("\x1b]8;;"):
+            elif piece.startswith(Escape.HYPERLINK_PREFIX):
                 body = piece[2:-1] if piece.endswith("\x07") else piece[2:-2]
                 link = piece if body[3:] else ""
             elif piece.endswith("m"):
@@ -457,25 +466,85 @@ def _window(row: str, start: int, width: int) -> str:
             continue
         if cells == -1:
             cells = ansi.TAB_CELLS - (cell % ansi.TAB_CELLS)
+        if done and (cells or piece == "\ufe0f"):
+            # The window is full, but a cluster may continue in zero-width
+            # pieces (ZWJ, a joined emoji, combining marks): finishing it
+            # keeps a glyph whole at the right edge instead of truncating it
+            # to a different glyph. The first cell-bearing piece ends it.
+            break
+        if piece == "\ufe0f" and skipping:
+            filler = min(cells, width - used)
+            if filler > 0:
+                out.append(" " * filler)
+                used += filler
+                if used >= width:
+                    break
+            cell += cells
+            continue
+        if piece == "\ufe0f" and not started:
+            # A variation selector belongs to the glyph before it. At a cut
+            # boundary that glyph is gone, so the orphan is dropped instead of
+            # promoting whatever sits next to the window; the cell it counted
+            # for stays a blank.
+            if cell + cells <= start:
+                cell += cells
+                continue
+            started = True
+            filler = min(cells, width)
+            if filler > 0:
+                out.append(" " * filler)
+                used = filler
+                if used >= width:
+                    break
+            cell += cells
+            skipping = True
+            continue
         if not started:
             if cell + cells <= start:
                 cell += cells
                 continue
             started = True
             if cell < start:
+                if piece == "\t":
+                    # A tab that ran across the left edge still advances
+                    # blanks up to its stop.
+                    filler = min(cells - (start - cell), width)
+                    out.append(" " * filler)
+                    used = filler
+                    cell += cells
+                    if used >= width:
+                        break
+                    continue
                 # The glyph straddles the left edge: its half-covered cell is
-                # a space, and the glyph itself is dropped whole.
-                filler = start - cell
+                # a space, and the glyph itself is dropped whole. Anything
+                # zero-width that follows belongs to the dropped glyph, not the
+                # filler space.
+                filler = min(start - cell, width)
                 out.append(" " * filler)
                 used = filler
                 cell += cells
+                if used >= width:
+                    break
+                skipping = True
                 continue
             out.append(link + "".join(style))
         if cells == 0:
-            # A joiner, a variation selector, a combining mark: it rides on
-            # the glyph before it and takes no cell of its own.
+            if skipping:
+                continue
+            if piece == "\u200d":
+                # Keep a joiner only when the glyph it joins is itself kept:
+                # a dangling joiner would glue the cell after the window.
+                pending_zwj.append(piece)
+                continue
+            if pending_zwj:
+                out.extend(pending_zwj)
+                pending_zwj.clear()
             out.append(piece)
             continue
+        pending_zwj.clear()
+        if skipping:
+            skipping = False
+            out.append(link + "".join(style))
         room = width - used
         if cells > room:
             out.append(" " * room)
@@ -484,10 +553,10 @@ def _window(row: str, start: int, width: int) -> str:
         used += cells
         cell += cells
         if used >= width:
-            break
+            done = True
     text = "".join(out)
     if link:
-        text += "\x1b]8;;\x1b\\"
+        text += Escape.HYPERLINK_CLOSE
     if style:
         text += ansi.RESET
     return text
@@ -508,11 +577,14 @@ def _runs(text: str) -> list[tuple[int, int, str]]:
     cells = 0
     cell = 0
     for piece, width in _units(text):
-        if piece.startswith("\x1b"):
+        if piece.startswith(Escape.ESC):
             pending.append(piece)
             continue
         if width == -1:
             width = ansi.TAB_CELLS - (cell % ansi.TAB_CELLS)
+        if piece == "\ufe0f" and not buffer:
+            cell += width
+            continue
         if width == 0:
             if buffer:
                 buffer.append(piece)
@@ -538,4 +610,4 @@ def _runs(text: str) -> list[tuple[int, int, str]]:
 
 def _closed(text: str) -> str:
     """``text`` with any styling it still has open closed off."""
-    return text + ansi.RESET if "\x1b" in text and not text.endswith(ansi.RESET) else text
+    return text + ansi.RESET if Escape.ESC in text and not text.endswith(ansi.RESET) else text

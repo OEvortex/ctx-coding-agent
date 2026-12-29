@@ -8,11 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import (
-    BaseModel,
-    field_validator,  # noqa: F401
-)
-from pydantic import Field as _Field  # noqa: F401  (kept for entry fields below)
+from pydantic import BaseModel
 
 from ctx.protocol.types import Message
 
@@ -117,6 +113,36 @@ class LeafEntry(EntryBase):
     target_id: str | None = None
 
 
+class SnapshotEntry(EntryBase):
+    """The workspace capture pair around one model turn.
+
+    ``start`` and ``end`` are tree ids in ctx's snapshot store; ``files`` lists
+    the paths that changed between them. Undoing a prompt restores each file
+    from the ``start`` tree of its earliest change.
+    """
+
+    type: Literal["snapshot"] = "snapshot"
+    start: str
+    end: str | None = None
+    files: builtins.list[str] = field(default_factory=list)
+
+
+class RevertEntry(EntryBase):
+    """One staged undo: the prompt it rewound to and the files it restored.
+
+    Its parent is the entry before the unwound prompt, so it becomes the leaf
+    and the undone messages drop out of the active branch. ``previous_leaf_id``
+    is where the branch was, for redo; ``snapshot`` is the tree captured right
+    before the files were restored, so redo can put them back.
+    """
+
+    type: Literal["revert"] = "revert"
+    target_id: str
+    previous_leaf_id: str | None = None
+    snapshot: str | None = None
+    files: builtins.list[str] = field(default_factory=list)
+
+
 class RuntimeCheckpointEntry(EntryBase):
     """Snapshot of partial in-flight turn state for cancel/resume.
 
@@ -142,6 +168,8 @@ SessionEntry = (
     | HarnessStateEntry
     | SessionInfoEntry
     | LeafEntry
+    | SnapshotEntry
+    | RevertEntry
     | RuntimeCheckpointEntry
 )
 
@@ -176,4 +204,16 @@ class SessionTokenTotals:
         )
 
 
-ENTRY_TYPES: dict[str, type[SessionEntry]] = {}
+ENTRY_TYPES: dict[str, type[SessionEntry]] = {
+    "message": MessageEntry,
+    "thinking_level_change": ThinkingLevelChangeEntry,
+    "model_change": ModelChangeEntry,
+    "compaction": CompactionEntry,
+    "custom_message": CustomMessageEntry,
+    "harness_state": HarnessStateEntry,
+    "session_info": SessionInfoEntry,
+    "leaf": LeafEntry,
+    "snapshot": SnapshotEntry,
+    "revert": RevertEntry,
+    "runtime_checkpoint": RuntimeCheckpointEntry,
+}

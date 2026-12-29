@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import logging
+import time
 from typing import Any
 
 from ctx.agent.hooks.registry import HookRegistry, run_hook_handlers
@@ -179,40 +180,6 @@ class HookContextBuilder:
             payload["result"] = result
         return payload
 
-    @staticmethod
-    def for_prompt_event(
-        event: str, prompt: str, *, session_id: str | None = None, cwd: str | None = None
-    ) -> dict[str, Any]:
-        return {
-            "event": event,
-            "prompt": prompt,
-            "session_id": session_id,
-            "cwd": cwd,
-            "timestamp": _now(),
-        }
-
-    @staticmethod
-    def for_session_setup_event(
-        event: str,
-        *,
-        session_id: str | None,
-        cwd: str | None,
-        model: str | None = None,
-        provider: str | None = None,
-        config: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        return {
-            "event": event,
-            "session_id": session_id,
-            "cwd": cwd,
-            "model": model,
-            "provider": provider,
-            "config": config,
-            "timestamp": _now(),
-        }
-
 
 def _now() -> float:
-    import time
-
     return time.time()

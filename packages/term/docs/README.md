@@ -8,7 +8,7 @@ and painting.
 
 | | |
 |---|---|
-| Package | `ctx-term` 2.0.1 (`packages/term/pyproject.toml`) |
+| Package | `ctx-term` 2.1.0 (`packages/term/pyproject.toml`) |
 | Import name | `ctx.term` (namespace package, `packages/term/src/ctx/`) |
 | Python | ≥ 3.12 |
 | Core dependencies | none, stdlib only |
@@ -18,12 +18,20 @@ and painting.
 ## Pages
 
 - [api-reference.md](api-reference.md) — index of every public symbol, exception, and env var.
-- [terminal.md](terminal.md) — `Terminal`, `KeyDecoder`, clipboard.
-- [keys.md](keys.md) — key events, chords and the kitty keyboard protocol.
+- [terminal.md](terminal.md) — `Terminal`, `Decoder`, clipboard.
+- [runtime.md](runtime.md) — `App`, `Screen`, `Widget`, messages, bindings, and timers.
+- [style.md](style.md) — widget CSS, theme variables, box model, and layout items.
+- [containers.md](containers.md) — layout containers, scrolling, tabs, collapsibles, and overlays.
+- [controls.md](controls.md) — display, input, and selection widgets.
+- [rich.md](rich.md) — data tables, trees, logs, markdown, diffs, bars, and feedback widgets.
+- [testing.md](testing.md) — headless Pilot, widget queries, snapshots, and developer tools.
+- [web.md](web.md) — serve a ctx.term TUI in a browser via `WebTerminal`, a stdlib WebSocket server, and xterm.js.
+- [keys.md](keys.md) — key events, chords and the kitty keyboard protocol, mouse reports.
+- [mouse.md](mouse.md) — `Tracker`: pointer capture, drag, hover and click chains.
 - [painting.md](painting.md) — `Painter`, cache, theme.
 - [anim.md](anim.md) — easing, tweens, timelines, springs, and the adaptive frame clock.
 - [text-and-layout.md](text-and-layout.md) — `ansi`, `layout`, `fuzzy`, `formatting`.
-- [widgets.md](widgets.md) — `Composer`, `Viewport`, and the picker helpers `Menu` is built from.
+- [widgets.md](widgets.md) — `Composer`, `Viewport`, and the picker helpers `Picker` is built from.
 - [chrome.md](chrome.md) — frame furniture: `box`, `card`, `tabs`, `Tree`, `Log`, `sparkline`, `digits`.
 - [menu.md](menu.md) — the picker: groups, multi-select, badges and refresh.
 - [markdown.md](markdown.md) — markdown renderer.
@@ -78,33 +86,30 @@ box.set("hello")
 with tty:  # raw mode + alternate screen, restored on exit
     _rows, cols = tty.size()
     rows, caret_row, caret_col = box.rows(cols, 3)
-    frame = [
-        f"{term.theme.current().hint_style}hello{term.ansi.RESET}",
-        *rows,
-    ]
+    frame = [f"{term.theme.current().hint_style}hello{term.ansi.RESET}", *rows]
     # Painter cursor is 0-based (row, col)
     tty.write(painter.paint(frame, cols, cursor=(1 + caret_row, caret_col)))
 ```
 
 ```python
-decoder = term.keys.KeyDecoder()
-decoder.feed(b"hi\x1b[A")        # ['h', 'i', 'up']
-decoder.feed(b"\x03\x1bb")       # ['ctrl+c', 'alt+b']
+decoder = term.keys.Decoder()
+decoder.feed(b"hi\x1b[A")  # ['h', 'i', 'up']
+decoder.feed(b"\x03\x1bb")  # ['ctrl+c', 'alt+b']
 decoder.feed(b"\x1b[<64;10;5M")  # ['mouse:wheelup:10:5']
 ```
 
 Layout, widgets, and renderers need no terminal:
 
 ```python
-term.layout.flex_row([2, term.layout.Item(2, grow=1)], 10, gap=1)
+term.layout.row([2, term.layout.Item(2, grow=1)], 10, gap=1)
 # [Rect(x=0, y=0, width=2, height=1), Rect(x=3, y=0, width=7, height=1)]
 
-picker = term.menu.Menu(items=[term.menu.MenuItem("model-a"), term.menu.MenuItem("model-b")])
-picker.render(80)  # ['Commands 2', '', '  model-a   ', '  model-b   '] (styled)
+picker = term.menu.Picker("Models", [term.menu.Option("model-a"), term.menu.Option("model-b")])
+picker.render(80)  # ['Models 2', '', '  model-a   ', '  model-b   '] (styled)
 
-term.markdown.render("# Hi", 40)                    # styled rows, no gutter
-term.html.render("<p>Hello <b>world</b></p>", 80)   # styled rows
-term.latex.render(r"$\alpha + \frac{1}{2}$", 40)    # ['α + 1/2']
+term.markdown.render("# Hi", 40)  # styled rows, no gutter
+term.html.render("<p>Hello <b>world</b></p>", 80)  # styled rows
+term.latex.render(r"$\alpha + \frac{1}{2}$", 40)  # ['α + 1/2']
 ```
 
 ## Layers
@@ -120,7 +125,7 @@ Each layer only uses the ones below it, plus `theme` and `cache`.
 | Renderers | `markdown`, `diff`, `table`, `genui`, `html`, `latex`, `mermaid`, `graphics` | source text/images/diffs → styled rows |
 
 Source is under `packages/term/src/ctx/term/`; `latex/`, `graphics/` and
-`mermaid/` are subpackages. `ctx.term.__version__` reads `2.0.1` from the installed package metadata.
+`mermaid/` are subpackages. `ctx.term.__version__` reads `2.1.0` from the installed package metadata.
 
 ## Things that will bite you
 

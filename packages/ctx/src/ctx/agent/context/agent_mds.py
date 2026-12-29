@@ -13,6 +13,7 @@ from pathlib import Path
 from ctx.core.paths import get_config_dir
 
 from ._xml import escape_xml
+from .git import find_git_root
 
 logger = logging.getLogger(__name__)
 
@@ -25,24 +26,9 @@ class ContextFile:
     content: str
 
 
-def _find_git_root(start: Path, boundary: Path | None = None) -> Path | None:
-    if boundary is not None:
-        boundary = boundary.resolve()
-    current = start.resolve()
-    while True:
-        if (current / ".git").is_dir():
-            return current
-        parent = current.parent
-        if parent == current:
-            return None
-        if boundary is not None and not parent.is_relative_to(boundary):
-            return None
-        current = parent
-
-
 def _get_stop_directory(cwd: Path, boundary: Path | None = None) -> Path:
     home = Path.home()
-    git_root = _find_git_root(
+    git_root = find_git_root(
         cwd, boundary=boundary or (home if cwd.is_relative_to(home) else None)
     )
     if git_root:
@@ -61,7 +47,7 @@ def _load_context_from_dir(directory: Path) -> ContextFile | None:
             try:
                 content = filepath.read_text(encoding="utf-8")
                 return ContextFile(path=str(filepath), content=content)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("AGENTS.md read failed: %s", filepath, exc_info=True)
     return None
 

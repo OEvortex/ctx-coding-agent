@@ -6,11 +6,12 @@ use. GitHub generates the app's RSA private key (PEM) for you when the app is
 created via the manifest flow — it is never generated here.
 
 Flow:
-  1. Create the app via ``.agents/skills/ctx-gh-app/`s SKILL.md` (one browser click).
+  1. Create the app via the manifest flow (see `.agents/skills/ctx-gh-app/SKILL.md`).
   2. `GitHubAppConfig` holds the App ID + PEM path + slug (written by the skill).
-  3. At commit time the bash tool injects ``GIT_AUTHOR_*`` / ``GIT_COMMITTER_*``
-     env vars pointing at the bot identity, so every Ctx commit is attributed to
-     ``ctx-code[bot]`` without touching the user's personal git config.
+  3. Commits are signed by the attribution `commit-msg` hook in
+     :mod:`ctx.git.attribution`, whose `default_trailer()` uses
+     :func:`committer_identity` when the app is configured, so every commit is
+     attributed to ``ctx-code[bot]`` without touching the user's git config.
   4. Push auth (1h installation token) is wired per-repo by ``configure_repo``.
 
 Two non-obvious facts the implementation bakes in (both flagged in the
@@ -26,7 +27,6 @@ import base64
 import json
 import os
 import re
-import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -36,6 +36,7 @@ from typing import Any
 import aiohttp
 
 from ctx.core.paths import get_config_dir
+from ctx.git.attribution import _git, repo_root
 
 
 # JWT signing uses ``cryptography`` from the ``gh-app`` extra, imported at its
@@ -126,11 +127,6 @@ def config_path() -> Path:
     return _CONFIG_PATH
 
 
-def bot_id_cache_path() -> Path:
-    """Where the resolved bot user id is cached."""
-    return _BOT_ID_CACHE
-
-
 def is_configured() -> bool:
     """True if a GitHub App config exists and looks usable."""
     cfg = GitHubAppConfig.load()
@@ -171,9 +167,9 @@ def make_jwt(cfg: GitHubAppConfig) -> str:
     return f"{compact}.{_b64url(signature)}"
 
 
-def _headers(jwt_or_token: str, as_app: bool = True) -> dict[str, str]:
+def _headers(jwt_or_token: str) -> dict[str, str]:
     return {
-        "Authorization": (f"Bearer {jwt_or_token}") if as_app else f"token {jwt_or_token}",
+        "Authorization": f"Bearer {jwt_or_token}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
@@ -337,20 +333,6 @@ def parse_remote(url: str) -> tuple[str, str] | None:
     """``(owner, repo)`` from a GitHub remote URL, or None."""
     match = _REMOTE_RE.search(url.strip())
     return (match.group("owner"), match.group("repo")) if match else None
-
-
-def _git(path: Path, *args: str) -> str:
-    done = subprocess.run(
-        ["git", "-C", str(path), *args], capture_output=True, text=True, timeout=15
-    )
-    if done.returncode != 0:
-        raise RuntimeError(done.stderr.strip() or f"git {' '.join(args)} failed")
-    return done.stdout.strip()
-
-
-def repo_root(path: Path | None = None) -> Path:
-    """The work tree containing ``path`` (defaults to the cwd)."""
-    return Path(_git(path or Path.cwd(), "rev-parse", "--show-toplevel"))
 
 
 def remote_owner_repo(path: Path) -> tuple[str, str] | None:

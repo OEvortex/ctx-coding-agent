@@ -21,7 +21,7 @@ dotted path to a predicate called with the :class:`Context`.
 from __future__ import annotations
 
 import importlib
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,15 +34,11 @@ from ctx.plugins.plugin import Plugin, as_plugin
 RowDict = Mapping[str, Any]
 
 
-class _CallableString(str):
-    """A YAML string that resolves to a callable at load time."""
-
-
-def _callable_constructor(loader: yaml.SafeLoader, node: yaml.Node) -> _CallableString:
+def _callable_constructor(loader: yaml.SafeLoader, node: yaml.Node) -> str:
     value = loader.construct_scalar(node)
     if not value:
         raise RowError("!callable needs a dotted path, e.g. !callable mypkg.pred:is_prod")
-    return _CallableString(value)
+    return str(value)
 
 
 class RowLoader(yaml.SafeLoader):
@@ -78,6 +74,28 @@ def resolve_callable(spec: Any) -> Callable[..., Any] | None:
     return target
 
 
+def plugin_from_module(module: Any, where: str) -> Plugin:
+    """Read a plugin export off an imported module.
+
+    Looks for ``PLUGIN``, then any :class:`Plugin` value, then an ``apply``
+    function, and normalises the result with :func:`as_plugin`.
+    """
+    target = getattr(module, "PLUGIN", None)
+    if target is None:
+        for value in vars(module).values():
+            if isinstance(value, Plugin):
+                target = value
+                break
+    if target is None:
+        target = getattr(module, "apply", None)
+    if target is None:
+        raise RowError(f"plugin {where!r} exposes no PLUGIN export and no apply function")
+    try:
+        return as_plugin(target)
+    except TypeError as exc:
+        raise RowError(f"plugin {where!r} cannot be read as a plugin: {exc}") from exc
+
+
 def resolve_plugin(name: str) -> Plugin:
     """Resolve a row's ``name`` to a :class:`Plugin`."""
     module_name, sep, attr = name.partition(":")
@@ -85,22 +103,15 @@ def resolve_plugin(name: str) -> Plugin:
         module = importlib.import_module(module_name)
     except ImportError as exc:
         raise RowError(f"cannot import plugin module {module_name!r}: {exc}") from exc
-    target = getattr(module, attr, None) if sep else getattr(module, "PLUGIN", None)
-    if target is None and not sep:
-        # A module whose apply function is the module itself is not a thing;
-        # look for any Plugin-looking export before giving up.
-        for candidate in vars(module).values():
-            if isinstance(candidate, Plugin):
-                target = candidate
-                break
-    if target is None:
-        raise RowError(
-            f"plugin module {module_name!r} exposes no {'PLUGIN' if not sep else attr!r}"
-        )
-    try:
-        return as_plugin(target)
-    except TypeError as exc:
-        raise RowError(f"cannot read {name!r} as a plugin: {exc}") from exc
+    if sep:
+        target = getattr(module, attr, None)
+        if target is None:
+            raise RowError(f"plugin module {module_name!r} exposes no {attr!r}")
+        try:
+            return as_plugin(target)
+        except TypeError as exc:
+            raise RowError(f"cannot read {name!r} as a plugin: {exc}") from exc
+    return plugin_from_module(module, name)
 
 
 @dataclass(frozen=True)
@@ -309,18 +320,14 @@ def validate_config(spec: Plugin, row: Row) -> Any:
         ) from exc
 
 
-def iter_rows(rows: Iterable[Row]) -> Iterable[Row]:
-    yield from rows
-
-
 __all__ = [
     "PatchError",
     "Row",
     "RowLoader",
     "apply_patch",
-    "iter_rows",
     "load_yaml",
     "load_yaml_file",
+    "plugin_from_module",
     "resolve_callable",
     "resolve_plugin",
     "rows_from_layer",

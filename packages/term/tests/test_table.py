@@ -156,6 +156,16 @@ class TestWidths:
         assert plain(out) == ["a", "b", "c"]
         assert all(ansi.width(row) <= 1 for row in out)
 
+    def test_one_cell_floors_never_push_the_row_past_cols(self):
+        rows = [
+            ["Name", "Description", "Value"],
+            ["alpha", "first item with long description", "100"],
+        ]
+        for cols in range(3, 12):
+            out = table.render(rows, cols, headers=True)
+            for row in out:
+                assert ansi.width(row) <= cols, (cols, row)
+
     def test_a_cols_too_narrow_for_every_column_drops_the_tail(self):
         rows = [["aaa", "bbb", "ccc"]]
         out = table.render(rows, 4, style="ascii")

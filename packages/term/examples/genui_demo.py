@@ -25,7 +25,8 @@ from dataclasses import dataclass, field
 
 from ctx.term import ansi, markdown, terminal
 from ctx.term import keys as keys_mod
-from ctx.term.genui import GenUI, extract_segments, parse_mouse_event
+from ctx.term.genui import GenUI, extract_segments
+from ctx.term.mouse import parse
 
 #: How long the reply takes to stream at ``--speed 1``.
 STREAM_SECONDS = 6.0
@@ -301,7 +302,7 @@ def _size(term: terminal.Terminal) -> tuple[int, int]:
 def _stream(
     term: terminal.Terminal,
     source: str,
-    decoder: keys_mod.KeyDecoder,
+    decoder: keys_mod.Decoder,
     streams: list[Stream],
     speed: float,
 ) -> bool:
@@ -369,11 +370,11 @@ def _dispatch(event: str, rows: int, height: int, spans: list[Span], scroll: int
     page = _scroll_by(event, height)
     if page is not None:
         return scroll + page
-    mouse = parse_mouse_event(event)
-    if mouse is None:
+    parsed = parse(event)
+    if parsed is None:
         _route_key(event, spans)
         return scroll
-    action, row, col = mouse
+    action, row, col = parsed.action, parsed.row, parsed.col
     index = _start(rows, height, scroll) + row
     for span in spans:
         if span.start <= index < span.end:
@@ -389,7 +390,7 @@ def _dispatch(event: str, rows: int, height: int, spans: list[Span], scroll: int
 
 
 def _interact(
-    term: terminal.Terminal, source: str, decoder: keys_mod.KeyDecoder, streams: list[Stream]
+    term: terminal.Terminal, source: str, decoder: keys_mod.Decoder, streams: list[Stream]
 ) -> int:
     """Hand the finished frame over to the mouse and the keyboard."""
     scroll = 0
@@ -418,7 +419,7 @@ def run_live(source: str, speed: float) -> int:
     except terminal.TerminalError as exc:
         print(f"genui demo: {exc}", file=sys.stderr)
         return _no_tty(source)
-    decoder = keys_mod.KeyDecoder()
+    decoder = keys_mod.Decoder()
     streams: list[Stream] = []
     try:
         term.set_title("genui demo")

@@ -96,6 +96,13 @@ tools:
   parallel: true
   max_parallel: 8
 
+# Experimental features. Off unless you turn them on.
+#
+# ``snapshots`` stores content-addressed workspace snapshots under
+# ``~/.ctx/snapshots`` at each model turn and enables ``/undo`` and ``/redo``.
+experimental:
+  snapshots: false
+
 # Example: DeepSeek provider
 # export DEEPSEEK_API_KEY="sk-your-api-key"
 #

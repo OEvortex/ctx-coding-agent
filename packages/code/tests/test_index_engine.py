@@ -281,7 +281,7 @@ def test_outline_fallback_nests_by_indent():
 def test_broken_python_does_not_crash():
     skeleton = index_source("def f(:\n    pass\n", "broken.py")
     assert skeleton.language == "python"
-    assert skeleton.engine in ("tree-sitter", "outline")
+    assert skeleton.engine in ("mini-ts", "outline")
     assert skeleton.render().startswith("broken.py")
 
 

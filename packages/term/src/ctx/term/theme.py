@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, fields, replace
 from typing import Any
 
 from ctx.term import cache
+from ctx.term.utility import Escape
 
 
 @dataclass(frozen=True)
@@ -59,7 +61,7 @@ class SwarmPalette:
 
 def _c(number: int, *, bold: bool = False) -> str:
     """A 256-colour foreground, the form every terminal from the last decade has."""
-    return f"\x1b[{'1;' if bold else ''}38;5;{number}m"
+    return Escape.SGR.format(f"{'1;' if bold else ''}38;5;{number}")
 
 
 def _people(*numbers: int) -> tuple[str, ...]:
@@ -113,43 +115,45 @@ class Theme:
 VX_DARK = Theme(
     name="vx-dark",
     light=False,
-    divider_style="\x1b[38;5;240m",
-    hint_style="\x1b[38;5;255m",
-    statusline_style="\x1b[38;5;245m",
-    tag_style="\x1b[1;38;5;255m",
-    subtitle_style="\x1b[1;38;5;255m",
-    system_notice_label_style="\x1b[1;38;5;252m",
-    system_notice_text_style="\x1b[38;5;250m",
-    dim_style="\x1b[38;5;245m",
-    warning_style="\x1b[38;5;252m",
-    green_style="\x1b[38;5;252m",
-    red_style="\x1b[38;5;252m",
-    diff_added_style="\x1b[38;5;114m",
-    diff_removed_style="\x1b[38;5;167m",
-    diff_ctx_style="\x1b[38;5;245m",
-    diff_added_marker_style="\x1b[38;5;114m",
-    diff_removed_marker_style="\x1b[38;5;167m",
-    approval_button_active_style="\x1b[48;5;252m\x1b[38;5;234m\x1b[1m",
-    approval_button_inactive_style="\x1b[48;5;238m\x1b[38;5;250m",
-    tooltip_style="\x1b[48;5;23m\x1b[38;5;255m",
-    selected_completion_style="\x1b[1;38;5;255m",
-    permission_auto_style="\x1b[38;5;252m",
-    user_card_marker_style="\x1b[38;5;255m",
-    user_card_accent_style="\x1b[38;5;250m",
-    inline_code_open="\x1b[38;5;255m",
-    inline_code_close="\x1b[39m",
-    task_completed_open="\x1b[38;5;252m",
-    tool_stdout_style="\x1b[38;5;245m",
-    tool_stderr_style="\x1b[38;5;252m",
-    link_style="\x1b[38;5;117m",
+    divider_style=Escape.SGR.format("38;5;240"),
+    hint_style=Escape.SGR.format("38;5;255"),
+    statusline_style=Escape.SGR.format("38;5;245"),
+    tag_style=Escape.SGR.format("1;38;5;255"),
+    subtitle_style=Escape.SGR.format("1;38;5;255"),
+    system_notice_label_style=Escape.SGR.format("1;38;5;252"),
+    system_notice_text_style=Escape.SGR.format("38;5;250"),
+    dim_style=Escape.SGR.format("38;5;245"),
+    warning_style=Escape.SGR.format("38;5;252"),
+    green_style=Escape.SGR.format("38;5;252"),
+    red_style=Escape.SGR.format("38;5;252"),
+    diff_added_style=Escape.SGR.format("38;5;114"),
+    diff_removed_style=Escape.SGR.format("38;5;167"),
+    diff_ctx_style=Escape.SGR.format("38;5;245"),
+    diff_added_marker_style=Escape.SGR.format("38;5;114"),
+    diff_removed_marker_style=Escape.SGR.format("38;5;167"),
+    approval_button_active_style=Escape.SGR.format("48;5;252")
+    + Escape.SGR.format("38;5;234")
+    + Escape.SGR.format("1"),
+    approval_button_inactive_style=Escape.SGR.format("48;5;238") + Escape.SGR.format("38;5;250"),
+    tooltip_style=Escape.SGR.format("48;5;23") + Escape.SGR.format("38;5;255"),
+    selected_completion_style=Escape.SGR.format("1;38;5;255"),
+    permission_auto_style=Escape.SGR.format("38;5;252"),
+    user_card_marker_style=Escape.SGR.format("38;5;255"),
+    user_card_accent_style=Escape.SGR.format("38;5;250"),
+    inline_code_open=Escape.SGR.format("38;5;255"),
+    inline_code_close=Escape.SGR.format("39"),
+    task_completed_open=Escape.SGR.format("38;5;252"),
+    tool_stdout_style=Escape.SGR.format("38;5;245"),
+    tool_stderr_style=Escape.SGR.format("38;5;252"),
+    link_style=Escape.SGR.format("38;5;117"),
     syntax=SyntaxPalette(
-        keyword_style="\x1b[38;5;141m",
-        string_style="\x1b[38;5;114m",
-        number_style="\x1b[38;5;215m",
-        comment_style="\x1b[38;5;243m",
-        function_style="\x1b[38;5;117m",
-        variable_style="\x1b[38;5;252m",
-        operator_style="\x1b[38;5;245m",
+        keyword_style=Escape.SGR.format("38;5;141"),
+        string_style=Escape.SGR.format("38;5;114"),
+        number_style=Escape.SGR.format("38;5;215"),
+        comment_style=Escape.SGR.format("38;5;243"),
+        function_style=Escape.SGR.format("38;5;117"),
+        variable_style=Escape.SGR.format("38;5;252"),
+        operator_style=Escape.SGR.format("38;5;245"),
     ),
     swarm=SwarmPalette(
         accent=_c(117),
@@ -170,51 +174,53 @@ VX_DARK = Theme(
         tool=_c(244),
         people=_people(111, 179, 80, 174, 141, 108, 169, 186),
     ),
-    diff_added_bg_style="\x1b[48;2;22;52;32m",
-    diff_removed_bg_style="\x1b[48;2;58;24;28m",
-    diff_gutter_style="\x1b[38;5;245m",
+    diff_added_bg_style=Escape.SGR.format("48;2;22;52;32"),
+    diff_removed_bg_style=Escape.SGR.format("48;2;58;24;28"),
+    diff_gutter_style=Escape.SGR.format("38;5;245"),
 )
 
 VX_LIGHT = Theme(
     name="vx-light",
     light=True,
-    divider_style="\x1b[38;5;250m",
-    hint_style="\x1b[38;5;235m",
-    statusline_style="\x1b[38;5;241m",
-    tag_style="\x1b[1;38;5;235m",
-    subtitle_style="\x1b[1;38;5;235m",
-    system_notice_label_style="\x1b[1;38;5;238m",
-    system_notice_text_style="\x1b[38;5;241m",
-    dim_style="\x1b[38;5;247m",
-    warning_style="\x1b[38;5;238m",
-    green_style="\x1b[38;5;238m",
-    red_style="\x1b[38;5;238m",
-    diff_added_style="\x1b[38;5;22m",
-    diff_removed_style="\x1b[38;5;1m",
-    diff_ctx_style="\x1b[38;5;243m",
-    diff_added_marker_style="\x1b[38;5;22m",
-    diff_removed_marker_style="\x1b[38;5;1m",
-    approval_button_active_style="\x1b[48;5;236m\x1b[38;5;255m\x1b[1m",
-    approval_button_inactive_style="\x1b[48;5;251m\x1b[38;5;237m",
-    tooltip_style="\x1b[48;5;194m\x1b[38;5;235m",
-    selected_completion_style="\x1b[1;38;5;235m",
-    permission_auto_style="\x1b[38;5;238m",
-    user_card_marker_style="\x1b[38;5;235m",
-    user_card_accent_style="\x1b[38;5;238m",
-    inline_code_open="\x1b[38;5;235m",
-    inline_code_close="\x1b[39m",
-    task_completed_open="\x1b[38;5;238m",
-    tool_stdout_style="\x1b[38;5;245m",
-    tool_stderr_style="\x1b[38;5;252m",
-    link_style="\x1b[38;5;25m",
+    divider_style=Escape.SGR.format("38;5;250"),
+    hint_style=Escape.SGR.format("38;5;235"),
+    statusline_style=Escape.SGR.format("38;5;241"),
+    tag_style=Escape.SGR.format("1;38;5;235"),
+    subtitle_style=Escape.SGR.format("1;38;5;235"),
+    system_notice_label_style=Escape.SGR.format("1;38;5;238"),
+    system_notice_text_style=Escape.SGR.format("38;5;241"),
+    dim_style=Escape.SGR.format("38;5;247"),
+    warning_style=Escape.SGR.format("38;5;238"),
+    green_style=Escape.SGR.format("38;5;238"),
+    red_style=Escape.SGR.format("38;5;238"),
+    diff_added_style=Escape.SGR.format("38;5;22"),
+    diff_removed_style=Escape.SGR.format("38;5;1"),
+    diff_ctx_style=Escape.SGR.format("38;5;243"),
+    diff_added_marker_style=Escape.SGR.format("38;5;22"),
+    diff_removed_marker_style=Escape.SGR.format("38;5;1"),
+    approval_button_active_style=Escape.SGR.format("48;5;236")
+    + Escape.SGR.format("38;5;255")
+    + Escape.SGR.format("1"),
+    approval_button_inactive_style=Escape.SGR.format("48;5;251") + Escape.SGR.format("38;5;237"),
+    tooltip_style=Escape.SGR.format("48;5;194") + Escape.SGR.format("38;5;235"),
+    selected_completion_style=Escape.SGR.format("1;38;5;235"),
+    permission_auto_style=Escape.SGR.format("38;5;238"),
+    user_card_marker_style=Escape.SGR.format("38;5;235"),
+    user_card_accent_style=Escape.SGR.format("38;5;238"),
+    inline_code_open=Escape.SGR.format("38;5;235"),
+    inline_code_close=Escape.SGR.format("39"),
+    task_completed_open=Escape.SGR.format("38;5;238"),
+    tool_stdout_style=Escape.SGR.format("38;5;245"),
+    tool_stderr_style=Escape.SGR.format("38;5;252"),
+    link_style=Escape.SGR.format("38;5;25"),
     syntax=SyntaxPalette(
-        keyword_style="\x1b[38;5;91m",
-        string_style="\x1b[38;5;28m",
-        number_style="\x1b[38;5;130m",
-        comment_style="\x1b[38;5;243m",
-        function_style="\x1b[38;5;25m",
-        variable_style="\x1b[38;5;235m",
-        operator_style="\x1b[38;5;240m",
+        keyword_style=Escape.SGR.format("38;5;91"),
+        string_style=Escape.SGR.format("38;5;28"),
+        number_style=Escape.SGR.format("38;5;130"),
+        comment_style=Escape.SGR.format("38;5;243"),
+        function_style=Escape.SGR.format("38;5;25"),
+        variable_style=Escape.SGR.format("38;5;235"),
+        operator_style=Escape.SGR.format("38;5;240"),
     ),
     swarm=SwarmPalette(
         accent=_c(25),
@@ -235,9 +241,9 @@ VX_LIGHT = Theme(
         tool=_c(244),
         people=_people(25, 130, 30, 95, 55, 22, 90, 136),
     ),
-    diff_added_bg_style="\x1b[48;2;227;245;230m",
-    diff_removed_bg_style="\x1b[48;2;251;228;230m",
-    diff_gutter_style="\x1b[38;5;247m",
+    diff_added_bg_style=Escape.SGR.format("48;2;227;245;230"),
+    diff_removed_bg_style=Escape.SGR.format("48;2;251;228;230"),
+    diff_gutter_style=Escape.SGR.format("38;5;247"),
 )
 
 
@@ -245,13 +251,13 @@ def _fg(hex_color: str, *, bold: bool = False) -> str:
     """A 24-bit foreground SGR sequence from ``#rrggbb``."""
     value = (hex_color or "").lstrip("#")
     if len(value) != 6:
-        return "\x1b[1m" if bold else ""
+        return Escape.SGR.format("1") if bold else ""
     try:
         r, g, b = (int(value[i : i + 2], 16) for i in (0, 2, 4))
     except ValueError:
-        return "\x1b[1m" if bold else ""
-    prefix = "\x1b[1;38;2" if bold else "\x1b[38;2"
-    return f"{prefix};{r};{g};{b}m"
+        return Escape.SGR.format("1") if bold else ""
+    code = f"1;38;2;{r};{g};{b}" if bold else f"38;2;{r};{g};{b}"
+    return Escape.SGR.format(code)
 
 
 def _bg(hex_color: str) -> str:
@@ -262,7 +268,7 @@ def _bg(hex_color: str) -> str:
         r, g, b = (int(value[i : i + 2], 16) for i in (0, 2, 4))
     except ValueError:
         return ""
-    return f"\x1b[48;2;{r};{g};{b}m"
+    return Escape.BG_TRUE.format(r, g, b)
 
 
 def _luminance(hex_color: str) -> float:
@@ -355,7 +361,7 @@ def make_theme(theme_id: str, colors: dict[str, Any]) -> Theme | None:
         diff_ctx_style=_fg(muted),
         diff_added_marker_style=_fg(role("diff_added", "#00c853")),
         diff_removed_marker_style=_fg(role("diff_removed", "#ff1744")),
-        approval_button_active_style=_bg(fg) + _fg(role("bg", "#000000")) + "\x1b[1m",
+        approval_button_active_style=_bg(fg) + _fg(role("bg", "#000000")) + Escape.SGR.format("1"),
         approval_button_inactive_style=_bg(border) + _fg(fg),
         tooltip_style=_filled(accent),
         selected_completion_style=_fg(role("selected", accent), bold=True),
@@ -363,7 +369,7 @@ def make_theme(theme_id: str, colors: dict[str, Any]) -> Theme | None:
         user_card_marker_style=_fg(accent),
         user_card_accent_style=_fg(title),
         inline_code_open=_fg(role("markdown_code", accent)),
-        inline_code_close="\x1b[39m",
+        inline_code_close=Escape.SGR.format("39"),
         task_completed_open=_fg(success),
         tool_stdout_style=_fg(muted),
         tool_stderr_style=_fg(error),
@@ -442,21 +448,37 @@ def current() -> Theme:
 def style(role: str, *, bold: bool = False) -> str:
     """The SGR for ``role``, optionally bold: ``theme.style("dim_style", bold=True)``.
 
-    Consumers used to prefix ``\x1b[1m`` to a slot by hand, which then showed
+    Consumers used to prefix bold SGR to a slot by hand, which then showed
     up as bold text on a no-colour terminal. An emptied slot stays empty here,
     and a slot that already carries bold is not bolded twice.
     """
     value = getattr(current(), role, "")
     if bold and value and not _carries_bold(value):
-        return "\x1b[1m" + value
+        return Escape.SGR.format("1") + value
     return value
 
 
 def _carries_bold(value: str) -> bool:
     """Whether any SGR sequence in ``value`` already turns bold on."""
-    for seq in value.split("\x1b[")[1:]:
-        if seq.endswith("m") and "1" in seq[:-1].split(";"):
-            return True
+    for seq in value.split(Escape.CSI)[1:]:
+        if not seq.endswith("m"):
+            continue
+        params = seq[:-1].split(";")
+        index = 0
+        while index < len(params):
+            param = params[index]
+            # 38/48/58 introduce an extended colour; their arguments (5;n or
+            # 2;r;g;b) include bare 1s that are colours, not the bold flag.
+            if param in ("38", "48", "58") and index + 1 < len(params):
+                if params[index + 1] == "5":
+                    index += 3
+                    continue
+                if params[index + 1] == "2":
+                    index += 5
+                    continue
+            if param == "1":
+                return True
+            index += 1
     return False
 
 
@@ -543,12 +565,164 @@ def _plain(theme: Theme) -> Theme:
     )
 
 
+_ANSI16_RGB = (
+    (0, 0, 0),
+    (128, 0, 0),
+    (0, 128, 0),
+    (128, 128, 0),
+    (0, 0, 128),
+    (128, 0, 128),
+    (0, 128, 128),
+    (192, 192, 192),
+    (128, 128, 128),
+    (255, 0, 0),
+    (0, 255, 0),
+    (255, 255, 0),
+    (0, 0, 255),
+    (255, 0, 255),
+    (0, 255, 255),
+    (255, 255, 255),
+)
+_XTERM_LEVELS = (0, 95, 135, 175, 215, 255)
+_SGR_RE = re.compile(rf"{Escape.ESC}\[([0-9;]*)m")
+
+
+_DEPTH_TERMS = ("kitty", "wezterm", "ghostty", "alacritty", "foot", "contour", "rio", "vte")
+_DEPTH_PROGRAMS = ("iterm", "wezterm", "ghostty", "vscode", "apple_terminal", "hyper", "rio")
+
+
+def _env_colour_depth() -> int:
+    """Colour depth from the environment, for the first import before ansi is ready."""
+    term = os.environ.get("TERM", "").strip().lower()
+    colorterm = os.environ.get("COLORTERM", "").strip().lower()
+    program = os.environ.get("TERM_PROGRAM", "").strip().lower()
+    if colorterm in ("truecolor", "24bit") or "direct" in term:
+        return 1 << 24
+    if (
+        "256" in term
+        or "256" in colorterm
+        or any(marker in term for marker in _DEPTH_TERMS)
+        or any(marker in program for marker in _DEPTH_PROGRAMS)
+    ):
+        return 256
+    return 16
+
+
+def _colour_depth() -> int:
+    """The terminal colour depth advertised by the environment (16/256/24-bit)."""
+    from ctx.term import ansi
+
+    colors = getattr(ansi, "colors", None)
+    # During the first import ansi may still be waiting on theme; use the same
+    # environment rules directly then, and its detection thereafter.
+    return colors() if callable(colors) else _env_colour_depth()
+
+
+def _index_rgb(index: int) -> tuple[int, int, int]:
+    if index < 16:
+        return _ANSI16_RGB[index]
+    if index < 232:
+        n = index - 16
+        return (_XTERM_LEVELS[n // 36], _XTERM_LEVELS[(n // 6) % 6], _XTERM_LEVELS[n % 6])
+    grey = 8 + 10 * (index - 232)
+    return grey, grey, grey
+
+
+def _ansi16_sgr(rgb: tuple[int, int, int], *, background: bool = False) -> int:
+    index = min(
+        range(16),
+        key=lambda i: sum((a - b) ** 2 for a, b in zip(_ANSI16_RGB[i], rgb, strict=True)),
+    )
+    base = 40 if background else 30
+    return base + index if index < 8 else base + 60 + index - 8
+
+
+def _downgrade_style(value: str, depth: int) -> str:
+    """Rewrite extended SGR colours in ``value`` for a ``depth``-colour terminal."""
+    if not value or f"{Escape.ESC}[" not in value or depth >= 256:
+        return value
+
+    def convert(match: re.Match[str]) -> str:
+        body = match.group(1)
+        if not body:
+            return match.group(0)
+        tokens = body.split(";")
+        out: list[str] = []
+        i = 0
+        while i < len(tokens):
+            token = tokens[i]
+            if token in ("38", "48") and i + 1 < len(tokens):
+                background = token == "48"
+                mode = tokens[i + 1]
+                if mode == "5" and i + 2 < len(tokens) and tokens[i + 2].isdigit():
+                    rgb = _index_rgb(int(tokens[i + 2]))
+                    out.append(str(_ansi16_sgr(rgb, background=background)))
+                    i += 3
+                    continue
+                if (
+                    mode == "2"
+                    and i + 4 < len(tokens)
+                    and all(part.isdigit() for part in tokens[i + 2 : i + 5])
+                ):
+                    rgb = (int(tokens[i + 2]), int(tokens[i + 3]), int(tokens[i + 4]))
+                    out.append(str(_ansi16_sgr(rgb, background=background)))
+                    i += 5
+                    continue
+            out.append(token)
+            i += 1
+        return Escape.SGR.format(";".join(out))
+
+    return _SGR_RE.sub(convert, value)
+
+
+def _adapt_theme(theme: Theme, depth: int) -> Theme:
+    """``theme`` with every extended SGR colour fitted to ``depth``."""
+    if depth >= 256:
+        return theme
+
+    def fit(value: str) -> str:
+        return _downgrade_style(value, depth)
+
+    styles = {name: fit(getattr(theme, name)) for name in _STYLE_FIELDS}
+    syntax = replace(
+        theme.syntax, **{f.name: fit(getattr(theme.syntax, f.name)) for f in fields(theme.syntax)}
+    )
+    swarm = replace(
+        replace(
+            theme.swarm,
+            **{
+                f.name: fit(getattr(theme.swarm, f.name))
+                for f in fields(theme.swarm)
+                if f.name != "people"
+            },
+        ),
+        people=tuple(fit(person) for person in theme.swarm.people),
+    )
+    if (
+        all(getattr(theme, name) == value for name, value in styles.items())
+        and syntax == theme.syntax
+        and swarm == theme.swarm
+    ):
+        return theme
+    return replace(theme, **styles, syntax=syntax, swarm=swarm)
+
+
+def _fit_environment(theme: Theme) -> Theme:
+    if not color_enabled():
+        return _plain(theme)
+    return _adapt_theme(theme, _colour_depth())
+
+
 def apply_theme(theme: Theme | None = None) -> Theme:
     global _active
-    _active = theme or resolve_theme()
-    if not color_enabled():
-        _active = _plain(_active)
+    _active = _fit_environment(theme or resolve_theme())
     # Every block's rows carry the styles of the theme they were built with, so
     # switching palettes has to invalidate all of them, not just repaint.
     cache.bump_generation()
     return _active
+
+
+# A host that never calls apply_theme() still gets the environment's colour
+# policy -- plain under NO_COLOR/TERM=dumb, and the terminal's colour depth --
+# for the default palette it paints from.
+_active = _fit_environment(_active)

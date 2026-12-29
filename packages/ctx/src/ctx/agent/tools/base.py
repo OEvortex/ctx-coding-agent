@@ -1,5 +1,6 @@
 import asyncio
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel
@@ -97,3 +98,26 @@ class BaseTool[T: BaseModel](ABC):
     def format_preview(self, params: T) -> str | None:
         """Extended preview shown only during approval prompts. Returns None by default."""
         return None
+
+
+async def run_with_cancellation(
+    awaitable: Awaitable[Any], cancel_event: asyncio.Event | None
+) -> tuple[bool, Any]:
+    """Await ``awaitable`` until it completes or ``cancel_event`` is set.
+
+    Returns ``(completed, result)``; ``completed`` is False when the call was
+    cancelled, after cancelling the in-flight task.
+    """
+    if cancel_event is None:
+        return True, await awaitable
+    task = asyncio.ensure_future(awaitable)
+    cancel_task = asyncio.ensure_future(cancel_event.wait())
+    try:
+        done, _ = await asyncio.wait({task, cancel_task}, return_when=asyncio.FIRST_COMPLETED)
+        if task in done:
+            return True, task.result()
+        task.cancel()
+        return False, None
+    finally:
+        if not cancel_task.done():
+            cancel_task.cancel()

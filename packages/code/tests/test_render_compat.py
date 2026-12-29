@@ -8,6 +8,7 @@ import pytest
 from ctx.code.app import VxApp, _fit_size
 from ctx.term import ansi, theme
 from ctx.term.terminal import Terminal
+from ctx.term.utility import Escape
 
 
 def _clean_env(monkeypatch):
@@ -56,10 +57,10 @@ class TestColorFallback:
         monkeypatch.setenv("NO_COLOR", "")
         theme.apply_theme(theme.VX_DARK)
         try:
-            out = ansi.markup_to_ansi("[dim]quiet[/dim] text")
+            out = ansi.markup("[dim]quiet[/dim] text")
             assert "[dim]" not in out
             assert "quiet" in out
-            assert "\x1b[" in out  # colors on: dim still emits SGR
+            assert Escape.CSI in out  # colors on: dim still emits SGR
         finally:
             theme.apply_theme(theme.VX_DARK)
 
@@ -267,25 +268,29 @@ class TestWidthProbe:
                 term.stdin.close()
 
     def test_a_double_width_terminal_measures_two(self):
-        (width, leftover), written = self._probe([b"\x1b[1;1R", b"\x1b[1;3R"])
+        (width, leftover), written = self._probe(
+            [f"{Escape.CSI}1;1R".encode(), f"{Escape.CSI}1;3R".encode()]
+        )
         assert width == 2
         assert leftover == b""
         # One glyph printed and taken back off the screen, and the cursor
         # position asked for twice: before the glyph and after it.
         assert written.count("\u2502") == 1
-        assert written.count("\x1b[6n") == 2
-        assert written.startswith("\r\x1b[6n")
+        assert written.count(Escape.CPR_QUERY) == 2
+        assert written.startswith(f"\r{Escape.CPR_QUERY}")
 
     def test_a_narrow_terminal_measures_one(self):
         (width, _leftover, _written) = (
-            self._probe([b"\x1b[1;1R", b"\x1b[1;2R"])[0][0],
+            self._probe([f"{Escape.CSI}1;1R".encode(), f"{Escape.CSI}1;2R".encode()])[0][0],
             None,
             None,
         )
         assert width == 1
 
     def test_keys_pressed_during_the_probe_are_returned(self):
-        (width, leftover), _written = self._probe([b"x\x1b[1;1R", b"\x1b[1;3Rz"])
+        (width, leftover), _written = self._probe(
+            [f"x{Escape.CSI}1;1R".encode(), f"{Escape.CSI}1;3Rz".encode()]
+        )
         assert width == 2
         assert leftover == b"xz"  # not swallowed: they belong to the key decoder
 

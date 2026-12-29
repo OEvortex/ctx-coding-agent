@@ -81,6 +81,23 @@ def _link(label: object, url: str, cls: str | None = None) -> str:
     return _Raw(f'<a href="{_escape(url, quote=True)}"{attrs}>{_esc(label)}</a>')
 
 
+def _list_markup(tag: str, items: object, cls: str | None = None) -> str:
+    def item_markup(item: object) -> str:
+        if isinstance(item, dict):
+            text = _esc(item.get("text", ""))
+            children = item.get("children") or item.get("items") or []
+            nested = _list_markup(tag, children) if children else ""
+            return _tag("li", raw(text + nested), cls=item.get("cls"))
+        if isinstance(item, (list, tuple)):
+            return _tag("li", raw(_esc(str(item[0])) + _list_markup(tag, item[1:])))
+        return _tag("li", item)
+
+    attrs = f' class="{_escape(cls, quote=True)}"' if cls else ""
+    items = items if isinstance(items, (list, tuple)) else [items]
+    body = "".join(item_markup(item) for item in items)
+    return f"<{tag}{attrs}>{body}</{tag}>"
+
+
 b, i, u, s = _b, _i, _u, _s
 mark, small, code, span, link = _mark, _small, _code, _span, _link
 
@@ -236,20 +253,7 @@ class HTML:
         return self
 
     def _list(self, tag: str, items: object, cls: str | None = None) -> HTML:
-        def item_markup(item: object) -> str:
-            if isinstance(item, dict):
-                text = _esc(item.get("text", ""))
-                children = item.get("children") or item.get("items") or []
-                nested = self._list(tag, children).to_html() if children else ""
-                return _tag("li", raw(text + nested), cls=item.get("cls"))
-            if isinstance(item, (list, tuple)):
-                return _tag("li", raw(_esc(str(item[0])) + self._list(tag, item[1:]).to_html()))
-            return _tag("li", item)
-
-        attrs = f' class="{_escape(cls, quote=True)}"' if cls else ""
-        items = items if isinstance(items, (list, tuple)) else [items]
-        body = "".join(item_markup(item) for item in items)
-        self._parts.append(f"<{tag}{attrs}>{body}</{tag}>")
+        self._parts.append(_list_markup(tag, items, cls))
         return self
 
     def ul(self, items: object, cls: str | None = None) -> HTML:

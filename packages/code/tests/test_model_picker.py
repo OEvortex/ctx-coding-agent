@@ -9,6 +9,7 @@ from ctx.ai.models import ApiType, Model
 from ctx.code.app import VxApp, _graft_commands
 from ctx.code.commands import CommandsMixin
 from ctx.code.tui import blocks, footer
+from ctx.term.menu import Option
 
 
 @dataclass
@@ -72,8 +73,11 @@ def _model(**kwargs: Any) -> Model:
 
 
 def _menu(app: VxApp, model: Model) -> None:
-    item = footer.MenuItem(
-        "claude-x", "anthropic · thinking · 200k ctx", "anthropic · 200k", "anthropic::claude-x"
+    item = Option(
+        "claude-x",
+        "anthropic · thinking · 200k ctx",
+        value="anthropic::claude-x",
+        tag="anthropic · 200k",
     )
     app._menu = {
         "kind": "model",
@@ -139,7 +143,7 @@ def test_menu_choose_stashes_pending_effort():
 
 def test_other_menu_kinds_unaffected_by_arrow_keys():
     app = make_app()
-    item = footer.MenuItem("x", "", "", "x")
+    item = Option("x", value="x")
     app._menu = {
         "kind": "choice",
         "items": [item],
@@ -194,7 +198,7 @@ def test_pick_applies_the_pending_effort_after_the_switch(monkeypatch):
     )
     app._select_model = lambda model: calls.append("switch")  # type: ignore[method-assign]
     app._pending_model_effort = "high"
-    app._on_model_pick(footer.MenuItem("claude-x", "", "", "anthropic::claude-x"))
+    app._on_model_pick(Option("claude-x", value="anthropic::claude-x"))
     assert calls == ["switch", "high"]
 
 

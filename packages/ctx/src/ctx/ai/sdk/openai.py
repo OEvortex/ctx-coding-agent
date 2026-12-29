@@ -8,14 +8,21 @@ import logging
 import os
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Any
+from typing import Any, NoReturn
 
 import aiohttp
 
 from ctx.ai import grammar_support
 from ctx.ai.provider_hooks import ProviderRetryableError, before_provider_retry, prepare_request
 from ctx.ai.sdk._sse import SSEState, StreamTruncatedError, iter_sse_json
-from ctx.ai.sdk.base import BaseLLMSDK, GenerationConfig, GenerationResponse, Message, ToolCall
+from ctx.ai.sdk.base import (
+    BaseLLMSDK,
+    GenerationConfig,
+    GenerationResponse,
+    Message,
+    ToolCall,
+    _text_of,
+)
 from ctx.ai.thinking import OPENAI_COMPLETIONS, resolve_reasoning_params
 
 logger = logging.getLogger(__name__)
@@ -314,19 +321,6 @@ def _first_choice(completion: dict[str, Any]) -> dict[str, Any]:
     return choices[0]
 
 
-def _text_of(value: Any) -> str:
-    """Coerce a wire content field to text (some gateways send part lists)."""
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list):
-        return "".join(
-            part.get("text", "") if isinstance(part, dict) else str(part) for part in value
-        )
-    return str(value)
-
-
 def _normalize_usage(usage: Any) -> dict[str, Any]:
     """Flatten OpenAI chat/completions usage into the SDK's canonical token names.
 
@@ -575,7 +569,7 @@ async def _openai_stream_chunks(
                 from typing import cast as typing_cast
 
                 await typing_cast(Any, stream).close()
-            except BaseException:  # noqa: BLE001
+            except BaseException:
                 logger.debug("error closing stream", exc_info=True)
 
 
@@ -707,6 +701,14 @@ class OpenAISDK(BaseLLMSDK):
             )
         )
 
+    async def _raise_http_error(self, resp: aiohttp.ClientResponse) -> NoReturn:
+        text = await resp.text()
+        delay = await _provider_retry_delay(self, resp.status, resp.headers, text)
+        message = f"OpenAI API error {resp.status}: {text[:_ERROR_BODY_LIMIT]}"
+        if delay is not None:
+            raise ProviderRetryableError(message, delay)
+        raise RuntimeError(message)
+
     @asynccontextmanager
     async def _post_stream(
         self, url: str, body: dict[str, Any], headers: dict[str, str]
@@ -716,13 +718,7 @@ class OpenAISDK(BaseLLMSDK):
         # that would close it before the caller starts consuming the stream.
         async with self.client.post(url, json=body, headers=headers) as resp:
             if not 200 <= resp.status < 300:
-                text = await resp.text()
-                delay = await _provider_retry_delay(self, resp.status, resp.headers, text)
-                if delay is not None:
-                    raise ProviderRetryableError(
-                        f"OpenAI API error {resp.status}: {text[:_ERROR_BODY_LIMIT]}", delay
-                    )
-                raise RuntimeError(f"OpenAI API error {resp.status}: {text[:_ERROR_BODY_LIMIT]}")
+                await self._raise_http_error(resp)
             yield resp
 
     async def _stream_chunks(
@@ -789,16 +785,7 @@ class OpenAISDK(BaseLLMSDK):
             async def _do_generate(current: dict[str, Any] = current) -> dict[str, Any]:
                 async with self.client.post(url, json=current, headers=headers) as resp:
                     if not 200 <= resp.status < 300:
-                        text = await resp.text()
-                        delay = await _provider_retry_delay(self, resp.status, resp.headers, text)
-                        if delay is not None:
-                            raise ProviderRetryableError(
-                                f"OpenAI API error {resp.status}: {text[:_ERROR_BODY_LIMIT]}",
-                                delay,
-                            )
-                        raise RuntimeError(
-                            f"OpenAI API error {resp.status}: {text[:_ERROR_BODY_LIMIT]}"
-                        )
+                        await self._raise_http_error(resp)
                     data = await resp.json(content_type=None)
                 if not isinstance(data, dict):
                     raise RuntimeError("OpenAI API returned a non-object JSON response")
@@ -813,20 +800,28 @@ class OpenAISDK(BaseLLMSDK):
                 body = downgraded
         raise RuntimeError("OpenAI API request could not be built for this provider")
 
+    async def _prepare_request(
+        self,
+        messages: list[Message],
+        config: GenerationConfig,
+        tools: list[dict] | None,
+        stream: bool,
+    ) -> tuple[str, dict[str, Any], dict[str, str]]:
+        body = self._build_kwargs(messages, config, tools)
+        body["stream"] = stream
+        if stream:
+            body["stream_options"] = {"include_usage": True}
+        dropped: set[str] = set()
+        extra_headers, body = await prepare_request(
+            provider=self._provider_slug or "openai", payload=body, drop=dropped
+        )
+        return self._chat_completions_url(), body, self._request_headers(extra_headers, dropped)
+
     async def generate(
         self, messages: list[Message], config: GenerationConfig, stream: bool = False
     ) -> GenerationResponse | AsyncGenerator:
         try:
-            body = self._build_kwargs(messages, config)
-            body["stream"] = stream
-            if stream:
-                body["stream_options"] = {"include_usage": True}
-            dropped: set[str] = set()
-            extra_headers, body = await prepare_request(
-                provider=self._provider_slug or "openai", payload=body, drop=dropped
-            )
-            headers = self._request_headers(extra_headers, dropped)
-            url = self._chat_completions_url()
+            url, body, headers = await self._prepare_request(messages, config, None, stream)
             if stream:
                 return self._stream_chunks(url, body, headers)
 
@@ -860,16 +855,7 @@ class OpenAISDK(BaseLLMSDK):
         stream: bool = False,
     ) -> GenerationResponse | AsyncGenerator:
         try:
-            body = self._build_kwargs(messages, config, tools)
-            body["stream"] = stream
-            if stream:
-                body["stream_options"] = {"include_usage": True}
-            dropped: set[str] = set()
-            extra_headers, body = await prepare_request(
-                provider=self._provider_slug or "openai", payload=body, drop=dropped
-            )
-            headers = self._request_headers(extra_headers, dropped)
-            url = self._chat_completions_url()
+            url, body, headers = await self._prepare_request(messages, config, tools, stream)
             if stream:
                 return self._stream_chunks(url, body, headers)
 

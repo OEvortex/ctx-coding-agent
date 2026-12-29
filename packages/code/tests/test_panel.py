@@ -8,6 +8,7 @@ from ctx.code import prefs
 from ctx.code.app import VxApp
 from ctx.code.jobs import REGISTRY, Job
 from ctx.code.tui import blocks, panels
+from ctx.code.tui.sidebar import Todo
 from ctx.term import ansi
 from ctx.term.terminal import Terminal
 
@@ -161,24 +162,17 @@ def open_drawer(app: VxApp, job: Job) -> VxApp:
 def test_the_drawer_sits_over_the_transcript_and_leaves_the_panel_alone():
     app = make_app(100, 26)
     app.viewport.add(blocks.Assistant(text="hello"))
-    app._sidebar.todos = []
     REGISTRY.jobs["j1"] = make_job(*[f"l{i}" for i in range(20)])
     REGISTRY._next = 1
-    app._sidebar.jobs = [panels_job_row()]
+    app._sidebar.todos = [Todo("read", "active")]
     app._show_sidebar = True
     app._open_terminal("j1")
     app._draw(force=True)
     frame = plain(app._frame)
     assert any("j1 · npm run dev" in row for row in frame)
-    # the panel still draws its own list beside the drawer
-    assert sum("TERMINALS" in row for row in frame) == 1
+    # the panel still draws its own plan beside the drawer
+    assert sum("PLAN" in row for row in frame) == 1
     assert all(ansi.width(row) <= 100 for row in app._frame)
-
-
-def panels_job_row():
-    from ctx.code.tui.sidebar import JobRow
-
-    return JobRow("j1", "npm run dev", "running", "3s")
 
 
 def test_escape_closes_the_drawer_before_it_interrupts():

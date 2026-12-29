@@ -69,7 +69,7 @@ def _build_dynamic_providers() -> dict[str, DynamicProviderConfig]:
     request headers and the ``api_key_optional`` flag are passed through
     unchanged — they are how the catalog tells us "this provider does not
     require a key at all" (e.g. ollama). Custom providers registered via
-    :func:`ctx.llm.provider_catalog.register_custom_provider` are included
+    :func:`ctx.ai.provider_catalog.register_custom_provider` are included
     automatically because they live in the same catalog.
     """
     from ctx.ai.provider_catalog import list_providers, provider_api_type

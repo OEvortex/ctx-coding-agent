@@ -51,7 +51,9 @@ stacked on.
 def add_session_clock(next_row):
     def row(**kwargs):
         return f"{kwargs.get('right', '')} · {time.strftime('%H:%M')} · " + next_row(**kwargs)
+
     return row
+
 
 ctx.tui.wrap("footer.hint_row", add_session_clock)
 ```
@@ -117,6 +119,7 @@ covered — `Welcome`, `ToolGroup`, `RecapCard`, and the ones your own package a
 def stamp(block, width, rows):
     return [f"{time.strftime('%H:%M')} {row}" for row in rows]
 
+
 ctx.effect(ctx.tui.block_rows(stamp))
 ```
 
@@ -141,10 +144,11 @@ The argument is a fact sheet, never the frame itself:
 
 ```python
 ext.Frame(
-    cols=100, height=26,          # room, so a contributor can fold itself down
-    provider="freepi",            # the provider serving this turn
-    model="particle",             # the model in use
-    prompt="refactor the parser", # the last human turn, when asked for
+    cols=100,
+    height=26,  # room, so a contributor can fold itself down
+    provider="freepi",  # the provider serving this turn
+    model="particle",  # the model in use
+    prompt="refactor the parser",  # the last human turn, when asked for
 )
 ```
 
@@ -180,11 +184,19 @@ the gate for FreePi lives in the FreePi rows, not in the app.
 ```python
 from ctx.code.tui import ext, footer
 
+
 def test_clock_row():
     ext.reset()
     dispose = ext.wrap("footer.hint_row", add_session_clock)
-    assert footer.hint_row(cols=80, permission="", model="", effort="",
-                           context_used=0, context_total=None, workspace="/tmp")
+    assert footer.hint_row(
+        cols=80,
+        permission="",
+        model="",
+        effort="",
+        context_used=0,
+        context_total=None,
+        workspace="/tmp",
+    )
     dispose()
 ```
 

@@ -9,23 +9,19 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
+from collections.abc import Mapping
 from functools import lru_cache
 
 from ctx.term import theme as _theme
+from ctx.term.utility import ANSI_RE, ANY_ESCAPE_RE, OSC_RE, Escape
 
-RESET = "\x1b[0m"
-BOLD = "\x1b[1m"
-DIM_OFF = "\x1b[22m"
-ITALIC = "\x1b[3m"
-ITALIC_OFF = "\x1b[23m"
-UNDERLINE = "\x1b[4m"
-UNDERLINE_OFF = "\x1b[24m"
-
-_ANSI_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]")
-_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-#: Both kinds of sequence in one pass, for the paths that only want the text
-#: out: one alternation over a row costs about half what two subs cost.
-_ANY_ESCAPE_RE = re.compile(r"\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+RESET = Escape.RESET
+BOLD = Escape.BOLD
+DIM_OFF = Escape.DIM_OFF
+ITALIC = Escape.ITALIC
+ITALIC_OFF = Escape.ITALIC_OFF
+UNDERLINE = Escape.UNDERLINE
+UNDERLINE_OFF = Escape.UNDERLINE_OFF
 
 
 # -- palette accessors -------------------------------------------------------
@@ -37,7 +33,7 @@ def _t():
 
 def style(name: str) -> str:
     """The escape slot ``name`` of the active theme."""
-    return getattr(_t(), name)
+    return _theme.style(name)
 
 
 def dim() -> str:
@@ -78,59 +74,139 @@ def _xterm256(red: int, green: int, blue: int) -> int:
     return 16 + 36 * r + 6 * g + b if cube_error <= grey_error else 232 + grey
 
 
-def truecolor() -> bool:
+def truecolor(env: Mapping[str, str] | None = None) -> bool:
     """Whether the terminal takes 24-bit colour (``COLORTERM`` or a *direct* TERM)."""
-    environ = os.environ
+    environ = os.environ if env is None else env
     if environ.get("COLORTERM", "").strip().lower() in ("truecolor", "24bit"):
         return True
     return "direct" in environ.get("TERM", "").lower()
 
 
+#: TERM substrings of emulators whose terminfo advertises 256 colours even when
+#: the variable carries no ``256color`` suffix (kitty, WezTerm, ...).
+_MODERN_TERMS = ("kitty", "wezterm", "ghostty", "alacritty", "foot", "contour", "rio", "vte")
+#: The same for TERM_PROGRAM, which iTerm/VS Code set instead of a modern TERM.
+_MODERN_PROGRAMS = ("iterm", "wezterm", "ghostty", "vscode", "apple_terminal", "hyper", "rio")
+
+
+def colors(env: Mapping[str, str] | None = None) -> int:
+    """Colour depth the terminal advertises: 16, 256, or 24-bit (``1 << 24``).
+
+    ``COLORTERM``/``-direct`` TERM mean 24-bit; a ``256color`` TERM or one of
+    the modern emulators means the xterm-256 palette; everything else —
+    ``xterm``, ``vt100``, ``linux``, ``screen`` — only gets the basic 16.
+    """
+    environ = os.environ if env is None else env
+    if truecolor(environ):
+        return 1 << 24
+    term = environ.get("TERM", "").strip().lower()
+    colorterm = environ.get("COLORTERM", "").strip().lower()
+    program = environ.get("TERM_PROGRAM", "").strip().lower()
+    if (
+        "256" in term
+        or "256" in colorterm
+        or any(marker in term for marker in _MODERN_TERMS)
+        or any(marker in program for marker in _MODERN_PROGRAMS)
+    ):
+        return 256
+    return 16
+
+
+#: The basic 16-colour ANSI palette, in SGR index order.
+_ANSI16 = (
+    (0, 0, 0),
+    (128, 0, 0),
+    (0, 128, 0),
+    (128, 128, 0),
+    (0, 0, 128),
+    (128, 0, 128),
+    (0, 128, 128),
+    (192, 192, 192),
+    (128, 128, 128),
+    (255, 0, 0),
+    (0, 255, 0),
+    (255, 255, 0),
+    (0, 0, 255),
+    (255, 0, 255),
+    (0, 255, 255),
+    (255, 255, 255),
+)
+
+
+def _ansi16(red: int, green: int, blue: int) -> int:
+    """The nearest basic-16 palette index (0-7 normal, 8-15 bright)."""
+    return min(
+        range(16),
+        key=lambda i: sum(
+            (a - b) ** 2 for a, b in zip(_ANSI16[i], (red, green, blue), strict=True)
+        ),
+    )
+
+
+def _sgr16(index: int, *, background: bool = False) -> str:
+    base = 40 if background else 30
+    code = base + index if index < 8 else base + 60 + index - 8
+    return Escape.SGR.format(str(code))
+
+
 def fg(color: str, *, bold: bool = False) -> str:
     """A foreground SGR from ``#rrggbb`` (or ``rgb``), truecolor when available.
 
-    Falls back to the nearest xterm-256 index, which every terminal from the
-    last decade understands. An unparseable colour yields ``""`` (or a bare
-    bold) so a caller can concatenate the result unconditionally.
+    Falls back to the nearest xterm-256 index, or the nearest of the basic 16
+    colours when the terminal only advertises those (``TERM=xterm``/``vt100``/
+    ``linux``). Nothing is emitted under ``NO_COLOR``/``TERM=dumb`` (unless
+    ``FORCE_COLOR`` says otherwise, matching :func:`ctx.term.theme.color_enabled`).
+    An unparseable colour yields ``""`` (or a bare bold) so a caller can
+    concatenate the result unconditionally.
     """
     rgb = _rgb(color)
     if rgb is None:
         return BOLD if bold else ""
-    prefix = "\x1b[1;" if bold else "\x1b["
-    if truecolor():
-        return f"{prefix}38;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
-    return f"{prefix}38;5;{_xterm256(*rgb)}m"
+    if not _theme.color_enabled():
+        return BOLD if bold else ""
+    mode = "1;" if bold else ""
+    depth = colors()
+    if depth >= 1 << 24:
+        return Escape.SGR.format(f"{mode}38;2;{rgb[0]};{rgb[1]};{rgb[2]}")
+    if depth >= 256:
+        return Escape.SGR.format(f"{mode}38;5;{_xterm256(*rgb)}")
+    index = _ansi16(*rgb)
+    code = 30 + index if index < 8 else 90 + index - 8
+    return Escape.SGR.format(f"{mode}{code}")
 
 
 def bg(color: str) -> str:
     """A background SGR from ``#rrggbb`` (or ``rgb``), truecolor when available."""
     rgb = _rgb(color)
-    if rgb is None:
+    if rgb is None or not _theme.color_enabled():
         return ""
-    if truecolor():
-        return f"\x1b[48;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
-    return f"\x1b[48;5;{_xterm256(*rgb)}m"
+    depth = colors()
+    if depth >= 1 << 24:
+        return Escape.BG_TRUE.format(*rgb)
+    if depth >= 256:
+        return Escape.BG_256.format(_xterm256(*rgb))
+    return _sgr16(_ansi16(*rgb), background=True)
 
 
 # -- widths ------------------------------------------------------------------
 
 
 def strip_ansi(text: str) -> str:
-    if "\x1b" not in text:
+    if Escape.ESC not in text:
         return text
     return _strip_ansi_cached(text)
 
 
 @lru_cache(maxsize=2048)
 def _strip_ansi_cached(text: str) -> str:
-    return _ANY_ESCAPE_RE.sub("", text)
+    return ANY_ESCAPE_RE.sub("", text)
 
 
 def sanitize_text(text: str) -> str:
     """Make untrusted text safe to paint, keeping deliberate styling.
 
     A renderer fed model output or tool stdout must not hand the terminal a
-    raw ``ESC``: ``\\x1b[2J`` clears the screen, ``\\x1b]0;x\\x07`` retitles
+    raw ``ESC``: a clear-screen CSI clears the screen, an OSC title retitles
     it. The rule is:
 
     * an SGR sequence (``ESC [ … m``) is kept — it only styles text;
@@ -146,7 +222,7 @@ def sanitize_text(text: str) -> str:
     :func:`sanitize_line` instead when the result must be exactly one row.
     Text without a control character or ``ESC`` is returned unchanged.
     """
-    if "\x1b" not in text:
+    if Escape.ESC not in text:
         # No escapes to weigh: clean text is returned as it is, and a string
         # with a control character is scrubbed by one table-driven pass.
         return text if text.isprintable() else text.translate(_CONTROL_TABLE)
@@ -157,7 +233,7 @@ def sanitize_text(text: str) -> str:
         # Everything up to the next escape is copied at C speed: a styled row
         # is mostly text between a handful of sequences, and walking it one
         # character at a time was most of this function's cost.
-        end = text.find("\x1b", i)
+        end = text.find(Escape.ESC, i)
         if end < 0:
             end = n
         if end > i:
@@ -166,11 +242,11 @@ def sanitize_text(text: str) -> str:
         i = end
         if i >= n:
             break
-        if text.startswith("\x1b]", i):
+        if text.startswith(Escape.OSC, i):
             # Only ``ESC ]`` opens an OSC string; testing the second byte
             # first keeps the common SGR row off the slower of the two
             # regexes.
-            m = _OSC_RE.match(text, i)
+            m = OSC_RE.match(text, i)
             if m:
                 seq = m.group(0)
                 body = seq[2:-1] if seq.endswith("\x07") else seq[2:-2]
@@ -179,7 +255,7 @@ def sanitize_text(text: str) -> str:
                 i = m.end()
                 continue
         else:
-            m = _ANSI_RE.match(text, i)
+            m = ANSI_RE.match(text, i)
             if m:
                 seq = m.group(0)
                 if seq.endswith("m"):
@@ -220,6 +296,26 @@ TAB_CELLS = 8
 #: two cells, not three). Counted as one, each one shifts the rest of the
 #: row left.
 _ZERO_WIDTH = frozenset({0x200B, 0x200C, 0x200D, 0x2060, 0x20E3, 0xFEFF})
+#: Format characters (``Cf``) that terminals draw or advance over like a glyph
+#: and so are not zero-width: a soft hyphen, the Arabic/Syriac sign letters and
+#: Syriac abbreviation mark. Every other ``Cf`` -- directional marks, isolates,
+#: word joiner, tag characters, interlinear annotations -- takes no cell.
+_VISIBLE_FORMAT = frozenset(
+    {
+        0x00AD,
+        0x0600,
+        0x0601,
+        0x0602,
+        0x0603,
+        0x0604,
+        0x0605,
+        0x06DD,
+        0x070F,
+        0x0890,
+        0x0891,
+        0x08E2,
+    }
+)
 #: Variation selectors: 15 asks for text presentation, 16 for emoji (2 cells).
 _VS15 = 0xFE0E
 _VS16 = 0xFE0F
@@ -238,8 +334,9 @@ _ambiguous_override: bool | None = None
 
 def set_ambiguous(wide: bool | None) -> None:
     """Pin the ambiguous-width policy; ``None`` goes back to detecting it."""
-    global _ambiguous_override
+    global _ambiguous_override, _lane
     _ambiguous_override = wide
+    _lane = None
     char_width.cache_clear()
     # Every layer that measured a whole string caches its answer: leaving one
     # warm reported the old measurement for every row already drawn once.
@@ -247,6 +344,22 @@ def set_ambiguous(wide: bool | None) -> None:
     _clip_cached.cache_clear()
     _clip_ellipsis_cached.cache_clear()
     _pad_cached.cache_clear()
+    _wrap_cached.cache_clear()
+    _hard_wrap_cached.cache_clear()
+    _clear_dependent_caches()
+
+
+def _clear_dependent_caches() -> None:
+    """Drop cached rows in every term layer that measured cells with the old policy."""
+    import sys
+
+    for name, module in list(sys.modules.items()):
+        if name == __name__ or not (name == "ctx.term" or name.startswith("ctx.term.")):
+            continue
+        for value in list(vars(module).values()):
+            clear = getattr(value, "cache_clear", None)
+            if callable(clear):
+                clear()
 
 
 def ambiguous_pinned() -> bool:
@@ -273,6 +386,15 @@ def ambiguous() -> bool:
         value = os.environ.get(name, "")
         if not value:
             continue
+        # Python's C-locale coercion (and ``uv run``) writes ``LC_CTYPE=C.UTF-8``
+        # itself so a missing CJK locale does not crash startup; that is not a
+        # user choosing C, so let the remaining variables decide.
+        if (
+            name == "LC_CTYPE"
+            and value.strip().lower() in ("c.utf-8", "c.utf8")
+            and os.environ.get("LANG", "")
+        ):
+            continue
         return value.split(".")[0].split("_")[0].lower() in _CJK_LANGUAGES
     return False
 
@@ -295,8 +417,18 @@ def char_width(ch: str) -> int:
     if code in _ZERO_WIDTH or _VS15 <= code <= _VS16 or 0x1F3FB <= code <= 0x1F3FF:
         # Skin-tone modifiers ride on the previous glyph's cells.
         return 0
-    if unicodedata.combining(ch):
-        # Combining marks cluster onto the previous cell wherever they live.
+    if 0x1160 <= code <= 0x11FF or 0xD7B0 <= code <= 0xD7FF:
+        # Hangul medial/final jamo cluster onto the leading jamo, so a
+        # decomposed (NFD) syllable is one glyph wide, not three characters.
+        return 0
+    category = unicodedata.category(ch)
+    if category in ("Mn", "Me"):
+        # Non-spacing and enclosing marks cluster onto the previous cell
+        # wherever they live, including the many whose combining class is 0.
+        return 0
+    if category == "Cf" and code not in _VISIBLE_FORMAT:
+        # Directional marks, isolates, tag characters (subdivision flags) and
+        # the rest of the invisible format controls advance no cell.
         return 0
     east_asian = unicodedata.east_asian_width(ch)
     if east_asian in ("W", "F"):
@@ -322,7 +454,7 @@ def width(text: str) -> int:
         # (which is what makes it printable), so one cell per character. Its
         # answer cannot depend on the width policy either.
         return len(text)
-    plain = text if "\x1b" not in text else strip_ansi(text)
+    plain = text if Escape.ESC not in text else strip_ansi(text)
     if plain.isascii() and plain.isprintable() and "\t" not in plain:
         return len(plain)
     total = 0
@@ -349,6 +481,43 @@ def width(text: str) -> int:
         total += cells
         if cells:
             previous = cells
+    return total
+
+
+def width_upto(text: str, limit: int) -> int:
+    """``width(text)`` when it is at most *limit*, else ``limit + 1``.
+
+    A painter clipping an over-wide row only needs to know that it does not
+    fit: measuring the whole row first made a 50 000-cell styled row cost
+    20 ms per frame. Same accounting as :func:`width` (tabs, VS16, ZWJ),
+    stopping as soon as the row is known to overflow.
+    """
+    if text.isascii() and text.isprintable():
+        return len(text) if len(text) <= limit else limit + 1
+    plain = text if Escape.ESC not in text else strip_ansi(text)
+    if plain.isascii() and plain.isprintable() and "\t" not in plain:
+        return len(plain) if len(plain) <= limit else limit + 1
+    total = 0
+    previous = 1
+    joined = False
+    for ch in plain:
+        if ch == "\t":
+            total += TAB_CELLS - (total % TAB_CELLS)
+            previous, joined = 1, False
+        elif ch == "\ufe0f":
+            if previous == 1:
+                total += 1
+            previous, joined = 2, False
+        elif ch == "\u200d":
+            previous, joined = 1, True
+        else:
+            cells = 0 if joined else char_width(ch)
+            joined = False
+            total += cells
+            if cells:
+                previous = cells
+        if total > limit:
+            return limit + 1
     return total
 
 
@@ -386,11 +555,12 @@ def clip(text: str, limit: int) -> str:
 @lru_cache(maxsize=8192)
 def _clip_cached(text: str, limit: int) -> str:
     """``clip`` memoized: a streamed table or diff clips the same cells again."""
-    if "\x1b" not in text and "\t" not in text and text.isascii() and text.isprintable():
+    if Escape.ESC not in text and "\t" not in text and text.isascii() and text.isprintable():
         return text if len(text) <= limit else text[:limit]
-    if width(text) <= limit:
+    if width_upto(text, limit) <= limit:
         # A row that already fits -- the common case when painting -- costs one
-        # width scan instead of a per-unit walk.
+        # width scan instead of a per-unit walk, and an over-wide one stops
+        # scanning the moment it is known to overflow.
         return text
     out: list[str] = []
     used = 0
@@ -402,8 +572,8 @@ def _clip_cached(text: str, limit: int) -> str:
     n = len(text)
     while i < n:
         ch = text[i]
-        if ch == "\x1b":
-            m = _OSC_RE.match(text, i)
+        if ch == Escape.ESC:
+            m = OSC_RE.match(text, i)
             if m:
                 seq = m.group(0)
                 out.append(seq)
@@ -412,7 +582,7 @@ def _clip_cached(text: str, limit: int) -> str:
                     in_link = bool(body[3:])
                 i = m.end()
                 continue
-            m = _ANSI_RE.match(text, i)
+            m = ANSI_RE.match(text, i)
             if m:
                 seq = m.group(0)
                 out.append(seq)
@@ -441,13 +611,13 @@ def _clip_cached(text: str, limit: int) -> str:
         i += 1
     result = "".join(out)
     if in_link:
-        result += "\x1b]8;;\x1b\\"
+        result += Escape.HYPERLINK_CLOSE
     if styled:
         result += RESET
     return result
 
 
-def clip_ellipsis(text: str, limit: int) -> str:
+def ellipsis(text: str, limit: int) -> str:
     """vx's trailing ellipsis projection: ``abc…`` inside ``limit`` cells.
 
     The mark is measured, not assumed: ``…`` is East-Asian-Ambiguous and costs
@@ -462,7 +632,7 @@ def clip_ellipsis(text: str, limit: int) -> str:
 
 @lru_cache(maxsize=8192)
 def _clip_ellipsis_cached(text: str, limit: int) -> str:
-    if width(text) <= limit:
+    if width_upto(text, limit) <= limit:
         return text
     mark = "…"
     mark_cells = width(mark)
@@ -471,10 +641,10 @@ def _clip_ellipsis_cached(text: str, limit: int) -> str:
     return clip(text, limit - mark_cells) + mark
 
 
-def truncate_start(text: str, limit: int) -> str:
+def trim_start(text: str, limit: int) -> str:
     """The last ``limit`` cells of styled text, a leading ``…`` when it was cut.
 
-    The mirror of :func:`clip_ellipsis`: it keeps the *tail* so a file name or
+    The mirror of :func:`ellipsis`: it keeps the *tail* so a file name or
     a command's end stays visible instead of the path's root. The mark is
     measured, not assumed, and the cut lands on a glyph boundary -- a wide
     glyph is whole or absent, never halved. Styling (and a hyperlink) still
@@ -484,7 +654,7 @@ def truncate_start(text: str, limit: int) -> str:
     """
     if limit <= 0:
         return ""
-    if width(text) <= limit:
+    if width_upto(text, limit) <= limit:
         return text
     mark = "…"
     mark_cells = width(mark)
@@ -526,8 +696,8 @@ def _suffix_cells(text: str, cells: int) -> str:
     n = len(text)
     while i < n:
         ch = text[i]
-        if ch == "\x1b":
-            m = _OSC_RE.match(text, i)
+        if ch == Escape.ESC:
+            m = OSC_RE.match(text, i)
             if m:
                 seq = m.group(0)
                 tokens.append((seq, 0))
@@ -536,7 +706,7 @@ def _suffix_cells(text: str, cells: int) -> str:
                     link_open = seq if body[3:] else ""
                 i = m.end()
                 continue
-            m = _ANSI_RE.match(text, i)
+            m = ANSI_RE.match(text, i)
             if m:
                 seq = m.group(0)
                 tokens.append((seq, 0))
@@ -573,28 +743,36 @@ def _suffix_cells(text: str, cells: int) -> str:
             cut = index
             break
         drop += cw
+    while cut < len(tokens):
+        piece, cw = tokens[cut]
+        if cw or piece.startswith(Escape.ESC):
+            break
+        # The cut landed inside a cluster (a joiner, variation selector or
+        # combining mark whose base was dropped); start at the next glyph
+        # instead of hanging the mark off the ellipsis.
+        cut += 1
     # Replay the style and hyperlink still open where the tail starts.
     replay: list[str] = []
     link_at_cut = ""
     for piece, _cw in tokens[:cut]:
         if piece == RESET:
             replay.clear()
-        elif piece.startswith("\x1b]8;;"):
+        elif piece.startswith(Escape.HYPERLINK_PREFIX):
             body = piece[2:-1] if piece.endswith("\x07") else piece[2:-2]
             link_at_cut = piece if body[3:] else ""
-        elif piece.startswith("\x1b") and piece.endswith("m"):
+        elif piece.startswith(Escape.ESC) and piece.endswith("m"):
             replay.append(piece)
     head = (link_at_cut if link_at_cut else "") + "".join(replay)
     body = head + "".join(piece for piece, _cw in tokens[cut:])
     if link_open:
-        body += "\x1b]8;;\x1b\\"
+        body += Escape.HYPERLINK_CLOSE
     if active:
         body += RESET
     return body
 
 
-REVERSE = "\x1b[7m"
-REVERSE_OFF = "\x1b[27m"
+REVERSE = Escape.REVERSE
+REVERSE_OFF = Escape.REVERSE_OFF
 
 
 def mark_matches(text: str, spans: list[tuple[int, int]]) -> str:
@@ -627,8 +805,8 @@ def mark_matches(text: str, spans: list[tuple[int, int]]) -> str:
     for code in events.get(0, ()):
         out.append(code)
     while i < len(text):
-        if text[i] == "\x1b":
-            match = _ANSI_RE.match(text, i) or _OSC_RE.match(text, i)
+        if text[i] == Escape.ESC:
+            match = ANSI_RE.match(text, i) or OSC_RE.match(text, i)
             if match:
                 out.append(match.group(0))
                 i = match.end()
@@ -643,10 +821,10 @@ def mark_matches(text: str, spans: list[tuple[int, int]]) -> str:
 
 def osc8(url: str, text: str) -> str:
     """Wrap ``text`` in an OSC 8 hyperlink so terminals can open it directly."""
-    safe = "".join(ch for ch in str(url).strip() if ch.isprintable() and ch not in "\x1b\\")
+    safe = "".join(ch for ch in str(url).strip() if ch.isprintable() and ch not in Escape.ST)
     if not safe:
         return text
-    return f"\x1b]8;;{safe}\x1b\\{text}\x1b]8;;\x1b\\"
+    return f"{Escape.HYPERLINK_OPEN.format(safe)}{text}{Escape.HYPERLINK_CLOSE}"
 
 
 def link_at(text: str, col: int) -> str | None:
@@ -655,10 +833,11 @@ def link_at(text: str, col: int) -> str | None:
         return None
     uri: str | None = None
     cell = 0
+    previous, joined = 1, False
     i = 0
     while i < len(text):
-        if text[i] == "\x1b":
-            match = _OSC_RE.match(text, i)
+        if text[i] == Escape.ESC:
+            match = OSC_RE.match(text, i)
             if match:
                 raw = match.group(0)
                 body = raw[2:-1] if raw.endswith("\x07") else raw[2:-2]
@@ -666,14 +845,28 @@ def link_at(text: str, col: int) -> str | None:
                     uri = body[3:] or None
                 i = match.end()
                 continue
-            match = _ANSI_RE.match(text, i)
+            match = ANSI_RE.match(text, i)
             if match:
                 i = match.end()
                 continue
-        size = char_width(text[i])
-        if uri is not None and cell <= col < cell + size:
+        ch = text[i]
+        if ch == "\t":
+            size = TAB_CELLS - (cell % TAB_CELLS)
+            next_previous, next_joined = 1, False
+        elif ch == "\ufe0f":
+            size = 1 if previous == 1 else 0
+            next_previous, next_joined = 2, False
+        elif ch == "\u200d":
+            size = 0
+            next_previous, next_joined = 1, True
+        else:
+            size = 0 if joined else char_width(ch)
+            next_previous = size if size else previous
+            next_joined = False
+        if uri is not None and size and cell <= col < cell + size:
             return uri
         cell += size
+        previous, joined = next_previous, next_joined
         i += 1
     return None
 
@@ -715,7 +908,7 @@ def _pad_cached(text: str, target: int) -> str:
     return text + " " * missing
 
 
-def fit_widths(widths: list[int], available: int, *, minimum: int = 3) -> list[int] | None:
+def fit(widths: list[int], available: int, *, minimum: int = 3) -> list[int] | None:
     """Shrink *widths* into *available* cells by leveling the widest down.
 
     The widest column loses cells first (the first such column on a
@@ -858,11 +1051,13 @@ def _wrap_rich(
         cur_w = 0
         word: list[str] = []
         word_w = 0
+        word_style: list[str] = []
         active: list[str] = []
         i = 0
+        previous, joined = 1, False
     else:
-        _, i, cur, cur_w, word, word_w, active, laid = state
-        cur, word, active = list(cur), list(word), list(active)
+        _, i, cur, cur_w, word, word_w, word_style, active, laid, previous, joined = state
+        cur, word, active, word_style = list(cur), list(word), list(active), list(word_style)
         if rows is None:
             rows = []
         del rows[laid:]
@@ -879,11 +1074,23 @@ def _wrap_rich(
         # is enough -- the state is copied, and a word no row starts on would
         # only make the resume cheaper to do and costlier to record.
         if len(rows) != snap_rows:
-            snap = ("rich", at, tuple(cur), cur_w, tuple(word), word_w, tuple(active), len(rows))
+            snap = (
+                "rich",
+                at,
+                tuple(cur),
+                cur_w,
+                tuple(word),
+                word_w,
+                tuple(word_style),
+                tuple(active),
+                len(rows),
+                previous,
+                joined,
+            )
             snap_rows = len(rows)
         if cur_w and cur_w + 1 + word_w > limit:
             rows.append("".join(cur))
-            cur = list(active)
+            cur = list(word_style)
             cur_w = 0
         if cur_w + word_w > limit:
             # A single unbreakable word wider than the row, whether or not
@@ -891,22 +1098,41 @@ def _wrap_rich(
             # sequences, which have no width and must not be measured as
             # characters, and runs of plain text, which are split back into
             # cells here because this is where the row actually breaks.
+            word_previous, word_joined = 1, False
+            # The style in effect at each split comes from the escapes the
+            # word itself carries, not ``active``: by the time a paragraph's
+            # last word is flushed, a trailing reset has already cleared it.
+            row_style = list(word_style)
             for piece in word:
-                if piece.startswith("\x1b"):
+                if piece.startswith(Escape.ESC):
                     cur.append(piece)
+                    if piece == RESET:
+                        row_style.clear()
+                    elif piece.endswith("m"):
+                        row_style.append(piece)
                     continue
                 for unit in piece:
-                    cw = char_width(unit)
+                    if unit == "\ufe0f":
+                        cw = 1 if word_previous == 1 else 0
+                        next_previous, next_joined = 2, False
+                    elif unit == "\u200d":
+                        cw = 0
+                        next_previous, next_joined = 1, True
+                    else:
+                        cw = 0 if word_joined else char_width(unit)
+                        next_previous = cw if cw else word_previous
+                        next_joined = False
                     if cw and cur_w and cur_w + cw > limit:
                         # Break only a row that holds a cell. A glyph wider
                         # than the whole row has to ride it out, because
                         # breaking first would emit an empty row in front of
                         # it -- a blank line no caller can explain.
                         rows.append("".join(cur))
-                        cur = list(active)
+                        cur = list(row_style)
                         cur_w = 0
                     cur.append(unit)
                     cur_w += cw
+                    word_previous, word_joined = next_previous, next_joined
             word.clear()
             word_w = 0
             return
@@ -921,10 +1147,12 @@ def _wrap_rich(
     n = len(paragraph)
     while i < n:
         ch = paragraph[i]
-        if ch == "\x1b":
-            m = _ANSI_RE.match(paragraph, i) or _OSC_RE.match(paragraph, i)
+        if ch == Escape.ESC:
+            m = ANSI_RE.match(paragraph, i) or OSC_RE.match(paragraph, i)
             if m:
                 seq = m.group(0)
+                if not word:
+                    word_style = list(active)
                 word.append(seq)
                 if seq == RESET:
                     active.clear()
@@ -934,6 +1162,7 @@ def _wrap_rich(
                 continue
         if ch == " ":
             flush(i)
+            previous, joined = 1, False
             i += 1
             continue
         if " " < ch < "\x7f":
@@ -948,16 +1177,34 @@ def _wrap_rich(
                 end += 1
             if word_w == 0 and cur_w and cur_w + 1 > limit:
                 flush(i)
+            if not word:
+                word_style = list(active)
             word.append(paragraph[i:end])
             word_w += end - i
+            previous, joined = 1, False
             i = end
             continue
-        cw = TAB_CELLS - ((cur_w + word_w) % TAB_CELLS) if ch == "\t" else char_width(ch)
+        if ch == "\t":
+            cw = TAB_CELLS - ((cur_w + word_w) % TAB_CELLS)
+            next_previous, next_joined = 1, False
+        elif ch == "\ufe0f":
+            cw = 1 if previous == 1 else 0
+            next_previous, next_joined = 2, False
+        elif ch == "\u200d":
+            cw = 0
+            next_previous, next_joined = 1, True
+        else:
+            cw = 0 if joined else char_width(ch)
+            next_previous = cw if cw else previous
+            next_joined = False
         if cw and cur_w + word_w + cw > limit and word_w == 0 and cur_w:
             # No room left on this row for the first unit of a word.
             flush(i)
+        if not word:
+            word_style = list(active)
         word.append(ch)
         word_w += cw
+        previous, joined = next_previous, next_joined
         i += 1
     flush(n)
     rows.append("".join(cur))
@@ -988,10 +1235,10 @@ def _wrap_state(text: str, limit: int) -> tuple[tuple[str, ...], tuple | None]:
 
 def _ends_mid_escape(text: str) -> bool:
     """Whether *text* ends inside an escape sequence."""
-    at = text.rfind("\x1b")
+    at = text.rfind(Escape.ESC)
     if at < 0:
         return False
-    return _ANSI_RE.match(text, at) is None and _OSC_RE.match(text, at) is None
+    return ANSI_RE.match(text, at) is None and OSC_RE.match(text, at) is None
 
 
 def hard_wrap(text: str, limit: int) -> list[str]:
@@ -1020,8 +1267,8 @@ def hard_wrap(text: str, limit: int) -> list[str]:
     n = len(text)
     while i < n:
         ch = text[i]
-        if ch == "\x1b":
-            m = _ANSI_RE.match(text, i) or _OSC_RE.match(text, i)
+        if ch == Escape.ESC:
+            m = ANSI_RE.match(text, i) or OSC_RE.match(text, i)
             if m:
                 seq = m.group(0)
                 cur.append(seq)
@@ -1176,17 +1423,17 @@ def _sgr_for_tag(name: str) -> str | None:
     # the theme's muted slots so tool output keeps vx's look. An explicit hex
     # is the caller saying they want that colour, so it stays.
     if name == "term-code":
-        return _t().inline_code_open.strip("\x1b[m")
+        return _t().inline_code_open.strip(Escape.RESET_SHORT)
     if name in _ATTRS:
         return str(_ATTRS[name])
     if name in _COLORS:
-        return _t().dim_style.strip("\x1b[m")
+        return _t().dim_style.strip(Escape.RESET_SHORT)
     if name.startswith("#"):
-        return fg(name).strip("\x1b[m") or None
+        return fg(name).strip(Escape.RESET_SHORT) or None
     return None
 
 
-def markup_to_ansi(text: str) -> str:
+def markup(text: str) -> str:
     """Convert ctx rich markup (``[dim]x[/dim]``) into ANSI escapes."""
     if "[" not in text:
         return text
@@ -1232,12 +1479,12 @@ def markup_to_ansi(text: str) -> str:
             if not new:
                 out.append(RESET)
             elif set(old) <= set(new):
-                out.append(f"\x1b[{';'.join(new)}m")
+                out.append(Escape.SGR.format(";".join(new)))
             else:
                 # A tag closed while inner ones stayed open. The remaining
                 # codes cannot turn the dropped attribute off -- ``1m`` does
                 # not stop ``31m`` -- so reset first, then reapply them.
-                out.append(RESET + f"\x1b[{';'.join(new)}m")
+                out.append(RESET + Escape.SGR.format(";".join(new)))
             current = ";".join(new)
         pos = m.end()
     if pos < len(text):

@@ -5,12 +5,73 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from .model import _Overrides
+from ctx.term.utility import Escape
+
+from .model import _NAMED_COLORS, _Overrides
 
 _COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
 _VAR_RE = re.compile(r"var\(\s*(--[\w-]+)\s*(?:,\s*([^)]*))?\)")
 _LEN_RE = re.compile(r"^(-?[\d.]+)(px|em|rem|%|ch)?$")
+_NUMBER_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
+
+
+def _strip_at_rules(css: str) -> str:
+    """Drop at-rule blocks (``@media``/``@keyframes``/``@import``) entirely."""
+    out: list[str] = []
+    i, n = 0, len(css)
+    quote = ""
+    while i < n:
+        ch = css[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(css[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "@":
+            j = i
+            while j < n and css[j] not in ";{":
+                j += 1
+            if j >= n:
+                break
+            if css[j] == ";":
+                i = j + 1
+                continue
+            depth = 1
+            j += 1
+            inner_quote = ""
+            while j < n and depth:
+                c = css[j]
+                if inner_quote:
+                    if c == "\\":
+                        j += 1
+                    elif c == inner_quote:
+                        inner_quote = ""
+                elif c in ("'", '"'):
+                    inner_quote = c
+                elif c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+                j += 1
+            i = j
+            out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 _BOX_PROPS = {
     "margin",
     "margin-top",
@@ -218,13 +279,29 @@ _ALIGN_CANON = {
 }
 
 
+def _color_token(value: str) -> str:
+    parts = value.split()
+    if len(parts) == 1:
+        return value
+    for part in parts:
+        if (
+            part.startswith(Escape.ESC)
+            or part.lower() in _NAMED_COLORS
+            or (part.startswith("#") and len(part) == 7)
+        ):
+            return part
+    return ""
+
+
 def _set_property(
     overrides: _Overrides, prop: str, value: str, variables: dict[str, str], cols: int = 80
 ) -> _Overrides:
     if prop in ("color", "foreground"):
         return replace(overrides, fg=value)
-    if prop in ("background-color", "background"):
+    if prop == "background-color":
         return replace(overrides, bg=value)
+    if prop == "background":
+        return replace(overrides, bg=_color_token(value))
     if prop == "font-weight":
         if value in ("normal", "lighter", "100", "200", "300", "400", "500"):
             return replace(overrides, bold=False)
@@ -293,14 +370,15 @@ def _set_property(
         shrink: float | None = None
         basis_v: int | None = None
         for token in value.split():
-            number = _float_or_none(token)
-            length = _length_px(token, cols)
-            if number is not None and length is None:
+            if _NUMBER_RE.match(token) and (grow is None or shrink is None):
+                number = float(token)
                 if grow is None:
                     grow = number
-                elif shrink is None:
+                else:
                     shrink = number
-            elif length is not None:
+                continue
+            length = _length_px(token, cols)
+            if length is not None:
                 basis_v = length
             elif token in ("auto", "content"):
                 basis_v = None
@@ -314,6 +392,21 @@ def _set_property(
         size = None if value in ("auto", "none", "content") else _length_px(value, cols)
         field = {"width": "width", "min-width": "min_width", "max-width": "max_width"}[prop]
         return replace(overrides, **{field: size})
+    if prop in ("height", "min-height", "max-height"):
+        size = (
+            None
+            if value in ("auto", "none", "content")
+            else _length_px(value, cols, vertical=True)
+        )
+        field = {"height": "height", "min-height": "min_height", "max-height": "max_height"}[prop]
+        return replace(overrides, **{field: size})
+    if prop in ("overflow", "overflow-x", "overflow-y"):
+        if value not in ("visible", "hidden", "clip", "scroll", "auto"):
+            return overrides
+        field = {"overflow": "overflow", "overflow-x": "overflow_x", "overflow-y": "overflow_y"}[
+            prop
+        ]
+        return replace(overrides, **{field: value})
     if prop == "gap":
         parts = [_length_px(part, cols) for part in value.split()]
         parts = [part for part in parts if part is not None]
@@ -364,10 +457,20 @@ def _set_property(
     if prop.startswith("border"):
         if prop == "border":
             parts = value.split()
+            if "none" in parts:
+                return replace(overrides, border=0)
             width = next(
                 (cells for p in parts if (cells := _length_px(p, cols)) is not None), None
             )
-            color = next((p for p in parts if not _length_px(p, cols)), "")
+            color = next(
+                (
+                    p
+                    for p in parts
+                    if _length_px(p, cols) is None
+                    and p not in ("solid", "dashed", "dotted", "double", "none")
+                ),
+                "",
+            )
             return replace(
                 overrides,
                 border=width if width is not None else 1,

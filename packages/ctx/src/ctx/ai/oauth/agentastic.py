@@ -20,15 +20,15 @@ import logging
 import os
 import platform
 import re
+import threading
 import time
-import urllib.error
-import urllib.request
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
+from ctx.ai.oauth._fetch import model, run_in_thread
 from ctx.core.paths import get_config_dir
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,11 @@ _SUPABASE_AUTH_BASE = "https://adaijvewrnllbvuilavg.supabase.co/auth/v1"
 _SIGNUP_PAGE = os.getenv("AGENTASTIC_SIGNUP_PAGE", "https://agentastic.com/signup")
 
 _REQUEST_TIMEOUT = 20.0
+# Wall-clock budget for one whole auth chain (discovery + every fallback base),
+# so a slow or blackholed proxy cannot stack one timeout per hop.
+_AUTH_CHAIN_DEADLINE = 12.0
+# After a failed anon-key discovery, do not pay the network cost again for a while.
+_ANON_DISCOVERY_COOLDOWN = 60.0
 _REFRESH_BUFFER_MS = 60_000
 _RETRY_GRACE_MS = 5 * 60_000
 _AUTH_FILENAME = "agentastic_auth.json"
@@ -55,6 +60,11 @@ _ANON_JWT_RE = re.compile(
 
 _anon_key_cache: str | None = None
 _installation_id: str | None = None
+# Serializes refresh/login so concurrent callers do not race the rotating
+# Supabase refresh token (the loser would get invalid_grant and wipe the store).
+_refresh_lock = threading.RLock()
+_anon_discovery_error: str | None = None
+_anon_discovery_retry_at: float = 0.0
 
 
 @dataclass
@@ -309,72 +319,133 @@ def _decode_jwt_payload(token: str) -> dict[str, Any] | None:
         return None
 
 
-def _http_request(
+class _Deadline:
+    """A single wall-clock budget shared by every HTTP attempt in one chain."""
+
+    def __init__(self, budget: float | None = None) -> None:
+        seconds = _AUTH_CHAIN_DEADLINE if budget is None else budget
+        self._end = time.monotonic() + seconds
+
+    def remaining(self) -> float:
+        return self._end - time.monotonic()
+
+    def expired(self) -> bool:
+        return self.remaining() <= 0
+
+    def timeout(self) -> float:
+        left = self.remaining()
+        if left <= 0:
+            raise TimeoutError("Agentastic auth deadline exceeded")
+        return min(_REQUEST_TIMEOUT, left)
+
+
+async def _http_request_async(
     url: str,
     *,
     method: str = "GET",
     payload: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
+    timeout: float | None = None,
 ) -> tuple[int, str]:
+    import aiohttp
+
     request_headers = {"User-Agent": agentastic_user_agent(), "Accept": "application/json"}
     if payload is not None:
         request_headers["Content-Type"] = "application/json"
     if headers:
         request_headers.update(headers)
-    data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers=request_headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=_REQUEST_TIMEOUT) as response:
-            return response.status, response.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", "replace")
-        return exc.code, body
+    total = _REQUEST_TIMEOUT if timeout is None else timeout
+    async with (
+        aiohttp.ClientSession() as session,
+        session.request(
+            method,
+            url,
+            data=json.dumps(payload).encode() if payload is not None else None,
+            headers=request_headers,
+            timeout=aiohttp.ClientTimeout(total=total),
+        ) as response,
+    ):
+        return response.status, await response.text()
 
 
-def discover_anon_key() -> str:
-    """Return the public Supabase anon key Agentastic ships in its web bundle."""
-    global _anon_key_cache
+def _known_anon_key() -> str | None:
+    """Anon key already on hand: env, memory, or a previously saved session."""
     if _anon_key_cache:
         return _anon_key_cache
     env_key = os.getenv("AGENTASTIC_ANON_KEY", "").strip()
     if env_key:
-        _anon_key_cache = env_key
         return env_key
-    try:
-        status, page = _http_request(_SIGNUP_PAGE)
-        if status >= 400:
-            raise RuntimeError(f"HTTP {status}")
-        for match in _ANON_JWT_RE.finditer(page):
+    for creds in (load_agentastic_credentials(), load_agentastic_guest_credentials()):
+        if creds is not None and creds.anon_key:
+            return creds.anon_key
+    return None
+
+
+def _anon_discovery_retrying() -> bool:
+    return _anon_discovery_error is not None and time.monotonic() < _anon_discovery_retry_at
+
+
+async def _scan_signup_bundle(deadline: _Deadline) -> str:
+    status, page = await _http_request_async(_SIGNUP_PAGE, timeout=deadline.timeout())
+    if status >= 400:
+        raise RuntimeError(f"HTTP {status}")
+    for match in _ANON_JWT_RE.finditer(page):
+        claims = _decode_jwt_payload(match.group(0))
+        if claims and claims.get("role") == "anon" and claims.get("iss") == "supabase":
+            return match.group(0)
+    scripts = sorted(set(re.findall(r"/_next/static/[^\"']+?\.js", page)))
+    for path in scripts:
+        if deadline.expired():
+            raise TimeoutError("Agentastic auth deadline exceeded while scanning signup scripts")
+        script_url = urljoin(_SIGNUP_PAGE, path)
+        try:
+            script_status, script = await _http_request_async(
+                script_url, timeout=deadline.timeout()
+            )
+        except Exception:
+            logger.debug("Agentastic signup script fetch failed: %s", script_url, exc_info=True)
+            continue
+        if script_status >= 400:
+            continue
+        for match in _ANON_JWT_RE.finditer(script):
             claims = _decode_jwt_payload(match.group(0))
             if claims and claims.get("role") == "anon" and claims.get("iss") == "supabase":
-                _anon_key_cache = match.group(0)
-                return _anon_key_cache
-        scripts = sorted(set(re.findall(r"/_next/static/[^\"']+?\.js", page)))
-        for path in scripts:
-            script_url = urljoin(_SIGNUP_PAGE, path)
-            try:
-                script_status, script = _http_request(script_url)
-            except Exception:  # noqa: BLE001
-                logger.debug(
-                    "Agentastic signup script fetch failed: %s", script_url, exc_info=True
-                )
-                continue
-            if script_status >= 400:
-                continue
-            for match in _ANON_JWT_RE.finditer(script):
-                claims = _decode_jwt_payload(match.group(0))
-                if claims and claims.get("role") == "anon" and claims.get("iss") == "supabase":
-                    _anon_key_cache = match.group(0)
-                    return _anon_key_cache
-    except Exception as exc:
-        raise RuntimeError(
-            f"Could not discover the Agentastic public Supabase anon key: {exc}. "
-            "Set AGENTASTIC_ANON_KEY to the public anon key to skip discovery."
-        ) from exc
+                return match.group(0)
     raise RuntimeError(
         "Agentastic public Supabase anon key was not found in the signup bundle. "
         "Set AGENTASTIC_ANON_KEY to the public anon key."
     )
+
+
+async def _discover_anon_key(deadline: _Deadline | None = None) -> str:
+    global _anon_key_cache, _anon_discovery_error, _anon_discovery_retry_at
+    known = _known_anon_key()
+    if known:
+        _anon_key_cache = known
+        return known
+    if _anon_discovery_retrying():
+        raise RuntimeError(
+            "Skipping Agentastic anon key discovery after a recent failure: "
+            f"{_anon_discovery_error}. Set AGENTASTIC_ANON_KEY to the public anon key."
+        )
+    budget = deadline or _Deadline()
+    try:
+        key = await _scan_signup_bundle(budget)
+    except Exception as exc:
+        _anon_discovery_error = str(exc)
+        _anon_discovery_retry_at = time.monotonic() + _ANON_DISCOVERY_COOLDOWN
+        raise RuntimeError(
+            f"Could not discover the Agentastic public Supabase anon key: {exc}. "
+            "Set AGENTASTIC_ANON_KEY to the public anon key to skip discovery."
+        ) from exc
+    _anon_key_cache = key
+    _anon_discovery_error = None
+    return key
+
+
+def discover_anon_key(*, deadline: _Deadline | None = None) -> str:
+    """Return the public Supabase anon key Agentastic ships in its web bundle."""
+    return run_in_thread(lambda: _discover_anon_key(deadline))
 
 
 def _apikey_headers(anon_key: str) -> dict[str, str]:
@@ -441,14 +512,25 @@ def get_installation_id() -> str:
     return _installation_id
 
 
-def _signup(anon_key: str) -> AgentasticCredentials:
+async def _signup(anon_key: str, *, deadline: _Deadline | None = None) -> AgentasticCredentials:
+    budget = deadline or _Deadline()
     payload = {"data": {}, "gotrue_meta_security": {}}
     last_error: Exception | None = None
     for base in _auth_bases():
+        if budget.expired():
+            last_error = TimeoutError("Agentastic auth deadline exceeded")
+            break
         try:
-            status, body = _http_request(
-                f"{base}/signup", method="POST", payload=payload, headers=_apikey_headers(anon_key)
+            status, body = await _http_request_async(
+                f"{base}/signup",
+                method="POST",
+                payload=payload,
+                headers=_apikey_headers(anon_key),
+                timeout=budget.timeout(),
             )
+        except TimeoutError as exc:
+            last_error = exc
+            break
         except Exception as exc:  # noqa: BLE001
             last_error = exc
             continue
@@ -464,13 +546,26 @@ def _signup(anon_key: str) -> AgentasticCredentials:
     raise RuntimeError(f"Agentastic guest signup failed: {last_error}")
 
 
-def _login_guest_sync() -> AgentasticCredentials:
-    anon_key = discover_anon_key()
-    creds = _signup(anon_key)
+async def _login_guest_async() -> AgentasticCredentials:
+    existing = load_agentastic_guest_credentials()
+    if existing is not None and existing.access and not _needs_refresh(existing):
+        return existing
+    deadline = _Deadline()
+    anon_key = (
+        existing.anon_key
+        if existing is not None and existing.anon_key
+        else await _discover_anon_key(deadline)
+    )
+    creds = await _signup(anon_key, deadline=deadline)
     creds.is_guest = True
     save_agentastic_credentials(creds)
     logger.info("Agentastic guest session created (free models)")
     return creds
+
+
+def _login_guest_sync() -> AgentasticCredentials:
+    with _refresh_lock:
+        return run_in_thread(_login_guest_async)
 
 
 def login(on_user_code: Any | None = None) -> AgentasticCredentials:
@@ -499,17 +594,43 @@ def login(on_user_code: Any | None = None) -> AgentasticCredentials:
 agentastic_login = login
 
 
+def _reload_credentials(creds: AgentasticCredentials) -> AgentasticCredentials:
+    """Re-read the store so a concurrent refresh's result is reused."""
+    saved = (
+        load_agentastic_guest_credentials() if creds.is_guest else load_agentastic_credentials()
+    )
+    if saved is None or not saved.access:
+        return creds
+    return saved
+
+
 def refresh_agentastic_token_sync(creds: AgentasticCredentials) -> AgentasticCredentials:
-    anon_key = creds.anon_key or discover_anon_key()
+    with _refresh_lock:
+        latest = _reload_credentials(creds)
+        if latest.access and not _needs_refresh(latest):
+            return latest
+        return run_in_thread(lambda: _refresh_remote_async(latest))
+
+
+async def _refresh_remote_async(creds: AgentasticCredentials) -> AgentasticCredentials:
+    deadline = _Deadline()
+    anon_key = creds.anon_key or await _discover_anon_key(deadline)
     last_error: Exception | None = None
     for base in _auth_bases():
+        if deadline.expired():
+            last_error = TimeoutError("Agentastic auth deadline exceeded")
+            break
         try:
-            status, body = _http_request(
+            status, body = await _http_request_async(
                 f"{base}/token?grant_type=refresh_token",
                 method="POST",
                 payload={"refresh_token": creds.refresh},
                 headers=_apikey_headers(anon_key),
+                timeout=deadline.timeout(),
             )
+        except TimeoutError as exc:
+            last_error = exc
+            break
         except Exception as exc:  # noqa: BLE001
             last_error = exc
             continue
@@ -548,31 +669,35 @@ def _env_token() -> str | None:
     return None
 
 
-def _get_valid_guest_token_sync() -> str | None:
+async def _get_valid_guest_token_async() -> str | None:
     guest = load_agentastic_guest_credentials()
     if guest is None:
         try:
-            return _login_guest_sync().access
-        except Exception:  # noqa: BLE001
+            return (await _login_guest_async()).access
+        except Exception:
             logger.debug("Agentastic guest login failed", exc_info=True)
             return None
     if not _needs_refresh(guest):
         return guest.access
     try:
-        return refresh_agentastic_token_sync(guest).access
+        return (await _refresh_remote_async(guest)).access
     except Exception as exc:  # noqa: BLE001
         logger.debug("Agentastic guest token refresh failed: %s", exc)
         now_ms = int(time.time() * 1000)
         if guest.access and guest.expires - now_ms > _RETRY_GRACE_MS:
             return guest.access
         try:
-            return _login_guest_sync().access
+            return (await _login_guest_async()).access
         except Exception:  # noqa: BLE001
             return guest.access or None
 
 
-def get_valid_agentastic_token_sync() -> str | None:
-    """Real signed-in token when logged in; anonymous guest token otherwise."""
+def _get_valid_guest_token_sync() -> str | None:
+    with _refresh_lock:
+        return run_in_thread(_get_valid_guest_token_async)
+
+
+async def _get_valid_agentastic_token_async() -> str | None:
     env_token = _env_token()
     if env_token:
         return env_token
@@ -581,14 +706,20 @@ def get_valid_agentastic_token_sync() -> str | None:
         if not _needs_refresh(real):
             return real.access
         try:
-            return refresh_agentastic_token_sync(real).access
+            return (await _refresh_remote_async(real)).access
         except Exception as exc:  # noqa: BLE001
             logger.debug("Agentastic account token refresh failed: %s", exc)
             now_ms = int(time.time() * 1000)
             if real.access and real.expires - now_ms > _RETRY_GRACE_MS:
                 return real.access
             logger.warning("Agentastic account token unavailable; using guest path: %s", exc)
-    return _get_valid_guest_token_sync()
+    return await _get_valid_guest_token_async()
+
+
+def get_valid_agentastic_token_sync() -> str | None:
+    """Real signed-in token when logged in; anonymous guest token otherwise."""
+    with _refresh_lock:
+        return run_in_thread(_get_valid_agentastic_token_async)
 
 
 async def get_valid_agentastic_credentials() -> AgentasticCredentials | None:
@@ -603,6 +734,21 @@ async def get_valid_agentastic_credentials() -> AgentasticCredentials | None:
 
 async def get_valid_agentastic_token() -> str | None:
     creds = await get_valid_agentastic_credentials()
+    return creds.access if creds else None
+
+
+async def prewarm_agentastic_credentials() -> str | None:
+    """Resolve the bearer token in a worker thread before the sync path needs it.
+
+    Provider construction resolves the token through ``get_dynamic_api_key``,
+    which is synchronous and would otherwise block the event loop for the whole
+    auth chain. Awaiting this first makes that later lookup a disk read.
+    """
+    try:
+        creds = await get_valid_agentastic_credentials()
+    except Exception:
+        logger.debug("Agentastic credential prewarm failed", exc_info=True)
+        return None
     return creds.access if creds else None
 
 
@@ -674,7 +820,9 @@ def normalize_agentastic_models(raw_models: list[dict[str, Any]]) -> list[dict[s
 
 __all__ = [
     "AGENTASTIC_API_BASE",
+    "MODEL_FETCH_SPEC",
     "AgentasticCredentials",
+    "agentastic_auth_headers",
     "agentastic_login",
     "build_turn_metadata",
     "clear_agentastic_credentials",
@@ -688,7 +836,26 @@ __all__ = [
     "load_agentastic_credentials",
     "login",
     "normalize_agentastic_models",
+    "prewarm_agentastic_credentials",
     "refresh_agentastic_token",
     "refresh_agentastic_token_sync",
     "save_agentastic_credentials",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Model fetch
+# ---------------------------------------------------------------------------
+
+
+def agentastic_auth_headers() -> dict[str, str]:
+    token = get_valid_agentastic_token_sync()
+    headers = {"User-Agent": agentastic_user_agent()}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+MODEL_FETCH_SPEC = model(
+    slug="agentastic", auth=agentastic_auth_headers, normalizer=normalize_agentastic_models
+)

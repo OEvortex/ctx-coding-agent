@@ -131,8 +131,13 @@ CASES: dict[str, tuple[list[str], list[str]]] = {
             '{"code":"1+1"}',
             '{"code":"print(1)","timeout_s":30,"reset":true,"commentary":"x"}',
             '{"code":"x","timeout_s":2.5}',
+            '{"code":"1","cell":"load_rows","structured":true,"packages":["pyyaml>=6"]}',
+            '{"code":"1","reset":["rows","hits"]}',
+            '{"run_cell":"load_rows"}',
+            '{"run_cell":"load_rows","code":"2"}',
+            '{"delete_cell":"load_rows"}',
         ],
-        ['{"code":"x","reset":"true"}', '{"commentary":"x"}', "{}"],
+        ['{"code":"x","reset":"true"}', '{"commentary":"x"}', "{}", '{"packages":"pyyaml"}'],
     ),
     "swarm": (
         [

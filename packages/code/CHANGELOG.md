@@ -4,400 +4,81 @@ All notable changes to vx are documented in this file. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.0.4] - 2026-12-29
 
 ### Added
-- **A `run_python` call is now a live job you can watch and stop** — each run is
-  published into the job registry as a `RunTrace` (`ctx.code.live`), so it gets a
-  row in the sidebar, a line in the shell page and a drawer fed as it happens: the
-  program, the output it prints, every tool call it makes and the exact text the
-  model reads back. The shell page composes this trace (`ctx.code.tui.shell.trace`)
-  instead of printing a grey tail, and its roster row now reads like the sidebar's
-  Terminals list (`● python · … 1.2s ›`). Pressing `k` on the page stops the run
-  cooperatively through `Job.stop_hook` → `Session.stop()`, not a signal. A second
-  `run_python` while one is still executing is refused with a clear message rather
-  than racing the namespace. Finished rows carry the cell number and how many
-  names are live, so consecutive calls read as one running notebook.
-- **Bash output is reduced to the lines that matter** — a new
-  `ctx.code.tools.reduce` package (ported from the `.lab/rtklite` prototype)
-  reduces captured command output before it reaches the model. Structured
-  reducers cover pytest, cargo, npm/go test, git status/diff/log, ruff, mypy,
-  rg/grep, ls/tree and table output; 19 declarative line-dropping filters ship
-  in one `filter.json` (project overrides live at `.ctx/reduce-filters.json`).
-  It is mounted as the built-in `reduce` plugin (`ctx.reduce` service) in the
-  `base` bundle, so headless runs get it too, and is configured with `enabled`,
-  `ledger` and `user_filters`.
-- **The `web` tool fetches through Parallel instead of Jina Reader** —
-  `mode="fetch"` now calls Parallel's keyless MCP `web_fetch` tool over one
-  reused MCP session and returns only content: title, URL and excerpts per page
-  (or the full page when asked), with ids, usage and warnings stripped and
-  per-URL errors reported as a fetch-error block with the HTTP status. HTTP/HTTPS
-  validation and the `MAX_FETCH_CHARS` cap are unchanged.
 
-- **Mermaid diagrams in replies** — ```` ```mermaid ```` fences in assistant
-  replies, recap cards and compaction summaries render as text flowcharts and
-  sequence diagrams through `ctx.term.mermaid` (registered as a markdown fence
-  renderer by `ctx.term.markdown`), instead of showing the raw source. A
-  streaming reply matches the finished render prefix by prefix, and a reply
-  that mixes a ```` ```genui ```` fence with mermaid renders both. The system
-  prompt (`# Output`, both tiers) now tells the model that these fences are
-  drawn and which diagram types are supported, so it reaches for them instead
-  of ASCII art.
+- **Persistent `run_python` runtime** — runs real CPython programs in a
+  long-lived kernel with persistent names, named cells, tracebacks, snapshots,
+  package installation, permission-gated async tool bindings, Code Mode-style
+  tool hooks, and live job traces.
+- **Bash output reduction** — structured reducers and configurable filters
+  reduce noisy command output before truncation while preserving full-log
+  pointers.
+- **Mouse-aware TUI surfaces** — pickers, menus, transcript blocks, the terminal
+  drawer, sidebar, and shell page share z-ordered hit testing and click/wheel
+  handling through `ctx.term.menu` and `ctx.term.mouse`.
+- **Browser-hosted TUI** — `ctx --web` serves the full TUI over a stdlib
+  WebSocket bridge with an xterm.js frontend and isolated sessions.
+- **Mermaid rendering in replies** — fenced Mermaid blocks render as text
+  flowcharts and sequence diagrams, including streaming responses.
+- **Share workflow** — `/share` commands publish redacted sessions as Hugging
+  Face Agent Traces, with review cards, progress reporting, batched uploads, and
+  status output.
+- **Tooling additions** — `vx gh-app`, commit attribution with a managed
+  `commit-msg` hook, filterable `/settings`, searchable skill listing, AST
+  search, DeepAI browser login and reasoning tiers, built-in `rea` and
+  `clone-site` skills, and a pure-Python `mini_ts` outline parser replacing
+  tree-sitter.
+- **Sidebar and transcript improvements** — opt-in sidebar, shell-page job
+  history for foreground runs, full patch diffs, and shared token formatting.
 
 ### Changed
-- **The `@` file filter and the search fallback now respect ignore files** — a
-  new `ctx.code.ignore` module (`IgnoreMatcher`, backed by `pathspec`) applies
-  git's precedence: the global `core.excludesFile`, `.git/info/exclude`, then
-  nested `.gitignore`, `.ignore` and `.rgignore` files, with deeper files and
-  later lines winning and `!` negations re-including. The `@` menu no longer
-  offers vendored trees, build output or local secrets, and the search tool's
-  Python rung walks the same rules as the ripgrep rung instead of a hardcoded
-  directory list. Parsed specs are cached on `(path, mtime, size)`, so re-walking
-  on every keystroke stays cheap.
-- **The tool guidance steers toward `run_python` for combined work** — the
-  system prompt (`# Tools`, both tiers) and the `run_python` tool description now
-  frame it as the way to do a whole step: whenever two or more tool results must
-  be combined (filtered, counted, joined, read in a loop), write one program
-  instead of chaining calls. `bash` is narrowed to commands whose output is short
-  enough to read. A truncated run result keeps its head and tail (`… N chars
-  omitted …`) instead of dropping the end, where a log's verdict lives.
-- **`bash` reduces output before truncating it** — after a command exits its
-  output passes through a structured reducer, else a matching filter, else a
-  light fold of repeated lines, and only then the existing 2000-line / 50 KB
-  cap. A reducer that raises, or a reduction that is not smaller, returns the
-  raw output; when a meaningful amount was cut (≥512 bytes and ≥200 saved) the
-  result ends with a `Full output:` pointer to a temp file, so nothing is
-  hidden. Compound commands (pipes, `&&`, redirects, substitutions) skip the
-  structured reducers.
-- **The `index` tool's skeleton engine now ships inside `ctx-agent`** — the item
-  tree, per-language specs and budget/focus/at/window views moved out of the
-  standalone `ctx-index` package into `ctx.code.tools.index`, and
-  `packages/index` is gone with its `ctxindex` console script and benchmark
-  harness. `tree-sitter` and `tree-sitter-language-pack` became direct
-  dependencies of `ctx-agent`. The tool's name, parameters, output format and
-  17-language coverage are unchanged.
-- **`ask_user` asks only for essential input, and every question goes through
-  it** — the tool description and both prompt tiers now steer the model to pick
-  a sensible default for routine preferences and reversible choices instead of
-  asking, while any question that remains must go through `ask_user` with its
-  choices, never a prose list, whether or not it is called essential. This
-  narrows the earlier "ask for any user-only choice" framing.
-- **The TUI renders through `ctx.term`'s public API** — transcript diffs, boxes
-  and card feet, formatting humanisers and theme styles now come from
-  `ctx.term.diff`, `ctx.term.chrome`, `ctx.term.formatting` and
-  `theme.style` instead of private module imports, and the render tests follow
-  the `NO_COLOR` spec.
-- **`VX_CORE` now has a 15k-token budget to spend (about 55k chars) and uses
-  it** — added blocks for planning, investigating, verifying, working with the
-  user, searching well, running commands, git and common pitfalls, and enriched
-  edits, done and output. It grew from 7.4k to 13.8k characters; the lite tier
-  is unchanged at 3.4k. The budget test now guards 55,000 chars for core.
-- **`VX_CORE` rewritten, tighter and closer to how the big CLIs brief an agent**
-  — grounding context now says how to weigh it (guidelines over prompt, user over
-  skill, skill over prompt); the loop adds persistence (finish authorized work,
-  do not stop to ask when the next step is clear) and a compaction note (a
-  summary does not end the task); the output block separates mid-work commentary
-  from the final answer; safety notes that authorization persists once granted.
-  Same block structure, 7.4k characters, still under the 10k guard.
 
-### Added
-- **`vx gh-app` maintenance command** — GitHub App setup, status, tokens and
-  repo push auth, run from `cli.py` without booting the TUI or plugin graph
-  (alongside `vx attribution`).
-- **AST search in the `search` tool** (`mode="ast"`) — pure-stdlib structural
-  search for Python source with metavariables (`$X` one node, `$$$X` many),
-  backed by `ast-grep` when it is installed, plus per-file Python AST matching.
-- **Commit attribution, in `/settings` and as `vx attribution`** — a managed
-  `commit-msg` hook appends a `Co-Authored-By` trailer (default
-  `Jarvis <noreply@jarvis>`; override with `--trailer`) to commits made from an
-  agent session, and chains any hook it replaced instead of clobbering it. The
-  `/settings` row toggles it on or off and syncs the current repo's hook at once;
-  `vx attribution status|install|remove` does the same from a shell. Off is a
-  real removal (and a chained hook is restored), never just a flag.
-- **`/settings` is filterable** — the picker was a scroll list capped at 6 rows,
-  so a setting below the fold was easy to miss; typing now narrows it by name.
-- **`skill(action="list")` is now how the model reads a description** — the
-  catalog in the system prompt ships skill **names only**
-  (`<available_skills>a, b, c</available_skills>`); `list` returns every name
-  with a one-line description, and marks a `register_cmd: only` skill
-  `(slash command only)` — the one kind the catalog leaves out, previously
-  visible in `list` with no way to have known it existed.
-- **`/login deepai` signs in through the browser** — the DeepAI entry now starts
-  the same PKCE flow the desktop app uses rather than only accepting a pasted
-  key: it opens `/deepai_code/desktop_auth/` with a `state`/`port`/
-  `code_challenge`, takes the one-time code on `127.0.0.1:<port>/auth-callback`,
-  and exchanges it at `exchange/v2` (legacy path on 404, `409`/`5xx` retried
-  like the gateway). The `state` compare is constant-time, a malformed
-  `account_id` is rejected before the key is stored, a headless session gets the
-  URL printed, and the pasted-key path stays in the "API key" menu.
-- **`/thinking` works on DeepAI models** — every DeepAI model reports
-  `reasoning: true`, but the catalog published no `reasoning_options`, so
-  `resolve_thinking_levels` offered only "default" and no `reasoning_effort` was
-  ever sent. The tiers the upstream accepts (`none`/`low`/`medium`/`high`/
-  `xhigh`/`max`) are now declared during catalog normalization, so the picker
-  offers them and the wire carries the choice.
-- **`skill` can list what is installed** — `skill(action="list")` returns every
-  loadable skill with a one-line description. The catalog tells a model to fall
-  back to that when it cannot find a match, and the tool had no such action, so
-  the instruction was a dead end.
-
-### Changed
-- **The sidebar is opt-in** — the panel used to open itself the moment the agent
-  had a plan, a running job or live stats, and stay until the user closed it.
-  That column arrived unasked mid-turn and reflowed the transcript under the
-  reader. It is now closed when a session starts and `alt+t` is the only thing
-  that opens or closes it; a new plan, a finished task or a token counter no
-  longer moves it. `Sidebar.has_content()` and the automatic
-  `_sync_sidebar()` rule behind it are gone, and the panel's rows are still
-  refreshed every frame so the next `alt+t` opens on current data.
-
-### Changed
-- **Token counts use the shared formatter** — the footer's count without a
-  window, the model picker's context facts, the sidebar's tokens/sec and the
-  compaction card each divided by 1000 themselves, so a 4M-token model read
-  `4096k`. They now call `ctx.term.formatting.format_tokens`, which reads
-  `4M`.
-
-- **A patch's diff always prints in full** — an `apply_patch` diff was folded
-  to a 10-row preview per patch with a `… N more rows (ctrl+o to view)` hint,
-  and a multi-file patch spent that one budget in file order, so later files
-  showed only a header. The diff is the record of what the tool changed, so it
-  now prints every row of every file and no longer reacts to `ctrl+o`;
-  `DIFF_PREVIEW_ROWS` and the per-block `preview_rows` budget are gone.
-  `ctrl+o` still expands `!cmd` output and search hits.
-- **Faster TUI frames** — the streaming settled-boundary scan resumes from the
-  previous frame's boundary instead of rescanning the whole reply, per-block
-  row layouts are memoized per width so resizing back to a width already drawn
-  is a lookup, the swarm board and sidebar carry posts and finished calls
-  forward instead of rebuilding every view, and the sidebar's terminals
-  section renders once per frame instead of twice. Streaming rows and
-  transcript resizes cost roughly 80% less, and swarm board frames about half.
-
-### Removed
-- **The holiday snow plugin** — the seasonal `holidays` row (a December snow
-  band with a "Merry Christmas" greeting above the composer) is gone, along
-  with its tests and the `cli.py` registration that composed it.
-- **`/undo` and `/redo`** — both stepped the transcript back and forward, but
-  neither restored a file. File restore depended on `ctx.agent.snapshot`, which
-  nothing ever fed (no caller of `record_turn_snapshot`), so every revert took
-  the conversation-only path while the UI reported "Files restored".
-  `ctx.agent.revert`, `ctx.agent.snapshot`, both command handlers, their
-  `SLASH_COMMANDS` rows, the `NEEDS_RUNTIME` entries and the `commands.md`
-  section are gone. Composer undo (ctrl+z / ctrl+y) is untouched.
+- **Tool selection guidance** — the prompt and tool descriptions now require
+  dedicated tools for single actions, forbid using `bash`/`run_python` as
+  single-call wrappers, scope `bash` to command execution, and restrict
+  `run_python` to real Python work or genuinely multi-step tool chains.
+- **Tool schemas and prompts** — simplified `bash` parameters, removed stale
+  `background` and duplicate payload fields, routed shell spellings to their
+  dedicated tools, expanded `VX_CORE` guidance, and made tool-availability
+  instructions dynamic per session.
+- **TUI layout and interaction** — made the sidebar opt-in, moved session
+  commands to the shell page, added ignore-aware `@` filtering and search
+  fallback, and improved mouse routing, picker APIs, and menu behavior.
+- **Performance** — removed a 50 ms input tick delay, added incremental
+  markdown/fence layout, cached hot rendering and catalog paths, parked the app
+  loop on terminal input, and made large bash-output sanitization and completion
+  detection linear-time.
+- **Index and Python tooling** — integrated the index engine into
+  `ctx.code.tools.index`, moved `run_python` to a persistent kernel, and removed
+  obsolete in-process interpreter paths.
 
 ### Fixed
-- **Code blocks in replies are visibly syntax-highlighted** — the syntax
-  palette in both built-in themes was effectively monochrome and the
-  highlighter ignored function and operator slots, so fenced code in the
-  transcript read as plain text; keywords, strings, numbers, comments,
-  function names and operators now have distinct colours, and a mid-line `*`
-  in C-style code no longer starts a comment.
-- **Jobs report terminal state only after their output drains** — a job's
-  status left `running` as soon as its process was reaped while readers were
-  cut off after a fixed 0.3 s, so a status reply, a promotion or `tail()` could
-  miss the last lines and `kill()` flipped to `stopped` before signalling. The
-  readers now drain behind a grace period that restarts on each new line,
-  `Job.drained` gates the terminal status, the final unterminated line is
-  flushed and the log closed first, and a watcher that raises settles the job
-  as failed instead of leaving it running.
-- **`bash` no longer cares whether the model remembers `cwd`** — models kept
-  prefixing commands with `cd <dir> && …` whatever the schema said: it is the
-  only spelling their training knows, and it always worked, so every call
-  copied the last. A leading literal `cd` is now folded into `cwd` at
-  validation — absolute, relative, quoted and chained forms compose, while
-  `cd -`, `$VAR`, globs, a mid-command `cd` and `send_input` text stay the
-  shell's business — and the call display shows `… · in <dir>` instead of the
-  `cd`. The rule also moved into the system prompt's `# Tool usage` section —
-  the prose a model actually reads, not a field description it skims past.
-- **`read` and `search` are routed to by name** — models reached for
-  `grep`/`cat`/`sed`/`ls` in `bash` because nothing in the prompt named those
-  spellings as the jobs `search` and `read` exist to do: the `# Tools` block
-  said only "never read or search with bash", and the `# Tool usage` section
-  that carries per-tool rules (`prompt_guidelines`) was empty for both tools.
-  The block now maps each shell spelling to its tool, and `read`, `search`
-  and `bash` each carry a guideline saying so; the block's other lines were
-  trimmed to pay for it inside the prompt-size budget.
-- **`vx -p` could not edit or run anything** — a headless run answered every
-  `ToolApprovalEvent` with DENY, and ctx's default `permissions.mode: prompt`
-  raises one for `bash` and `apply_patch`, so `vx -p "fix the failing test"`
-  silently refused every mutating call. A headless run now uses auto mode and
-  says so on stderr, because there is no dialog to answer.
-- **"Yes, and don't ask again" granted nothing** — the second approval choice
-  mapped to approve and called nothing else, so the same call re-prompted
-  forever and `/permissions` always listed no grants. The prompt now offers the
-  two choices it can honour: approve, or deny.
-- **A second approval prompt orphaned the first** — parallel tool batches ask
-  concurrently and each event overwrote `self._approval`, so the earlier
-  future was never resolved and that tool hung until the whole turn was
-  interrupted. Prompts now queue and the next one appears when the current is
-  answered.
-- **`/mode` ignored the arrow keys** — `_menu_key` handled up/down through
-  `_menu_view()` before the `kind == "mode"` branch, and the mode picker
-  carries a `ModePickerView` rather than `items`, so every press raised
-  `KeyError` into a per-key `suppress`. The mode branch runs first now.
-- **`!cmd` during a turn broke the run state** — `_handle_shell` took
-  `_is_running`, `_run_started` and `_cancel_event` unconditionally, so Esc
-  stopped the shell instead of the model and the next Enter started a second
-  turn on the same session. A shell command now only takes the run state when
-  no turn holds it.
-- **`--agent`, `--agent-file` and `--no-agents` were ignored by the TUI** —
-  all three were parsed and only the headless path read them, so
-  `vx --agent reviewer` quietly started without one.
-- **`apply_patch` rewrote a file's encoding and newlines** — `read_text()` /
-  `write_text()` use the locale encoding and translate newlines, so editing one
-  line of a CRLF file converted every line, a UTF-8 file on a cp1252 locale
-  failed to decode, and a crash mid-write truncated the file. Edits now read
-  bytes, decode UTF-8 (surrogate-escaping the rest), keep the file's newlines
-  and mode, and land through a temp file plus `os.replace`.
-- **`search` spent 20s and answered "no hits"** — once `rg` had produced more
-  than the 8MB cap, `drain()` returned and left the process writing into a pipe
-  nobody read, so it blocked until the deadline and the rung reported
-  `timed_out` with an empty result. The cap now kills the backend and returns
-  the matches it collected, marked `byte_capped`.
-- **A diff could paint a file's escape sequences into the terminal** —
-  `_escape_text` promised to strip control characters and only called
-  `rstrip()`, so a file containing `ESC[2J` or an OSC title cleared or spoofed
-  the screen while the width maths counted those bytes as zero cells.
-- **`bash` left a temp log per truncated call, and could write half of it** —
-  the untruncated output a result points at was written with one unchecked
-  `os.write`, and nothing ever removed those files. It is written whole now,
-  and yesterday's logs are swept on first use.
-- **`apply_patch` could omit a created file's earlier changes from its diff** —
-  when a patch created a file and then edited it again, the original empty state
-  was not captured, so the final UI diff could show only the last operation.
-  Missing files now use an empty baseline, and the diff reflects the final file
-  content.
-- **A narrow pane no longer wraps the frame** — the `Thinking` header was
-  never clipped, so in a pane narrower than it the header drew past the edge
-  and the whole frame wrapped under the composer; it is clipped now, and the
-  sidebar's `N more…` rows line up with the item column instead of sitting a
-  cell off.
+
+- **TUI stability** — fixed approval prompt queuing, headless permission
+  handling, `/mode` arrow navigation, `!cmd` run-state corruption, ignored agent
+  flags, narrow-pane wrapping, and stale sidebar/token metrics.
+- **File tools** — preserved encodings and newlines during `apply_patch`,
+  sanitized diff output, made `search` return partial results before byte caps,
+  and fixed patch previews across multiple files.
+- **Skills** — fixed lookup normalization, traversal protection, missing
+  descriptions, catalog/tool disagreement, oversized skill bodies, and cached
+  discovery.
+- **Jobs and shell** — jobs publish terminal state only after output drains,
+  temporary logs are written safely and expired logs are swept, and background
+  or daemon children no longer hold calls open.
+- **Performance regressions** — fixed retained stylesheet cost, repeated prompt
+  wrapping, streaming markdown re-layout, and large-output quadratic scans.
+- **Rendering** — restored distinct syntax-highlighting colors and fixed
+  escape-sequence sanitization in diffs and transcript output.
 
 ### Removed
-- **The sponsor banner row** — `ctx.code.tui.ad` drew a FreePi card whose gate
-  returned `False` and whose fetch had been deleted, so the row published a
-  service nothing could ever paint, and its 23 tests could not even be
-  imported (`ImportError: cannot import name 'freepi'`). Gone with
-  `tui/poll.py`, `tui-ad`'s test module, `ADS_ROW_ID` and the docs section that
-  described it.
-- **`ctx.code.hook`** — the `VxPermissionHook` bridge computed a `check()`,
-  discarded the result, and was the only thing that made `PermissionRuntime`
-  look like a gate. The mode still reaches ctx config, which is the real gate.
-- **`PermissionRuntime`'s grant store, `check()`, `RuleDecision`,
-  `PermissionResult`, `toggle_mode`, `mode_label`, `mode_description`** — a
-  second permission system with no caller and no enforcement.
-- **Dead helpers** — `app._compact` (duplicate of `/compact`),
-  `_render_history_message`, `_cycle_agent`, `_handle_switch_command`,
-  `_close_menu`, `_thinking_note`, `_get_sessions_dir`, `footer._token_count`,
-  `footer.QuestionView`, `board.after_tail`, the duplicate `TUI_ROW_ID`
-  definition, and `bash`'s ANSI-preserving colour copy that no caller read.
 
-- **The sidebar tok/s measured the network, not the model** — DeepAI's lane
-  buffers a response: a live turn of 2m28s delivered **zero** deltas, then
-  flushed the whole answer in a few milliseconds, and the meter divided the
-  turn's characters by that flush span. A ~200 tok/s model read as **34.1k
-  tok/s**. The meter now recognises a flush (median gap under 10ms across the
-  window) and reports the call's average instead, measures a window over a 0.2s
-  floor so a two-delta burst cannot read as thousands, and quotes no windowed
-  rate before four samples exist. Turn end costs a buffered turn from the
-  request, not from the first token, which for a flush is the same millisecond.
-- **`skill` no longer advertises an `action` field it does not have** — the
-  system prompt taught `skill(action="load", name=…)`, but `SkillParams` had
-  only `name` and `file`. Loading worked by luck (an unknown key is ignored),
-  while anything else the model inferred from the prompt — `list`, `search` —
-  failed validation and was retried blind. `action` is now real: `load` by
-  default, `list` for the catalog.
-- **`skill` accepts the name a model actually writes** — lookup was an exact,
-  case-sensitive comparison, so `Swarm`, ` demo `, `skills/demo` and
-  `demo/SKILL.md` all returned "No skill named …" with no way forward. Names are
-  now matched case-insensitively, trailing slashes and `SKILL.md` stripped, and
-  the skill directory's basename also accepted; a miss answers with the closest
-  matches and everything that is loadable.
-- **`skill(file=…)` stays inside the skill** — the path was joined onto the
-  skill directory unchecked, so `../..` read any file on disk and returned it
-  wrapped in `<skill_content>`, which reads as trusted instructions. Now a file
-  outside the directory is refused by name.
-- **Skill discovery is cached and the catalog no longer disagrees with the tool**
-  — `load_skills` walked every skills directory and re-parsed every frontmatter
-  on each call (58 ms cold), and the `skill` tool called it twice per lookup; it
-  now memoizes on a `(path, mtime, size)` fingerprint of every SKILL.md, which
-  still sees an add, edit or delete on the next call, at 1.3 ms warm. The prompt
-  builder now merges packaged `builtin_skills` into the catalog the same way the
-  tool resolves them, so a loadable name can no longer be unlisted.
-- **A loaded skill body is capped** — 12k characters, with the result ending in
-  the `read(path=…, start_line=…)` call that continues it. A 40k-character
-  `SKILL.md` used to land in one tool result unannounced; `read` and `bash` have
-  had caps all along.
-- **The sidebar tok/s describes now instead of the whole turn** — tool-call
-  deltas were never counted, so while the model streamed a tool call (often the
-  bulk of a turn) the rate sagged toward zero and jumped when `usage` arrived,
-  and the figure itself was `chars / 4 / seconds since first token` — a
-  cumulative average that lagged every speed change and diluted bursts. A
-  two-second sliding window over emitted text, thinking and tool arguments now
-  reports 0.0 when the model has genuinely paused, and turn end still reconciles
-  against `usage.output_tokens`.
-
-### Changed
-- **The skill catalog stopped carrying descriptions** — they were 1,414 of its
-  2,121 tokens on a 23-skill install and competed with the task on every turn,
-  which is what pushed the old preamble to "You MUST load it … err on the side
-  of loading". Names plus `skill(action="list")` cost **204 tokens instead of
-  2,121**, and the instruction is now "when the task clearly matches, never as a
-  precaution". The catalog also says which side wins: a skill never overrides
-  `<project_guidelines>`, and the more specific of two candidates is the one to
-  load. Skills with `register_cmd: only` stay out of it, as before.
-- **`skill` routes from `# Act`, and the prompt stopped teaching `background`** —
-  `# Act` now names `skill` in its "Right tool" list, and the backgrounding
-  bullet points at `bash(command=…, wait_ms=1)` instead of the `background=true`
-  flag that was removed with its removal in b4da411, so the model no longer
-  copies a parameter the schema rejects.
-- **`bash` carries one payload field, not two, and no `background`** — `input`
-  existed only for `action="send_input"` and duplicated what `command` already
-  carried, so `command` is now "the command line, or with `send_input` the text
-  to send". `background` duplicated `wait_ms`, which already decides when a run
-  becomes a task (`wait_ms=1` starts one at once), so the boolean is gone with
-  its "Started jN" wording. The schema is five properties instead of seven and
-  the model-facing text drops 978 → 856 chars.
-- **`bash` states each rule once** — the description repeated the `cwd` advice,
-  the auto-promotion rule and the action list that the fields already carry, and
-  promised a "terminal" id the tool rejects (the sidebar's terminals are drawer
-  views of the same `jN` tasks). Description 566 → 390 chars, field text
-  648 → 588.
-- **`swarm` and `board` schemas stopped restating the prompt** — the `# Agents`
-  section already says when to swarm and how to brief, post and park, so the
-  descriptions now say only what each tool is and where to start, and the field
-  text no longer repeats enums the JSON Schema already sends (`create | list |
-  subscribe | …`, `inherit | share | branch`). `swarm` 674 → 496 tokens, `board`
-  410 → 342; no tool, action or field changed. The tool budget for every
-  top-level request drops 3,130 → 2,884 tokens.
-
-### Removed
-- **`Job.wait_ms`** — `REGISTRY.start(wait_ms=…)` stored it and nothing read it;
-  the foreground wait it was named for now lives only in the tool schema.
-
-- **`register_cmd`, `cmd_info` and `include_in_prompt`** — a skill is now one
-  thing: it is in the prompt catalog and it is a `/<name>` command. The opt-in
-  flag, the `only` mode, the slash-menu label and the `(slash command only)`
-  marker are gone from the `Skill` model, the loaders, `_skill_command`, the
-  `/` menu and the `skill` list, so there is no second class of skill that
-  exists in one place but not the other. Frontmatter is `name`, `description`,
-  `category`.
-- **`ctrl+t`** — the key focused and cycled the transcript's interactive UI
-  blocks, and it was the only way in, so the whole focus subsystem went with
-  it (`_genui_focus`, `_genui_key`, `_genui_targets` and the focus setters).
-  Mouse interaction with those blocks still works; it now hit-tests the block
-  under the pointer directly instead of requiring keyboard focus.
-
-### Added
-- **`rea` and `clone-site` built-in skills** (`reverse-engineering/`) — `rea`
-  is the fast-path reverse-engineering router (Electron/JS, native
-  Mach-O/ELF/PE, Go/Rust/.NET/Flutter/WASM, APKs, SQLite, pcaps, firmware,
-  websites); `clone-site` mirrors a public site with `wget` and then
-  pretty-prints and reads its HTML/JS/CSS/TS/React to recover routes, API
-  endpoints and logic. Both keep scratch work out of the repo.
-
-### Added
-- **`run_python` tool** — a Python program runs in `ctx-sandbox` where every other session tool is an async function (`await read(...)`, `await bash(...)`), so one answer can combine several tool results instead of pasting raw outputs into the conversation (`search`→`read`→summarise, for example). The model-facing schema is `code`, `commentary` and `timeout_s`; sandbox limits (8 s wall clock, 64 KB output, 40 tool calls) apply, and mutating, interactive and agent-spawning tools (`run_python` itself, `ask_user`, `swarm`, `board`) are refused inside the script — a script batches calls the session is already allowed to make, never a way around the permission gate.
+- The REPL namespace UI plugin, holiday snow plugin, `/undo` and `/redo` command
+  paths, sponsor banner row, dead permission/hook helpers, duplicate sidebar job
+  controls, obsolete `ctx-index` package integration, and legacy unreferenced
+  helper APIs.
 
 ## [2.0.3] - 2026-12-10
 

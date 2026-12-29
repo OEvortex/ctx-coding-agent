@@ -12,7 +12,8 @@ from typing import Any
 
 from ctx.agent.session import Session, SessionInfo
 from ctx.code.commands.base import CommandSupport
-from ctx.code.tui import blocks, footer
+from ctx.code.tui import blocks
+from ctx.term.menu import Option
 
 
 def session_title(path: Path) -> str:
@@ -80,7 +81,7 @@ class SessionCommands(CommandSupport):
             value, unit = days // 365, "y"
         return f"{value:>2}{unit}"
 
-    def _session_items(self) -> list[footer.MenuItem]:
+    def _session_items(self) -> list[Option]:
         sessions = Session.list(self.cwd)
         by_id: dict[str, SessionInfo] = {s.id: s for s in sessions}
         children: dict[str, list[SessionInfo]] = {}
@@ -94,7 +95,7 @@ class SessionCommands(CommandSupport):
         for kids in children.values():
             kids.sort(key=lambda s: s.modified, reverse=True)
 
-        items: list[footer.MenuItem] = []
+        items: list[Option] = []
         current = self.runtime.session.id if self.runtime and self.runtime.session else ""
 
         def walk(node: SessionInfo, depth: int) -> None:
@@ -104,10 +105,10 @@ class SessionCommands(CommandSupport):
             text = session_title(node.path) or node.first_message or "(empty session)"
             label = dot + " ".join(text.split())
             items.append(
-                footer.MenuItem(
+                Option(
                     label=f"{indent}{label}",
-                    detail=f"{node.message_count} messages",
-                    metadata=self._session_age(node.modified),
+                    description=f"{node.message_count} messages",
+                    tag=self._session_age(node.modified),
                     value=node.id,
                 )
             )
@@ -128,7 +129,7 @@ class SessionCommands(CommandSupport):
             return
         self._open_menu(items, noun="Sessions", on_select=self._on_session_pick, filterable=True)
 
-    def _on_session_pick(self, item: footer.MenuItem) -> None:
+    def _on_session_pick(self, item: Option) -> None:
         session_id = item.value or ""
         rt = self.runtime
         if rt is not None and rt.session is not None and rt.session.id == session_id:
@@ -259,16 +260,20 @@ class SessionCommands(CommandSupport):
             result = await rt.compact_now(instructions or None, on_progress=_on_progress)
         except Exception as exc:  # noqa: BLE001
             self._finish_compaction(aborted=True, reason=str(exc), card=card)
-            return
+        else:
+            self._finish_compaction(
+                before=result.tokens_before,
+                after=result.tokens_after,
+                summary=result.summary,
+                card=card,
+            )
         finally:
             self._activity = ""
-        self._finish_compaction(
-            before=result.tokens_before,
-            after=result.tokens_after,
-            summary=result.summary,
-            card=card,
-        )
         self._refresh_stats(force=True)
+        if self._pending_queue:
+            self._enqueue_or_run(self._pending_queue.popleft())
+        else:
+            self._queue_open = False
 
     # -- /export and /copy -----------------------------------------------
 

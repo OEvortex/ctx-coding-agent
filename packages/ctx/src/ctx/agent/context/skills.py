@@ -22,6 +22,7 @@ from ctx.core.paths import get_agents_dir as get_user_skills_dir
 from ctx.core.paths import get_config_dir as get_ctx_config_dir
 
 from ._xml import escape_xml
+from .git import find_git_root
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +110,7 @@ def _parse_frontmatter(content: str) -> dict[str, Any]:
         parsed = yaml.safe_load(frontmatter_text)
         if isinstance(parsed, dict):
             return {str(key): value for key, value in parsed.items()}
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("skill frontmatter yaml parse failed", exc_info=True)
 
     result: dict[str, Any] = {}
@@ -245,7 +246,7 @@ def _load_skills_from_dir(
             if skill:
                 skills.append(skill)
 
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("skill directory scan failed", exc_info=True)
 
     return LoadSkillsResult(skills=skills, warnings=warnings)
@@ -273,30 +274,15 @@ def _load_skills_recursive(directory: Path, *, max_depth: int = 2) -> LoadSkills
                     skills.append(skill)
                 else:
                     _walk(entry, depth + 1)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("recursive skill walk failed", exc_info=True)
 
     _walk(directory, 0)
     return LoadSkillsResult(skills=skills, warnings=warnings)
 
 
-def _find_git_root(start: Path, boundary: Path | None = None) -> Path | None:
-    if boundary is not None:
-        boundary = boundary.resolve()
-    current = start.resolve()
-    while True:
-        if (current / ".git").is_dir():
-            return current
-        parent = current.parent
-        if parent == current:
-            return None
-        if boundary is not None and not parent.is_relative_to(boundary):
-            return None
-        current = parent
-
-
 def _project_skill_dirs(cwd: Path) -> list[Path]:
-    git_root = _find_git_root(cwd)
+    git_root = find_git_root(cwd)
     stop_dir = git_root or cwd
     dirs: list[Path] = []
     current = cwd
@@ -378,7 +364,7 @@ def sync_builtin_skills(package_names: str | list[str] | None = None) -> None:
                         if dst.exists():
                             shutil.rmtree(dst)
                         shutil.copytree(skill_dir, dst)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("bundled skill copy failed", exc_info=True)
 
 
@@ -425,11 +411,10 @@ def load_skills(cwd: str | None = None) -> LoadSkillsResult:
     resolved_cwd = Path(cwd) if cwd else Path.cwd()
     resolved_cwd = resolved_cwd.resolve()
 
-    searched = [
-        *_project_skill_dirs(resolved_cwd),
-        (get_user_skills_dir() / "skills").resolve(strict=False),
-        (get_ctx_config_dir() / "skills").resolve(strict=False),
-    ]
+    project_skills_dirs = _project_skill_dirs(resolved_cwd)
+    user_skills_dir = (get_user_skills_dir() / "skills").resolve(strict=False)
+    ctx_skills_dir = (get_ctx_config_dir() / "skills").resolve(strict=False)
+    searched = [*project_skills_dirs, user_skills_dir, ctx_skills_dir]
     cache_key = (str(resolved_cwd), _skills_fingerprint(searched))
     cached = _SKILLS_CACHE.get(cache_key)
     if cached is not None:
@@ -452,15 +437,12 @@ def load_skills(cwd: str | None = None) -> LoadSkillsResult:
             else:
                 skill_map[skill.name] = skill
 
-    project_skills_dirs = _project_skill_dirs(resolved_cwd)
     for skills_dir in project_skills_dirs:
         add_skills(_load_skills_from_dir(skills_dir))
 
-    user_skills_dir = (get_user_skills_dir() / "skills").resolve(strict=False)
     if user_skills_dir not in project_skills_dirs:
         add_skills(_load_skills_from_dir(user_skills_dir))
 
-    ctx_skills_dir = (get_ctx_config_dir() / "skills").resolve(strict=False)
     if ctx_skills_dir not in project_skills_dirs and ctx_skills_dir != user_skills_dir:
         result = _load_skills_from_dir(ctx_skills_dir)
         for skill in result.skills:
@@ -503,7 +485,7 @@ def load_builtin_cmd_skills(package_names: str | list[str] | None = None) -> Loa
                     ]
                 )
                 all_warnings.extend(result.warnings)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("bundled skills load failed", exc_info=True)
     return LoadSkillsResult(skills=all_skills, warnings=all_warnings)
 

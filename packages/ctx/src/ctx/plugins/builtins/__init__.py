@@ -31,6 +31,7 @@ BASE: list[Row] = [
     Row(id="compaction", name="ctx.plugins.builtins.services.compaction:PLUGIN"),
     Row(id="skills", name="ctx.plugins.builtins.services.skills:PLUGIN"),
     Row(id="telemetry", name="ctx.plugins.builtins.services.telemetry:PLUGIN"),
+    Row(id="models", name="ctx.plugins.builtins.services.models:PLUGIN"),
     # ``sandbox`` is contributed by product packages: the codemode worker
     # ships in ``ctx-agent``, not the harness.
     Row(id="agents", name="ctx.plugins.builtins.services.agents:PLUGIN"),
@@ -88,10 +89,6 @@ PROFILE_TEMPLATES: dict[str, tuple[str, ...]] = {
 DEFAULT_PROFILE_BUNDLES: tuple[str, ...] = ("base", "tui")
 
 
-def row_dicts(rows: list[Row]) -> list[dict]:
-    return [row.to_dict() for row in rows]
-
-
 __all__ = [
     "BASE",
     "BUNDLES",
@@ -100,5 +97,4 @@ __all__ = [
     "MINIMAL",
     "PROFILE_TEMPLATES",
     "TUI",
-    "row_dicts",
 ]

@@ -83,6 +83,9 @@ class PostView:
     text: str
     channel: str = "main"
     at: str = ""
+    #: The timeline's view of this post, built once and carried over when a
+    #: snapshot reuses the post (the page redraws every frame).
+    _event: Any = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -107,7 +110,7 @@ class Ask:
         return ("approve", "allow", "deny")[max(0, min(2, self.selected))]
 
     def target_line(self, width: int) -> str:
-        return ansi.clip_ellipsis(self.target or self.label, max(8, width))
+        return ansi.ellipsis(self.target or self.label, max(8, width))
 
 
 @dataclass
@@ -152,7 +155,14 @@ class SwarmView:
         return self.posts[-1].seq if self.posts else 0
 
     def member(self, name: str) -> MemberView | None:
-        return next((m for m in self.members if m.name == name), None)
+        return self._member_map().get(name)
+
+    def _member_map(self) -> dict[str, MemberView]:
+        members = self.members
+        return self._cached(
+            ("member_map", id(members), len(members)),
+            lambda: {member.name: member for member in members},
+        )
 
     def counts(self) -> dict[str, int]:
         out = {name: 0 for name, _glyph, _word in STATES}
@@ -164,7 +174,11 @@ class SwarmView:
         return max(0, self.head - member.last_read)
 
     def posts_by(self, name: str) -> list[PostView]:
-        return [post for post in self.posts if post.agent == name]
+        posts = self.posts
+        return self._cached(
+            ("posts_by", name, id(posts), len(posts)),
+            lambda: [post for post in posts if post.agent == name],
+        )
 
     def ordered(self) -> list[MemberView]:
         """Working first, then waiting, idle, killed; helpers under their author."""
@@ -172,6 +186,7 @@ class SwarmView:
 
     def _ordered(self) -> list[MemberView]:
         depths: dict[str, int] = {}
+        members = self._member_map()
 
         def depth_of(member: MemberView, seen: frozenset[str] = frozenset()) -> int:
             if member.name in depths:
@@ -179,7 +194,7 @@ class SwarmView:
             parent = member.added_by
             value = 0
             if parent and parent != "coordinator" and parent not in seen:
-                upstream = self.member(parent)
+                upstream = members.get(parent)
                 if upstream is not None:
                     value = 1 + depth_of(upstream, seen | {member.name})
             depths[member.name] = value
@@ -199,18 +214,20 @@ class SwarmView:
         out: list[EventView] = []
         for member in self.members:
             out.extend(member.events)
-        out.extend(
-            EventView(
-                agent=post.agent,
-                kind="say",
-                label="board",
-                detail=post.text,
-                channel=post.channel,
-                clock=post.at,
-                seq=post.seq,
-            )
-            for post in self.posts
-        )
+        for post in self.posts:
+            event = post._event
+            if event is None:
+                event = EventView(
+                    agent=post.agent,
+                    kind="say",
+                    label="board",
+                    detail=post.text,
+                    channel=post.channel,
+                    clock=post.at,
+                    seq=post.seq,
+                )
+                post._event = event
+            out.append(event)
         return sorted(out, key=_event_order)
 
     def timeline(self, channel: str = "all") -> list[EventView]:
@@ -235,14 +252,20 @@ class SwarmView:
     def fail_count(self) -> int:
         return sum(member.fails for member in self.members)
 
-    def series(self, buckets: int = 26, span: float = 60.0) -> list[int]:
-        """Tool calls per bucket over the last ``span`` seconds."""
-        marks = [
+    def _tool_marks(self) -> list[float]:
+        return self._cached(("marks", *self._event_key()), self._build_tool_marks)
+
+    def _build_tool_marks(self) -> list[float]:
+        return [
             event.at
             for member in self.members
             for event in member.events
             if event.kind == "tool" and event.at > 0
         ]
+
+    def series(self, buckets: int = 26, span: float = 60.0) -> list[int]:
+        """Tool calls per bucket over the last ``span`` seconds."""
+        marks = self._tool_marks()
         if not marks:
             return []
         newest = max(marks)
@@ -257,12 +280,7 @@ class SwarmView:
 
     def rate(self, span: float = 60.0) -> float:
         """Tool calls per minute over the last ``span`` seconds."""
-        marks = [
-            event.at
-            for member in self.members
-            for event in member.events
-            if event.kind == "tool" and event.at > 0
-        ]
+        marks = self._tool_marks()
         if not marks:
             return 0.0
         newest = max(marks)

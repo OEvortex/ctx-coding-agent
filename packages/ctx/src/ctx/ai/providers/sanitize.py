@@ -8,7 +8,7 @@ This matches the common sanitizeSurrogates() behavior.
 import re
 
 from ctx.ai.sdk.base import Message as SDKMessage
-from ctx.protocol.types import ImageContent, TextContent, UserMessage
+from ctx.protocol.types import ImageContent, TextContent, ToolResultMessage, UserMessage
 
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
@@ -44,3 +44,21 @@ def convert_user_message(msg: UserMessage) -> SDKMessage:
         raise ValueError("User message content cannot be empty or whitespace-only")
 
     return SDKMessage(role="user", content=content, image_parts=image_parts or None)
+
+
+def convert_tool_result(msg: ToolResultMessage, *, include_error: bool = False) -> SDKMessage:
+    """Flatten a ctx tool result into the SDK wire shape shared by providers."""
+    text_parts = [item.text for item in msg.content if isinstance(item, TextContent)]
+    has_images = any(isinstance(item, ImageContent) for item in msg.content)
+
+    if text_parts:
+        content = "\n".join(text_parts)
+    elif has_images:
+        content = "(see attached image)"
+    else:
+        content = "(no output)"
+
+    metadata = {"tool_call_id": msg.tool_call_id}
+    if include_error:
+        metadata["is_error"] = msg.is_error
+    return SDKMessage(role="tool", content=content, metadata=metadata)

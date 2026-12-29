@@ -12,7 +12,7 @@ from ctx.core.config import config
 def rows() -> dict[str, str]:
     command = SettingsCommands()
     command.runtime = None
-    return {item.value: item.detail for item in command._settings_rows()}
+    return {item.value: item.description for item in command._settings_rows()}
 
 
 class TestRecapIdleLabel:

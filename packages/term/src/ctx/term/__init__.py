@@ -5,6 +5,7 @@ The pieces are layered so a host can import only what it paints with:
 * :mod:`ctx.term.terminal` — raw mode, window size, the alternate screen.
 * :mod:`ctx.term.keys` — stdin bytes to key events.
 * :mod:`ctx.term.ansi` — cell widths, wrapping, clipping and SGR styles.
+* :mod:`ctx.term.utility` — the single home for terminal escape sequences and patterns.
 * :mod:`ctx.term.canvas` — absolute-row painting with a changed-row diff.
 * :mod:`ctx.term.anim` — easing, tweens, timelines, springs and an adaptive
   frame clock for host-owned animation loops.
@@ -22,8 +23,11 @@ The pieces are layered so a host can import only what it paints with:
 * :mod:`ctx.term.composer` — a neutral text composer: wrapping, a caret,
   built-in scrolling for large buffers, and a paged window;
   :class:`ctx.term.composer.Composer` holds the editable buffer.
-* :mod:`ctx.term.menu` — a neutral picker menu: items, a scrolling window, and
-  three-column rows; :class:`ctx.term.menu.Menu` holds the selection and query.
+* :mod:`ctx.term.menu` — a neutral picker menu: options, groups, a scrolling
+  window, three-column rows, and the decorator-friendly
+  :class:`ctx.term.menu.Picker`.
+* :mod:`ctx.term.mouse` — mouse report decoding, click chains, and paint-order
+  hit routing through :class:`ctx.term.mouse.Router`.
 * :mod:`ctx.term.viewport` — a block viewport: the row cache, the scroll
   anchor, search and the visible window against a :class:`ctx.term.viewport.Block`
   protocol; the host supplies spacing, pinned blocks and the fold marker.
@@ -60,12 +64,16 @@ from typing import Any as _Any
 __all__ = [
     "anim",
     "ansi",
+    "app",
+    "binding",
     "cache",
     "canvas",
     "chrome",
     "clipboard",
     "composer",
+    "devtools",
     "diff",
+    "events",
     "formatting",
     "fuzzy",
     "genui",
@@ -77,10 +85,20 @@ __all__ = [
     "markdown",
     "menu",
     "mermaid",
+    "mouse",
+    "reactive",
+    "style",
     "table",
     "terminal",
+    "testing",
     "theme",
+    "timer",
+    "utility",
     "viewport",
+    "web",
+    "widget",
+    "widgets",
+    "worker",
 ]
 
 try:
@@ -89,7 +107,7 @@ try:
     # source tree (and the release bump point).
     __version__ = _metadata.version("ctx-term")
 except _metadata.PackageNotFoundError:  # pragma: no cover - source tree only
-    __version__ = "2.0.1"
+    __version__ = "2.1.0"
 
 
 def __getattr__(name: str) -> _Any:

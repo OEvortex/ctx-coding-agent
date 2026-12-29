@@ -34,15 +34,12 @@ import threading
 import time
 from collections.abc import Generator, Iterable
 from contextlib import contextmanager, suppress
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 DB_FILENAME = "ctx.db"
 SCHEMA_VERSION = 1
-
-#: A session file whose usage is folded in is never re-parsed unless it changed.
-BUCKET_WIDTH = 5
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -487,18 +484,7 @@ def put_usage_file(
         target.executemany(
             "INSERT OR REPLACE INTO usage_day(day, file_key, input, output, cache_read,"
             " cache_write, turns) VALUES(?, ?, ?, ?, ?, ?, ?)",
-            [
-                (
-                    day,
-                    key,
-                    bucket[0] if len(bucket) > 0 else 0,
-                    bucket[1] if len(bucket) > 1 else 0,
-                    bucket[2] if len(bucket) > 2 else 0,
-                    bucket[3] if len(bucket) > 3 else 0,
-                    bucket[4] if len(bucket) > 4 else 0,
-                )
-                for day, bucket in days.items()
-            ],
+            [(day, key, *(list(bucket) + [0] * 5)[:5]) for day, bucket in days.items()],
         )
 
 
@@ -534,16 +520,20 @@ def usage_days() -> dict[str, list[int]]:
 # -- model limits ---------------------------------------------------------
 
 
+def _write_model_limits(conn: sqlite3.Connection, rows: Iterable[tuple[Any, ...]]) -> None:
+    conn.execute("DELETE FROM model_limit")
+    conn.executemany(
+        "INSERT OR REPLACE INTO model_limit(provider, model_id, context, output,"
+        " reasoning, vision, tools, audio, thinking)"
+        " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        list(rows),
+    )
+
+
 def replace_model_limits(rows: Iterable[tuple[Any, ...]], stamp: float) -> None:
     """Replace the cached models.dev catalog in one transaction."""
     with write() as conn:
-        conn.execute("DELETE FROM model_limit")
-        conn.executemany(
-            "INSERT OR REPLACE INTO model_limit(provider, model_id, context, output,"
-            " reasoning, vision, tools, audio, thinking)"
-            " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            list(rows),
-        )
+        _write_model_limits(conn, rows)
         set_meta("models_dev_fetched_at", str(stamp), conn)
 
 
@@ -693,13 +683,7 @@ def import_legacy_files(conn: sqlite3.Connection) -> None:
         except Exception:  # noqa: BLE001
             rows = []
         if rows:
-            conn.execute("DELETE FROM model_limit")
-            conn.executemany(
-                "INSERT OR REPLACE INTO model_limit(provider, model_id, context, output,"
-                " reasoning, vision, tools, audio, thinking)"
-                " VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rows,
-            )
+            _write_model_limits(conn, rows)
             set_meta("models_dev_fetched_at", str(limits.stat().st_mtime), conn)
         set_meta("legacy_models_imported", "1", conn)
         _park(limits)
@@ -790,7 +774,3 @@ def _legacy_model_rows(data: Any) -> list[tuple[Any, ...]]:
 def _park(path: Path) -> None:
     with suppress(OSError):
         path.rename(path.with_name(f"{path.name}.migrated"))
-
-
-def now() -> str:
-    return datetime.now(UTC).isoformat()

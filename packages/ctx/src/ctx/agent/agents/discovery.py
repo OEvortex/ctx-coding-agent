@@ -17,8 +17,10 @@ PROJECT_AGENT_SUBDIR = "agent"
 GLOBAL_AGENT_SUBDIR = "agent"
 
 
-def _agent_stem(p: Path) -> str:
+def agent_stem(p: Path) -> str:
     """Return the agent's name from a path (file stem or package dir name)."""
+    if p.name == "__init__.py":
+        return p.parent.name
     if p.is_dir():
         return p.name
     return p.stem
@@ -64,7 +66,7 @@ def find_agent_paths(
             return
         if not resolved.exists():
             return
-        stem = _agent_stem(resolved)
+        stem = agent_stem(resolved)
         # "last seen wins": keep the first one we see, drop later duplicates.
         # This matches the skills/extensions discovery behavior
         # (project beats global, configured beats auto-discovered).

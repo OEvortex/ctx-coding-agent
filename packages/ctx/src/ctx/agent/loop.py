@@ -139,6 +139,9 @@ class Agent:
         # change is delivered as one swapped context message. See
         # :meth:`_ensure_skills_refresh_context`.
         self._skills_state = SkillsCatalogState()
+        # Created on the first turn: only top-level agents snapshot, so a
+        # sub-agent sharing the workspace does not capture a second copy.
+        self._snapshots: Any | None = None
 
     @property
     def context(self) -> Any:
@@ -234,6 +237,44 @@ class Agent:
             self._run_usage.output_tokens += usage.output_tokens
             self._run_usage.cache_read_tokens += usage.cache_read_tokens
             self._run_usage.cache_write_tokens += usage.cache_write_tokens
+
+    def _snapshot_store(self) -> Any | None:
+        if self._depth != 0:
+            return None
+        from ctx.git.snapshots import SnapshotStore, snapshots_enabled
+
+        if not snapshots_enabled():
+            return None
+        if self._snapshots is None:
+            self._snapshots = SnapshotStore.for_workspace(self._cwd)
+        return self._snapshots
+
+    async def _capture_snapshot(self) -> str | None:
+        store = self._snapshot_store()
+        if store is None:
+            return None
+        try:
+            return await asyncio.to_thread(store.capture)
+        except Exception:
+            log.debug("snapshot capture failed", exc_info=True)
+            return None
+
+    async def _record_snapshot(self, start: str | None) -> None:
+        """Attach the turn's changed files and their before-tree to the session."""
+        if start is None:
+            return
+        store = self._snapshots
+        if store is None:
+            return
+        try:
+            end = await asyncio.to_thread(store.capture)
+            if not end:
+                return
+            files = await asyncio.to_thread(store.changed_files, start, end)
+            if files:
+                self.session.append_snapshot(start, end, files)
+        except Exception:
+            log.debug("snapshot record failed", exc_info=True)
 
     async def run(
         self,
@@ -352,6 +393,7 @@ class Agent:
                         )
                         break
 
+                snapshot_start = await self._capture_snapshot()
                 messages = self.session.messages
                 tool_results: list[ToolResultMessage] = []
                 turn_end_event: TurnEndEvent | None = None
@@ -385,6 +427,8 @@ class Agent:
                         self.session.clear_runtime_checkpoint()
                     elif isinstance(event, InterruptedEvent):
                         was_interrupted = True
+
+                await self._record_snapshot(snapshot_start)
 
                 if self._extensions is not None:
                     await self._extensions.emit(

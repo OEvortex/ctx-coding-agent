@@ -1,3 +1,5 @@
+from ctx.ai.oauth._fetch import ModelFetchSpec
+from ctx.ai.oauth.agentastic import MODEL_FETCH_SPEC as AGENTASTIC_FETCH_SPEC
 from ctx.ai.oauth.agentastic import (
     AgentasticCredentials,
     agentastic_login,
@@ -11,6 +13,7 @@ from ctx.ai.oauth.agentastic import (
     refresh_agentastic_token,
     save_agentastic_credentials,
 )
+from ctx.ai.oauth.cline import MODEL_FETCH_SPEC as CLINE_FETCH_SPEC
 from ctx.ai.oauth.cline import (
     ClineCredentials,
     clear_cline_credentials,
@@ -24,6 +27,7 @@ from ctx.ai.oauth.cline import (
     refresh_cline_token,
 )
 from ctx.ai.oauth.cline import login as cline_login
+from ctx.ai.oauth.codex import MODEL_FETCH_SPEC as CODEX_FETCH_SPEC
 from ctx.ai.oauth.codex import (
     CodexCredentials,
     clear_codex_credentials,
@@ -49,6 +53,8 @@ from ctx.ai.oauth.copilot import (
     load_credentials,
     login,
 )
+from ctx.ai.oauth.copilot import MODEL_FETCH_SPEC as COPILOT_FETCH_SPEC
+from ctx.ai.oauth.deepai import MODEL_FETCH_SPEC as DEEPAI_FETCH_SPEC
 from ctx.ai.oauth.deepai import (
     DeepAICredentials,
     clear_deepai_credentials,
@@ -59,6 +65,7 @@ from ctx.ai.oauth.deepai import (
     save_deepai_credentials,
 )
 from ctx.ai.oauth.deepai import login as deepai_login
+from ctx.ai.oauth.devin import MODEL_FETCH_SPEC as DEVIN_FETCH_SPEC
 from ctx.ai.oauth.devin import (
     DevinCredentials,
     get_devin_auth_path,
@@ -82,7 +89,13 @@ from ctx.ai.oauth.dynamic import (
 )
 
 __all__ = [
+    "AGENTASTIC_FETCH_SPEC",
+    "CLINE_FETCH_SPEC",
+    "CODEX_FETCH_SPEC",
+    "COPILOT_FETCH_SPEC",
     "COPILOT_HEADERS",
+    "DEEPAI_FETCH_SPEC",
+    "DEVIN_FETCH_SPEC",
     "AgentasticCredentials",
     "ClineCredentials",
     "CodexCredentials",
@@ -90,6 +103,7 @@ __all__ = [
     "DeepAICredentials",
     "DevinCredentials",
     "DynamicProviderStatus",
+    "ModelFetchSpec",
     "agentastic_login",
     "clear_agentastic_credentials",
     "clear_api_key",

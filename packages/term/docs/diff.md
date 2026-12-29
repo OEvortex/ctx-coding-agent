@@ -144,9 +144,7 @@ label, because a row painted edge to edge wants the rule.
 
 ```python
 diff.render_rows(
-    [(" ", 7, "context"), ("~", 42, ""), ("-", 50, "gone"), ("+", 50, "here")],
-    48,
-    path="src/x.py",
+    [(" ", 7, "context"), ("~", 42, ""), ("-", 50, "gone"), ("+", 50, "here")], 48, path="src/x.py"
 )
 ```
 

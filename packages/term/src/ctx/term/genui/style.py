@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from ctx.term.utility import Escape
+
 from .values import _str
 
 _ICONS = {
@@ -95,8 +97,8 @@ def _color_style(color: object, theme) -> str:
         return people[index % len(people)] if people else theme.hint_style
     if re.fullmatch(r"#[0-9a-fA-F]{6}", color):
         r, g, b = (int(color[i : i + 2], 16) for i in (1, 3, 5))
-        return f"\x1b[38;2;{r};{g};{b}m"
+        return Escape.FG_TRUE.format(r, g, b)
     if re.fullmatch(r"#[0-9a-fA-F]{3}", color):
         r, g, b = (int(c * 2, 16) for c in color[1:])
-        return f"\x1b[38;2;{r};{g};{b}m"
+        return Escape.FG_TRUE.format(r, g, b)
     return ""

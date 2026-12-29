@@ -247,7 +247,7 @@ def _make_handler_for_config(cfg: HookConfig) -> Any:
         timeout = cfg.timeout
 
         async def _http_handler(context: dict[str, Any], config: HookConfig) -> HookResult:
-            return await _run_http_hook(url, timeout, context, cfg)
+            return await _run_http_hook(url, timeout, context, config)
 
         return _http_handler
 

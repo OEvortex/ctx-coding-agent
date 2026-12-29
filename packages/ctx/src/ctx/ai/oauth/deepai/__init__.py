@@ -1,7 +1,6 @@
 """DeepAI Code (deepai.org) provider — standalone wire-protocol client.
 
-Mirrors the installed ``deepai-code`` 0.3.61 CLI and the Go reference gateway
-in ``~/DeepAICode2API/internal/deepai``. It talks plain HTTPS to the upstream:
+Mirrors the installed ``deepai-code`` 0.3.61 CLI. It talks plain HTTPS to the upstream:
 
 - API origin is ``https://api2.deepai.org`` by default (``T3CODE_DEEPAI_API2=false``
   selects ``https://api.deepai.org``); browser sign-in pages stay pinned to
@@ -51,6 +50,8 @@ Module map::
 """
 
 from __future__ import annotations
+
+from ctx.ai.oauth._fetch import model
 
 from .catalog import (
     get_last_models_error,
@@ -235,6 +236,7 @@ __all__ = [
     "MAX_JSON_BYTES",
     "MODELS_TIMEOUT",
     "MODEL_BASE",
+    "MODEL_FETCH_SPEC",
     "ORIGIN",
     "PATH_CHAT",
     "PATH_CONNECT",
@@ -318,3 +320,29 @@ __all__ = [
 
 # Auto-register on import so the SDK layer picks it up.
 register_deepai_headers_listener()
+
+# ---------------------------------------------------------------------------
+# Model fetch
+# ---------------------------------------------------------------------------
+
+
+def deepai_auth_headers() -> dict[str, str]:
+    """``Api-Key`` plus the lane headers; the CLI sends both on every request."""
+    creds = load_deepai_credentials()
+    if creds is None:
+        return {}
+    lane = build_headers(creds, lane_version=LANE_VERSION)
+    headers = {"Api-Key": creds.api_key}
+    for key in ("X-DeepAI-Code-Theos", "X-DeepAI-Code-Machine", "X-DeepAI-Code-Instance"):
+        if key in lane:
+            headers[key] = lane[key]
+    return headers
+
+
+def _deepai_normalize(raw_models: list[dict]) -> list[dict]:
+    from ctx.ai.dynamic_models import _normalize_deepai_models
+
+    return _normalize_deepai_models(raw_models)
+
+
+MODEL_FETCH_SPEC = model(slug="deepai", auth=deepai_auth_headers, normalizer=_deepai_normalize)
