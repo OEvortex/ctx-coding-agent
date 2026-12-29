@@ -107,7 +107,7 @@ try:
     # source tree (and the release bump point).
     __version__ = _metadata.version("ctx-term")
 except _metadata.PackageNotFoundError:  # pragma: no cover - source tree only
-    __version__ = "2.0.1"
+    __version__ = "2.1.0"
 
 
 def __getattr__(name: str) -> _Any:

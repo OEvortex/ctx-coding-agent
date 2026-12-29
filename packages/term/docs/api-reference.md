@@ -55,7 +55,7 @@ it. Conventions used on those pages:
 | `ctx.term.latex` | [latex.md](latex.md) | `render`, `preprocess_latex`, `render_display`, `DISPLAY_BREAK` |
 | `ctx.term.mermaid` | [mermaid.md](mermaid.md) | `render` |
 | `ctx.term.graphics` | [graphics.md](graphics.md) | `Caps`, `detect`, `render`, `load`, `DEFAULT_CELL`, `RGBA`, plus submodules `png`, `blocks`, `quadrants`, `braille`, `gif`, `palette`, `protocols`, `font`, `alpha` |
-| `ctx.term` | [README.md](README.md) | `__version__` (from package metadata; currently `"2.0.1"`) |
+| `ctx.term` | [README.md](README.md) | `__version__` (from package metadata; currently `"2.1.0"`) |
 
 ## Exceptions
 

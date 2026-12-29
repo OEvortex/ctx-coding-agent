@@ -8,7 +8,7 @@ and painting.
 
 | | |
 |---|---|
-| Package | `ctx-term` 2.0.1 (`packages/term/pyproject.toml`) |
+| Package | `ctx-term` 2.1.0 (`packages/term/pyproject.toml`) |
 | Import name | `ctx.term` (namespace package, `packages/term/src/ctx/`) |
 | Python | ≥ 3.12 |
 | Core dependencies | none, stdlib only |
@@ -125,7 +125,7 @@ Each layer only uses the ones below it, plus `theme` and `cache`.
 | Renderers | `markdown`, `diff`, `table`, `genui`, `html`, `latex`, `mermaid`, `graphics` | source text/images/diffs → styled rows |
 
 Source is under `packages/term/src/ctx/term/`; `latex/`, `graphics/` and
-`mermaid/` are subpackages. `ctx.term.__version__` reads `2.0.1` from the installed package metadata.
+`mermaid/` are subpackages. `ctx.term.__version__` reads `2.1.0` from the installed package metadata.
 
 ## Things that will bite you
 
